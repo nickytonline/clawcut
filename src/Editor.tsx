@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import clawLogo from "./assets/claw.png";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { useStore } from "zustand";
 import { z } from "zod";
 import {
   FolderOpen,
@@ -53,6 +54,7 @@ import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
+import { createProjectStore } from "./project-store";
 
 const keys: Record<string, string> = {
   s: "split",
@@ -73,11 +75,12 @@ function displayError(e: unknown) {
 }
 export function Editor() {
   const desktop = window.desktop;
-  const [p, set] = useState(sample),
-    [saved, save] = useState(p),
+  const [projectStore] = useState(() => createProjectStore(sample()));
+  const p = useStore(projectStore, (state) => state.project);
+  const canUndo = useStore(projectStore, (state) => state.past.length > 0);
+  const canRedo = useStore(projectStore, (state) => state.future.length > 0);
+  const [saved, save] = useState(p),
     [id, setId] = useState<string>();
-  const [history, past] = useState<Project[]>([]),
-    [future, redo] = useState<Project[]>([]);
   const [at, setAt] = useState(132),
     [selected, select] = useState<string | undefined>("c0");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
@@ -196,7 +199,6 @@ export function Editor() {
     if (id) void desktop.invoke("dirty", { id, value: p !== saved });
   }, [id, p, saved]);
   function applyProject(next: Project) {
-    set(next);
     setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
     if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
       setActiveNote(undefined);
@@ -209,8 +211,7 @@ export function Editor() {
       }
       projectSchema.parse(next);
       stop();
-      past((h) => [...h.slice(-79), p]);
-      redo([]);
+      projectStore.getState().edit(next);
       applyProject(next);
       if (!next.clips.some((c) => c.id === selected)) select(undefined);
       show("");
@@ -237,10 +238,8 @@ export function Editor() {
     setCompare(0);
     stop();
     save(project);
-    set(project);
+    projectStore.getState().reset(project);
     setId(key);
-    past([]);
-    redo([]);
     select(undefined);
     setAt(0);
     setActiveNote(undefined);
@@ -336,15 +335,8 @@ export function Editor() {
       }
       if (action === "undo" || action === "redo") {
         const back = action === "undo";
-        const target = (back ? history : future).at(-1);
+        const target = projectStore.getState()[back ? "undo" : "redo"]();
         if (target) {
-          if (back) {
-            redo([...future, p]);
-            past(history.slice(0, -1));
-          } else {
-            past([...history, p]);
-            redo(future.slice(0, -1));
-          }
           applyProject(target);
           show("");
         }
@@ -495,10 +487,10 @@ export function Editor() {
           </button>
         </div>
         <div className="flex items-center gap-1">
-          <Button label="Undo (⌘Z)" disabled={!history.length} onClick={() => command("undo")}>
+          <Button label="Undo (⌘Z)" disabled={!canUndo} onClick={() => command("undo")}>
             <Undo2 />
           </Button>
-          <Button label="Redo (⇧⌘Z)" disabled={!future.length} onClick={() => command("redo")}>
+          <Button label="Redo (⇧⌘Z)" disabled={!canRedo} onClick={() => command("redo")}>
             <Redo2 />
           </Button>
           <i />

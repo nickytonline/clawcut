@@ -155,6 +155,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - **Frontend:** Vite+ with React and TypeScript, built as a single page application.
 - **Routing:** TanStack Router, so the product can grow into multiple views.
 - **Interaction state:** XState for editor modes and workflows with meaningful lifecycles, such as playback, gestures, exports, and agent operations.
+- **Project state:** Zustand for the shared current project and centralized undo/redo history. Keep view-only state local to React unless multiple parts of the editor need to coordinate it.
 - **Server state:** TanStack Query (React Query) for requests and cached data from the local backend. Keep it distinct from XState's interaction state.
 - **Frontend tooling:** Vite+ with Vitest, Oxlint, and Oxfmt.
 - **Styling:** Tailwind CSS.
