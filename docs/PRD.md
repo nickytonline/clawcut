@@ -161,6 +161,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - **Styling:** Tailwind CSS.
 - **Icons:** Lucide React for consistent, tree-shakeable SVG icons. Icon-only controls still need accessible names and tooltips.
 - **UI primitives:** Use accessible primitives for menus, dialogs, and popovers. Keep the timeline and video viewer custom; choose a broader component set only where it helps.
+- **UI components:** Use shadcn/ui source components on Base UI for common controls, while keeping the timeline and video viewer custom.
 - **Runtime schemas:** Validate project data, API boundaries, and agent tool inputs. Choose between Valibot and Zod during implementation.
 - **Backend:** A local Python application drives ffmpeg and ffprobe. The UI and agent tools work with the same project data and documented operations.
 - **Rendering:** A pure compiler turns a project into a render plan; preview and export share that plan.

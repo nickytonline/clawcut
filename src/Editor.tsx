@@ -500,14 +500,16 @@ export function Editor() {
           <Button label="Export history" onClick={() => command("history")}>
             <History />
           </Button>
-          <button
-            className="primary ml-3"
+          <Button
+            label="Export video"
+            variant="secondary"
+            className="ml-3"
             disabled={render.isPending || !!busy}
             onClick={() => command("export")}
           >
             <Download />
             {render.isPending ? "Exporting…" : "Export"}
-          </button>
+          </Button>
         </div>
       </header>
       <div

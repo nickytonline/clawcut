@@ -122,16 +122,14 @@ i {
 .saved svg {
   width: 14px;
 }
-.primary,
-.btn.send {
+.primary {
   background: var(--accent);
   color: #211010;
   font-weight: 650;
   padding: 9px 16px;
   border-radius: 7px;
 }
-.primary:hover:not(:disabled),
-.btn.send:hover:not(:disabled) {
+.primary:hover:not(:disabled) {
   background: #ff9486;
   color: #140707;
 }

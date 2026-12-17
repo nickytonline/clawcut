@@ -1,6 +1,8 @@
-import { useRef, useEffect, type ReactNode, type ComponentProps } from "react";
+import { useRef, useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { createMachine, createActor } from "xstate";
+import { Button } from "./components/ui/button";
+export { Button };
 export const playback = () =>
   createActor(
     createMachine({
@@ -8,18 +10,6 @@ export const playback = () =>
       states: { paused: { on: { PLAY: "playing" } }, playing: { on: { STOP: "paused" } } },
     }),
   ).start();
-export function Button({
-  label,
-  children,
-  className = "",
-  ...rest
-}: ComponentProps<"button"> & { label: string }) {
-  return (
-    <button type="button" aria-label={label} title={label} className={"btn " + className} {...rest}>
-      {children}
-    </button>
-  );
-}
 export function Modal({
   title,
   close,

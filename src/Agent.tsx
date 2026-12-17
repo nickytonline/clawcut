@@ -226,6 +226,7 @@ export function Agent({
           </button>
           <Button
             label={id ? "Send request" : "Choose a project folder to ask the agent"}
+            variant="secondary"
             className="send"
             disabled={!text.trim() || task.isPending}
             onClick={send}
