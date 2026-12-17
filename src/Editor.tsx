@@ -450,11 +450,13 @@ export function Editor() {
     </div>
   );
   return (
-    <main style={{ gridTemplateRows: "58px minmax(0,1fr) min(" + bottom + "px,48vh)" }}>
+    <main style={{ gridTemplateRows: "auto minmax(0,1fr) min(" + bottom + "px,48vh)" }}>
       <header className="row">
         <div className="flex items-center gap-3">
           <div className="brand">
-            <img src="./claw.svg" width="33" alt="" />
+            <span className="shrink-0 p-[8px]">
+              <img src="./claw.png" width="100" height="50" alt="" />
+            </span>
             Claw Cut
           </div>
           <i />

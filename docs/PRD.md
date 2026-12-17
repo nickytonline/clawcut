@@ -19,7 +19,7 @@ The first product is for narrated software demonstrations assembled from screen 
 
 ## Logo direction
 
-The logo should depict one lobster claw cutting a piece of physical film. The film is caught between the two claw tips at the cut point, suggesting the moment of editing and giving the mark a clear, recognizable silhouette.
+The logo shows a red lobster claw with a textured shell and a short, jointed section of arm. The broad shell curves into a hooked upper tip. The lower jaw hinges about halfway along the claw, leaving a long, narrow gap that tapers toward the tips. The tips pinch a strip of 35 mm film at the cut. The short ends curl in depth above and below the pinch, keeping the film close to the height of the claw. Use a transparent background and preserve the wide silhouette in the toolbar.
 
 ## Initial user and use case
 
