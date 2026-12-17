@@ -64,6 +64,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Show clear status for project saving, media preparation, agent work, and exports, including progress and actionable errors where relevant.
 - Make interactive controls keyboard-operable with visible focus. Give icon-only buttons accessible names and tooltips; maintain readable contrast.
 - Support adding notes directly to a timeline time or range so feedback stays attached to the relevant part of the edit.
+- Offer a keyboard-accessible context menu on the timeline for adding notes and story beats at the targeted frame, with editing actions for the targeted clip. Selecting a note flag opens the corresponding note for review.
 - Make timeline content and its notes available to the agent, so it can answer questions about the edit and make targeted changes in response to notes or direct requests.
 
 #### Project folder and agent boundary
@@ -196,19 +197,24 @@ As people use agents to edit, look for repeated, reliable workflows that can bec
 
 Allow a person to extract or detach audio embedded in a video clip into its own independently editable timeline track. The video and extracted audio can then be edited separately.
 
+## First implementation decisions
+
+The first milestone uses a project-local Vite+ install, an Electron main process with a sandboxed preload, Zod schemas, and a Python worker. The development toolchain uses mise with Node 26 and Python 3.15. Distribution packaging remains open.
+
+The project format is version 1 of `project.json`. Imports copy originals under `media/`. Cuts use integer frames at 30 fps. The first outputs are landscape and portrait MP4 at 1920 × 1080 or 1080 × 1920, with H.264 video and AAC stereo audio. Preview uses the same plan at half resolution. Exports have numbered directories, immutable-by-convention project snapshots, technical checks and story-beat frames. The editor keeps the current undo stack in memory. The bundled sample is a temporary UI exercise.
+
+The initial OpenClaw integration uses a custom panel and one local CLI turn per request within a saved project session. All proposed edits require approval. The desktop app brokers timeline context and model access. It defaults to the installed Ollama models at 127.0.0.1:11434 and offers an explicit per-request OpenAI option. It retains the latest 100 completed exchanges in a project-local file separate from export snapshots. Prior chat is excluded from new requests.
+
+The desktop runs OpenClaw inside a fresh NVIDIA OpenShell sandbox for each model request. The host project stays outside the sandbox. A fixed bridge carries authenticated requests over standard input and output to the desktop broker. The isolation check requires a successful workspace write and a denied read of a known test file. Verify the live gateway, policy and model before release. See the [setup guide](../README.md#openshell-setup).
+
 ## Open questions
 
-- What interface should connect the in-editor agent panel to OpenClaw: its local API, MCP, or another tool interface?
-- Should agents apply low-risk edits directly, or present a proposal for every change at first?
-- Should runtime schemas use Valibot or Zod?
-- Which Ollama endpoint and model should be the default, and how should people configure a frontier provider and its credentials?
 - Which Electron build and packaging setup should the project use: Electron Forge with its Vite plugin, electron-vite, electron-builder, or another combination?
 - How should OpenClaw configuration, conversation history, and memory be isolated and persisted per project without granting access to a user's global agent workspace?
 - Which global media tools should be available to the agent, and should it invoke only named operations through the tool broker or also have a constrained command interface?
 - Can Chrome DevTools MCP reliably inspect the Electron renderer over its DevTools Protocol endpoint, or should UI automation use a separate isolated Chrome instance?
 - Should temporary media files live in a project-local scratch directory or a separately allowed sandbox temp directory, and when should Claw Cut clean them up?
 - Which export formats and aspect ratios are required for the first real project?
-- What project format and media organization best support portability and safe agent edits?
 - Which review and technical checks are essential for the first release?
 - Which parts of the existing scripting pipeline should be integrated, and in what order?
 - What representative work video should serve as the first end-to-end trial?

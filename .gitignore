@@ -42,8 +42,9 @@ artifacts/
 !.env.example
 !.env.*.example
 
-# Project-local temporary media work
+# Local agent runtime and temporary media work
 .clawcut/tmp/
+.clawcut/runtime/
 
 # Editors and operating system swap files
 *.swp

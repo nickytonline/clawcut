@@ -1,0 +1,12 @@
+version: 1
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+filesystem_policy:
+  include_workdir: false
+  read_only: [/usr, /etc, /proc, /dev/null, /dev/urandom]
+  read_write: [/sandbox]
+# No external network destinations. Electron handles approved requests over stdio.
+network_policies: {}

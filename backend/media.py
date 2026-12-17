@@ -1,0 +1,220 @@
+"""Local media worker. stdin carries one validated job from the desktop process."""
+import datetime
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def run(*args):
+    result = subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=7200)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace")[-1000:] or "Media tool failed")
+    return result.stdout
+
+
+def ff(*args):
+    return run("ffmpeg", "-nostdin", "-v", "error", "-n", *args)
+
+
+def source(root, relative):
+    if not re.fullmatch(r"media/[a-zA-Z0-9_-]+\.[a-z0-9]{1,8}", relative):
+        raise ValueError("Invalid media path")
+    path = root / relative
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("Media must be a regular project file")
+    return path
+
+
+# Exclude playlists, concat manifests, devices and network inputs.
+formats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,ogg,flac,aac,png_pipe,jpeg_pipe,webp_pipe"
+safe = ["-protocol_whitelist", "file", "-format_whitelist", formats]
+
+
+def probe(path):
+    data = json.loads(run("ffprobe", "-v", "error", *safe, "-show_streams",
+                          "-show_format", "-of", "json", path))
+    video = next((s for s in data["streams"] if s["codec_type"] == "video"
+                  and not s["disposition"]["attached_pic"]), {})
+    audio = any(s["codec_type"] == "audio" for s in data["streams"])
+    if not (video or audio):
+        raise ValueError("No playable streams")
+    still = data["format"]["format_name"].endswith("_pipe")
+    duration = float(video.get("duration") or data["format"].get("duration", 5 if still else 0))
+    if duration <= 0:
+        raise ValueError("Unknown duration")
+    return dict(kind="image" if still else "video" if video else "audio",
+                frames=max(1, round(duration * 30)), audio=audio,
+                width=video.get("width", 0), height=video.get("height", 0), peaks=[])
+
+
+def prepare(root, relative):
+    path = source(root, relative)
+    meta = probe(path)
+    if meta["kind"] != "audio":
+        ff(*safe, "-i", path, "-vf", "scale=320:180:force_original_aspect_ratio=decrease",
+           "-frames:v", 1, root / ".clawcut" / (path.stem + ".jpg"))
+    if meta["audio"]:
+        raw = run("ffmpeg", "-v", "error", *safe, "-i", path, "-vn", "-ac", 1,
+                  "-ar", 800, "-f", "u8", "pipe:1")
+        step = max(1, math.ceil(len(raw) / 600))
+        for i in range(0, len(raw), step):
+            chunk = raw[i:i+step]
+            meta["peaks"].append(round(max(128-min(chunk), max(chunk)-128)/128, 3))
+    return meta
+
+
+def card(path, text, w, h):
+    from PIL import Image, ImageDraw, ImageFont
+    import textwrap
+    image = Image.new("RGB", (w, h), "#151824")
+    draw = ImageDraw.Draw(image)
+    size = int(min(w, h)*0.073)
+    try:
+        font = ImageFont.truetype("Arial Bold.ttf", size)
+    except OSError:
+        font = ImageFont.load_default(size=size)
+    lines = textwrap.fill(text, max(8, int(w*.8/size)))
+    draw.multiline_text((w//2, h//2), lines, "white", font=font, anchor="mm", align="center")
+    image.save(path)
+
+
+def render(root, plan, folder, preview):
+    w, h = plan["width"], plan["height"]
+    if preview:
+        w, h = w//2, h//2
+    total = plan["duration"]
+    if not total:
+        raise ValueError("Add video, a card or an image first")
+    inputs, graph, video, audio = [], [], [], []
+    for i, c in enumerate(plan["clips"]):
+        length = c["frames"]
+        if "card" in c:
+            path = folder / f"card{i}.png"
+            card(path, c["card"], w, h)
+        else:
+            path = source(root, c["path"])
+        still = "card" in c or c["kind"] == "image"
+        inputs.extend(safe)
+        if still:
+            inputs.extend(["-loop", "1", "-framerate", 30])
+        inputs.extend(["-i", path])
+        if c["track"] == "video":
+            fill = c["layout"] == "fill"
+            sw, sh = (w//20*18, h//20*18) if c["layout"] == "inset" else (w, h)
+            scale = f"scale={sw}:{sh}:force_original_aspect_ratio={'increase' if fill else 'decrease'}:force_divisible_by=2"
+            box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
+            fade = ""
+            if c["fade"] and length >= 4:
+                count = min(9, length//2)
+                fade = f",fade=in:s=0:n={count},fade=out:s={length-count}:n={count}"
+            graph.append(f"[{i}:V]fps=30,trim=start_frame={c['offset']}:end_frame={c['offset']+length},"
+                         f"setpts=PTS-STARTPTS,{scale},{box},setsar=1,format=yuv420p,"
+                         f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}[v{i}]")
+            video.append(f"[v{i}]")
+        if c.get("audio"):
+            volume = 0.18 if c["track"] == "music" else 1
+            graph.append(f"[{i}:a:0]aresample=48000,atrim=start_sample={1600*c['offset']}:"
+                         f"end_sample={1600*(c['offset']+length)},asetpts=PTS-STARTPTS,"
+                         f"volume={volume},adelay={1600*c['start']}S:all=1[a{i}]")
+            audio.append(f"[a{i}]")
+    graph.append("".join(video)+f"concat=n={len(video)}:v=1:a=0[out]")
+    graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={1600*total}[silent]")
+    graph.append("[silent]"+"".join(audio)+f"amix=inputs={len(audio)+1}:duration=first:normalize=0[sound]")
+    out = folder / "video.mp4"
+    ff(*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]",
+       "-c:v", "libx264", "-preset", "ultrafast" if preview else "veryfast",
+       "-crf", 25 if preview else 17, "-r", 30, "-colorspace", "bt709",
+       "-color_primaries", "bt709", "-color_trc", "bt709", "-c:a", "aac",
+       "-b:a", "192k", "-movflags", "+faststart", out)
+    return out
+
+
+def inspect(path, plan):
+    meta = probe(path)
+    checks = []
+    for key in ["width", "height", "frames"]:
+        expected = plan["duration" if key == "frames" else key]
+        if meta[key] != expected:
+            raise ValueError(f"Unexpected {key} {meta[key]}, expected {expected}")
+    checks.append(f"{meta['frames']} frames · {meta['width']} × {meta['height']}")
+    colors = run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                 "stream=color_space,color_transfer,color_primaries", "-of", "csv=p=0", path)
+    checks.append("BT.709" if colors.count(b"bt709") == 3 else "Review color metadata")
+    log = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(path),
+                          "-vf", "scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+                          "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True,
+                         timeout=7200, check=True).stderr
+    values = [float(x) for x in re.findall(r"YAVG=([\d.]+)", log)]
+    black = sum(v < 20 for v in values)
+    flashes = sum(abs(b-a)>80 and abs(b-c)>80 and abs(a-c)<30
+                  for a,b,c in zip(values,values[1:],values[2:]))
+    checks.append(f"{black} dark frames · {flashes} possible flashes" if values else "Luma analysis unavailable")
+    loudness = re.findall(r"I:\s+([-\d.]+) LUFS", log)
+    checks.append(f"{loudness[-1]} LUFS integrated" if loudness else "Check audio manually")
+    for i,c in enumerate(plan["clips"]):
+        if c["layout"] == "fill" and c.get("width",0)*plan["height"] != c.get("height",0)*plan["width"]:
+            checks.append(f"Check crop on clip {i+1}")
+        if c["start"]+c["frames"] > plan["duration"]:
+            checks.append(f"Audio clipped at end on {c['track']}")
+    return checks
+
+
+def process(root, job):
+    root = root.resolve(strict=True)
+    for name in [".clawcut", ".clawcut/tmp", "exports"]:
+        directory = root/name
+        if directory.is_symlink():
+            raise ValueError("Unsafe project directory")
+        directory.mkdir(exist_ok=True)
+    if job["op"] == "prepare":
+        return prepare(root, job["path"])
+    if job["op"] not in ("preview", "export"):
+        raise ValueError("Unknown media operation")
+    plan = job["plan"]
+    with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as scratch:
+        folder = Path(scratch)
+        preview = job["op"] == "preview"
+        path = render(root, plan, folder, preview)
+        if preview:
+            import uuid
+            name = uuid.uuid4().hex+".mp4"
+            path.rename(root/".clawcut/tmp"/name)
+            return name
+        checks = inspect(path, plan)
+        beats = []
+        for m in job["project"]["markers"]:
+            if m["kind"] != "beat":
+                continue
+            if m["at"] >= plan["duration"]:
+                checks.append("Beat beyond end of video")
+                continue
+            ff("-ss", m["at"]/30, "-i", path, "-frames:v", 1, folder/f"beat-{len(beats)}.jpg")
+            beats.append(m["at"])
+        for png in folder.glob("card*.png"):
+            png.unlink()
+        version = 1
+        while True:
+            dest = root/"exports"/f"v{version:03}"
+            try:
+                dest.mkdir()
+                break
+            except FileExistsError:
+                version += 1
+        report = dict(version=dest.name, created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                      checks=checks, beats=beats, project=job["project"])
+        for item in folder.iterdir():
+            item.rename(dest/item.name)
+        (dest/"report.json").write_text(json.dumps(report, indent=2))
+        return report
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(process(Path(sys.argv[1]), json.load(sys.stdin))))
+    except Exception as exc:
+        sys.exit(str(exc))

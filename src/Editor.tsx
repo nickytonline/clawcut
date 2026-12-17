@@ -1,0 +1,995 @@
+import { useState, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { z } from "zod";
+import {
+  FolderOpen,
+  ChevronDown,
+  Undo2,
+  Redo2,
+  Download,
+  Keyboard,
+  History,
+  Check,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  StepBack,
+  StepForward,
+  Expand,
+  Volume2,
+  VolumeX,
+  Film,
+  Upload,
+  Save,
+  ArrowLeft,
+  ArrowRight,
+  FilePlus,
+  FileText,
+  Monitor,
+  Minimize,
+} from "lucide-react";
+import {
+  projectSchema,
+  assetSchema,
+  reportSchema,
+  addClip,
+  compile,
+  fps,
+  noteFrame,
+  reorder,
+  split,
+  time,
+  uid,
+  type Project,
+  type Clip,
+  type Asset,
+} from "./model";
+import { Button, Modal, Divider, playback } from "./ui";
+import { HistoryView } from "./HistoryView";
+import { Library } from "./Library";
+import { Agent } from "./Agent";
+import { Timeline } from "./Timeline";
+import { sample, screens } from "./sample";
+
+const keys: Record<string, string> = {
+  s: "split",
+  n: "note",
+  m: "beat",
+  Enter: "clip",
+  Backspace: "delete",
+  Delete: "delete",
+  ArrowLeft: "back",
+  ArrowRight: "forward",
+  " ": "play",
+  Home: "home",
+  End: "end",
+  "?": "shortcuts",
+};
+function displayError(e: unknown) {
+  return e instanceof z.ZodError ? e.issues[0].message : e instanceof Error ? e.message : String(e);
+}
+export function Editor() {
+  const desktop = window.desktop;
+  const [p, set] = useState(sample),
+    [saved, save] = useState(p),
+    [id, setId] = useState<string>();
+  const [history, past] = useState<Project[]>([]),
+    [future, redo] = useState<Project[]>([]);
+  const [at, setAt] = useState(132),
+    [selected, select] = useState<string | undefined>("c0");
+  const [noteId, setNoteId] = useState<string>();
+  const activeNote = p.notes.find((n) => n.id === noteId);
+  const [modal, show] = useState(""),
+    [error, fail] = useState(""),
+    [busy, status] = useState("");
+  const [tab, changeTab] = useState("Media");
+  const [left, L] = useState(272),
+    [right, R] = useState(312),
+    [bottom, B] = useState(298);
+  const [full, expand] = useState(false),
+    [muted, mute] = useState(false);
+  const [actor] = useState(playback);
+  const playing = useSyncExternalStore(
+    (fn) => {
+      const sub = actor.subscribe(fn);
+      return () => sub.unsubscribe();
+    },
+    () => actor.getSnapshot().value === "playing",
+  );
+  const player = useRef<HTMLVideoElement>(null);
+  const [compare, setCompare] = useState(0);
+  const plan = compile(p),
+    duration = plan.duration;
+  const current = plan.clips.find(
+    (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
+  );
+  const picked = p.clips.find((c) => c.id === selected);
+  const source = p.assets.find((a) => a.id === picked?.asset);
+  const thumb = (a: Asset) =>
+    id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
+  const media = p.assets.find((a) => a.id === current?.asset);
+  const invoke = (action: string, extra: object = {}) => desktop.invoke(action, { id, ...extra });
+  const [generation, refresh] = useState(0);
+  const preview = useQuery({
+    queryKey: ["preview", id, generation, plan],
+    enabled: Boolean(id && duration),
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    queryFn: async () => z.string().parse(await invoke("preview", { project: p })),
+  });
+  const reports = useQuery({
+    queryKey: ["reports", id],
+    enabled: Boolean(id),
+    queryFn: async () => z.array(reportSchema).parse(await invoke("reports")),
+  });
+  const external = useQuery({
+    queryKey: ["changed", id],
+    enabled: Boolean(id),
+    refetchInterval: 3000,
+    retry: false,
+    queryFn: async () => z.boolean().parse(await invoke("changed")),
+  });
+  const render = useMutation({
+    mutationFn: async () => reportSchema.parse(await invoke("export", { project: p })),
+    onSuccess: () => {
+      void reports.refetch();
+      setCompare(0);
+      show((previous) => previous || "history");
+    },
+    onError: (e) => fail(e.message),
+  });
+  const startFrame = useRef(at);
+  function stop() {
+    actor.send({ type: "STOP" });
+    player.current?.pause();
+  }
+  function seek(frame: number) {
+    stop();
+    const next = Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame)));
+    setAt(next);
+    if (player.current) player.current.currentTime = next / fps;
+  }
+  function openNote(id: string) {
+    const note = p.notes.find((n) => n.id === id);
+    if (!note) return;
+    seek(noteFrame(p, note));
+    changeTab("Notes");
+    setNoteId(id);
+    fail("");
+    show("review");
+  }
+  function play() {
+    if (playing) {
+      stop();
+      return;
+    }
+    if (!duration || (id && !preview.data)) return;
+    startFrame.current = at >= duration - 1 ? 0 : at;
+    if (player.current) {
+      player.current.currentTime = startFrame.current / fps;
+      void player.current.play().catch((e) => {
+        stop();
+        fail(displayError(e));
+      });
+    }
+    actor.send({ type: "PLAY" });
+  }
+  useEffect(() => {
+    if (!playing) return;
+    const start = performance.now();
+    let handle = 0;
+    function tick(now: number) {
+      const frame = player.current
+        ? Math.floor(player.current.currentTime * fps)
+        : startFrame.current + Math.floor(((now - start) * fps) / 1000);
+      setAt(Math.min(frame, duration - 1));
+      if (frame >= duration || player.current?.ended) stop();
+      else handle = requestAnimationFrame(tick);
+    }
+    handle = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(handle);
+  }, [playing, duration]);
+  useEffect(() => {
+    if (id) void desktop.invoke("dirty", { id, value: p !== saved });
+  }, [id, p, saved]);
+  function edit(next: Project, fromImport = false) {
+    try {
+      if (busy && !fromImport) return;
+      projectSchema.parse(next);
+      stop();
+      past((h) => [...h.slice(-79), p]);
+      redo([]);
+      set(next);
+      setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
+      if (!next.clips.some((c) => c.id === selected)) select(undefined);
+      show("");
+      fail("");
+    } catch (e) {
+      fail(displayError(e));
+    }
+  }
+  function add(a: Asset, t: Clip["track"] = "voice", pos?: number) {
+    try {
+      const next = addClip(p, a, t, pos);
+      edit(next);
+      select(next.clips.find((c) => !p.clips.some((d) => d.id === c.id))?.id);
+    } catch (e) {
+      fail(displayError(e));
+    }
+  }
+  function updateClip(changes: Partial<Clip>) {
+    edit({ ...p, clips: p.clips.map((c) => (c.id === selected ? { ...c, ...changes } : c)) });
+  }
+  function reset(project: Project, key: string) {
+    setCompare(0);
+    stop();
+    save(project);
+    set(project);
+    setId(key);
+    past([]);
+    redo([]);
+    select(undefined);
+    setAt(0);
+    changeTab("Media");
+    show("");
+
+    refresh((g) => g + 1);
+    render.reset();
+  }
+  async function files(action: string) {
+    if (!desktop) {
+      show("desktop");
+      return;
+    }
+    if (busy) return;
+    if (!id && !["new", "open"].includes(action)) {
+      show("folder");
+      return;
+    }
+    if (
+      ["new", "open", "reload"].includes(action) &&
+      p !== saved &&
+      !confirm("Discard unsaved changes?")
+    )
+      return;
+    if (render.isPending && ["new", "open", "reload"].includes(action))
+      throw Error("Wait for the export to finish");
+    status(
+      action === "save"
+        ? "Saving…"
+        : action === "import" || action === "replace"
+          ? "Preparing media…"
+          : "Opening…",
+    );
+    try {
+      if (action === "new" || action === "open") {
+        const result = z
+          .object({ id: z.string(), project: projectSchema })
+          .nullable()
+          .parse(await invoke(action));
+        if (result) reset(result.project, result.id);
+      } else if (action === "reload" && id) {
+        reset(projectSchema.parse(await invoke("reload")), id);
+        void external.refetch();
+      } else if (action === "save") {
+        await invoke("save", { project: p });
+        save(p);
+        show("");
+      } else {
+        const assets = z
+          .array(assetSchema)
+          .parse(await invoke("import", { one: action === "replace" }));
+        if (!assets.length) return;
+        if (action === "replace" && picked) {
+          const a = assets[0];
+          const offset = a.kind === "image" ? 0 : Math.min(picked.offset, a.frames - 1);
+          const frames =
+            a.kind === "image" ? picked.frames : Math.min(a.frames - offset, picked.frames);
+          edit(
+            {
+              ...p,
+              assets: [...p.assets, a],
+              clips: p.clips.map((c) => (c === picked ? { ...c, asset: a.id, offset, frames } : c)),
+            },
+            true,
+          );
+        } else edit({ ...p, assets: [...p.assets, ...assets] }, true);
+      }
+    } finally {
+      status("");
+    }
+  }
+  function command(action: string) {
+    fail("");
+    try {
+      if (busy) return;
+      if (action === "play") {
+        play();
+        return;
+      }
+      if (action === "back" || action === "forward") {
+        seek(at + (action === "back" ? -1 : 1));
+        return;
+      }
+      if (action === "home" || action === "end") {
+        seek(action === "home" ? 0 : duration);
+        return;
+      }
+      stop();
+      if (["new", "open", "save", "import", "replace", "reload"].includes(action)) {
+        void files(action).catch((e) => fail(displayError(e)));
+        return;
+      }
+      if (action === "undo" || action === "redo") {
+        const back = action === "undo";
+        const target = (back ? history : future).at(-1);
+        if (target) {
+          if (back) {
+            redo([...future, p]);
+            past(history.slice(0, -1));
+          } else {
+            past([...history, p]);
+            redo(future.slice(0, -1));
+          }
+          set(target);
+          setAt(Math.max(0, Math.min(at, compile(target).duration - 1)));
+          show("");
+        }
+        return;
+      }
+      if (action === "split" || action === "delete" || action === "clip") {
+        if (!picked) return;
+        if (action === "split") {
+          edit(split(p, picked.id, at));
+          return;
+        }
+        if (action === "delete") {
+          edit({
+            ...p,
+            clips: p.clips.filter((c) => c !== picked),
+            notes: p.notes.map((n) =>
+              n.clip === selected ? { ...n, at: noteFrame(p, n), clip: undefined } : n,
+            ),
+          });
+          return;
+        }
+      }
+      if (action === "notes") {
+        changeTab("Notes");
+        return;
+      }
+      if (action === "export" && !id) {
+        show(desktop ? "folder" : "desktop");
+        return;
+      }
+      show(action);
+    } catch (e) {
+      fail(displayError(e));
+    }
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        e.defaultPrevented ||
+        (e.target instanceof Element && e.target.closest('[role="menu"]')) ||
+        modal ||
+        (e.target instanceof HTMLElement &&
+          e.target.closest("input,textarea,select,[contenteditable=true]"))
+      )
+        return;
+      if (e.key === "Escape") {
+        expand(false);
+        return;
+      }
+      if (e.target instanceof HTMLButtonElement && [" ", "Enter"].includes(e.key)) return;
+      const action =
+        e.metaKey || e.ctrlKey
+          ? e.key.toLowerCase() === "z"
+            ? e.shiftKey
+              ? "redo"
+              : "undo"
+            : ""
+          : keys[e.key];
+      if (action) {
+        e.preventDefault();
+        command(action);
+      }
+    }
+    window.addEventListener("keydown", key);
+    const cleanup = desktop?.listen(command);
+    return () => {
+      window.removeEventListener("keydown", key);
+      cleanup?.();
+    };
+  });
+  const order = p.clips.filter((c) => c.track === "video").findIndex((c) => c === picked);
+  const openNotes = p.notes.filter((n) => n.status === "open").length;
+  const problem =
+    error || preview.error?.message || external.error?.message || reports.error?.message;
+  const errorBox = problem && (
+    <div role="alert" className="error">
+      {problem}
+      <button
+        onClick={() => {
+          fail("");
+          if (preview.error) void preview.refetch();
+        }}
+      >
+        {preview.error ? "Retry" : "Dismiss"}
+      </button>
+    </div>
+  );
+  const dialog = (title: string, content: ReactNode) => (
+    <Modal
+      title={title}
+      close={() => {
+        show("");
+        fail("");
+      }}
+    >
+      {errorBox}
+      {content}
+    </Modal>
+  );
+  const fileButtons = (
+    <div className="stack">
+      {[
+        [FilePlus, "New project", "new"],
+        [FolderOpen, "Open project", "open"],
+        [Save, "Save project", "save"],
+        [Upload, "Import media", "import"],
+        [FileText, "Import transcript", "transcript"],
+      ].map(([Icon, label, k]) => (
+        <button key={String(k)} onClick={() => command(String(k))}>
+          <Icon />
+          {String(label)}
+        </button>
+      ))}
+    </div>
+  );
+  return (
+    <main style={{ gridTemplateRows: "58px minmax(0,1fr) min(" + bottom + "px,48vh)" }}>
+      <header className="row">
+        <div className="flex items-center gap-3">
+          <div className="brand">
+            <img src="./claw.svg" width="33" alt="" />
+            Claw Cut
+          </div>
+          <i />
+          <button className="project" title="Project menu" onClick={() => show("file")}>
+            <FolderOpen />
+            {p.name}
+            <ChevronDown />
+          </button>
+          <button
+            className="saved"
+            aria-live="polite"
+            title="Save project"
+            onClick={() => command("save")}
+          >
+            {busy ||
+              (p !== saved ? (
+                "Save changes"
+              ) : id ? (
+                <>
+                  <Check /> Saved
+                </>
+              ) : (
+                "Sample project"
+              ))}
+          </button>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button label="Undo (⌘Z)" disabled={!history.length} onClick={() => command("undo")}>
+            <Undo2 />
+          </Button>
+          <Button label="Redo (⇧⌘Z)" disabled={!future.length} onClick={() => command("redo")}>
+            <Redo2 />
+          </Button>
+          <i />
+          <Button label="Keyboard shortcuts (?)" onClick={() => command("shortcuts")}>
+            <Keyboard />
+          </Button>
+          <Button label="Export history" onClick={() => command("history")}>
+            <History />
+          </Button>
+          <button
+            className="primary ml-3"
+            disabled={render.isPending || !!busy}
+            onClick={() => command("export")}
+          >
+            <Download />
+            {render.isPending ? "Exporting…" : "Export"}
+          </button>
+        </div>
+      </header>
+      <div
+        inert={!!busy}
+        className="workspace"
+        style={{ gridTemplateColumns: left + "px minmax(0,1fr) " + right + "px" }}
+      >
+        <Library
+          p={p}
+          tab={tab}
+          changeTab={changeTab}
+          command={command}
+          thumb={thumb}
+          add={add}
+          edit={edit}
+          seek={seek}
+          left={left}
+          resize={L}
+          key={id}
+        />
+        <section className={"viewer " + (full ? "full" : "")}>
+          <div className="panel-title row">
+            <h2>Preview</h2>
+            <div className="flex gap-2 items-center">
+              <button
+                className="ratio"
+                title="Switch aspect ratio"
+                onClick={() => edit({ ...p, portrait: !p.portrait })}
+              >
+                <Monitor />
+                {p.portrait ? "9:16" : "16:9"}
+                <ChevronDown />
+              </button>
+              <Button label="Expand preview" onClick={() => expand(!full)}>
+                {full ? <Minimize /> : <Expand />}
+              </Button>
+            </div>
+          </div>
+          <div className="stage" aria-label="Video preview">
+            {duration === 0 ? (
+              <button className="empty" onClick={() => command("import")}>
+                <Film />
+                Add media to the timeline to preview
+              </button>
+            ) : id ? (
+              preview.data ? (
+                <video
+                  ref={player}
+                  src={"cut://" + id + "/tmp/" + preview.data}
+                  muted={muted}
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.currentTime = at / fps;
+                  }}
+                  onError={() => fail("Preview unavailable. Try rendering again.")}
+                />
+              ) : (
+                <span>{preview.isFetching ? "Rendering preview…" : "Preview unavailable"}</span>
+              )
+            ) : (
+              <div
+                className={"sample " + current?.layout + (p.portrait ? " portrait" : "")}
+                style={{
+                  opacity: current?.fade
+                    ? Math.min(
+                        1,
+                        (at - current.start) / 9,
+                        (current.start + current.frames - at) / 9,
+                      )
+                    : 1,
+                }}
+              >
+                {media ? (
+                  <img src={thumb(media)} alt="Sample preview" />
+                ) : (
+                  <strong>{current?.card}</strong>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="transport">
+            <div className="timer">
+              {time(at)} <span>/ {time(duration)}</span>
+            </div>
+            <div className="controls">
+              <Button label="Rewind 5 seconds" onClick={() => seek(at - 150)}>
+                <SkipBack fill="currentColor" />
+              </Button>
+              <Button label="Previous frame (←)" onClick={() => seek(at - 1)}>
+                <StepBack />
+              </Button>
+              <Button
+                label={playing ? "Pause" : "Play"}
+                className="play"
+                disabled={!duration || (!!id && !preview.data)}
+                onClick={play}
+              >
+                {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+              </Button>
+              <Button label="Next frame (→)" onClick={() => seek(at + 1)}>
+                <StepForward />
+              </Button>
+              <Button label="Forward 5 seconds" onClick={() => seek(at + 150)}>
+                <SkipForward fill="currentColor" />
+              </Button>
+            </div>
+            <div className="flex items-center justify-end gap-1">
+              <Button label="Toggle preview sound" onClick={() => mute(!muted)}>
+                {muted ? <VolumeX /> : <Volume2 />}
+              </Button>
+            </div>
+          </div>
+        </section>
+        <div className="relative min-h-0">
+          <Divider
+            axis="right"
+            label="Agent panel width"
+            value={right}
+            min={264}
+            max={430}
+            change={R}
+          />
+          <Agent
+            key={id}
+            project={p}
+            selected={selected}
+            at={at}
+            id={id}
+            edit={edit}
+            save={() => command(desktop ? "folder" : "desktop")}
+          />
+        </div>
+      </div>
+      <div inert={!!busy} className="relative">
+        <Divider
+          axis="bottom"
+          label="Timeline height"
+          value={bottom}
+          min={240}
+          max={470}
+          change={B}
+        />
+        <Timeline
+          p={p}
+          selected={selected}
+          select={select}
+          openNote={openNote}
+          at={at}
+          seek={seek}
+          command={command}
+          add={add}
+          edit={edit}
+          thumb={thumb}
+        />
+      </div>
+      {!modal && errorBox}
+      {external.data && (
+        <button className="notice" onClick={() => command("reload")}>
+          Project changed on disk · Reload
+        </button>
+      )}
+      {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "desktop" &&
+        dialog(
+          "Desktop project required",
+          <p>
+            This browser sample lets you try timeline edits. Run <code>npm start</code> to open the
+            desktop editor for project folders, imports, OpenClaw and exports.
+          </p>,
+        )}
+      {modal === "folder" &&
+        dialog(
+          "Choose a project folder",
+          <>
+            <p>This sample is temporary. Create or open a project to work with your own media.</p>
+            <div className="stack">
+              <button onClick={() => command("new")}>New project</button>
+              <button onClick={() => command("open")}>Open project</button>
+            </div>
+          </>,
+        )}
+      {modal === "shortcuts" &&
+        dialog(
+          "Keyboard shortcuts",
+          Object.entries({
+            ...keys,
+            "Shift + F10": "timeline menu",
+            "⌘ / Ctrl Z": "undo",
+            "⇧ ⌘ / Ctrl Z": "redo",
+          }).map(([k, v]) => (
+            <div className="row py-1 capitalize" key={k}>
+              {v}
+              <kbd>{k === " " ? "Space" : k}</kbd>
+            </div>
+          )),
+        )}
+      {modal === "review" &&
+        activeNote &&
+        dialog(
+          "Review note",
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              const text = String(data.get("text")).trim();
+              const status = data.get("status") as typeof activeNote.status;
+              if (activeNote.text === text && activeNote.status === status) {
+                show("");
+                return;
+              }
+              edit({
+                ...p,
+                notes: p.notes.map((n) => (n === activeNote ? { ...n, text, status } : n)),
+              });
+            }}
+          >
+            <label>
+              {time(noteFrame(p, activeNote))}
+              {activeNote.clip
+                ? " · Clip"
+                : activeNote.end !== undefined
+                  ? " – " + time(activeNote.end)
+                  : ""}
+              <textarea
+                name="text"
+                aria-label="Note text"
+                rows={4}
+                required
+                maxLength={1500}
+                defaultValue={activeNote.text}
+              />
+            </label>
+            <label>
+              Review status
+              <select name="status" defaultValue={activeNote.status}>
+                <option value="open">Open</option>
+                <option value="addressed">Addressed</option>
+                <option value="accepted">Accepted</option>
+              </select>
+            </label>
+            <button className="primary">Save note</button>
+          </form>,
+        )}
+      {modal === "clip" &&
+        picked &&
+        dialog(
+          source?.name ?? "Edit card",
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              updateClip({
+                frames: Number(data.get("frames")),
+                offset: Number(data.get("offset")),
+                start: Number(data.get("start")),
+                layout: (data.get("layout") ?? "fit") as Clip["layout"],
+                muted: data.has("muted"),
+                fade: data.has("fade"),
+                ...(picked.card ? { card: String(data.get("card")) } : {}),
+                ...(picked.track !== "video" ? { track: data.get("track") as Clip["track"] } : {}),
+              });
+            }}
+          >
+            {picked.card && (
+              <label>
+                Card title
+                <input name="card" required defaultValue={picked.card} />
+              </label>
+            )}
+            {source && source.kind !== "image" && (
+              <label>
+                Source in-point (frames)
+                <input name="offset" min="0" type="number" defaultValue={picked.offset} />
+              </label>
+            )}
+            <label>
+              Duration (frames at 30 fps)
+              <input name="frames" required type="number" min="1" defaultValue={picked.frames} />
+            </label>
+            {picked.track === "video" ? (
+              <>
+                <label>
+                  Layout
+                  <select name="layout" defaultValue={picked.layout}>
+                    <option value="fit">Fit</option>
+                    <option value="fill">Fill and crop</option>
+                    <option value="inset">Inset</option>
+                  </select>
+                </label>
+                <label>
+                  <input name="fade" type="checkbox" defaultChecked={picked.fade} /> Fade in and out
+                </label>
+                <div className="row">
+                  <Button
+                    label="Move earlier"
+                    disabled={order <= 0}
+                    onClick={() => edit(reorder(p, picked.id, order - 1))}
+                  >
+                    <ArrowLeft /> Earlier
+                  </Button>
+                  <Button
+                    label="Move later"
+                    disabled={order >= p.clips.filter((c) => c.track === "video").length - 1}
+                    onClick={() => edit(reorder(p, picked.id, order + 1))}
+                  >
+                    Later <ArrowRight />
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <label>
+                  Track
+                  <select name="track" defaultValue={picked.track}>
+                    <option value="voice">Voice</option>
+                    <option value="music">Music</option>
+                  </select>
+                </label>
+                <label>
+                  Start frame
+                  <input name="start" type="number" min="0" defaultValue={picked.start} />
+                </label>
+              </>
+            )}
+            <label>
+              <input name="muted" type="checkbox" defaultChecked={picked.muted} /> Mute audio
+            </label>
+            <div className="row">
+              {source && (
+                <Button label="Replace take" onClick={() => command("replace")}>
+                  Replace take
+                </Button>
+              )}
+              <button className="primary">Apply</button>
+            </div>
+          </form>,
+        )}
+      {["beat", "note", "card", "transcript"].includes(modal) &&
+        dialog(
+          (
+            {
+              beat: "Story beat",
+              note: "Add note",
+              card: "Add card",
+              transcript: "Transcript markers",
+            } as Record<string, string>
+          )[modal],
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget),
+                text = String(data.get("text")).trim();
+              if (modal === "note") {
+                const pin = data.has("pin");
+                edit({
+                  ...p,
+                  notes: [
+                    ...p.notes,
+                    {
+                      id: uid(),
+                      text,
+                      status: "open",
+                      at,
+                      clip: pin ? selected : undefined,
+                      end: !pin && data.get("end") ? Number(data.get("end")) : undefined,
+                    },
+                  ],
+                });
+                changeTab("Notes");
+              } else if (modal === "card") {
+                const c: Clip = {
+                  id: uid(),
+                  card: text,
+                  start: 0,
+                  frames: 90,
+                  track: "video",
+                  offset: 0,
+                  layout: "fit",
+                  fade: true,
+                  muted: false,
+                };
+                edit({ ...p, clips: data.has("begin") ? [c, ...p.clips] : [...p.clips, c] });
+              } else if (modal === "beat")
+                edit({ ...p, markers: [...p.markers, { id: uid(), text, at, kind: "beat" }] });
+              else {
+                const markers = text.split("\n").map((line) => {
+                  const [seconds, ...words] = line.trim().split(/\s+/);
+                  return {
+                    id: uid(),
+                    at: Math.round(Number(seconds) * fps),
+                    text: words.join(" "),
+                    kind: "phrase" as const,
+                  };
+                });
+                edit({ ...p, markers: [...p.markers, ...markers] });
+                changeTab("Notes");
+              }
+            }}
+          >
+            <label>
+              {modal === "transcript"
+                ? "One phrase per line, starting with seconds"
+                : modal === "card"
+                  ? "Card text"
+                  : time(at) + " · frame " + at}
+              {modal === "transcript" && (
+                <input
+                  aria-label="Load timestamped text"
+                  type="file"
+                  accept=".txt,text/plain"
+                  onChange={(e) => {
+                    const input = e.currentTarget;
+                    const field = input.form?.querySelector("textarea");
+                    const file = input.files?.[0];
+                    if (file && field)
+                      void file
+                        .text()
+                        .then((value) => {
+                          field.value = value;
+                        })
+                        .catch((e) => fail(displayError(e)));
+                  }}
+                />
+              )}
+              <textarea
+                required
+                name="text"
+                placeholder={
+                  modal === "transcript" ? "0 Welcome\n4.5 Open the dashboard" : "Enter text…"
+                }
+              />
+            </label>
+            {modal === "note" && (
+              <>
+                <label>
+                  End frame (optional)
+                  <input name="end" type="number" min={at} />
+                </label>
+                {picked && (
+                  <label>
+                    <input type="checkbox" name="pin" /> Pin to selected clip instead
+                  </label>
+                )}
+              </>
+            )}
+            {modal === "card" && (
+              <label>
+                <input type="checkbox" name="begin" /> Insert at beginning
+              </label>
+            )}
+            <button className="primary">Add</button>
+          </form>,
+        )}
+      {modal === "export" &&
+        dialog(
+          "Export video",
+          <>
+            <p>
+              {plan.width} × {plan.height} · 30 fps · H.264 / AAC · {time(duration)}
+            </p>
+            <p>
+              {openNotes} open notes. A new version will include this project snapshot, checks and
+              story-beat frames.
+            </p>
+            <button
+              disabled={!duration || render.isPending}
+              className="primary"
+              onClick={() => {
+                show("");
+                render.mutate();
+              }}
+            >
+              Export MP4
+            </button>
+          </>,
+        )}
+      {modal === "history" &&
+        dialog(
+          "Export history",
+          <HistoryView
+            items={reports.data ?? []}
+            index={compare}
+            choose={setCompare}
+            id={id}
+            p={p}
+            reveal={(v) => void invoke("show", { version: v }).catch((e) => fail(displayError(e)))}
+          />,
+        )}
+    </main>
+  );
+}

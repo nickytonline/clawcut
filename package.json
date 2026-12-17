@@ -1,0 +1,44 @@
+{
+  "name": "claw-cut",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "setup:openclaw": "node desktop/install-openclaw.mjs",
+    "dev": "vp dev",
+    "start": "npm run build && electron .",
+    "build": "npm run build:model && vp build",
+    "check": "tsc --noEmit && npm run lint && vp fmt --check src desktop",
+    "test": "npm run build:model && vp test run && python3 -m unittest discover -s tests -v",
+    "format": "vp fmt src desktop",
+    "lint": "vp lint -c vite.lint.config.ts src desktop",
+    "build:model": "tsc src/model.ts --ignoreConfig --outDir out --target es2023 --module nodenext --skipLibCheck --strict"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@fontsource-variable/inter": "^5.2.0",
+    "@tanstack/react-query": "^5.90.21",
+    "@tanstack/react-router": "^1.163.2",
+    "lucide-react": "^1.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "xstate": "^5.24.0",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.3.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^25.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "electron": "^42.0.0",
+    "jsdom": "^31.0.1",
+    "tailwindcss": "^4.2.0",
+    "typescript": "^6.0.0",
+    "vite-plus": "^1.7.0"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}

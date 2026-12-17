@@ -1,0 +1,81 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { expect, it, vi } from "vite-plus/test";
+import { addClip } from "../out/model.js";
+
+// Exercise the desktop broker with real folders and media, replacing only Electron.
+const shell = vi.hoisted(() => ({
+  event: { senderFrame: { url: "" } },
+  dialog: vi.fn(),
+  request: undefined,
+}));
+vi.mock("electron", () => ({
+  app: { isPackaged: true, whenReady: () => Promise.resolve(), on: vi.fn() },
+  Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
+  BrowserWindow: class {
+    webContents = {
+      mainFrame: shell.event.senderFrame,
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      session: { setPermissionRequestHandler: vi.fn() },
+    };
+    on = vi.fn();
+    loadURL(url) {
+      shell.event.senderFrame.url = url;
+    }
+  },
+  dialog: { showOpenDialog: shell.dialog },
+  ipcMain: {
+    handle: (_, callback) => {
+      shell.request = callback;
+    },
+  },
+  net: {},
+  shell: {},
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+}));
+
+it("creates a folder, imports media, saves, previews and detects conflicting external edits", async () => {
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-folder-"));
+  try {
+    const folder = path.join(dir, "Demo");
+    await fs.mkdir(folder);
+    const file = path.join(folder, "project.json");
+    const take = path.join(dir, "take.mp4");
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=320x180:r=30:d=0.4",
+      take,
+    ]);
+    const request = (action, data) => shell.request(shell.event, action, data);
+    shell.dialog
+      .mockResolvedValueOnce({ filePaths: [folder] })
+      .mockResolvedValueOnce({ filePaths: [take] })
+      .mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project: initial } = await request("new");
+    expect(initial.name).toBe("Demo");
+    const assets = await request("import", { id });
+    const project = addClip({ ...initial, assets }, assets[0], "video");
+    await request("save", { id, project });
+    const preview = await request("preview", { id, project });
+    expect((await fs.stat(path.join(folder, ".clawcut/tmp", preview))).size).toBeGreaterThan(0);
+    const reopened = await request("open");
+    expect(reopened.project).toEqual(project);
+    await expect(request("save", { id, project })).rejects.toThrow();
+    const external = JSON.stringify({ ...project, name: "Revised" });
+    await fs.writeFile(file, external);
+    expect(await request("changed", { id: reopened.id })).toBe(true);
+    await expect(request("save", { id: reopened.id, project })).rejects.toThrow("changed on disk");
+    expect(await fs.readFile(file, "utf8")).toBe(external);
+    expect((await request("reload", { id: reopened.id })).name).toBe("Revised");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 30000);

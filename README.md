@@ -1,0 +1,172 @@
+# Claw Cut
+
+Claw Cut is a local desktop editor for narrated software demos. See the
+[product requirements](docs/PRD.md) for the editing and review workflow.
+
+## Prerequisites
+
+- [mise](https://mise.jdx.dev/) manages Node.js 26 and Python 3.15 from
+  [mise.toml](mise.toml). Use the npm that comes with Node.
+- Install FFmpeg with the `libx264` encoder. Both `ffmpeg` and `ffprobe` must
+  be on your shell's `PATH`.
+- The setup below installs Electron, Vite+, and the frontend dependencies
+  locally with npm, and Pillow in a Python virtual environment.
+- OpenClaw, a working project sandbox, and Ollama with a local model are
+  optional for agent-assisted editing. You can edit and export without a model.
+
+## Set up on macOS
+
+If you use Homebrew and zsh, install the prerequisites and enable mise in
+the current shell. Skip the activation line if mise is already active.
+
+```sh
+brew install mise ffmpeg
+eval "$(mise activate zsh)"
+```
+
+Run these commands from the repository root after reviewing `mise.toml`.
+
+```sh
+mise install
+node --version
+python --version
+ffmpeg -hide_banner -encoders | grep -w libx264
+ffprobe -version
+```
+
+Check for Node 26, Python 3.15, and a `libx264` entry. If another runtime
+manager takes precedence, use `which -a node npm python` to check your path.
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+npm install
+npm start
+```
+
+## Develop and test
+
+In a fresh terminal, enable mise and run `source .venv/bin/activate` from the
+repository root before starting the desktop app or tests.
+
+| Command         | Purpose                                                                                 |
+| --------------- | --------------------------------------------------------------------------------------- |
+| `npm start`     | Build the renderer and launch Electron for project folders, local media, and exports.   |
+| `npm run dev`   | Run the browser demo with Vite+ hot reload. Open the local URL printed in the terminal. |
+| `npm run check` | Run static checks.                                                                      |
+| `npm test`      | Run automated tests.                                                                    |
+
+For a desktop smoke test, create a project in an empty folder, import a short
+screen recording and a voiceover, and add them to the timeline. Trim a clip,
+add a note, and try undo and redo. Save, reopen the folder, and compare the
+preview with an export. Export again and check that both versions remain.
+
+Vite+ is a local development dependency. All npm scripts resolve the local
+binary. The lint script uses [Cloudflare's Oxlint preset](https://github.com/cloudflare/oxlint-config)
+through its Vite+ entry point in `vite.lint.config.ts`. Tests render small
+generated clips using the installed FFmpeg. No model or private media is needed.
+
+## Editing a demo
+
+The initial Orbit tour is an editable, silent sample made of illustrations
+and example waveforms. Its edits last until you open another project or close
+the window. The browser build only runs this sample.
+
+1. In Electron, use the project menu or **File → New Project** to pick an
+   empty folder. Use **Open Project** for an existing Claw Cut folder.
+2. Import recordings, images, voiceover and music. Claw Cut copies originals
+   into `media/` and prepares thumbnails and waveforms. Click to append,
+   or drag an asset to its track. Audio defaults to Voice. The plus next to
+   an audio filename adds it as Music.
+3. Drag to reorder video, drag a selected edge to trim, or double-click a
+   clip to enter exact frames, change layout, fade, mute, or replace a take.
+   Video runs continuously at 30 fps. Audio uses independent starts. Audio
+   beyond the end of the video is cut off. Use cards for titles and endings.
+4. Space toggles playback. Arrow keys step one frame. S splits at the
+   playhead, N adds a review note, M adds a story beat, and ? shows shortcuts.
+   Right-click the timeline or press Shift+F10 on a focused clip or ruler
+   to add a note or story beat. A clip’s menu also offers split, settings,
+   and delete. Click a yellow flag to open that note and update its text or status.
+   Use Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z to undo and redo. Transcript accepts
+   a text file or pasted lines such as `4.5 Open the dashboard`, in seconds.
+5. Save to update `project.json`. External edits to this file prompt for
+   reload. Save refuses to overwrite a changed file. Replace media inside
+   the editor so metadata stays current.
+6. Export produces `exports/v001/video.mp4`, a `report.json` with the project
+   snapshot and checks, and a JPEG for each story beat. Later exports use
+   fresh directories. Review duration, dimensions, audio loudness, color,
+   potential crops, dark frames and possible flashes in Export history.
+   These are screening heuristics. Inspect the actual output before sign-off.
+
+Temporary renders live in `.clawcut/tmp/`. The worker cleans its staging
+directory on completion. The app retains up to two recent previews per
+session. With Claw Cut closed you can remove the scratch directory.
+Keep the other project files together when moving a project.
+
+## OpenClaw
+
+### OpenShell setup
+
+OpenClaw plans the edit. NVIDIA OpenShell isolates the process. Electron
+controls which project the agent can use. You can import a recording from
+anywhere through the file picker. The editor copies it into the project's
+`media/` folder and keeps the original untouched.
+
+1. Install [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation)
+   and use a local gateway with the Docker driver. Start Docker and confirm
+   `openshell sandbox list` works. The desktop defaults to
+   `https://localhost:17670`. If needed, set `CLAWCUT_OPENSHELL_GATEWAY` in
+   the app environment to your local gateway URL (localhost or 127.0.0.1).
+   Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
+   `.env.local` if the CLI is outside PATH.
+2. Run `npm run setup:openclaw` with the same Docker engine the gateway uses.
+   This builds a local image containing OpenClaw 2026.12.14 and the
+   [bridge](desktop/sandbox/bridge.mjs). Rebuild after changing either.
+   No host OpenClaw install or external project mount is needed.
+3. Start [Ollama](https://ollama.com/) with a local model. For example,
+   run `ollama pull qwen2.5:7b`. Start Clawcut with `npm start` and open a
+   saved project.
+
+### What the agent can access
+
+- Every model request starts OpenClaw in a fresh local OpenShell sandbox.
+  The [policy](desktop/sandbox/policy.yaml) requires Landlock, grants writes
+  under `/sandbox` and lists no external network destinations. The host
+  project, original files and API credentials stay outside the sandbox.
+- Before the agent starts, the bridge writes a test file under `/sandbox`
+  and tries to read `/clawcut-denied.txt`. The image build checks that the
+  same user can normally read this harmless file. A permission denial
+  appears in the desktop terminal. A successful read, missing file or
+  failed sandbox stops the request. There is no host agent fallback.
+- The bridge passes requests over OpenShell's standard input and output.
+  The desktop accepts only the designated local routes and checks a
+  per-request token. The model relay sends a fixed instruction and the
+  previewed context. Electron deletes the sandbox after the turn.
+
+- Choose a saved project first. The panel queries the local Ollama model list
+  and allows switching models. Use **Timeline context** to inspect what the
+  model receives. It includes the question, timeline IDs, frame timings,
+  selected clip, playhead, layout, mute and fade settings, beat times and
+  review notes. Keep sensitive information out of requests and notes.
+- OpenAI is optional. It requires `OPENAI_API_KEY` in the desktop environment,
+  a model selection and native confirmation of each request. Media, paths,
+  transcript phrases and previous exchanges are excluded. The desktop app
+  keeps the last 100 completed questions and replies in
+  `.clawcut/conversation.json`. That file travels with the project.
+- The response contract is `{answer, edits}` with at most ten edits.
+  `src/model.ts` defines the strict schemas and operations. Supported
+  proposals are trim (source offset and duration in frames), mute, layout,
+  move (zero-based video index), note status and new comment. The panel
+  requires approval and rejects stale edits. The renderer and agent share
+  validation, undo and export behavior. The CLI gets no raw shell or media
+  operations. Only the desktop worker calls Python, FFprobe and FFmpeg.
+
+### Development inspection
+
+Set `CLAWCUT_DEVTOOLS=1` for an unpackaged local test run to request a
+loopback DevTools endpoint on port 9222. For an independent development
+MCP client, use `chrome-devtools-mcp --browser-url=http://127.0.0.1:9222`.
+Use only a test project when enabling this privileged debugging endpoint.
+The production path never requests it. The editing agent has no DevTools
+grant. End-to-end MCP attachment and desktop packaging remain to be verified.

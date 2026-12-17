@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44">
+<g transform="rotate(24 29 24)" fill="#f6f7fb">
+<path fill-rule="evenodd" d="M19 17h23v14H19zM22 20v8h17v-8z"/>
+<path d="M29 18h2v12h-2z"/>
+<path fill="none" stroke="#18191b" stroke-dasharray="2 2" d="M20 18.5h22M20 29.5h22"/>
+</g>
+<path fill="#ff614e" d="M5 40l4-9C0 21 5 6 22 2l-3 6C26 3 34 5 39 9c-8 0-11 3-14 8l-2-3-1 6-4-2c-2 6 2 11 11 9l-2-3c5 1 8 0 13-1-1 7-10 15-22 13l-3 7z"/>
+</svg>
