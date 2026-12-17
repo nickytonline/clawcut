@@ -434,10 +434,13 @@ export function Editor() {
       }
       if (action === "undo" || action === "redo") {
         const back = action === "undo";
-        const target = projectStore.getState()[back ? "undo" : "redo"]();
+        const state = projectStore.getState();
+        const target = state[back ? "undo" : "redo"]();
         if (target) {
-          const request = agentEdits.get(back ? p : target);
-          if (request) record.mutate({ request, outcome: back ? "undone" : "applied" });
+          const request = agentEdits.get(back ? state.project : target);
+          if (request) {
+            record.mutate({ request, outcome: back ? "undone" : "applied" });
+          }
           applyProject(target);
           show("");
         }
@@ -765,7 +768,9 @@ export function Editor() {
             at={at}
             id={id}
             edit={(next, request) => {
-              if (!edit(next)) return false;
+              if (!edit(next)) {
+                return false;
+              }
               agentEdits.set(next, request);
               record.mutate({ request, outcome: "applied" });
               return true;

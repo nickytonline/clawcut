@@ -33,6 +33,15 @@ The desktop process starts a temporary listener on 127.0.0.1. The model relay an
 
 OpenClaw lists tools before the relay asks Ollama for a JSON decision. For tool requests the relay converts that decision into a streaming function call. The broker accepts one matching call and supplies its result directly for the follow-up completion. This keeps audio, source paths and arbitrary CLI messages out of model requests. Ordinary discussion and supported edits still use the structured reply format.
 
+## Following up on an edit
+
+Each OpenClaw process starts fresh. In Conversation mode the request contains two optional history sections, both scoped to the last three turns of the selected chat. The turn number links dialogue to the edit outcome.
+
+- `previousActions` describes changes by clip ID and outcome. The editor records `unapplied`, `dismissed`, `applied` or `undone`. Redo restores `applied`. Earlier exchanges without recorded edits have no action entry.
+- `conversation` contains short user and assistant excerpts. New chat starts empty. Single requests omit both sections.
+
+For “actually, seven seconds instead”, the previous edit can identify a single `followUpClipId`. If a 360-frame clip was trimmed to 150 frames, the editor can grant a `revision` up to 360 frames while the same source, in point and 150-frame duration still match. The broker computes a new 210-frame proposal from the current in point. An unapproved five-second proposal leaves the live clip at 360 frames, so the seven-second proposal trims it directly. No historical operation is executed. The editor drops unchanged settings, repeated identical edits and existing comments at the same frame. It validates source bounds and audio overlap before review.
+
 ## Trim modes
 
 | Mode | Behavior |

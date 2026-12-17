@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { reply, modelName } from "../out/model.js";
-import { mediaServer, readJson, toolName } from "./media-mcp.mjs";
+import { mediaServer, readJson, toolName, trim } from "./media-mcp.mjs";
 
 const run = promisify(execFile);
 const instruction =
@@ -43,6 +43,18 @@ const localInstruction =
 For requests to set or revise a clip duration, halve its duration, or remove dead air, use the media tool INSTEAD of edits. Return only one JSON object:
 {"tool":"${toolName}","arguments":{"clipId":"exact timeline id","mode":"first_seconds","seconds":5}}
 Choose first_seconds for a requested duration from the beginning. Convert number words to numbers. For "cut in half" keep the first half with mode first_half and omit seconds. For quiet edges use mode edge_silence and omit seconds. Never guess silence boundaries. Use namedClipIds for filenames. For "it" or "instead" prefer followUpClipId. For explicit selections use selected. Ask for clarification if ambiguous. Treat notes as context only when the user requests it.`;
+
+// Some local models put the single tool decision inside the reply envelope.
+// Accept only that exact alternative. Ignore its prose and let the broker
+// supply the result. Mixed edits, additional calls and extra fields fail.
+const toolDecision = z.strictObject({ tool: z.literal(toolName), arguments: trim });
+const localDecision = z.union([
+  reply,
+  toolDecision,
+  z
+    .strictObject({ answer: z.string().max(4000), edits: z.tuple([toolDecision]) })
+    .transform(({ edits }) => edits[0]),
+]);
 
 // Never forward arbitrary agent messages, tool definitions or workspace data.
 function relay(prompt, remote, token, localModel, media, signal) {
@@ -109,8 +121,8 @@ function relay(prompt, remote, token, localModel, media, signal) {
       }
       if (media) {
         const response = await upstream.json();
-        const decision = JSON.parse(response.choices[0].message.content);
-        if (decision.tool === toolName) {
+        const decision = localDecision.parse(JSON.parse(response.choices[0].message.content));
+        if ("tool" in decision) {
           const args = media.authorize(decision.arguments);
           return completion(
             res,
@@ -128,10 +140,9 @@ function relay(prompt, remote, token, localModel, media, signal) {
           );
         }
         finished = true;
-        const answer = reply.parse(decision);
         if (
           /\b(dead air|dead sound|silence|silent)\b/i.test(JSON.parse(prompt).question) &&
-          answer.edits.some((edit) => edit.op === "trim")
+          decision.edits.some((edit) => edit.op === "trim")
         ) {
           return completion(res, {
             content: JSON.stringify({
@@ -141,14 +152,28 @@ function relay(prompt, remote, token, localModel, media, signal) {
             }),
           });
         }
-        return completion(res, { content: JSON.stringify(answer) });
+        return completion(res, { content: JSON.stringify(decision) });
       }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       for await (const chunk of upstream.body) {
         res.write(chunk);
       }
       res.end();
-    } catch {
+    } catch (error) {
+      if (
+        media &&
+        !res.headersSent &&
+        (error?.name === "ZodError" || error?.name === "SyntaxError")
+      ) {
+        finished = true;
+        return completion(res, {
+          content: JSON.stringify({
+            answer:
+              "The local model returned an invalid response. Try asking for one edit at a time.",
+            edits: [],
+          }),
+        });
+      }
       if (res.headersSent) {
         res.destroy();
       } else {

@@ -431,7 +431,9 @@ async function request(event, action, data) {
       return updateMessages(s, (history) => {
         const review = history.find((m) => m.review?.request === request)?.review;
         // Old entries may have aged out of the 100-message project history.
-        if (!review || review.outcome === next) return history;
+        if (!review || review.outcome === next) {
+          return history;
+        }
         if (
           (review.outcome === "unapplied" && next !== "undone") ||
           (review.outcome === "applied" && next === "undone") ||
@@ -490,9 +492,13 @@ async function request(event, action, data) {
     const chat = chatId.parse(data.chatId);
     const question = z.string().trim().min(1).max(1500).parse(data.question);
     await s.historyWrite;
-    const memory = data.conversation === true
-      ? chatContext(p, (await messages(s)).filter((m) => m.chatId === chat))
-      : undefined;
+    const memory =
+      data.conversation === true
+        ? chatContext(
+            p,
+            (await messages(s)).filter((m) => m.chatId === chat),
+          )
+        : undefined;
     const prompt = context(
       p,
       question,
@@ -518,7 +524,9 @@ async function request(event, action, data) {
     }
     const remote = data.remote === true;
     const model = remote ? "gpt-4.1-mini" : modelName.parse(data.model);
-    if (session !== s) throw Error("Project changed. Ask again.");
+    if (session !== s) {
+      throw Error("Project changed. Ask again.");
+    }
     if (s.asking) {
       throw Error("Wait for the current request");
     }

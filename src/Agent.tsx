@@ -11,7 +11,18 @@ import {
   TextQuote,
 } from "lucide-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { modelName, conversation, chatContext, apply, context, reply, compile, fps, time, uid } from "./model";
+import {
+  modelName,
+  conversation,
+  chatContext,
+  apply,
+  context,
+  reply,
+  compile,
+  fps,
+  time,
+  uid,
+} from "./model";
 import type { Project } from "./model";
 import { useStore } from "zustand";
 import type { MediaStore } from "./media-store";
@@ -26,6 +37,7 @@ const starters = [
 const notesPrompt =
   "Read the open notes and propose the timeline edits they request. Explain anything you can't do. Leave note statuses unchanged.";
 const promptLimit = 1500;
+const seconds = (n: number) => Number((n / fps).toFixed(2)) + "s";
 
 export function Agent({
   review,
@@ -134,8 +146,12 @@ export function Agent({
   ];
   const { proposal, previewing, job } = useStore(review);
   function dismiss() {
-    if (proposal) {dismissed(proposal.request);}
-    if (previewing) {togglePreview();}
+    if (proposal) {
+      dismissed(proposal.request);
+    }
+    if (previewing) {
+      togglePreview();
+    }
     review.reset();
   }
   const [error, setError] = useState("");
@@ -178,7 +194,12 @@ export function Agent({
         }),
       );
       return response.edits.length
-        ? { request, p: base, edits: response.edits, next: apply(base, response.edits, history?.revision) }
+        ? {
+            request,
+            p: base,
+            edits: response.edits,
+            next: apply(base, response.edits, history?.revision),
+          }
         : undefined;
     },
     onSuccess: async (proposal, v) => {
@@ -197,7 +218,9 @@ export function Agent({
     }
   }, [prior.data, activeChat, task.isPending, proposal, error]);
   function switchChat(chat: string) {
-    if (task.isPending || chat === activeChat) {return;}
+    if (task.isPending || chat === activeChat) {
+      return;
+    }
     dismiss();
     changeDraft("");
     setError("");
@@ -217,7 +240,9 @@ export function Agent({
     setError("");
     // The previous proposal stays in history as unapplied. Only the new
     // response can become a proposal, always relative to the live project.
-    if (previewing) {togglePreview();}
+    if (previewing) {
+      togglePreview();
+    }
     const request = uid();
     const chatId = activeChat ?? uid();
     chooseChat(chatId);
@@ -295,16 +320,25 @@ export function Agent({
               <p>{m.answer}</p>
               {m.review && (
                 <div className="edit-record">
-                  <b>{proposal?.request === m.review.request ? "Proposed" : {
-                    applied: "Applied",
-                    undone: "Undone",
-                    dismissed: "Dismissed",
-                    unapplied: "Not applied",
-                  }[m.review.outcome]}</b>
+                  <b>
+                    {proposal?.request === m.review.request
+                      ? "Proposed"
+                      : {
+                          applied: "Applied",
+                          undone: "Undone",
+                          dismissed: "Dismissed",
+                          unapplied: "Not applied",
+                        }[m.review.outcome]}
+                  </b>
                   {m.review.changes.map((change, index) => {
                     const clip = project.clips.find((c) => c.id === change.clipId);
                     const name = project.assets.find((a) => a.id === clip?.asset)?.name;
-                    return <div key={index}>{name && name + " · "}{change.description}</div>;
+                    return (
+                      <div key={index}>
+                        {name && name + " · "}
+                        {change.description}
+                      </div>
+                    );
                   })}
                 </div>
               )}
@@ -330,7 +364,7 @@ export function Agent({
                 review.reset();
                 void window.desktop
                   .invoke("cancelAsk", { id, request: task.variables.request })
-                  .catch((error_) => setError(String(error_)));
+                  .catch((error_: unknown) => setError(String(error_)));
               }}
             >
               Cancel
@@ -351,7 +385,6 @@ export function Agent({
               const clip = proposal.p.clips[c];
               if (e.op === "trim" && clip) {
                 const asset = proposal.p.assets.find((a) => a.id === clip.asset);
-                const seconds = (n: number) => Number((n / fps).toFixed(2)) + "s";
                 return (
                   <div key={i} className="trim-detail">
                     <strong>{asset?.name ?? "Clip " + (c + 1)}</strong>
@@ -364,8 +397,11 @@ export function Agent({
                     <small>
                       {e.frames > clip.frames
                         ? "Restore " + seconds(e.frames - clip.frames) + " at the end"
-                        : "Remove " + seconds(e.offset - clip.offset) + " from start · " +
-                          seconds(clip.offset + clip.frames - e.offset - e.frames) + " from end"}
+                        : "Remove " +
+                          seconds(e.offset - clip.offset) +
+                          " from start · " +
+                          seconds(clip.offset + clip.frames - e.offset - e.frames) +
+                          " from end"}
                     </small>
                     {clip.track === "video" &&
                       proposal.p.clips.some((item) => item.track !== "video") && (
@@ -403,7 +439,9 @@ export function Agent({
                 className="primary"
                 onClick={() => {
                   try {
-                    if (!edit(proposal.next, proposal.request)) {return;}
+                    if (!edit(proposal.next, proposal.request)) {
+                      return;
+                    }
                     review.reset();
                   } catch (error_) {
                     setError(String(error_));
@@ -435,18 +473,22 @@ export function Agent({
             </label>
           ))}
         </fieldset>
-        {memory && (
-          <small className="context-count">
-            {memory.conversation.length
-              ? "Includes " + memory.conversation.length + " recent " +
-                (memory.conversation.length === 1 ? "exchange" : "exchanges") + " and edit history"
-              : "This chat will remember up to 3 exchanges."}
-          </small>
-        )}
+        <small className="context-count">
+          {memory
+            ? memory.conversation.length
+              ? "Includes " +
+                memory.conversation.length +
+                " recent " +
+                (memory.conversation.length === 1 ? "exchange" : "exchanges") +
+                " and edit history"
+              : "This chat will remember up to 3 exchanges."
+            : "Single request excludes earlier exchanges and edit history."}
+        </small>
         {remote && (
           <p>
             OpenAI will receive your question, clip timings, settings and notes
-            {memory?.conversation.length ? ", including recent dialogue and edit history" : ""}. Review before sending.
+            {memory?.conversation.length ? ", including recent dialogue and edit history" : ""}.
+            Review before sending.
           </p>
         )}
         {id && !remote && (models.isError || models.data?.length === 0) && (
@@ -464,7 +506,9 @@ export function Agent({
           maxLength={promptLimit}
           onChange={(e) => changeDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (task.isPending || e.nativeEvent.isComposing) {return;}
+            if (task.isPending || e.nativeEvent.isComposing) {
+              return;
+            }
             if (
               (e.key === "ArrowUp" || e.key === "ArrowDown") &&
               !e.ctrlKey &&
@@ -553,9 +597,8 @@ export function Agent({
       {inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
           <p>
-            {remote ? "OpenAI" : "Local Ollama"} receives the text below.
-            {" "}Each request starts a fresh OpenClaw session. Clawcut saves the last 100 exchanges
-            in this project.
+            {remote ? "OpenAI" : "Local Ollama"} receives the text below. Each request starts a
+            fresh OpenClaw session. Clawcut saves the last 100 exchanges in this project.
           </p>
           {memory ? (
             <>
@@ -566,10 +609,18 @@ export function Agent({
               <p>Up to three recent exchanges from this chat. Long messages are shortened.</p>
               <pre>{JSON.stringify(memory.conversation, null, 2)}</pre>
             </>
-          ) : <p>Single requests exclude earlier messages and edit history.</p>}
+          ) : (
+            <p>Single requests exclude earlier messages and edit history.</p>
+          )}
           <h3>Current request and timeline</h3>
-          <pre>{JSON.stringify(JSON.parse(prompt), (key, value) =>
-            key === "previousActions" || key === "conversation" ? undefined : value, 2)}</pre>
+          <pre>
+            {JSON.stringify(
+              JSON.parse(prompt),
+              (key, value: unknown) =>
+                key === "previousActions" || key === "conversation" ? undefined : value,
+              2,
+            )}
+          </pre>
         </Modal>
       )}
     </aside>

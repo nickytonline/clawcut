@@ -20,9 +20,12 @@ export function createMediaStore() {
     receive(session: string, value: unknown) {
       const event = mediaJob.safeParse(value);
       const { request, job } = store.getState();
-      if (!event.success || session !== event.data.session || request !== event.data.request)
-        {return;}
-      if (job && (job.job !== event.data.job || job.phase !== "running")) {return;}
+      if (!event.success || session !== event.data.session || request !== event.data.request) {
+        return;
+      }
+      if (job && (job.job !== event.data.job || job.phase !== "running")) {
+        return;
+      }
       store.setState({ job: event.data });
     },
     finish(request: string, proposal?: Proposal) {

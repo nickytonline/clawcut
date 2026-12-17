@@ -617,6 +617,10 @@ textarea {
   display: block;
   color: var(--dim);
   margin-bottom: 8px;
+  min-height: 1.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .edit-record {
   margin-block: 7px;

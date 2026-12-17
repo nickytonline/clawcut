@@ -293,7 +293,6 @@ export function context(
 ) {
   const plan = compile(p);
   return JSON.stringify({
-    question,
     playhead,
     selected,
     namedClipIds: namedClips(p, question),
@@ -314,6 +313,7 @@ export function context(
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
+    question,
   });
 }
 export const reportSchema = z.object({
@@ -383,16 +383,17 @@ export const conversation = z
   .max(100);
 export type Conversation = z.infer<typeof conversation>;
 
+const excerpt = (text: string, max: number) =>
+  text.length > max ? text.slice(0, max - 1) + "…" : text;
+
 // Keep history descriptive. No saved tool calls, edit arrays or source paths
 // are accepted as instructions for a new turn.
 export function chatContext(p: Project, messages: Conversation) {
   const recent = messages.slice(-3);
-  const excerpt = (text: string, max: number) =>
-    text.length > max ? text.slice(0, max - 1) + "…" : text;
   const dialogue = recent.map(({ question, answer }, index) => ({
     turn: index + 1,
-    question: excerpt(question, 500),
-    answer: excerpt(answer, 700),
+    user: excerpt(question, 500),
+    assistant: excerpt(answer, 700),
   }));
   const previousActions = recent.flatMap(({ review }, index) =>
     review
@@ -433,21 +434,31 @@ type ChatContext = ReturnType<typeof chatContext>;
 
 function describe(p: Project, e: Reply["edits"][number], revision?: Revision): Change | undefined {
   if (e.op === "comment") {
-    if (p.notes.some((n) => n.at === e.at && n.text.trim() === e.text)) {return;}
+    if (p.notes.some((n) => n.at === e.at && n.text.trim() === e.text)) {
+      return;
+    }
     return { description: "Added a note at frame " + e.at };
   }
   if (e.op === "note") {
     const note = p.notes.find((n) => n.id === e.id);
-    if (!note) {throw Error("Unknown note");}
-    if (note.status === e.status) {return;}
+    if (!note) {
+      throw Error("Unknown note");
+    }
+    if (note.status === e.status) {
+      return;
+    }
     return { description: "Note " + e.id + " · " + note.status + " → " + e.status };
   }
   const clip = p.clips.find((c) => c.id === e.id);
-  if (!clip) {throw Error("Unknown clip");}
+  if (!clip) {
+    throw Error("Unknown clip");
+  }
   const clipId = clip.id;
   switch (e.op) {
     case "trim": {
-      if (clip.frames === e.frames && clip.offset === e.offset) {return;}
+      if (clip.frames === e.frames && clip.offset === e.offset) {
+        return;
+      }
       const maxFrames = revision?.clipId === clipId ? revision.maxFrames : clip.frames;
       const seconds = (n: number) => Number((n / fps).toFixed(3)) + "s";
       return {
@@ -469,14 +480,20 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
     }
     case "move": {
       const from = p.clips.filter((c) => c.track === "video").findIndex((c) => c.id === clipId);
-      if (from === e.index) {return;}
+      if (from === e.index) {
+        return;
+      }
       return { clipId, description: "Video position " + (from + 1) + " → " + (e.index + 1) };
     }
     case "mute":
-      if (clip.muted === e.muted) {return;}
+      if (clip.muted === e.muted) {
+        return;
+      }
       return { clipId, description: e.muted ? "Mute audio" : "Unmute audio" };
     case "layout":
-      if (clip.layout === e.layout) {return;}
+      if (clip.layout === e.layout) {
+        return;
+      }
       return { clipId, description: "Layout " + clip.layout + " → " + e.layout };
   }
 }
@@ -487,19 +504,27 @@ export function prepareReply(p: Project, response: Reply, revision?: Revision) {
   const edits: Reply["edits"] = [];
   const seen = new Set<string>();
   for (const e of reply.parse(response).edits) {
+    const summary = describe(p, e, revision);
+    if (!summary) {
+      continue;
+    }
     const key = e.op === "comment" ? JSON.stringify(e) : e.op + ":" + e.id;
     if (seen.has(key)) {
-      if (edits.some((item) => JSON.stringify(item) === JSON.stringify(e))) {continue;}
+      if (edits.some((item) => JSON.stringify(item) === JSON.stringify(e))) {
+        continue;
+      }
       throw Error("Conflicting changes to the same item. Ask for one change at a time.");
     }
-    const summary = describe(p, e, revision);
-    if (!summary) {continue;}
     seen.add(key);
     changes.push(summary);
     edits.push(e);
-    if (e.op === "move") {p = reorder(p, e.id, e.index);}
+    if (e.op === "move") {
+      p = reorder(p, e.id, e.index);
+    }
   }
-  if (edits.length) {apply(base, edits, revision);}
+  if (edits.length) {
+    apply(base, edits, revision);
+  }
   const answer =
     response.edits.length && !edits.length
       ? "The timeline already matches those changes."

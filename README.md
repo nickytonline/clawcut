@@ -161,15 +161,26 @@ anywhere through the file picker. The editor copies it into the project's
   selected clip, playhead, layout, mute and fade settings, beat times and
   review notes. Keep sensitive information out of requests and notes.
 - OpenAI is optional. It requires `OPENAI_API_KEY` in the desktop environment,
-  a model selection and native confirmation of each request. Media, paths,
-  transcript phrases and previous exchanges are excluded.
+  a model selection and native confirmation of each request. Clawcut never
+  attaches media, file paths or transcript phrases. Check any text you type
+  into questions and notes, including earlier messages in Conversation mode.
+- **Single request** is the default. Each request includes the live timeline
+  and excludes chat history. Switch to **Conversation** at any point to
+  include up to three recent exchanges in the active chat, even if the first
+  request was a one-off. **Timeline context** shows previous actions and
+  dialogue separately. The latest question is the only new instruction.
+- Try “Keep the first five seconds of Overview.mp4”. Apply the edit, switch
+  to **Conversation**, then ask “Actually, make it seven seconds instead.”
+  On a twelve-second original this proposes restoring two seconds at the end.
+  Each proposal requires approval. You can also revise a pending proposal
+  before accepting it.
 - **New chat** clears the panel, draft and pending proposal. Use the history
   menu next to it to reopen a saved chat. Clawcut stores the project's last
   100 completed exchanges across all chats in `.clawcut/conversation.json`.
   Older messages without a chat ID appear together. Press ↑ in an empty
   composer to recall a previous question from any chat in the project.
   Each Send starts a fresh OpenClaw session with the current timeline context.
-  Refer to clips or notes directly because earlier exchanges are never sent.
+  Switching back to **Single request** immediately excludes history.
 - The response contract is `{answer, edits}` with at most ten edits.
   `src/model.ts` defines the strict schemas and operations. Supported
   proposals are trim (source offset and duration in frames), mute, layout,

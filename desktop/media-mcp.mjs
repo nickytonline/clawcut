@@ -29,23 +29,31 @@ const edges = z.union([
 ]);
 const explain = (answer) => ({ answer, edits: [] });
 
+// Require 300 ms of silence and leave 100 ms to protect speech.
+const remove = (n) => (n >= 9 ? n - 3 : 0);
+
 async function propose(project, args, analyze, revision) {
   const clip = project.clips.find((c) => c.id === args.clipId);
   const asset = project.assets.find((a) => a.id === clip?.asset);
-  if (!clip || !asset || asset.kind === "image")
-    {return explain("Choose a video or audio clip on the timeline.");}
+  if (!clip || !asset || asset.kind === "image") {
+    return explain("Choose a video or audio clip on the timeline.");
+  }
   let offset = clip.offset,
     frames;
   let detail = "";
   if (args.mode === "first_half") {
     frames = Math.floor(clip.frames / 2);
   } else if (args.mode === "first_seconds") {
-    if (!args.seconds) {return explain("How many seconds from the beginning should I keep?");}
+    if (!args.seconds) {
+      return explain("How many seconds from the beginning should I keep?");
+    }
     frames = Math.round(args.seconds * fps);
   } else {
     const noAudio =
       "This clip has no usable audio. Select the narration clip to analyze it separately.";
-    if (!asset.audio || clip.muted) {return explain(noAudio);}
+    if (!asset.audio || clip.muted) {
+      return explain(noAudio);
+    }
     const result = edges.parse(
       await analyze({
         op: "edge-silence",
@@ -54,30 +62,37 @@ async function propose(project, args, analyze, revision) {
         frames: clip.frames,
       }),
     );
-    if ("reason" in result)
-      {return explain(
+    if ("reason" in result) {
+      return explain(
         {
           "no-audio": noAudio,
           silent: "The entire clip is quiet. I couldn't find a safe cut.",
           incomplete:
             "The audio doesn't cover the whole clip. I couldn't determine safe boundaries.",
         }[result.reason],
-      );}
+      );
+    }
     const { leading, trailing } = result;
-    if (leading + trailing >= clip.frames) {throw Error("Invalid silence boundaries");}
-    // Require 300 ms of silence and leave 100 ms to protect speech.
-    const remove = (n) => (n >= 9 ? n - 3 : 0);
+    if (leading + trailing >= clip.frames) {
+      throw Error("Invalid silence boundaries");
+    }
     offset += remove(leading);
     frames = clip.frames - remove(leading) - remove(trailing);
-    if (frames === clip.frames)
-      {return explain("No clear silence at either edge. Internal pauses are preserved.");}
+    if (frames === clip.frames) {
+      return explain("No clear silence at either edge. Internal pauses are preserved.");
+    }
     detail = "Detected " + leading + " quiet frames at the start and " + trailing + " at the end. ";
   }
-  if (frames === clip.frames) {return explain("The clip already has that duration.");}
-  const limit = args.mode === "first_seconds" && revision?.clipId === clip.id
-    ? Math.min(revision.maxFrames, asset.frames - offset) : clip.frames;
-  if (frames < 1 || frames > limit)
-    {return explain("Choose a duration between one frame and " + limit + " frames for this cut.");}
+  if (frames === clip.frames) {
+    return explain("The clip already has that duration.");
+  }
+  const limit =
+    args.mode === "first_seconds" && revision?.clipId === clip.id
+      ? Math.min(revision.maxFrames, asset.frames - offset)
+      : clip.frames;
+  if (frames < 1 || frames > limit) {
+    return explain("Choose a duration between one frame and " + limit + " frames for this cut.");
+  }
   const edits = [{ op: "trim", id: clip.id, offset, frames }];
   try {
     apply(project, edits, revision);
@@ -92,7 +107,9 @@ export async function readJson(req, limit) {
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > limit) {throw Error("Request too large");}
+    if (size > limit) {
+      throw Error("Request too large");
+    }
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -139,9 +156,12 @@ export function mediaServer({ project, question, selected, memory, analyze, publ
         req.headers.host !== "127.0.0.1:" + req.socket.localPort ||
         req.headers.origin !== undefined ||
         req.headers.authorization !== "Bearer " + token
-      )
-        {return res.writeHead(403).end();}
-      if (req.method !== "POST") {return res.writeHead(405, { Allow: "POST" }).end();}
+      ) {
+        return res.writeHead(403).end();
+      }
+      if (req.method !== "POST") {
+        return res.writeHead(405, { Allow: "POST" }).end();
+      }
       let body;
       try {
         body = await readJson(req, 32_768);
@@ -167,15 +187,17 @@ export function mediaServer({ project, question, selected, memory, analyze, publ
           parsed.data.clipId !== expected.clipId ||
           parsed.data.mode !== expected.mode ||
           parsed.data.seconds !== expected.seconds
-        )
-          {throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");}
+        ) {
+          throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
+        }
         started = true;
         const args = parsed.data;
         const job = { job: randomUUID(), clipId: args.clipId, mode: args.mode };
         if (matches.length > 1 && !target) {
           result = explain("Several clips match. Select the one you want to trim and ask again.");
         } else if (
-          target && args.clipId !== target &&
+          target &&
+          args.clipId !== target &&
           (matches.length || args.clipId !== memory?.followUpClipId)
         ) {
           result = explain(
