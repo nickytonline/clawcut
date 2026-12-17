@@ -1,5 +1,4 @@
 import { defineConfig } from "vite-plus";
-import path from "node:path";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
@@ -21,5 +20,4 @@ export default defineConfig({
     },
   },
   plugins: [react(), tailwindcss()] as unknown as import("vite-plus").PluginOption[],
-  resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
 });

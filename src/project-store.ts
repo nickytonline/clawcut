@@ -5,8 +5,8 @@ const historyLimit = 80;
 
 export type ProjectStore = {
   project: Project;
-  past: Project[];
-  future: Project[];
+  past: Array<Project>;
+  future: Array<Project>;
   edit: (project: Project) => void;
   undo: () => Project | undefined;
   redo: () => Project | undefined;
@@ -27,7 +27,9 @@ export function createProjectStore(project: Project) {
     undo: () => {
       const state = get();
       const project = state.past.at(-1);
-      if (!project) return undefined;
+      if (!project) {
+        return undefined;
+      }
       set({
         project,
         past: state.past.slice(0, -1),
@@ -38,7 +40,9 @@ export function createProjectStore(project: Project) {
     redo: () => {
       const state = get();
       const project = state.future.at(-1);
-      if (!project) return undefined;
+      if (!project) {
+        return undefined;
+      }
       set({
         project,
         past: [...state.past.slice(-(historyLimit - 1)), state.project],
