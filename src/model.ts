@@ -62,20 +62,27 @@ export const projectSchema = z
   .superRefine((p, ctx) => {
     const error = (message: string) => ctx.addIssue({ code: "custom", message });
     const items = [...p.assets, ...p.clips, ...p.notes, ...p.markers];
-    if (new Set(items.map((i) => i.id)).size !== items.length) error("Duplicate IDs");
+    if (new Set(items.map((i) => i.id)).size !== items.length) {
+      error("Duplicate IDs");
+    }
     for (const c of p.clips) {
       const a = p.assets.find((a) => a.id === c.asset);
       if (
         c.card
           ? c.asset || c.track !== "video"
           : !a || (a.kind === "audio") !== (c.track !== "video")
-      )
+      ) {
         error("Use an asset on a compatible track");
-      if (a && a.kind !== "image" && c.offset + c.frames > a.frames)
+      }
+      if (a && a.kind !== "image" && c.offset + c.frames > a.frames) {
         error("Trim exceeds source duration");
-      if ((c.card || a?.kind === "image") && c.offset)
+      }
+      if ((c.card || a?.kind === "image") && c.offset) {
         error("Still images must start at frame zero");
-      if (c.track === "video" && c.start !== 0) error("Video clips use sequential timing");
+      }
+      if (c.track === "video" && c.start !== 0) {
+        error("Video clips use sequential timing");
+      }
       if (
         c.track !== "video" &&
         p.clips.some(
@@ -85,12 +92,17 @@ export const projectSchema = z
             c.start < d.start + d.frames &&
             c.start + c.frames > d.start,
         )
-      )
+      ) {
         error("Clips overlap on " + c.track);
+      }
     }
     for (const n of p.notes) {
-      if (n.clip && !p.clips.some((c) => c.id === n.clip)) error("Missing note target");
-      if (n.end !== undefined && n.end < n.at) error("End must follow start");
+      if (n.clip && !p.clips.some((c) => c.id === n.clip)) {
+        error("Missing note target");
+      }
+      if (n.end !== undefined && n.end < n.at) {
+        error("End must follow start");
+      }
     }
   });
 export type Project = z.infer<typeof projectSchema>;
@@ -109,14 +121,16 @@ export const empty = (name: string): Project => ({
   markers: [],
 });
 export const time = (f: number) =>
-  [Math.floor(f / 108000), Math.floor(f / 1800) % 60, Math.floor(f / 30) % 60, Math.floor(f) % 30]
+  [Math.floor(f / 108_000), Math.floor(f / 1800) % 60, Math.floor(f / 30) % 60, Math.floor(f) % 30]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
 export function compile(p: Project) {
   let duration = 0;
   const clips = p.clips.map((c) => {
     const start = c.track === "video" ? duration : c.start;
-    if (c.track === "video") duration += c.frames;
+    if (c.track === "video") {
+      duration += c.frames;
+    }
     const asset = p.assets.find((a) => a.id === c.asset);
     return {
       ...c,
@@ -166,17 +180,22 @@ export function addClip(p: Project, a: Asset, t: Clip["track"], at?: number): Pr
 export function reorder(p: Project, target: string, index: number) {
   const clips = p.clips.filter((c) => c.track === "video");
   const from = clips.findIndex((c) => c.id === target);
-  if (from < 0 || index < 0 || index >= clips.length) throw Error("Invalid video position");
+  if (from < 0 || index < 0 || index >= clips.length) {
+    throw Error("Invalid video position");
+  }
   clips.splice(index, 0, ...clips.splice(from, 1));
   return { ...p, clips: [...clips, ...p.clips.filter((c) => c.track !== "video")] };
 }
 export function split(p: Project, target: string, at: number) {
   const clips = p.clips.flatMap((c) => {
-    if (c.id !== target) return [c];
+    if (c.id !== target) {
+      return [c];
+    }
     const start = compile(p).clips.find((d) => d.id === target)?.start ?? 0;
     const frames = at - start;
-    if (frames <= 0 || frames >= c.frames)
+    if (frames <= 0 || frames >= c.frames) {
       throw Error("Place the playhead inside the selected clip");
+    }
     const still = c.card || p.assets.find((a) => a.id === c.asset)?.kind === "image";
     return [
       { ...c, frames },
@@ -204,22 +223,34 @@ export const reply = z.strictObject({
   edits: z.array(operation).max(10),
 });
 export type Reply = z.infer<typeof reply>;
-export function apply(p: Project, edits: Reply["edits"]) {
+type Revision = { clipId: string; maxFrames: number };
+export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
   for (const e of z.array(operation).max(10).parse(edits)) {
-    if (e.op === "comment")
+    if (e.op === "comment") {
       p = { ...p, notes: [...p.notes, { id: uid(), at: e.at, text: e.text, status: "open" }] };
-    else if (e.op === "note") {
-      if (!p.notes.some((n) => n.id === e.id)) throw Error("Unknown note");
+    } else if (e.op === "note") {
+      if (!p.notes.some((n) => n.id === e.id)) {
+        throw Error("Unknown note");
+      }
       p = { ...p, notes: p.notes.map((n) => (n.id === e.id ? { ...n, status: e.status } : n)) };
     } else {
       const c = p.clips.find((c) => c.id === e.id);
-      if (!c) throw Error("Unknown clip");
-      if (e.op === "move") p = reorder(p, e.id, e.index);
-      else {
-        if (e.op === "trim" && (e.offset < c.offset || e.offset + e.frames > c.offset + c.frames))
-          throw Error("Agent trims can only shorten clips");
-        if (e.op === "layout" && c.track !== "video")
+      if (!c) {
+        throw Error("Unknown clip");
+      }
+      if (e.op === "move") {
+        p = reorder(p, e.id, e.index);
+      } else {
+        if (e.op === "trim") {
+          const limit =
+            revision?.clipId === c.id && e.offset === c.offset ? revision.maxFrames : c.frames;
+          if (e.offset < c.offset || e.offset + e.frames > c.offset + limit) {
+            throw Error("Trim exceeds the available range for this edit");
+          }
+        }
+        if (e.op === "layout" && c.track !== "video") {
           throw Error("Choose a video clip for layout changes");
+        }
         const { op: _op, ...change } = e;
         p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, ...change } : d)) };
       }
@@ -227,12 +258,45 @@ export function apply(p: Project, edits: Reply["edits"]) {
   }
   return projectSchema.parse(p);
 }
-export function context(p: Project, question: string, playhead: number, selected?: string) {
+export const mediaJob = z.strictObject({
+  session: id,
+  request: id,
+  job: id,
+  clipId: id,
+  mode: z.enum(["first_seconds", "first_half", "edge_silence"]),
+  phase: z.enum(["running", "succeeded", "failed", "cancelled"]),
+});
+export type MediaJob = z.infer<typeof mediaJob>;
+
+// Resolve user-supplied names locally, without including the asset list in a prompt.
+export function namedClips(p: Project, question: string) {
+  const normalized = question.toLowerCase();
+  const matches = (name: string) => {
+    const escaped = name.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+    return (
+      !!name &&
+      new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "u").test(normalized)
+    );
+  };
+  const exact = p.assets.filter((a) => matches(a.name.toLowerCase()));
+  const assets = exact.length
+    ? exact
+    : p.assets.filter((a) => matches(a.name.toLowerCase().replace(/\.[^.]+$/, "")));
+  return p.clips.filter((c) => assets.some((a) => c.asset === a.id)).map((c) => c.id);
+}
+export function context(
+  p: Project,
+  question: string,
+  playhead: number,
+  selected?: string,
+  memory?: ChatContext,
+) {
   const plan = compile(p);
   return JSON.stringify({
     question,
     playhead,
     selected,
+    namedClipIds: namedClips(p, question),
     fps,
     duration: plan.duration,
     portrait: p.portrait,
@@ -249,6 +313,7 @@ export function context(p: Project, question: string, playhead: number, selected
     })),
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
+    ...memory,
   });
 }
 export const reportSchema = z.object({
@@ -260,15 +325,19 @@ export const reportSchema = z.object({
 });
 export type Report = z.infer<typeof reportSchema>;
 export function changes(old: Project, p: Project) {
-  const result: string[] = [];
-  if (old.portrait !== p.portrait) result.push("Aspect ratio changed");
+  const result: Array<string> = [];
+  if (old.portrait !== p.portrait) {
+    result.push("Aspect ratio changed");
+  }
   for (const key of ["assets", "clips", "notes", "markers"] as const) {
     const before = old[key],
       after = p[key];
     const different =
       after.filter((x, i) => JSON.stringify(x) !== JSON.stringify(before[i])).length +
       Math.max(0, before.length - after.length);
-    if (different) result.push(different + " " + key + " changed");
+    if (different) {
+      result.push(different + " " + key + " changed");
+    }
   }
   return result.join(" · ") || "No timeline changes";
 }
@@ -277,12 +346,163 @@ export const modelName = z
   .string()
   .regex(/^[\w.:/-]{1,150}$/)
   .refine((name) => !name.toLowerCase().includes("cloud"));
+export const chatId = z.union([z.uuid(), z.literal("legacy")]);
+export const outcome = z.enum(["unapplied", "applied", "dismissed", "undone"]);
+const change = z.strictObject({
+  description: z.string().max(140),
+  clipId: id.optional(),
+  // Stored locally so we can verify a duration revision against the live source.
+  duration: z
+    .strictObject({
+      asset: id,
+      offset: frame,
+      frames: length,
+      maxFrames: length,
+    })
+    .optional(),
+});
+type Change = z.infer<typeof change>;
 export const conversation = z
   .array(
     z.strictObject({
+      // Exchanges saved before chat grouping form one project conversation.
+      chatId: chatId.default("legacy"),
+      completedAt: z.iso.datetime().optional(),
       model: z.string().max(160),
       question: z.string().max(1500),
       answer: z.string().max(4000),
+      review: z
+        .strictObject({
+          request: id,
+          outcome,
+          changes: z.array(change).min(1).max(10),
+        })
+        .optional(),
     }),
   )
   .max(100);
+export type Conversation = z.infer<typeof conversation>;
+
+// Keep history descriptive. No saved tool calls, edit arrays or source paths
+// are accepted as instructions for a new turn.
+export function chatContext(p: Project, messages: Conversation) {
+  const recent = messages.slice(-3);
+  const excerpt = (text: string, max: number) =>
+    text.length > max ? text.slice(0, max - 1) + "…" : text;
+  const dialogue = recent.map(({ question, answer }, index) => ({
+    turn: index + 1,
+    question: excerpt(question, 500),
+    answer: excerpt(answer, 700),
+  }));
+  const previousActions = recent.flatMap(({ review }, index) =>
+    review
+      ? [
+          {
+            turn: index + 1,
+            outcome: review.outcome,
+            changes: review.changes.map(({ clipId, description }) => ({ clipId, description })),
+          },
+        ]
+      : [],
+  );
+  const reviews = recent.flatMap(({ review }) => (review ? [review] : []));
+  const targets = new Set(
+    reviews
+      .at(-1)
+      ?.changes.map((c) => c.clipId)
+      .filter(Boolean),
+  );
+  const clip = targets.size === 1 ? p.clips.find((c) => targets.has(c.id)) : undefined;
+  // An unapplied replacement can refer back to the same applied trim.
+  const last = reviews.findLast(
+    (r) => r.outcome === "applied" && r.changes.some((c) => c.clipId === clip?.id && c.duration),
+  );
+  const duration = last?.changes.find((c) => c.clipId === clip?.id && c.duration)?.duration;
+  const revision =
+    clip &&
+    duration &&
+    duration.asset === clip.asset &&
+    duration.offset === clip.offset &&
+    duration.frames === clip.frames &&
+    duration.maxFrames >= clip.frames
+      ? { clipId: clip.id, maxFrames: duration.maxFrames }
+      : undefined;
+  return { previousActions, conversation: dialogue, followUpClipId: clip?.id, revision };
+}
+type ChatContext = ReturnType<typeof chatContext>;
+
+function describe(p: Project, e: Reply["edits"][number], revision?: Revision): Change | undefined {
+  if (e.op === "comment") {
+    if (p.notes.some((n) => n.at === e.at && n.text.trim() === e.text)) {return;}
+    return { description: "Added a note at frame " + e.at };
+  }
+  if (e.op === "note") {
+    const note = p.notes.find((n) => n.id === e.id);
+    if (!note) {throw Error("Unknown note");}
+    if (note.status === e.status) {return;}
+    return { description: "Note " + e.id + " · " + note.status + " → " + e.status };
+  }
+  const clip = p.clips.find((c) => c.id === e.id);
+  if (!clip) {throw Error("Unknown clip");}
+  const clipId = clip.id;
+  switch (e.op) {
+    case "trim": {
+      if (clip.frames === e.frames && clip.offset === e.offset) {return;}
+      const maxFrames = revision?.clipId === clipId ? revision.maxFrames : clip.frames;
+      const seconds = (n: number) => Number((n / fps).toFixed(3)) + "s";
+      return {
+        clipId,
+        description:
+          "Duration " +
+          seconds(clip.frames) +
+          " → " +
+          seconds(e.frames) +
+          " · source frames " +
+          e.offset +
+          "–" +
+          (e.offset + e.frames - 1),
+        duration:
+          clip.asset && clip.offset === e.offset
+            ? { asset: clip.asset, offset: e.offset, frames: e.frames, maxFrames }
+            : undefined,
+      };
+    }
+    case "move": {
+      const from = p.clips.filter((c) => c.track === "video").findIndex((c) => c.id === clipId);
+      if (from === e.index) {return;}
+      return { clipId, description: "Video position " + (from + 1) + " → " + (e.index + 1) };
+    }
+    case "mute":
+      if (clip.muted === e.muted) {return;}
+      return { clipId, description: e.muted ? "Mute audio" : "Unmute audio" };
+    case "layout":
+      if (clip.layout === e.layout) {return;}
+      return { clipId, description: "Layout " + clip.layout + " → " + e.layout };
+  }
+}
+
+export function prepareReply(p: Project, response: Reply, revision?: Revision) {
+  const base = p;
+  const changes: Array<Change> = [];
+  const edits: Reply["edits"] = [];
+  const seen = new Set<string>();
+  for (const e of reply.parse(response).edits) {
+    const key = e.op === "comment" ? JSON.stringify(e) : e.op + ":" + e.id;
+    if (seen.has(key)) {
+      if (edits.some((item) => JSON.stringify(item) === JSON.stringify(e))) {continue;}
+      throw Error("Conflicting changes to the same item. Ask for one change at a time.");
+    }
+    const summary = describe(p, e, revision);
+    if (!summary) {continue;}
+    seen.add(key);
+    changes.push(summary);
+    edits.push(e);
+    if (e.op === "move") {p = reorder(p, e.id, e.index);}
+  }
+  if (edits.length) {apply(base, edits, revision);}
+  const answer =
+    response.edits.length && !edits.length
+      ? "The timeline already matches those changes."
+      : response.answer;
+  return { response: { answer, edits }, changes };
+}

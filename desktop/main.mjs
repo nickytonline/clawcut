@@ -6,7 +6,12 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  chatId,
+  chatContext,
   conversation,
+  outcome,
+  prepareReply,
+  mediaJob,
   modelName,
   assetSchema,
   compile,
@@ -18,6 +23,7 @@ import {
 import { ask, localModels } from "./openclaw.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
+app.setName("Clawcut");
 const devPort = process.env.CLAWCUT_DEV_PORT;
 const development = !app.isPackaged && devPort && /^\d{1,5}$/.test(devPort);
 const page = development
@@ -26,6 +32,8 @@ const page = development
 let win,
   session,
   dirty = false;
+const defaultProjectsDirectory = () => path.join(app.getPath("documents"), "Clawcut");
+const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "cut",
@@ -39,27 +47,32 @@ if (development && process.env.CLAWCUT_DEVTOOLS === "1") {
 
 async function inside(root, name) {
   const file = path.join(root, name);
-  if (!file.startsWith(root + path.sep) || (await fs.realpath(file)) !== file)
+  if (!file.startsWith(root + path.sep) || (await fs.realpath(file)) !== file) {
     throw Error("Unsafe project path");
+  }
   return file;
 }
 async function read(root, name) {
   return fs.readFile(await inside(root, name), "utf8");
 }
 async function save(s, p) {
-  if (s.saving) throw Error("Save in progress");
+  if (s.saving) {
+    throw Error("Save in progress");
+  }
   s.saving = true;
   try {
     const next = JSON.stringify(p, null, 2) + "\n";
     const file = path.join(s.root, "project.json");
-    if (s.raw === undefined) await fs.writeFile(file, next, { flag: "wx" });
-    else {
+    if (s.raw === undefined) {
+      await fs.writeFile(file, next, { flag: "wx" });
+    } else {
       const tmp = path.join(s.root, ".clawcut", randomUUID() + ".json");
       await inside(s.root, ".clawcut");
       await fs.writeFile(tmp, next, { flag: "wx" });
       try {
-        if (s.raw !== (await read(s.root, "project.json")))
+        if (s.raw !== (await read(s.root, "project.json"))) {
           throw Error("Project changed on disk. Reopen before saving.");
+        }
         await fs.rename(tmp, file);
       } finally {
         await fs.unlink(tmp).catch(() => {});
@@ -71,14 +84,19 @@ async function save(s, p) {
   }
 }
 async function choose(create) {
+  const settings = await readSettings();
   const result = await dialog.showOpenDialog(win, {
     title: create ? "Choose a new empty project folder" : "Open project folder",
+    defaultPath: settings.projectsDirectory,
     properties: ["openDirectory", "createDirectory"],
   });
-  if (result.canceled) return null;
+  if (result.canceled) {
+    return null;
+  }
   const root = await fs.realpath(result.filePaths[0]);
-  if (create && (await fs.readdir(root)).some((n) => n !== ".DS_Store"))
+  if (create && (await fs.readdir(root)).some((n) => n !== ".DS_Store")) {
     throw Error("Choose an empty folder");
+  }
   const raw = create ? undefined : await read(root, "project.json");
   const p = projectSchema.parse(create ? empty(path.basename(root)) : JSON.parse(raw));
   for (const dir of ["media", ".clawcut", ".clawcut/tmp", "exports"]) {
@@ -86,26 +104,200 @@ async function choose(create) {
     await inside(root, dir);
   }
   const next = { root, raw, id: randomUUID(), previews: [], queue: Promise.resolve(), revision: 0 };
-  if (create) await save(next, p);
+  if (create) {
+    await save(next, p);
+  }
   session = next;
   dirty = false;
   return { project: p, id: next.id };
+}
+async function readSettings() {
+  try {
+    const settings = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
+    return { projectsDirectory: path.resolve(settings.projectsDirectory) };
+  } catch {
+    return { projectsDirectory: defaultProjectsDirectory() };
+  }
+}
+async function writeSettings(settings) {
+  await fs.mkdir(path.dirname(settingsFile()), { recursive: true });
+  const temp = settingsFile() + "." + randomUUID() + ".tmp";
+  await fs.writeFile(temp, JSON.stringify(settings, null, 2) + "\n", { flag: "wx" });
+  await fs.rename(temp, settingsFile());
+}
+function runMediaCommand(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("ffmpeg", ["-nostdin", "-v", "error", "-y", ...args]);
+    let err = "";
+    child.stderr.on("data", (chunk) => (err += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(Error(err || "ffmpeg failed"))));
+  });
+}
+async function createStarter(root) {
+  const projectFile = path.join(root, "project.json");
+  try {
+    await fs.access(projectFile);
+    const raw = await fs.readFile(projectFile, "utf8");
+    return projectSchema.parse(JSON.parse(raw));
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  await fs.mkdir(path.join(root, "media"), { recursive: true });
+  for (const name of await fs.readdir(root)) {
+    if (name !== "media" && name !== ".DS_Store") {
+      throw Error("The default Clawcut demo folder already contains files");
+    }
+  }
+  const durations = [12, 8, 10, 6];
+  for (const [index, duration] of durations.entries()) {
+    const hue = [0, 80, 145, 220][index];
+    await runMediaCommand([
+      "-f",
+      "lavfi",
+      "-i",
+      `testsrc2=s=640x360:r=30:d=${duration}`,
+      "-vf",
+      `hue=h=${hue},drawbox=x=40:y=40:w=560:h=280:color=black@0.12:t=fill`,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "32",
+      "-pix_fmt",
+      "yuv420p",
+      path.join(root, "media", `a${index}.mp4`),
+    ]);
+  }
+  await runMediaCommand([
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=220:duration=36",
+    "-c:a",
+    "pcm_s16le",
+    path.join(root, "media", "a4.wav"),
+  ]);
+  await runMediaCommand([
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=110:duration=36",
+    "-af",
+    "volume=0.12",
+    "-c:a",
+    "libmp3lame",
+    "-b:a",
+    "48k",
+    path.join(root, "media", "a5.mp3"),
+  ]);
+  const projectSession = {
+    root,
+    raw: undefined,
+    id: randomUUID(),
+    previews: [],
+    queue: Promise.resolve(),
+    revision: 0,
+  };
+  const names = [
+    "Overview.mp4",
+    "Projects.mp4",
+    "Insights.mp4",
+    "Settings.mp4",
+    "Voiceover.wav",
+    "Daybreak.mp3",
+  ];
+  const assets = [];
+  for (const [index, name] of names.entries()) {
+    const relative = `media/a${index}.${name.split(".").at(-1)}`;
+    const meta = await worker(projectSession, { op: "prepare", path: relative });
+    assets.push(assetSchema.parse({ ...meta, id: `a${index}`, path: relative, name }));
+  }
+  const project = projectSchema.parse({
+    ...empty("Clawcut demo"),
+    assets,
+    clips: assets.map((asset, index) => ({
+      id: `c${index}`,
+      asset: asset.id,
+      track: index < 4 ? "video" : index === 4 ? "voice" : "music",
+      frames: asset.frames,
+      offset: 0,
+      start: 0,
+      layout: "fit",
+      fade: false,
+      muted: false,
+    })),
+    notes: [
+      {
+        id: "n1",
+        text: "Hold on the revenue chart before moving to Projects.",
+        at: 240,
+        status: "open",
+      },
+      { id: "n2", text: "Check the narration timing here.", at: 705, status: "open" },
+    ],
+    markers: [
+      { id: "b1", at: 360, kind: "beat", text: "Projects" },
+      { id: "b2", at: 600, kind: "beat", text: "Insights" },
+    ],
+  });
+  for (const directory of [".clawcut", ".clawcut/tmp", "exports"]) {
+    await fs.mkdir(path.join(root, directory), { recursive: true });
+  }
+  await save(projectSession, project);
+  return project;
+}
+async function openStarter() {
+  const settings = await readSettings();
+  await fs.mkdir(settings.projectsDirectory, { recursive: true });
+  const root = path.join(settings.projectsDirectory, "Clawcut demo");
+  try {
+    await fs.access(root);
+  } catch {
+    await fs.mkdir(root, { recursive: true });
+  }
+  const project = await createStarter(root);
+  for (const directory of ["media", ".clawcut", ".clawcut/tmp", "exports"]) {
+    await fs.mkdir(path.join(root, directory), { recursive: true });
+  }
+  const raw = await fs.readFile(path.join(root, "project.json"), "utf8");
+  session = { root, raw, id: randomUUID(), previews: [], queue: Promise.resolve(), revision: 0 };
+  dirty = false;
+  return { id: session.id, project };
 }
 function enqueuePreview(s, job) {
   // Coalesce intermediate edits while a render is running.
   const revision = ++s.revision;
   const result = s.queue.then(() => {
-    if (s !== session || revision !== s.revision) throw Error("Preview superseded");
+    if (s !== session || revision !== s.revision) {
+      throw Error("Preview superseded");
+    }
     return worker(s, job);
   });
   s.queue = result.catch(() => {});
   return result;
 }
-function worker(s, job) {
+function worker(s, job, signal) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const child = spawn("python3", ["-B", path.join(base, "backend/media.py"), s.root], {
       cwd: base,
+      detached: !!signal,
     });
+    // The analysis worker and FFmpeg share a private process group on macOS.
+    const cancel = () => {
+      if (child.pid && child.exitCode === null) {
+        try {
+          process.kill(-child.pid, "SIGTERM");
+        } catch {
+          /* Already exited. */
+        }
+      }
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     let out = "",
       err = "";
     child.stdout.on("data", (d) => (out += d));
@@ -113,7 +305,10 @@ function worker(s, job) {
     child.on("error", reject);
     child.stdin.on("error", reject);
     child.on("close", (code) => {
-      if (code !== 0) return reject(Error(err || "Media worker stopped"));
+      signal?.removeEventListener("abort", cancel);
+      if (code !== 0) {
+        return reject(Error(err || "Media worker stopped"));
+      }
       try {
         resolve(JSON.parse(out));
       } catch {
@@ -164,27 +359,90 @@ async function importMedia(s, one) {
 async function messages(s) {
   const directory = await inside(s.root, ".clawcut");
   const name = "conversation.json";
-  if (!(await fs.readdir(directory)).includes(name)) return [];
+  if (!(await fs.readdir(directory)).includes(name)) {
+    return [];
+  }
   return conversation.parse(JSON.parse(await read(s.root, ".clawcut/" + name)));
+}
+
+// A review (including Undo or Redo) can arrive while a model is working.
+// Serialize the read-modify-write so neither update drops the other.
+function updateMessages(s, update) {
+  const result = (s.historyWrite ?? Promise.resolve()).then(async () => {
+    const next = conversation.parse(update(await messages(s)));
+    const directory = await inside(s.root, ".clawcut");
+    const temp = path.join(directory, randomUUID() + ".json");
+    await fs.writeFile(temp, JSON.stringify(next, null, 2), { flag: "wx", mode: 0o600 });
+    await fs.rename(temp, path.join(directory, "conversation.json"));
+  });
+  s.historyWrite = result.catch(() => {});
+  return result;
 }
 
 async function request(event, action, data) {
   if (
     event.senderFrame !== win.webContents.mainFrame ||
     event.senderFrame.url.split("#")[0] !== page
-  )
+  ) {
     throw Error("Invalid sender");
+  }
+  if (action === "settings") {
+    return readSettings();
+  }
+  if (action === "chooseProjectsDirectory") {
+    const current = await readSettings();
+    const result = await dialog.showOpenDialog(win, {
+      title: "Choose the Clawcut projects folder",
+      defaultPath: current.projectsDirectory,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled) {
+      return current;
+    }
+    const settings = { projectsDirectory: await fs.realpath(result.filePaths[0]) };
+    await writeSettings(settings);
+    return settings;
+  }
+  if (action === "bootstrap") {
+    return openStarter();
+  }
   if (action === "new" || action === "open") {
-    if (session?.asking) throw Error("Wait for OpenClaw before switching projects");
+    if (session?.asking) {
+      throw Error("Wait for OpenClaw before switching projects");
+    }
     return choose(action === "new");
   }
   const s = session;
-  if (!s || data?.id !== s.id) throw Error("Open a project folder first");
+  if (!s || data?.id !== s.id) {
+    throw Error("Open a project folder first");
+  }
   switch (action) {
+    case "cancelAsk":
+      if (s.asking && s.asking.request === data.request) s.asking.controller.abort();
+      return;
     case "models":
       return localModels();
     case "conversation":
+      await s.historyWrite;
       return messages(s);
+    case "reviewOutcome": {
+      const request = mediaJob.shape.request.parse(data.request);
+      const next = outcome.exclude(["unapplied"]).parse(data.outcome);
+      return updateMessages(s, (history) => {
+        const review = history.find((m) => m.review?.request === request)?.review;
+        // Old entries may have aged out of the 100-message project history.
+        if (!review || review.outcome === next) return history;
+        if (
+          (review.outcome === "unapplied" && next !== "undone") ||
+          (review.outcome === "applied" && next === "undone") ||
+          (review.outcome === "undone" && next === "applied")
+        ) {
+          review.outcome = next;
+          return history;
+        }
+        throw Error("That proposal is no longer available.");
+      });
+    }
     case "dirty":
       dirty = z.boolean().parse(data.value);
       return;
@@ -225,57 +483,95 @@ async function request(event, action, data) {
       return;
   }
   const p = projectSchema.parse(data.project);
-  if (action === "save") return save(s, p);
+  if (action === "save") {
+    return save(s, p);
+  }
   if (action === "ask") {
+    const chat = chatId.parse(data.chatId);
     const question = z.string().trim().min(1).max(1500).parse(data.question);
+    await s.historyWrite;
+    const memory = data.conversation === true
+      ? chatContext(p, (await messages(s)).filter((m) => m.chatId === chat))
+      : undefined;
     const prompt = context(
       p,
       question,
       z.int().nonnegative().parse(data.at),
       z.string().max(64).optional().parse(data.selected),
+      memory,
     );
+    const requestPrompt = z.string().max(100_000).parse(data.prompt);
+    if (requestPrompt !== prompt) {
+      throw Error("Timeline context changed; send the request again");
+    }
     if (data.remote === true) {
       const result = await dialog.showMessageBox(win, {
         message: "Send this text to OpenAI?",
-        detail: prompt,
+        detail: requestPrompt,
         buttons: ["Cancel", "Send once"],
         defaultId: 0,
         cancelId: 0,
       });
-      if (result.response !== 1) throw Error("Request cancelled");
+      if (result.response !== 1) {
+        throw Error("Request cancelled");
+      }
     }
     const remote = data.remote === true;
     const model = remote ? "gpt-4.1-mini" : modelName.parse(data.model);
-    if (s.asking) throw Error("Wait for the current request");
-    s.asking = true;
+    if (session !== s) throw Error("Project changed. Ask again.");
+    if (s.asking) {
+      throw Error("Wait for the current request");
+    }
+    const request = mediaJob.shape.request.parse(data.request);
+    const controller = new AbortController();
+    s.asking = { request, controller };
     try {
-      const response = await ask(s.root, prompt, remote, model);
-      const history = await messages(s);
-      const directory = await inside(s.root, ".clawcut");
-      const temp = path.join(directory, randomUUID() + ".json");
-      const next = conversation.parse([
+      const result = await ask(s.root, requestPrompt, remote, model, {
+        project: p,
+        question,
+        memory,
+        selected: data.selected,
+        signal: controller.signal,
+        analyze: (job) => worker(s, job, controller.signal),
+        publish: (job) => {
+          if (session !== s || controller.signal.aborted || win.isDestroyed()) return;
+          win.webContents.send("media-job", mediaJob.parse({ ...job, session: s.id, request }));
+        },
+      });
+      if (controller.signal.aborted || s !== session) throw Error("Agent request cancelled.");
+      const { response, changes } = prepareReply(p, result, memory?.revision);
+      await updateMessages(s, (history) => [
         ...history.slice(-99),
-        { question, answer: response.answer, model },
+        {
+          chatId: chat,
+          completedAt: new Date().toISOString(),
+          question,
+          answer: response.answer,
+          model,
+          review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
+        },
       ]);
-      await fs.writeFile(temp, JSON.stringify(next, null, 2), { flag: "wx", mode: 0o600 });
-      await fs.rename(temp, path.join(directory, "conversation.json"));
       return response;
     } finally {
-      s.asking = false;
+      controller.abort();
+      s.asking = undefined;
     }
   }
   if (action === "export" || action === "preview") {
     const plan = compile(p);
     const run = action === "preview" ? enqueuePreview : worker;
     const result = await run(s, { op: action, plan, project: p });
-    if (action === "export") return reportSchema.parse(result);
+    if (action === "export") {
+      return reportSchema.parse(result);
+    }
     const name = z
       .string()
       .regex(/^[a-f0-9]{32}\.mp4$/)
       .parse(result);
     s.previews.push(name);
-    if (s.previews.length > 2)
+    if (s.previews.length > 2) {
       await fs.unlink(await inside(s.root, ".clawcut/tmp/" + s.previews.shift())).catch(() => {});
+    }
     return name;
   }
   throw Error("Unknown action");
@@ -294,13 +590,15 @@ app
         !s ||
         url.hostname !== s.id ||
         !/^([\w-]+\.jpg|tmp\/[a-f0-9]{32}\.mp4|exports\/v\d+\/beat-\d+\.jpg)$/.test(name)
-      )
+      ) {
         return new Response(null, { status: 403 });
+      }
       const file = await inside(s.root, name.startsWith("exports/") ? name : ".clawcut/" + name);
       return net.fetch(pathToFileURL(file).href, { headers: req.headers });
     });
     ipcMain.handle("editor", request);
     win = new BrowserWindow({
+      title: "Clawcut",
       width: 1480,
       height: 940,
       minWidth: 1050,
@@ -325,19 +623,25 @@ app
         cancelId: 0,
       }) === 1;
     win.on("close", (event) => {
-      if (!canClose()) event.preventDefault();
+      if (!canClose()) {
+        event.preventDefault();
+      }
     });
     if (development) {
       process.on("message", (message) => {
         // Only the dev launcher interprets this exit code as a restart.
-        if (message === "restart" && canClose()) app.exit(75);
+        if (message === "restart" && canClose()) {
+          app.exit(75);
+        }
       });
     }
-    const item = (label, key, action) => ({
-      label,
-      accelerator: "CmdOrCtrl+" + key,
-      click: () => command(action),
-    });
+    function item(label, key, action) {
+      return {
+        label,
+        accelerator: "CmdOrCtrl+" + key,
+        click: () => command(action),
+      };
+    }
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
         ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
@@ -359,7 +663,8 @@ app
     return win.loadURL(page);
   })
   .catch((error) => {
-    dialog.showErrorBox("Claw Cut", String(error));
+    dialog.showErrorBox("Clawcut", String(error));
     app.quit();
   });
+app.on("before-quit", () => session?.asking?.controller.abort());
 app.on("window-all-closed", () => app.quit());

@@ -85,12 +85,26 @@ svg {
 header {
   background: #18191c;
   border-bottom: 1px solid var(--line);
-  padding: 0 20px;
+  padding: 15px;
 }
 .brand {
+  gap: 6px;
   font-size: 19px;
   font-weight: 720;
   letter-spacing: -0.8px;
+}
+.brand-icon {
+  width: 44px;
+  height: 31px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.brand-icon img {
+  display: block;
+  width: 44px;
+  height: auto;
 }
 i {
   display: block;
@@ -363,6 +377,7 @@ h3 {
   font-size: 11px;
 }
 .stage {
+  position: relative;
   display: grid;
   place-items: center;
   min-height: 0;
@@ -463,6 +478,33 @@ kbd {
   border-bottom: 1px solid var(--line);
   padding: 0 13px;
 }
+.chat-picker {
+  flex: none;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-picker button {
+  padding: 6px;
+  font-size: 12px;
+  gap: 6px;
+}
+.chat-picker svg {
+  width: 15px;
+  height: 15px;
+}
+.chat-history {
+  min-width: 0;
+  color: #c6c7cd;
+}
+.chat-menu {
+  width: min(310px, var(--available-width));
+}
+.chat-menu small {
+  color: #b5b7c1;
+}
+.chat-menu [data-checked] svg {
+  color: var(--accent);
+}
 .provider {
   position: relative;
   font-size: 11px;
@@ -526,6 +568,7 @@ p {
   width: 16px;
 }
 .composer {
+  container-type: inline-size;
   margin: 12px 15px 15px;
   padding: 11px 10px 9px;
   border: 1px solid #43444b;
@@ -539,7 +582,63 @@ textarea {
 .composer textarea {
   outline: none;
   resize: none;
-  height: 40px;
+  field-sizing: content;
+  min-height: 40px;
+  max-height: 7lh;
+}
+.composer .row {
+  gap: 3px;
+}
+.request-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  margin-bottom: 9px;
+  background: var(--panel);
+  border-radius: 8px;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 550;
+}
+.request-mode label {
+  cursor: pointer;
+  text-align: center;
+  border-radius: 5px;
+  padding: 5px 0;
+}
+.request-mode label:has(:checked) {
+  background: #3a3b43;
+  color: white;
+}
+.request-mode label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+}
+.context-count {
+  display: block;
+  color: var(--dim);
+  margin-bottom: 8px;
+}
+.edit-record {
+  margin-block: 7px;
+  padding-left: 9px;
+  border-left: 2px solid var(--accent);
+  font-size: 12px;
+}
+@container (max-width: 245px) {
+  .context svg {
+    display: none;
+  }
+}
+.prompt-menu {
+  width: min(275px, var(--available-width));
+}
+.prompt-heading {
+  padding: 6px 10px;
+  color: var(--dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .context {
   color: #b5b7c1;
@@ -786,6 +885,38 @@ input[type="range"]::-webkit-slider-thumb {
 .clip.muted {
   opacity: 0.48;
 }
+.clip[aria-busy="true"] {
+  outline: 2px dashed #ffd397;
+  outline-offset: -2px;
+}
+.cut-away {
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: repeating-linear-gradient(120deg, #281314cc 0 5px, #9b413dc9 5px 8px);
+}
+.cut-away.start {
+  left: 0;
+  border-right: 2px solid #ffbbac;
+}
+.cut-away.end {
+  right: 0;
+  border-left: 2px solid #ffbbac;
+}
+.trim-detail {
+  display: grid;
+  gap: 5px;
+  margin-block: 10px;
+}
+.trim-detail b {
+  color: #ffac9f;
+  font-size: 17px;
+}
+.proposal button {
+  width: 100%;
+  margin-top: 6px;
+}
 .head {
   position: absolute;
   pointer-events: none;
@@ -891,7 +1022,8 @@ main > .error,
     margin: 8px 12px;
   }
   .composer textarea {
-    height: 30px;
+    min-height: 30px;
+    max-height: 4lh;
   }
   .welcome p {
     margin-bottom: 8px;

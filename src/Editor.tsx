@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
-import clawLogo from "./assets/claw.png";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import type { ReactNode } from "react";
+import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { z } from "zod";
 import {
@@ -30,6 +30,7 @@ import {
   FileText,
   Monitor,
   Minimize,
+  Settings,
 } from "lucide-react";
 import {
   projectSchema,
@@ -43,10 +44,8 @@ import {
   split,
   time,
   uid,
-  type Project,
-  type Clip,
-  type Asset,
 } from "./model";
+import type { Project, Clip, Asset } from "./model";
 import { Button, Modal, Divider, playback } from "./ui";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
@@ -55,6 +54,7 @@ import { Agent } from "./Agent";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
+import { createMediaStore } from "./media-store";
 
 const keys: Record<string, string> = {
   s: "split",
@@ -90,6 +90,7 @@ export function Editor() {
     [error, fail] = useState(""),
     [busy, status] = useState("");
   const [tab, changeTab] = useState("Media");
+  const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
   const [left, L] = useState(272),
     [right, R] = useState(312),
     [bottom, B] = useState(298);
@@ -104,9 +105,44 @@ export function Editor() {
     () => actor.getSnapshot().value === "playing",
   );
   const player = useRef<HTMLVideoElement>(null);
+  const bootstrapped = useRef(false);
   const [compare, setCompare] = useState(0);
-  const plan = compile(p),
+  const [review] = useState(createMediaStore);
+  // Undo and redo restore the original objects. Associate the resulting
+  // snapshot with its review without writing chat IDs into the project.
+  const [agentEdits] = useState(() => new WeakMap<Project, string>());
+  const client = useQueryClient();
+  const outcomeKey = ["reviewOutcome", id];
+  const updatingHistory = useIsMutating({ mutationKey: outcomeKey }) > 0;
+  const record = useMutation({
+    mutationKey: outcomeKey,
+    mutationFn: async (data: { request: string; outcome: "applied" | "undone" | "dismissed" }) =>
+      desktop.invoke("reviewOutcome", { id, ...data }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["conversation", id] }),
+    onError: () => fail("Could not save the review outcome to chat history."),
+  });
+  const { proposal, previewing, job } = useStore(review);
+  const pending = proposal?.p === p ? proposal : undefined;
+  const reviewing = !!pending && previewing;
+  const shown = reviewing ? pending.next : p;
+  const plan = compile(shown),
     duration = plan.duration;
+  const beforePreview = useRef(0);
+  function togglePreview() {
+    if (!pending) return;
+    stop();
+    if (!reviewing) beforePreview.current = at;
+    const trim = pending.edits.find((edit) => edit.op === "trim");
+    const next = compile(reviewing ? p : pending.next);
+    const frame = reviewing
+      ? beforePreview.current
+      : (next.clips.find((clip) => clip.id === trim?.id)?.start ?? 0);
+    setAt(Math.max(0, Math.min(frame, next.duration - 1)));
+    review.setState({ previewing: !reviewing });
+  }
+  useEffect(() => {
+    if (id) return desktop?.onMediaJob?.((value) => review.receive(id, value));
+  }, [desktop, id, review]);
   const current = plan.clips.find(
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
@@ -123,7 +159,7 @@ export function Editor() {
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
-    queryFn: async () => z.string().parse(await invoke("preview", { project: p })),
+    queryFn: async () => z.string().parse(await invoke("preview", { project: shown })),
   });
   const reports = useQuery({
     queryKey: ["reports", id],
@@ -155,11 +191,15 @@ export function Editor() {
     stop();
     const next = Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame)));
     setAt(next);
-    if (player.current) player.current.currentTime = next / fps;
+    if (player.current) {
+      player.current.currentTime = next / fps;
+    }
   }
   function openNote(id: string) {
     const note = p.notes.find((n) => n.id === id);
-    if (!note) return;
+    if (!note) {
+      return;
+    }
     changeTab("Notes");
     setActiveNote({ id, editing: true });
     fail("");
@@ -169,19 +209,23 @@ export function Editor() {
       stop();
       return;
     }
-    if (!duration || (id && !preview.data)) return;
+    if (!duration || (id && !preview.data)) {
+      return;
+    }
     startFrame.current = at >= duration - 1 ? 0 : at;
     if (player.current) {
       player.current.currentTime = startFrame.current / fps;
-      void player.current.play().catch((e) => {
+      void player.current.play().catch((error_) => {
         stop();
-        fail(displayError(e));
+        fail(displayError(error_));
       });
     }
     actor.send({ type: "PLAY" });
   }
   useEffect(() => {
-    if (!playing) return;
+    if (!playing) {
+      return;
+    }
     const start = performance.now();
     let handle = 0;
     function tick(now: number) {
@@ -189,14 +233,19 @@ export function Editor() {
         ? Math.floor(player.current.currentTime * fps)
         : startFrame.current + Math.floor(((now - start) * fps) / 1000);
       setAt(Math.min(frame, duration - 1));
-      if (frame >= duration || player.current?.ended) stop();
-      else handle = requestAnimationFrame(tick);
+      if (frame >= duration || player.current?.ended) {
+        stop();
+      } else {
+        handle = requestAnimationFrame(tick);
+      }
     }
     handle = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(handle);
   }, [playing, duration]);
   useEffect(() => {
-    if (id) void desktop.invoke("dirty", { id, value: p !== saved });
+    if (id) {
+      void desktop.invoke("dirty", { id, value: p !== saved });
+    }
   }, [id, p, saved]);
   function applyProject(next: Project) {
     setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
@@ -206,6 +255,10 @@ export function Editor() {
   }
   function edit(next: Project, fromImport = false) {
     try {
+      if (reviewing && next !== pending.next) {
+        fail("Show the original or apply the proposed trim before editing.");
+        return false;
+      }
       if (busy && !fromImport) {
         return false;
       }
@@ -213,12 +266,14 @@ export function Editor() {
       stop();
       projectStore.getState().edit(next);
       applyProject(next);
-      if (!next.clips.some((c) => c.id === selected)) select(undefined);
+      if (!next.clips.some((c) => c.id === selected)) {
+        select(undefined);
+      }
       show("");
       fail("");
       return true;
-    } catch (e) {
-      fail(displayError(e));
+    } catch (error_) {
+      fail(displayError(error_));
       return false;
     }
   }
@@ -227,14 +282,15 @@ export function Editor() {
       const next = addClip(p, a, t, pos);
       edit(next);
       select(next.clips.find((c) => !p.clips.some((d) => d.id === c.id))?.id);
-    } catch (e) {
-      fail(displayError(e));
+    } catch (error_) {
+      fail(displayError(error_));
     }
   }
   function updateClip(changes: Partial<Clip>) {
     edit({ ...p, clips: p.clips.map((c) => (c.id === selected ? { ...c, ...changes } : c)) });
   }
   function reset(project: Project, key: string) {
+    review.reset();
     setCompare(0);
     stop();
     save(project);
@@ -254,8 +310,25 @@ export function Editor() {
       show("desktop");
       return;
     }
-    if (busy) return;
-    if (!id && !["new", "open"].includes(action)) {
+    if (busy) {
+      return;
+    }
+    if (action === "settings") {
+      const settings = z
+        .object({ projectsDirectory: z.string() })
+        .parse(await desktop.invoke("settings"));
+      setProjectsDirectory(settings.projectsDirectory);
+      show("settings");
+      return;
+    }
+    if (action === "chooseProjectsDirectory") {
+      const settings = z
+        .object({ projectsDirectory: z.string() })
+        .parse(await desktop.invoke(action));
+      setProjectsDirectory(settings.projectsDirectory);
+      return;
+    }
+    if (!id && !["new", "open", "bootstrap"].includes(action)) {
       show("folder");
       return;
     }
@@ -263,10 +336,12 @@ export function Editor() {
       ["new", "open", "reload"].includes(action) &&
       p !== saved &&
       !confirm("Discard unsaved changes?")
-    )
+    ) {
       return;
-    if (render.isPending && ["new", "open", "reload"].includes(action))
+    }
+    if (render.isPending && ["new", "open", "reload"].includes(action)) {
       throw Error("Wait for the export to finish");
+    }
     status(
       action === "save"
         ? "Saving…"
@@ -275,12 +350,14 @@ export function Editor() {
           : "Opening…",
     );
     try {
-      if (action === "new" || action === "open") {
+      if (action === "new" || action === "open" || action === "bootstrap") {
         const result = z
           .object({ id: z.string(), project: projectSchema })
           .nullable()
           .parse(await invoke(action));
-        if (result) reset(result.project, result.id);
+        if (result) {
+          reset(result.project, result.id);
+        }
       } else if (action === "reload" && id) {
         reset(projectSchema.parse(await invoke("reload")), id);
         void external.refetch();
@@ -292,7 +369,9 @@ export function Editor() {
         const assets = z
           .array(assetSchema)
           .parse(await invoke("import", { one: action === "replace" }));
-        if (!assets.length) return;
+        if (!assets.length) {
+          return;
+        }
         if (action === "replace" && picked) {
           const a = assets[0];
           const offset = a.kind === "image" ? 0 : Math.min(picked.offset, a.frames - 1);
@@ -306,7 +385,9 @@ export function Editor() {
             },
             true,
           );
-        } else edit({ ...p, assets: [...p.assets, ...assets] }, true);
+        } else {
+          edit({ ...p, assets: [...p.assets, ...assets] }, true);
+        }
       }
     } finally {
       status("");
@@ -315,7 +396,9 @@ export function Editor() {
   function command(action: string) {
     fail("");
     try {
-      if (busy) return;
+      if (busy) {
+        return;
+      }
       if (action === "play") {
         play();
         return;
@@ -328,22 +411,42 @@ export function Editor() {
         seek(action === "home" ? 0 : duration);
         return;
       }
+      if (reviewing && !["shortcuts", "history"].includes(action)) {
+        fail("Show the original or apply the proposed trim first.");
+        return;
+      }
       stop();
-      if (["new", "open", "save", "import", "replace", "reload"].includes(action)) {
-        void files(action).catch((e) => fail(displayError(e)));
+      if (
+        [
+          "new",
+          "open",
+          "bootstrap",
+          "save",
+          "import",
+          "replace",
+          "reload",
+          "settings",
+          "chooseProjectsDirectory",
+        ].includes(action)
+      ) {
+        void files(action).catch((error_) => fail(displayError(error_)));
         return;
       }
       if (action === "undo" || action === "redo") {
         const back = action === "undo";
         const target = projectStore.getState()[back ? "undo" : "redo"]();
         if (target) {
+          const request = agentEdits.get(back ? p : target);
+          if (request) record.mutate({ request, outcome: back ? "undone" : "applied" });
           applyProject(target);
           show("");
         }
         return;
       }
       if (action === "split" || action === "delete" || action === "clip") {
-        if (!picked) return;
+        if (!picked) {
+          return;
+        }
         if (action === "split") {
           edit(split(p, picked.id, at));
           return;
@@ -368,8 +471,8 @@ export function Editor() {
         return;
       }
       show(action);
-    } catch (e) {
-      fail(displayError(e));
+    } catch (error_) {
+      fail(displayError(error_));
     }
   }
   useEffect(() => {
@@ -380,13 +483,16 @@ export function Editor() {
         modal ||
         (e.target instanceof HTMLElement &&
           e.target.closest("input,textarea,select,[contenteditable=true]"))
-      )
+      ) {
         return;
+      }
       if (e.key === "Escape") {
         expand(false);
         return;
       }
-      if (e.target instanceof HTMLButtonElement && [" ", "Enter"].includes(e.key)) return;
+      if (e.target instanceof HTMLButtonElement && [" ", "Enter"].includes(e.key)) {
+        return;
+      }
       const action =
         e.metaKey || e.ctrlKey
           ? e.key.toLowerCase() === "z"
@@ -402,6 +508,10 @@ export function Editor() {
     }
     window.addEventListener("keydown", key);
     const cleanup = desktop?.listen(command);
+    if (desktop && !bootstrapped.current) {
+      bootstrapped.current = true;
+      void files("bootstrap").catch((error_) => fail(displayError(error_)));
+    }
     return () => {
       window.removeEventListener("keydown", key);
       cleanup?.();
@@ -417,7 +527,9 @@ export function Editor() {
       <button
         onClick={() => {
           fail("");
-          if (preview.error) void preview.refetch();
+          if (preview.error) {
+            void preview.refetch();
+          }
         }}
       >
         {preview.error ? "Retry" : "Dismiss"}
@@ -457,10 +569,10 @@ export function Editor() {
       <header className="row">
         <div className="flex items-center gap-3">
           <div className="brand">
-            <span className="shrink-0 p-[8px]">
-              <img src={clawLogo} width="100" height="50" alt="" />
+            <span className="brand-icon">
+              <img src="./claw.svg" width="44" alt="" />
             </span>
-            Claw Cut
+            Clawcut
           </div>
           <i />
           <button className="project" title="Project menu" onClick={() => show("file")}>
@@ -468,6 +580,9 @@ export function Editor() {
             {p.name}
             <ChevronDown />
           </button>
+          <Button label="Settings" onClick={() => command("settings")}>
+            <Settings />
+          </Button>
           <button
             className="saved"
             aria-live="polite"
@@ -525,7 +640,9 @@ export function Editor() {
           openNote={openNote}
           finishNote={(id) => setActiveNote({ id, editing: false })}
           noteModified={() => {
-            if (!reopenNoticeDismissed) setShowReopenNotice(true);
+            if (!reopenNoticeDismissed) {
+              setShowReopenNotice(true);
+            }
           }}
           command={command}
           thumb={thumb}
@@ -538,7 +655,7 @@ export function Editor() {
         />
         <section className={"viewer " + (full ? "full" : "")}>
           <div className="panel-title row">
-            <h2>Preview</h2>
+            <h2>{reviewing ? "Proposed cut" : "Preview"}</h2>
             <div className="flex gap-2 items-center">
               <button
                 className="ratio"
@@ -638,17 +755,26 @@ export function Editor() {
             change={R}
           />
           <Agent
+            review={review}
+            updatingHistory={updatingHistory}
+            dismissed={(request) => record.mutate({ request, outcome: "dismissed" })}
+            togglePreview={togglePreview}
             key={id}
             project={p}
             selected={selected}
             at={at}
             id={id}
-            edit={edit}
+            edit={(next, request) => {
+              if (!edit(next)) return false;
+              agentEdits.set(next, request);
+              record.mutate({ request, outcome: "applied" });
+              return true;
+            }}
             save={() => command(desktop ? "folder" : "desktop")}
           />
         </div>
       </div>
-      <div inert={!!busy} className="relative">
+      <div inert={!!busy || reviewing} className="relative">
         <Divider
           axis="bottom"
           label="Timeline height"
@@ -658,7 +784,9 @@ export function Editor() {
           change={B}
         />
         <Timeline
-          p={p}
+          p={shown}
+          proposed={reviewing ? undefined : pending?.next}
+          working={job?.phase === "running" ? job.clipId : undefined}
           selected={selected}
           select={select}
           activeNoteId={activeNote?.id}
@@ -685,7 +813,9 @@ export function Editor() {
             <input
               type="checkbox"
               onChange={(event) => {
-                if (event.target.checked) setReopenNoticeDismissed(true);
+                if (event.target.checked) {
+                  setReopenNoticeDismissed(true);
+                }
               }}
             />
             Don’t show this again
@@ -701,6 +831,23 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "settings" &&
+        dialog(
+          "Settings",
+          <>
+            <label>
+              Projects folder
+              <input aria-label="Projects folder" readOnly value={projectsDirectory} />
+            </label>
+            <button
+              type="button"
+              className="soft"
+              onClick={() => void files("chooseProjectsDirectory")}
+            >
+              Choose folder…
+            </button>
+          </>,
+        )}
       {modal === "desktop" &&
         dialog(
           "Desktop project required",
@@ -726,6 +873,7 @@ export function Editor() {
           Object.entries({
             ...keys,
             "Shift + F10": "timeline menu",
+            "↑ / ↓": "agent prompt history (start empty)",
             "⌘ / Ctrl Z": "undo",
             "⇧ ⌘ / Ctrl Z": "redo",
           }).map(([k, v]) => (
@@ -878,9 +1026,9 @@ export function Editor() {
                   muted: false,
                 };
                 edit({ ...p, clips: data.has("begin") ? [c, ...p.clips] : [...p.clips, c] });
-              } else if (modal === "beat")
+              } else if (modal === "beat") {
                 edit({ ...p, markers: [...p.markers, { id: uid(), text, at, kind: "beat" }] });
-              else {
+              } else {
                 const markers = text.split("\n").map((line) => {
                   const [seconds, ...words] = line.trim().split(/\s+/);
                   return {
@@ -910,13 +1058,14 @@ export function Editor() {
                     const input = e.currentTarget;
                     const field = input.form?.querySelector("textarea");
                     const file = input.files?.[0];
-                    if (file && field)
+                    if (file && field) {
                       void file
                         .text()
                         .then((value) => {
                           field.value = value;
                         })
                         .catch((e) => fail(displayError(e)));
+                    }
                   }}
                 />
               )}
@@ -981,7 +1130,9 @@ export function Editor() {
             choose={setCompare}
             id={id}
             p={p}
-            reveal={(v) => void invoke("show", { version: v }).catch((e) => fail(displayError(e)))}
+            reveal={(v) =>
+              void invoke("show", { version: v }).catch((error_) => fail(displayError(error_)))
+            }
           />,
         )}
     </main>

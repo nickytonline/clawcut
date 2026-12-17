@@ -33,7 +33,11 @@ const server = await createServer({
         const name = path.relative(process.cwd(), file).split(path.sep).join("/");
         if (name === "src/model.ts") {
           rebuildModel = true;
-        } else if (!/^desktop\/(main\.mjs|openclaw\.mjs|openshell\.mjs|preload\.cjs)$/.test(name)) {
+        } else if (
+          !/^desktop\/(main\.mjs|openclaw\.mjs|openshell\.mjs|media-mcp\.mjs|preload\.cjs)$/.test(
+            name,
+          )
+        ) {
           return;
         }
         clearTimeout(timer);

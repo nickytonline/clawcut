@@ -2,13 +2,14 @@
   "name": "claw-cut",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
+  "main": "desktop/main.mjs",
   "imports": {
     "#components/*": "./src/components/*.tsx",
     "#lib/*": "./src/lib/*.ts",
     "#hooks/*": "./src/hooks/*.ts"
   },
-  "main": "desktop/main.mjs",
   "scripts": {
     "setup:openclaw": "node desktop/install-openclaw.mjs",
     "dev": "npm run build:model && node desktop/dev.mjs",
@@ -24,14 +25,15 @@
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@fontsource-variable/inter": "^5.2.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@tanstack/react-query": "^5.90.21",
     "@tanstack/react-router": "^1.163.2",
     "lucide-react": "^1.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "zustand": "^5.0.0",
     "xstate": "^5.24.0",
-    "zod": "^4.3.0"
+    "zod": "^4.3.0",
+    "zustand": "^5.0.0"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.3.0",

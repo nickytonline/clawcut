@@ -17,19 +17,13 @@ import {
   SlidersHorizontal,
   Diamond,
 } from "lucide-react";
-import {
-  compile,
-  fps,
-  noteFrame,
-  time,
-  type Project,
-  type Clip,
-  type Asset,
-  reorder,
-} from "./model";
+import { compile, fps, noteFrame, time, reorder } from "./model";
+import type { Project, Clip, Asset } from "./model";
 import { Button, Wave } from "./ui";
 export function Timeline({
   p,
+  proposed,
+  working,
   at,
   seek,
   select,
@@ -42,6 +36,8 @@ export function Timeline({
   edit,
 }: {
   p: Project;
+  proposed?: Project;
+  working?: string;
   at: number;
   seek: (f: number) => void;
   select: (id: string | undefined) => void;
@@ -61,16 +57,21 @@ export function Timeline({
   const total = Math.max(plan.duration, ...plan.clips.map((c) => c.start + c.frames), fps * 5);
   useEffect(() => {
     const scroll = ref.current?.parentElement;
-    if (!scroll) return;
+    if (!scroll) {
+      return;
+    }
     const x = (scroll.scrollWidth * at) / total;
-    if (x < scroll.scrollLeft || x >= scroll.scrollLeft + scroll.clientWidth)
+    if (x < scroll.scrollLeft || x >= scroll.scrollLeft + scroll.clientWidth) {
       scroll.scrollLeft = Math.max(0, x - scroll.clientWidth / 3);
+    }
   }, [at, total, zoom]);
   const percent = (n: number) => (n / total) * 100 + "%";
   const step = Math.max(1, Math.ceil(total / fps / (zoom * 8)));
   function position(x: number) {
     const box = ref.current?.getBoundingClientRect();
-    if (!box) return 0;
+    if (!box) {
+      return 0;
+    }
     const f = Math.max(0, Math.round(((x - box.left) / box.width) * total));
     const near = [
       ...plan.clips.map((c) => c.start),
@@ -82,7 +83,9 @@ export function Timeline({
   const picked = plan.clips.find((c) => c.id === selected);
   const keyboardMenu = useRef<MouseEvent | null>(null);
   function targetMenu(event: Event) {
-    if (!(event.target instanceof Element)) return;
+    if (!(event.target instanceof Element)) {
+      return;
+    }
     const target = event.target.closest<HTMLElement>("[data-clip],[data-frame]");
     const clip = plan.clips.find((c) => c.id === target?.dataset.clip);
     const x =
@@ -103,14 +106,20 @@ export function Timeline({
             ? clip.start
             : Math.max(clip.start, Math.min(frame, clip.start + clip.frames - 1)),
       );
-    } else seek(marker === undefined ? frame : Number(marker));
+    } else {
+      seek(marker === undefined ? frame : Number(marker));
+    }
   }
   function finishTrim() {
-    if (!trim) return;
+    if (!trim) {
+      return;
+    }
     const change = trim;
     setTrim(undefined);
     const c = plan.clips.find((c) => c.id === change.id);
-    if (!c || (change.from === c.start && change.to === c.start + c.frames)) return;
+    if (!c || (change.from === c.start && change.to === c.start + c.frames)) {
+      return;
+    }
     edit({
       ...p,
       clips: p.clips.map((item) =>
@@ -215,7 +224,9 @@ export function Timeline({
         <div className="scroll">
           <ContextMenu.Root
             onOpenChange={(open, details) => {
-              if (open) targetMenu(details.event);
+              if (open) {
+                targetMenu(details.event);
+              }
             }}
           >
             <ContextMenu.Trigger
@@ -223,8 +234,12 @@ export function Timeline({
               ref={ref}
               style={{ width: zoom * 100 + "%" }}
               onKeyDown={(e) => {
-                if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
-                if (!(e.target instanceof HTMLElement)) return;
+                if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) {
+                  return;
+                }
+                if (!(e.target instanceof HTMLElement)) {
+                  return;
+                }
                 e.preventDefault();
                 const rect = e.target.getBoundingClientRect();
                 const line = ref.current?.querySelector(".head")?.getBoundingClientRect();
@@ -256,12 +271,16 @@ export function Timeline({
                   aria-valuetext={time(at)}
                   aria-valuenow={at}
                   onPointerDown={(e) => {
-                    if (e.button !== 0 || e.ctrlKey) return;
+                    if (e.button !== 0 || e.ctrlKey) {
+                      return;
+                    }
                     e.currentTarget.setPointerCapture(e.pointerId);
                     seek(position(e.clientX));
                   }}
                   onPointerMove={(e) => {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(position(e.clientX));
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      seek(position(e.clientX));
+                    }
                   }}
                 >
                   {Array.from({ length: Math.ceil(total / fps / step) }, (_, i) => (
@@ -318,12 +337,15 @@ export function Timeline({
                     }
                     const id = e.dataTransfer.getData("clip"),
                       clip = p.clips.find((c) => c.id === id);
-                    if (!clip) return;
-                    if (clip.track !== "video" && t !== "video")
+                    if (!clip) {
+                      return;
+                    }
+                    if (clip.track !== "video" && t !== "video") {
                       edit({
                         ...p,
                         clips: p.clips.map((c) => (c.id === id ? { ...c, start: f, track: t } : c)),
                       });
+                    }
                     if (clip.track === "video" && t === "video") {
                       const order = plan.clips.filter(
                         (c) => c.track === "video" && c.id !== id && c.start + c.frames / 2 < f,
@@ -337,6 +359,10 @@ export function Timeline({
                     .map((c) => {
                       const a = p.assets.find((a) => a.id === c.asset);
                       const name = a?.name ?? c.card;
+                      const next = proposed?.clips.find((item) => item.id === c.id);
+                      const shorter = next && next.frames < c.frames;
+                      const left = shorter ? (100 * (next.offset - c.offset)) / c.frames : 0;
+                      const right = shorter ? 100 - left - (100 * next.frames) / c.frames : 0;
                       const bounds =
                         trim?.id === c.id ? trim : { from: c.start, to: c.start + c.frames };
                       const still = !a || a.kind === "image";
@@ -351,7 +377,13 @@ export function Timeline({
                             (selected === c.id ? "selected " : "") +
                             (c.muted && t !== "video" ? "muted" : "")
                           }
-                          aria-label={name + " · " + time(c.start)}
+                          aria-label={
+                            name +
+                            " · " +
+                            time(c.start) +
+                            (shorter ? " · Proposed duration " + time(next.frames) : "")
+                          }
+                          aria-busy={working === c.id}
                           title={name + " · Double-click to edit"}
                           style={{
                             left: percent(bounds.from),
@@ -376,8 +408,30 @@ export function Timeline({
                         >
                           <span>
                             {c.muted && <VolumeX />}
-                            {trim?.id === c.id ? time(bounds.to - bounds.from) : name}
+                            {working === c.id
+                              ? "Analyzing…"
+                              : trim?.id === c.id
+                                ? time(bounds.to - bounds.from)
+                                : name}
                           </span>
+                          {shorter && (
+                            <>
+                              {left > 0 && (
+                                <i
+                                  aria-hidden
+                                  className="cut-away start"
+                                  style={{ width: left + "%" }}
+                                />
+                              )}
+                              {right > 0.001 && (
+                                <i
+                                  aria-hidden
+                                  className="cut-away end"
+                                  style={{ width: right + "%" }}
+                                />
+                              )}
+                            </>
+                          )}
                           {a && t === "video" ? (
                             <div
                               className="strip"
@@ -400,14 +454,18 @@ export function Timeline({
                                   "Drag to trim " + edge + " point or press Enter for clip settings"
                                 }
                                 onPointerDown={(e) => {
-                                  if (e.button !== 0 || e.ctrlKey) return;
+                                  if (e.button !== 0 || e.ctrlKey) {
+                                    return;
+                                  }
                                   e.preventDefault();
                                   e.stopPropagation();
                                   e.currentTarget.setPointerCapture(e.pointerId);
                                   setTrim({ id: c.id, from: c.start, to: c.start + c.frames });
                                 }}
                                 onPointerMove={(e) => {
-                                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+                                    return;
+                                  }
                                   const f = position(e.clientX);
                                   const from =
                                     edge === "in"

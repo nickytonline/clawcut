@@ -1,6 +1,7 @@
-import { empty, type Project, type Asset } from "./model";
+import { empty } from "./model";
+import type { Project, Asset } from "./model";
 export function sample(): Project {
-  const assets: Asset[] = [
+  const assets: Array<Asset> = [
     "Dashboard.mov",
     "Projects.mov",
     "Insights.mov",

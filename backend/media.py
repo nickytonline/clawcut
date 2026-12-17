@@ -68,6 +68,40 @@ def prepare(root, relative):
     return meta
 
 
+def edge_silence(root, job):
+    path = source(root, job["path"])
+    offset, frames = job["offset"], job["frames"]
+    if (type(offset) is not int or type(frames) is not int or offset < 0
+            or frames < 1 or offset + frames > 30 * 3600 * 6):
+        raise ValueError("Invalid analysis range")
+    if not probe(path)["audio"]:
+        return {"reason": "no-audio"}
+    # Match the render graph's sample range. Use the peak across all channels
+    # so opposite stereo phases cannot cancel out and look like silence.
+    filters = (f"aresample=48000,atrim=start_sample={1600*offset}:"
+               f"end_sample={1600*(offset+frames)},asetpts=N/SR/TB,"
+               "asetnsamples=n=1600:p=0,"
+               "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,"
+               "ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-")
+    levels = run("ffmpeg", "-nostdin", "-v", "error", "-xerror", *safe, "-i", path,
+                 "-map", "0:a:0", "-af", filters, "-f", "null", "-")
+    first, last, count = None, None, 0
+    for match in re.finditer(rb"^lavfi\.astats\.Overall\.Peak_level=(\S+)", levels, re.M):
+        peak = float(match[1])
+        if math.isnan(peak):
+            return {"reason": "incomplete"}
+        if peak >= -45:
+            if first is None:
+                first = count
+            last = count
+        count += 1
+    if count != frames:
+        return {"reason": "incomplete"}
+    if first is None:
+        return {"reason": "silent"}
+    return {"leading": first, "trailing": frames - last - 1}
+
+
 def card(path, text, w, h):
     from PIL import Image, ImageDraw, ImageFont
     import textwrap
@@ -173,6 +207,8 @@ def process(root, job):
         directory.mkdir(exist_ok=True)
     if job["op"] == "prepare":
         return prepare(root, job["path"])
+    if job["op"] == "edge-silence":
+        return edge_silence(root, job)
     if job["op"] not in ("preview", "export"):
         raise ValueError("Unknown media operation")
     plan = job["plan"]

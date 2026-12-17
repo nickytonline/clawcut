@@ -243,7 +243,9 @@ export function Library({
         n.id === next.id ? { ...next, status: modified ? "open" : next.status } : n,
       ),
     });
-    if (updated && modified) noteModified();
+    if (updated && modified) {
+      noteModified();
+    }
     return updated;
   };
   return (

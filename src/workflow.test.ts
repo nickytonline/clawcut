@@ -7,7 +7,7 @@ import { compile, empty, apply, addClip, projectSchema, assetSchema, reportSchem
 
 it("renders a reviewed trim from the shared plan and keeps the original export", () => {
   const root = mkdtempSync(join(tmpdir(), "clawcut-"));
-  const worker = (job: object): unknown =>
+  const worker = (job: object): Record<string, unknown> =>
     JSON.parse(
       execFileSync("python3", ["backend/media.py", root], {
         input: JSON.stringify(job),
@@ -27,7 +27,7 @@ it("renders a reviewed trim from the shared plan and keeps the original export",
       join(root, path),
     ]);
     const meta = worker({ op: "prepare", path });
-    const a = assetSchema.parse({ ...(meta as object), id: "test", name: "Demo", path });
+    const a = assetSchema.parse({ ...meta, id: "test", name: "Demo", path });
     const original = addClip({ ...empty("Demo"), assets: [a] }, a, "video");
     const next = apply(original, [{ op: "trim", id: original.clips[0].id, offset: 4, frames: 20 }]);
     for (const p of [original, next]) {
@@ -44,4 +44,4 @@ it("renders a reviewed trim from the shared plan and keeps the original export",
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30000);
+}, 30_000);

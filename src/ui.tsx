@@ -1,4 +1,5 @@
-import { useRef, useEffect, type ReactNode } from "react";
+import { useRef, useEffect } from "react";
+import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { createMachine, createActor } from "xstate";
 import { Button } from "./components/ui/button";
@@ -35,7 +36,7 @@ export function Modal({
     </dialog>
   );
 }
-export function Wave({ peaks }: { peaks: number[] }) {
+export function Wave({ peaks }: { peaks: Array<number> }) {
   return (
     <svg className="wave" viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
       {peaks.map((p, i) => (

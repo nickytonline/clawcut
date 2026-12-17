@@ -1,10 +1,37 @@
 import { useState, useRef, useEffect } from "react";
-import { ArrowUp, ChevronDown, ListVideo, MessageSquareText, Scissors } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import {
+  ArrowUp,
+  AudioLines,
+  ChevronDown,
+  Clock,
+  ListVideo,
+  MessageSquareText,
+  Scissors,
+  TextQuote,
+} from "lucide-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { modelName, conversation, apply, context, reply, compile } from "./model";
-import type { Project, Reply } from "./model";
+import { modelName, conversation, chatContext, apply, context, reply, compile, fps, time, uid } from "./model";
+import type { Project } from "./model";
+import { useStore } from "zustand";
+import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
+import { ChatPicker } from "./ChatPicker";
+
+const starters = [
+  { Icon: ListVideo, label: "Summarize this cut" },
+  { Icon: Scissors, label: "Suggest tighter trims" },
+  { Icon: MessageSquareText, label: "Review open notes" },
+];
+const notesPrompt =
+  "Read the open notes and propose the timeline edits they request. Explain anything you can't do. Leave note statuses unchanged.";
+const promptLimit = 1500;
+
 export function Agent({
+  review,
+  updatingHistory,
+  dismissed,
+  togglePreview,
   project,
   at,
   selected,
@@ -16,7 +43,11 @@ export function Agent({
   at: number;
   selected?: string;
   id?: string;
-  edit: (p: Project) => void;
+  edit: (p: Project, request: string) => boolean;
+  updatingHistory: boolean;
+  dismissed: (request: string) => void;
+  review: MediaStore;
+  togglePreview: () => void;
   save: () => void;
 }) {
   const [choice, choose] = useState(""),
@@ -33,60 +64,175 @@ export function Agent({
     enabled: Boolean(id),
     queryFn: async () => conversation.parse(await window.desktop.invoke("conversation", { id })),
   });
+  const [chosenChat, chooseChat] = useState<string>();
+  const [conversational, setConversational] = useState(false);
+  const activeChat = chosenChat ?? prior.data?.at(-1)?.chatId;
+  const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
+  const memory = conversational ? chatContext(project, messages ?? []) : undefined;
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
   const remote = choice === "@openai";
   const model = remote ? "gpt-4.1-mini" : available.includes(choice) ? choice : available[0];
-  const [result, setResult] = useState("");
   const list = useRef<HTMLDivElement>(null);
-  const [proposal, setProposal] = useState<{ p: Project; edits: Reply["edits"] }>();
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const historyIndex = useRef<number | undefined>(undefined);
+  const prefix = text.trim() ? text + "\n" : "";
+  const remaining = promptLimit - prefix.length;
+  function changeDraft(value: string) {
+    historyIndex.current = undefined;
+    setText(value);
+  }
+  function insertPrompt(value: string) {
+    changeDraft(prefix + value);
+    composer.current?.focus();
+  }
+  function recall(direction: -1 | 1) {
+    // Recall is project-wide. Nothing enters the next request until the user sends it.
+    const history = prior.data;
+    if (
+      !history?.length ||
+      (historyIndex.current === undefined && (text !== "" || direction === 1))
+    ) {
+      return false;
+    }
+    const index = Math.max(0, (historyIndex.current ?? history.length) + direction);
+    if (index >= history.length) {
+      changeDraft("");
+    } else {
+      historyIndex.current = index;
+      setText(history[index].question);
+    }
+    return true;
+  }
+  const clip = selected
+    ? project.clips.find((c) => c.id === selected)
+    : compile(project).clips.find(
+        (c) => c.track === "video" && c.start <= at && at < c.start + c.frames,
+      );
+  const asset = project.assets.find((a) => a.id === clip?.asset);
+  const canTrim = asset && asset.kind !== "image";
+  const target = selected ? "the selected clip" : "the video clip at the playhead";
+  const clipPrompts = [
+    {
+      Icon: Clock,
+      label: "Keep the first 5 seconds",
+      prompt: `Keep only the first 5 seconds of ${target}.`,
+    },
+    {
+      Icon: Scissors,
+      label: "Keep the first half",
+      prompt: `Keep only the first half of ${target}.`,
+    },
+    ...(!remote
+      ? [
+          {
+            Icon: AudioLines,
+            label: "Remove dead air",
+            prompt: `Remove dead air from the beginning and end of ${target}. Keep pauses in the middle.`,
+          },
+        ]
+      : []),
+  ];
+  const { proposal, previewing, job } = useStore(review);
+  function dismiss() {
+    if (proposal) {dismissed(proposal.request);}
+    if (previewing) {togglePreview();}
+    review.reset();
+  }
   const [error, setError] = useState("");
   const task = useMutation({
-    mutationFn: async ({ question, base }: { question: string; base: Project }) => {
+    mutationFn: async ({
+      request,
+      chatId,
+      question,
+      base,
+      at: requestAt,
+      selected: requestSelected,
+      prompt: requestPrompt,
+      history,
+    }: {
+      request: string;
+      chatId: string;
+      question: string;
+      base: Project;
+      at: number;
+      selected?: string;
+      prompt: string;
+      history?: ReturnType<typeof chatContext>;
+    }) => {
       if (!id) {
         throw Error("Choose a saved project first");
       }
-      return reply.parse(
+      const response = reply.parse(
         await window.desktop.invoke("ask", {
+          request,
+          chatId,
           project: base,
           id,
           question,
-          at,
-          selected,
+          at: requestAt,
+          selected: requestSelected,
+          prompt: requestPrompt,
+          conversation: !!history,
           remote,
           model,
         }),
       );
+      return response.edits.length
+        ? { request, p: base, edits: response.edits, next: apply(base, response.edits, history?.revision) }
+        : undefined;
     },
-    onSuccess: (r, v) => {
-      void prior.refetch();
-      if (r.edits.length) {
-        setProposal({ p: v.base, edits: r.edits });
-      }
+    onSuccess: async (proposal, v) => {
+      await prior.refetch();
+      review.finish(v.request, proposal);
     },
     onError: (e, v) => {
+      review.finish(v.request);
       setError(e.message.replace(/^Error invoking remote method 'editor': (?:Error: )?/, ""));
-      setText(v.question);
+      changeDraft(v.question);
     },
   });
   useEffect(() => {
     if (list.current) {
       list.current.scrollTop = list.current.scrollHeight;
     }
-  }, [prior.data, task.isPending, proposal, error]);
-  const prompt = context(project, text, at, selected);
+  }, [prior.data, activeChat, task.isPending, proposal, error]);
+  function switchChat(chat: string) {
+    if (task.isPending || chat === activeChat) {return;}
+    dismiss();
+    changeDraft("");
+    setError("");
+    chooseChat(chat);
+    composer.current?.focus();
+  }
+  const prompt = context(project, text.trim(), at, selected, memory);
+  const waiting = task.isPending || updatingHistory || (!!id && prior.isPending);
   function send() {
     if (!id) {
       save();
       return;
     }
-    if (!text.trim() || task.isPending) {
+    if (!text.trim() || waiting) {
       return;
     }
-    setResult("");
     setError("");
-    setProposal(undefined);
-    task.mutate({ question: text, base: project });
-    setText("");
+    // The previous proposal stays in history as unapplied. Only the new
+    // response can become a proposal, always relative to the live project.
+    if (previewing) {togglePreview();}
+    const request = uid();
+    const chatId = activeChat ?? uid();
+    chooseChat(chatId);
+    review.reset(request);
+    task.mutate({
+      request,
+      chatId,
+      question: text.trim(),
+      base: project,
+      at,
+      selected,
+      prompt,
+      history: memory,
+    });
+    changeDraft("");
   }
   return (
     <aside className="agent pane">
@@ -115,39 +261,83 @@ export function Agent({
           <ChevronDown />
         </div>
       </div>
+      {id && (
+        <ChatPicker
+          history={prior.data}
+          active={activeChat}
+          disabled={task.isPending}
+          onSelect={switchChat}
+          composer={composer}
+        />
+      )}
       <div ref={list} className="grow overflow-auto px-4 pb-3">
-        {!prior.data?.length && !task.isPending ? (
+        {!messages?.length && !task.isPending ? (
           <div className="welcome">
             <h3>How can I help?</h3>
             <p>Ask about your timeline, suggest edits, or work through review notes.</p>
-            {[
-              [ListVideo, "Summarize this cut"],
-              [Scissors, "Suggest tighter trims"],
-              [MessageSquareText, "Review open notes"],
-            ].map(([Icon, label]) => (
+            {starters.map(({ Icon, label }) => (
               <button
                 type="button"
                 className="suggest"
-                key={String(label)}
-                onClick={() => setText(String(label))}
+                key={label}
+                disabled={label.length > remaining}
+                onClick={() => insertPrompt(label)}
               >
                 <Icon />
-                {String(label)}
+                {label}
               </button>
             ))}
           </div>
         ) : (
-          prior.data?.map((m, i) => (
+          messages?.map((m, i) => (
             <div key={i} className="message">
               <strong>{m.question}</strong>
               <p>{m.answer}</p>
+              {m.review && (
+                <div className="edit-record">
+                  <b>{proposal?.request === m.review.request ? "Proposed" : {
+                    applied: "Applied",
+                    undone: "Undone",
+                    dismissed: "Dismissed",
+                    unapplied: "Not applied",
+                  }[m.review.outcome]}</b>
+                  {m.review.changes.map((change, index) => {
+                    const clip = project.clips.find((c) => c.id === change.clipId);
+                    const name = project.assets.find((a) => a.id === clip?.asset)?.name;
+                    return <div key={index}>{name && name + " · "}{change.description}</div>;
+                  })}
+                </div>
+              )}
               <small>{m.model}</small>
             </div>
           ))
         )}
-        {task.isPending && <p role="status">{task.variables.question} · Reviewing timeline…</p>}
+        {task.isPending && (
+          <div className="message">
+            <strong>{task.variables.question}</strong>
+            <p role="status">
+              {job?.phase === "running"
+                ? job.mode === "edge_silence"
+                  ? "Analyzing audio…"
+                  : "Calculating trim…"
+                : job?.phase === "succeeded"
+                  ? "Preparing proposal…"
+                  : "Reviewing timeline…"}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                review.reset();
+                void window.desktop
+                  .invoke("cancelAsk", { id, request: task.variables.request })
+                  .catch((error_) => setError(String(error_)));
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
         {prior.error && <p>Could not load project conversation.</p>}
-        {result && <p>{result}</p>}
         {error && (
           <p role="alert" className="error">
             {error}
@@ -158,6 +348,32 @@ export function Agent({
             <h3>Proposed changes</h3>
             {proposal.edits.map((e, i) => {
               const c = compile(proposal.p).clips.findIndex((c) => "id" in e && e.id === c.id);
+              const clip = proposal.p.clips[c];
+              if (e.op === "trim" && clip) {
+                const asset = proposal.p.assets.find((a) => a.id === clip.asset);
+                const seconds = (n: number) => Number((n / fps).toFixed(2)) + "s";
+                return (
+                  <div key={i} className="trim-detail">
+                    <strong>{asset?.name ?? "Clip " + (c + 1)}</strong>
+                    <b>
+                      {seconds(clip.frames)} → {seconds(e.frames)}
+                    </b>
+                    <small>
+                      Keep {time(e.offset)} – {time(e.offset + e.frames)} · {e.frames} frames
+                    </small>
+                    <small>
+                      {e.frames > clip.frames
+                        ? "Restore " + seconds(e.frames - clip.frames) + " at the end"
+                        : "Remove " + seconds(e.offset - clip.offset) + " from start · " +
+                          seconds(clip.offset + clip.frames - e.offset - e.frames) + " from end"}
+                    </small>
+                    {clip.track === "video" &&
+                      proposal.p.clips.some((item) => item.track !== "video") && (
+                        <small>Following video shifts. Voice and music stay in place.</small>
+                      )}
+                  </div>
+                );
+              }
               return (
                 <p key={i}>
                   {c >= 0 ? "Clip " + (c + 1) + " · " : ""}
@@ -169,6 +385,16 @@ export function Agent({
                 </p>
               );
             })}
+            {proposal.p === project && proposal.edits.some((e) => e.op === "trim") && (
+              <button
+                type="button"
+                className="soft"
+                aria-pressed={previewing}
+                onClick={togglePreview}
+              >
+                {previewing ? "Show original" : "Preview trim"}
+              </button>
+            )}
             {proposal.p !== project ? (
               <p>Timeline changed. Ask again to refresh.</p>
             ) : (
@@ -177,9 +403,8 @@ export function Agent({
                 className="primary"
                 onClick={() => {
                   try {
-                    edit(apply(project, proposal.edits));
-                    setResult("Applied " + proposal.edits.length + " changes. Use Undo to revert.");
-                    setProposal(undefined);
+                    if (!edit(proposal.next, proposal.request)) {return;}
+                    review.reset();
                   } catch (error_) {
                     setError(String(error_));
                   }
@@ -188,17 +413,40 @@ export function Agent({
                 Apply edits
               </button>
             )}
-            <button type="button" onClick={() => setProposal(undefined)}>
+            <button type="button" onClick={dismiss}>
               Dismiss
             </button>
           </div>
         )}
       </div>
       <div className="composer">
+        <fieldset className="request-mode" disabled={task.isPending}>
+          <legend className="sr-only">Agent context</legend>
+          {["Single request", "Conversation"].map((label, i) => (
+            <label key={label}>
+              <input
+                type="radio"
+                className="sr-only"
+                name="agent-mode"
+                checked={conversational === Boolean(i)}
+                onChange={() => setConversational(Boolean(i))}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        {memory && (
+          <small className="context-count">
+            {memory.conversation.length
+              ? "Includes " + memory.conversation.length + " recent " +
+                (memory.conversation.length === 1 ? "exchange" : "exchanges") + " and edit history"
+              : "This chat will remember up to 3 exchanges."}
+          </small>
+        )}
         {remote && (
           <p>
-            OpenAI will receive your question, clip timings, settings and notes. Review before
-            sending.
+            OpenAI will receive your question, clip timings, settings and notes
+            {memory?.conversation.length ? ", including recent dialogue and edit history" : ""}. Review before sending.
           </p>
         )}
         {id && !remote && (models.isError || models.data?.length === 0) && (
@@ -207,13 +455,28 @@ export function Agent({
           </button>
         )}
         <textarea
-          disabled={task.isPending}
+          ref={composer}
+          readOnly={task.isPending}
           aria-label="Ask the agent"
-          placeholder="Ask the agent…"
+          aria-keyshortcuts="ArrowUp ArrowDown"
+          placeholder={prior.data?.length ? "Ask the agent…  ↑ for history" : "Ask the agent…"}
           value={text}
-          maxLength={1500}
-          onChange={(e) => setText(e.target.value)}
+          maxLength={promptLimit}
+          onChange={(e) => changeDraft(e.target.value)}
           onKeyDown={(e) => {
+            if (task.isPending || e.nativeEvent.isComposing) {return;}
+            if (
+              (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey &&
+              !e.shiftKey &&
+              e.currentTarget.selectionStart === e.currentTarget.selectionEnd &&
+              recall(e.key === "ArrowUp" ? -1 : 1)
+            ) {
+              e.preventDefault();
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               send();
@@ -224,11 +487,63 @@ export function Agent({
           <button type="button" className="context" onClick={() => setInspect(true)}>
             <ListVideo /> Timeline context
           </button>
+          <Menu.Root>
+            <Menu.Trigger className="context" disabled={task.isPending}>
+              <TextQuote /> Prompts
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner
+                className="timeline-menu-position"
+                side="top"
+                align="end"
+                sideOffset={8}
+                collisionPadding={8}
+              >
+                <Menu.Popup
+                  className="timeline-menu prompt-menu"
+                  aria-label="Agent prompts"
+                  finalFocus={composer}
+                >
+                  <div className="prompt-heading">Timeline</div>
+                  {starters.map(({ Icon, label }) => (
+                    <Menu.Item
+                      key={label}
+                      disabled={label.length > remaining}
+                      onClick={() => insertPrompt(label)}
+                    >
+                      <Icon /> {label}
+                    </Menu.Item>
+                  ))}
+                  <Menu.Item
+                    onClick={() => insertPrompt(notesPrompt)}
+                    disabled={notesPrompt.length > remaining}
+                  >
+                    <MessageSquareText /> Address open notes
+                  </Menu.Item>
+                  <Menu.Separator />
+                  <div className="prompt-heading">
+                    {canTrim
+                      ? (selected ? "Selected · " : "At playhead · ") + asset.name
+                      : "Select a video or audio clip"}
+                  </div>
+                  {clipPrompts.map(({ Icon, label, prompt }) => (
+                    <Menu.Item
+                      key={label}
+                      disabled={!canTrim || prompt.length > remaining}
+                      onClick={() => insertPrompt(prompt)}
+                    >
+                      <Icon /> {label}
+                    </Menu.Item>
+                  ))}
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
           <Button
             label={id ? "Send request" : "Choose a project folder to ask the agent"}
             variant="secondary"
             className="send"
-            disabled={!text.trim() || task.isPending}
+            disabled={!text.trim() || waiting}
             onClick={send}
           >
             <ArrowUp />
@@ -238,11 +553,23 @@ export function Agent({
       {inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
           <p>
-            This is the project text included with your question. Media, paths and transcript
-            phrases stay local. The last 100 exchanges are stored in this project and excluded from
-            new requests.
+            {remote ? "OpenAI" : "Local Ollama"} receives the text below.
+            {" "}Each request starts a fresh OpenClaw session. Clawcut saves the last 100 exchanges
+            in this project.
           </p>
-          <pre>{JSON.stringify(JSON.parse(prompt), null, 2)}</pre>
+          {memory ? (
+            <>
+              <h3>Previous actions</h3>
+              <p>For reference only. Each new proposal starts from the current timeline.</p>
+              <pre>{JSON.stringify(memory.previousActions, null, 2)}</pre>
+              <h3>Conversation</h3>
+              <p>Up to three recent exchanges from this chat. Long messages are shortened.</p>
+              <pre>{JSON.stringify(memory.conversation, null, 2)}</pre>
+            </>
+          ) : <p>Single requests exclude earlier messages and edit history.</p>}
+          <h3>Current request and timeline</h3>
+          <pre>{JSON.stringify(JSON.parse(prompt), (key, value) =>
+            key === "previousActions" || key === "conversation" ? undefined : value, 2)}</pre>
         </Modal>
       )}
     </aside>

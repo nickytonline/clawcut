@@ -7,7 +7,7 @@ describe("project operations", () => {
       next = split(p, "c0", 132);
     expect(compile(next).duration).toBe(compile(p).duration);
     expect(next.clips[1]).toMatchObject({ frames: 228, offset: 132 });
-    expect(time(108001)).toBe("01:00:00:01");
+    expect(time(108_001)).toBe("01:00:00:01");
     expect(() => split(p, "c0", 360)).toThrow();
   });
   it("compiles a reviewed agent edit and preserves the previous snapshot", () => {

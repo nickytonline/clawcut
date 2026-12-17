@@ -1,4 +1,5 @@
-import { changes, time, type Project, type Report } from "./model";
+import { changes, time } from "./model";
+import type { Project, Report } from "./model";
 export function HistoryView({
   items,
   index,
@@ -7,7 +8,7 @@ export function HistoryView({
   p,
   reveal,
 }: {
-  items: Report[];
+  items: Array<Report>;
   index: number;
   choose: (n: number) => void;
   id?: string;
@@ -15,7 +16,9 @@ export function HistoryView({
   reveal: (v: string) => void;
 }) {
   const report = items[index];
-  if (!report) return <p>No exports yet.</p>;
+  if (!report) {
+    return <p>No exports yet.</p>;
+  }
   const previous = items[index + 1];
   return (
     <>
@@ -48,7 +51,7 @@ export function HistoryView({
           <figcaption>{time(at)}</figcaption>
         </figure>
       ))}
-      <button className="primary" onClick={() => reveal(report.version)}>
+      <button type="button" className="primary" onClick={() => reveal(report.version)}>
         Show in folder
       </button>
     </>

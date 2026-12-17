@@ -14,7 +14,14 @@ const shell = vi.hoisted(() => ({
   request: undefined,
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: true, whenReady: () => Promise.resolve(), on: vi.fn(), exit: shell.exit },
+  app: {
+    isPackaged: true,
+    whenReady: () => Promise.resolve(),
+    on: vi.fn(),
+    exit: shell.exit,
+    getPath: (name) => path.join(tmpdir(), "clawcut-test-" + name),
+    setName: vi.fn(),
+  },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {
     webContents = {
@@ -83,7 +90,7 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
-}, 30000);
+}, 30_000);
 
 it("limits dev IPC to the active Vite page and asks before a restart discards edits", async () => {
   vi.resetModules();
@@ -110,7 +117,9 @@ it("limits dev IPC to the active Vite page and asks before a restart discards ed
     expect(shell.exit).toHaveBeenCalledWith(75);
   } finally {
     for (const fn of process.listeners("message")) {
-      if (!listeners.has(fn)) process.off("message", fn);
+      if (!listeners.has(fn)) {
+        process.off("message", fn);
+      }
     }
     app.isPackaged = true;
     vi.unstubAllEnvs();

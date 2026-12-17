@@ -1,0 +1,207 @@
+import { randomUUID } from "node:crypto";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+  ListToolsRequestSchema,
+  CallToolRequestSchema,
+  McpError,
+  ErrorCode,
+} from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { apply, fps, mediaJob, namedClips, reply } from "../out/model.js";
+
+export const trim = z.strictObject({
+  clipId: mediaJob.shape.clipId,
+  mode: mediaJob.shape.mode,
+  seconds: z.number().positive().max(21_600).optional(),
+});
+const tool = {
+  name: "propose_trim",
+  description:
+    "Propose a timeline trim for review. first_seconds sets the duration from the current in point (set seconds), first_half keeps the first half, edge_silence measures and removes only quiet edges. Use a timeline clip ID.",
+  inputSchema: z.toJSONSchema(trim, { target: "draft-7" }),
+};
+export const toolName = "media__" + tool.name;
+
+const edges = z.union([
+  z.strictObject({ leading: z.int().nonnegative(), trailing: z.int().nonnegative() }),
+  z.strictObject({ reason: z.enum(["no-audio", "silent", "incomplete"]) }),
+]);
+const explain = (answer) => ({ answer, edits: [] });
+
+async function propose(project, args, analyze, revision) {
+  const clip = project.clips.find((c) => c.id === args.clipId);
+  const asset = project.assets.find((a) => a.id === clip?.asset);
+  if (!clip || !asset || asset.kind === "image")
+    {return explain("Choose a video or audio clip on the timeline.");}
+  let offset = clip.offset,
+    frames;
+  let detail = "";
+  if (args.mode === "first_half") {
+    frames = Math.floor(clip.frames / 2);
+  } else if (args.mode === "first_seconds") {
+    if (!args.seconds) {return explain("How many seconds from the beginning should I keep?");}
+    frames = Math.round(args.seconds * fps);
+  } else {
+    const noAudio =
+      "This clip has no usable audio. Select the narration clip to analyze it separately.";
+    if (!asset.audio || clip.muted) {return explain(noAudio);}
+    const result = edges.parse(
+      await analyze({
+        op: "edge-silence",
+        path: asset.path,
+        offset,
+        frames: clip.frames,
+      }),
+    );
+    if ("reason" in result)
+      {return explain(
+        {
+          "no-audio": noAudio,
+          silent: "The entire clip is quiet. I couldn't find a safe cut.",
+          incomplete:
+            "The audio doesn't cover the whole clip. I couldn't determine safe boundaries.",
+        }[result.reason],
+      );}
+    const { leading, trailing } = result;
+    if (leading + trailing >= clip.frames) {throw Error("Invalid silence boundaries");}
+    // Require 300 ms of silence and leave 100 ms to protect speech.
+    const remove = (n) => (n >= 9 ? n - 3 : 0);
+    offset += remove(leading);
+    frames = clip.frames - remove(leading) - remove(trailing);
+    if (frames === clip.frames)
+      {return explain("No clear silence at either edge. Internal pauses are preserved.");}
+    detail = "Detected " + leading + " quiet frames at the start and " + trailing + " at the end. ";
+  }
+  if (frames === clip.frames) {return explain("The clip already has that duration.");}
+  const limit = args.mode === "first_seconds" && revision?.clipId === clip.id
+    ? Math.min(revision.maxFrames, asset.frames - offset) : clip.frames;
+  if (frames < 1 || frames > limit)
+    {return explain("Choose a duration between one frame and " + limit + " frames for this cut.");}
+  const edits = [{ op: "trim", id: clip.id, offset, frames }];
+  try {
+    apply(project, edits, revision);
+  } catch {
+    return explain("This trim would exceed the source or overlap another clip on the track.");
+  }
+  return { answer: detail + "Preview the proposed trim before applying it.", edits };
+}
+
+export async function readJson(req, limit) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) {throw Error("Request too large");}
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+// One authenticated, stateless Streamable HTTP endpoint per local turn.
+// No GET event stream, server-initiated requests, resources or write tools.
+export function mediaServer({ project, question, selected, memory, analyze, publish }) {
+  const token = randomUUID();
+  const matches = namedClips(project, question);
+  const target =
+    matches.length === 1
+      ? matches[0]
+      : selected && (!matches.length || matches.includes(selected))
+        ? selected
+        : undefined;
+  let expected,
+    started = false,
+    result,
+    discovered = false;
+  return {
+    config: (port) => ({
+      servers: {
+        media: {
+          url: "http://127.0.0.1:" + port + "/mcp",
+          transport: "streamable-http",
+          requestTimeoutMs: 90_000,
+          headers: { Authorization: "Bearer " + token },
+        },
+      },
+    }),
+    get result() {
+      return result;
+    },
+    get discovered() {
+      return discovered;
+    },
+    authorize(args) {
+      expected = trim.parse(args);
+      return expected;
+    },
+    async handle(req, res) {
+      if (
+        req.headers.host !== "127.0.0.1:" + req.socket.localPort ||
+        req.headers.origin !== undefined ||
+        req.headers.authorization !== "Bearer " + token
+      )
+        {return res.writeHead(403).end();}
+      if (req.method !== "POST") {return res.writeHead(405, { Allow: "POST" }).end();}
+      let body;
+      try {
+        body = await readJson(req, 32_768);
+      } catch {
+        return res.writeHead(400).end();
+      }
+      const server = new Server(
+        { name: "clawcut-media", version: "1.0.0" },
+        { capabilities: { tools: {} } },
+      );
+      server.setRequestHandler(ListToolsRequestSchema, () => {
+        discovered = true;
+        return { tools: [tool] };
+      });
+      server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+        const parsed = trim.safeParse(params.arguments);
+        if (
+          !discovered ||
+          started ||
+          params.name !== tool.name ||
+          !parsed.success ||
+          !expected ||
+          parsed.data.clipId !== expected.clipId ||
+          parsed.data.mode !== expected.mode ||
+          parsed.data.seconds !== expected.seconds
+        )
+          {throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");}
+        started = true;
+        const args = parsed.data;
+        const job = { job: randomUUID(), clipId: args.clipId, mode: args.mode };
+        if (matches.length > 1 && !target) {
+          result = explain("Several clips match. Select the one you want to trim and ask again.");
+        } else if (
+          target && args.clipId !== target &&
+          (matches.length || args.clipId !== memory?.followUpClipId)
+        ) {
+          result = explain(
+            "The proposed clip doesn't match the target. Select the clip and ask again.",
+          );
+        } else {
+          publish({ ...job, phase: "running" });
+          try {
+            result = reply.parse(await propose(project, args, analyze, memory?.revision));
+            publish({ ...job, phase: "succeeded" });
+          } catch {
+            publish({ ...job, phase: "failed" });
+            result = explain(
+              "Audio analysis failed. Check the source file and local FFmpeg installation.",
+            );
+          }
+        }
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      });
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      res.once("close", () => void server.close());
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+    },
+  };
+}
