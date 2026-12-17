@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 44">
+  <!-- Opaque black film with white frames and sprocket holes. -->
+  <g transform="rotate(24 43 22)">
+    <path fill="#18191b" d="M34 13h30v18H34z"/>
+    <path fill="#f6f7fb" d="M38 16h22v12H38z"/>
+    <path fill="#18191b" d="M38 16h22v2H38zm0 10h22v2H38z"/>
+    <g fill="#f6f7fb">
+      <path d="M35.5 15h1.5v2h-1.5zm0 5h1.5v2h-1.5zm0 5h1.5v2h-1.5zm0 5h1.5v-2h-1.5z"/>
+      <path d="M61 15h1.5v2H61zm0 5h1.5v2H61zm0 5h1.5v2H61zm0 5h1.5v-2H61z"/>
+    </g>
+  </g>
+  <!-- Solid upper pincer and palm. -->
+  <path fill="#ff614e" d="M5 39l4-8C0 21 5 6 20 3c8-2 16 0 22 5 4 3 7 6 10 10l-7-2c-4-1-8-2-12-1-4 1-7 3-10 6l-3-3-1 6-4-2c-2 6 1 10 8 10l-2-3c4 1 8 0 12-2 2-1 4-2 6-4l2 5c-4 7-12 11-21 12l-5 8z"/>
+  <!-- Lower pincer closes over the front edge of the film. -->
+  <path fill="#ff614e" d="M22 28c6 0 12-2 17-5l5-3 3 4c-5 7-13 11-22 12-5 0-9-1-12-4l4-5z"/>
+  <path fill="#ff614e" d="M39 24c4-3 8-5 13-5l-4 5c-3 2-6 3-9 4z"/>
+</svg>
