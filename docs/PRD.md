@@ -64,7 +64,8 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Show clear status for project saving, media preparation, agent work, and exports, including progress and actionable errors where relevant.
 - Make interactive controls keyboard-operable with visible focus. Give icon-only buttons accessible names and tooltips; maintain readable contrast.
 - Support adding notes directly to a timeline time or range so feedback stays attached to the relevant part of the edit.
-- Offer a keyboard-accessible context menu on the timeline for adding notes and story beats at the targeted frame, with editing actions for the targeted clip. Selecting a note flag opens the corresponding note for review.
+- Offer a keyboard-accessible context menu on the timeline for adding notes and story beats at the targeted frame, with editing actions for the targeted clip.
+- Selecting a note in the sidebar or its timeline flag seeks to the note and opens the same inline editor in Notes. Highlight the selected note and flag for the current session. Save text and status together as one undoable edit.
 - Make timeline content and its notes available to the agent, so it can answer questions about the edit and make targeted changes in response to notes or direct requests.
 
 #### Project folder and agent boundary
@@ -95,6 +96,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 - Describe each project in a human-readable file that references media by path.
 - Let the user choose files outside the project through the editor. Copy each import into the project’s `media/` directory and keep the original untouched. On import, gather media metadata and generate lightweight preview assets such as proxies, thumbnails, and waveforms.
+- Show all media by default. Let people combine a filename search with a single type filter for video, audio, or images.
 - Allow a take to be replaced while preserving its timing and layout where possible.
 - Detect changes made to project files outside the editor and reflect them safely.
 

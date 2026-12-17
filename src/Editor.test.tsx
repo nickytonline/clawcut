@@ -128,6 +128,19 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:35:00");
     await act(() => dispatch("undo"));
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:36:00");
+    await act(async () => el.querySelector<HTMLButtonElement>(".ruler .pin")!.click());
+    await act(async () => {
+      const text = el.querySelector<HTMLTextAreaElement>("article textarea")!;
+      text.setRangeText("Temporary draft");
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => dispatch("reload"));
+    await settle();
+    expect(el.querySelector(".pin[aria-current]")).toBeNull();
+    await act(async () => el.querySelector<HTMLButtonElement>(".ruler .pin")!.click());
+    expect(el.querySelector<HTMLTextAreaElement>("article textarea")?.value).toBe(
+      sample().notes[0].text,
+    );
   } finally {
     await act(async () => root.unmount());
     el.remove();
@@ -136,7 +149,7 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
   }
 });
 
-it("opens a timeline flag directly and saves changes to that note only", async () => {
+it("shares inline note selection with timeline flags and saves text and status in one edit", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
   document.body.append(el);
@@ -150,20 +163,87 @@ it("opens a timeline flag directly and saves changes to that note only", async (
       ),
     );
     const flags = el.querySelectorAll<HTMLButtonElement>(".ruler .pin");
-    await act(() => flags[1].click());
+    await act(async () => flags[1].click());
     expect(el.querySelector(".tc")?.textContent).toBe("00:00:23:15");
-    const dialog = el.querySelector('dialog[aria-label="Review note"]')!;
-    const text = dialog.querySelector("textarea")!;
-    expect(text.value).toBe("Check the narration timing here.");
-    text.value = "Aligned with narration.";
-    dialog.querySelector("select")!.value = "addressed";
-    await act(() => dialog.querySelector<HTMLButtonElement>(".primary")!.click());
     expect(el.querySelector("dialog")).toBeNull();
+    const cards = el.querySelectorAll("article");
+    const active = () => el.querySelector('article[aria-current="true"]');
+    const flag = () => el.querySelector('.pin[aria-current="true"]');
+    expect(active()).toBe(cards[1]);
+    expect(flag()).toBe(flags[1]);
+    const text = cards[1].querySelector("textarea")!;
+    expect(document.activeElement).toBe(text);
+    expect(text.value).toBe("Check the narration timing here.");
+    await act(async () => {
+      text.setRangeText("Aligned with narration.", 0, text.value.length);
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      const status = cards[1].querySelector("select")!;
+      status.value = "addressed";
+      status.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const tabs = el.querySelectorAll<HTMLButtonElement>(".tabs button");
+    await act(async () => tabs[0].click());
+    expect(flag()).toBe(flags[1]);
+    await act(async () => tabs[1].click());
+    expect(cards[1].querySelector("textarea")?.value).toBe("Aligned with narration.");
+    await act(async () => cards[0].querySelector("button")!.click());
+    expect(el.querySelector(".tc")?.textContent).toBe("00:00:08:00");
+    expect(active()).toBe(cards[0]);
+    expect(flag()).toBe(flags[0]);
+    expect(document.activeElement).toBe(cards[0].querySelector("textarea"));
+    expect(flags[1].getAttribute("aria-label")).toBe("Check the narration timing here.");
+    await act(async () => flags[1].click());
+    expect(cards[1].querySelector("textarea")?.value).toBe("Aligned with narration.");
+    await act(async () => cards[1].querySelector<HTMLButtonElement>('[type="submit"]')!.click());
+    expect(el.querySelector('dialog[aria-label="Note reopened"]')).toBeTruthy();
+    const checkbox = el.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
+    await act(async () => {
+      checkbox.click();
+      el.querySelector<HTMLButtonElement>("dialog button.primary")!.click();
+    });
+    expect(el.querySelector("article textarea")).toBeNull();
+    expect(flag()).toBe(flags[1]);
+    expect(active()).toBe(cards[1]);
     expect(flags[0].getAttribute("aria-label")).toContain("Hold on the revenue");
     expect(flags[1].getAttribute("aria-label")).toBe("Aligned with narration.");
-    expect(el.querySelectorAll("article select")[1]).toHaveProperty("value", "addressed");
-    await act(() => el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')!.click());
+    expect(cards[1].querySelector("select")?.value).toBe("open");
+    expect(el.querySelector('dialog[aria-label="Note reopened"]')?.textContent).toContain(
+      "Don’t show this again",
+    );
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')!.click());
     expect(flags[1].getAttribute("aria-label")).toBe("Check the narration timing here.");
+    expect(cards[1].querySelector("select")?.value).toBe("open");
+    await act(async () => cards[1].querySelector("button")!.click());
+    await act(async () => {
+      const input = cards[1].querySelector("textarea")!;
+      input.setRangeText("Discard me");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(cards[1].textContent).not.toContain("Discard me");
+    expect(cards[1].querySelector("textarea")).toBeNull();
+    await act(async () => cards[1].querySelector("button")!.click());
+    const input = cards[1].querySelector("textarea")!;
+    await act(async () => {
+      input.setRangeText("Updated here.", 0, input.value.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(flags[1].getAttribute("aria-label")).toBe("Updated here.");
+    await act(async () =>
+      cards[1].querySelector<HTMLButtonElement>('[aria-label="Remove note"]')!.click(),
+    );
+    expect(flag()).toBeNull();
+    expect(active()).toBeNull();
   } finally {
     await act(async () => root.unmount());
     el.remove();

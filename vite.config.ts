@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   base: "./",
@@ -18,5 +19,5 @@ export default defineConfig({
       },
     },
   },
-  plugins: tailwindcss() as unknown as import("vite-plus").PluginOption[],
+  plugins: [react(), tailwindcss()] as unknown as import("vite-plus").PluginOption[],
 });

@@ -6,7 +6,8 @@
   "main": "desktop/main.mjs",
   "scripts": {
     "setup:openclaw": "node desktop/install-openclaw.mjs",
-    "dev": "vp dev",
+    "dev": "npm run build:model && node desktop/dev.mjs",
+    "dev:web": "vp dev",
     "start": "npm run build && electron .",
     "build": "npm run build:model && vp build",
     "check": "tsc --noEmit && npm run lint && vp fmt --check src desktop",
@@ -32,6 +33,7 @@
     "@types/node": "^25.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.0",
     "electron": "^42.0.0",
     "jsdom": "^31.0.1",
     "tailwindcss": "^4.2.0",

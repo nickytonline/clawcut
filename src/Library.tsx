@@ -1,10 +1,15 @@
-import { useState } from "react";
+import { Activity, useEffect, useRef, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
 import {
+  Check,
+  Funnel,
+  X,
   LayoutGrid,
   MessageSquareText,
   Search,
   Plus,
   Music2,
+  Pencil,
   Film,
   Image,
   Upload,
@@ -12,13 +17,194 @@ import {
   FileText,
   Trash2,
 } from "lucide-react";
-import { time, noteFrame, type Project, type Note, type Asset, type Clip } from "./model";
+import { time, noteFrame } from "./model";
+import type { Project, Note, Asset, Clip } from "./model";
 import { Button, Divider, Wave } from "./ui";
+
+type MediaType = "all" | Asset["kind"];
+const mediaTypes = [
+  { value: "all", label: "All media", icon: LayoutGrid },
+  { value: "video", label: "Video", icon: Film },
+  { value: "audio", label: "Audio", icon: Music2 },
+  { value: "image", label: "Images", icon: Image },
+] as const;
+
+function MediaFilter({
+  value,
+  onChange,
+}: {
+  value: MediaType;
+  onChange: (type: MediaType) => void;
+}) {
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        className="soft media-filter"
+        data-active={value !== "all"}
+        aria-label="Filter by media type"
+        title="Filter by media type"
+      >
+        <Funnel />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="z-30" align="end" sideOffset={6}>
+          <Menu.Popup className="media-menu" aria-label="Media type">
+            <Menu.RadioGroup value={value} onValueChange={onChange}>
+              {mediaTypes.map(({ value, label, icon: Icon }) => (
+                <Menu.RadioItem key={value} value={value} closeOnClick>
+                  <Icon />
+                  {label}
+                  <Menu.RadioItemIndicator className="ml-auto text-(--accent)">
+                    <Check />
+                  </Menu.RadioItemIndicator>
+                </Menu.RadioItem>
+              ))}
+            </Menu.RadioGroup>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+export type NoteSelection = { id: string; editing: boolean };
+const statuses: Array<Note["status"]> = ["open", "addressed", "accepted"];
+
+function NoteCard({
+  note,
+  frame,
+  selection,
+  open,
+  finish,
+  update,
+  remove,
+}: {
+  note: Note;
+  frame: number;
+  selection?: NoteSelection;
+  open: () => void;
+  finish: () => void;
+  update: (note: Note, modified: boolean) => boolean;
+  remove: () => void;
+}) {
+  const card = useRef<HTMLElement>(null);
+  const [draft, setDraft] = useState<Partial<Pick<Note, "text" | "status">>>({});
+  const editing = selection?.editing;
+  const text = draft.text ?? note.text;
+  const status = draft.status ?? note.status;
+  const dirty = text !== note.text || status !== note.status;
+  const timestamp =
+    time(frame) + (note.clip ? " · Clip" : note.end !== undefined ? " – " + time(note.end) : "");
+
+  useEffect(() => {
+    if (!selection) {
+      return;
+    }
+    card.current?.scrollIntoView?.({ block: "nearest" });
+    card.current
+      ?.querySelector<HTMLElement>(selection.editing ? "textarea" : ".note-summary")
+      ?.focus({ preventScroll: true });
+  }, [selection]);
+
+  function close() {
+    setDraft({});
+    finish();
+  }
+
+  return (
+    <article ref={card} className="note-card" aria-current={selection ? "true" : undefined}>
+      <button type="button" className="note-summary" onClick={open} title="Edit note">
+        <span className="note-time flex items-center justify-between gap-2">
+          {timestamp}
+          {!editing && <Pencil aria-hidden="true" />}
+        </span>
+        {!editing && <span className="note-text">{text}</span>}
+        {!editing && dirty && <small>Unsaved draft</small>}
+      </button>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!editing || !text.trim()) {
+            return;
+          }
+          if (text.trim() !== note.text || status !== note.status) {
+            if (!update({ ...note, text: text.trim(), status }, dirty)) {
+              return;
+            }
+          }
+          close();
+        }}
+        onKeyDown={(e) => {
+          if (!editing || e.nativeEvent.isComposing) {
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            close();
+          }
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            e.currentTarget.requestSubmit();
+          }
+        }}
+      >
+        {editing && (
+          <textarea
+            aria-label="Note text"
+            rows={3}
+            required
+            maxLength={1500}
+            value={text}
+            onChange={(e) => setDraft({ ...draft, text: e.target.value })}
+          />
+        )}
+        <div className="row">
+          <select
+            aria-label="Note status"
+            value={status}
+            onChange={(e) => {
+              const next = statuses.find((s) => s === e.target.value);
+              if (!next) {
+                return;
+              }
+              if (editing || dirty) {
+                setDraft({ ...draft, status: next });
+              } else {
+                update({ ...note, status: next }, false);
+              }
+            }}
+          >
+            {statuses.map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+          <Button label="Remove note" onClick={remove}>
+            <Trash2 />
+          </Button>
+        </div>
+        {editing && (
+          <div className="mt-3 flex justify-end gap-2">
+            <button type="button" className="soft" onClick={close}>
+              Cancel
+            </button>
+            <button type="submit" className="primary" disabled={!text.trim()}>
+              Save note
+            </button>
+          </div>
+        )}
+      </form>
+    </article>
+  );
+}
 
 export function Library({
   p,
   tab,
   changeTab,
+  activeNote,
+  openNote,
+  finishNote,
+  noteModified,
   command,
   thumb,
   add,
@@ -30,145 +216,173 @@ export function Library({
   p: Project;
   tab: string;
   changeTab: (tab: string) => void;
+  activeNote?: NoteSelection;
+  openNote: (id: string) => void;
+  finishNote: (id: string) => void;
+  noteModified: () => void;
   command: (action: string) => void;
   thumb: (a: Asset) => string;
   add: (a: Asset, t?: Clip["track"]) => void;
-  edit: (p: Project) => void;
+  edit: (p: Project) => boolean;
   seek: (frame: number) => void;
   left: number;
   resize: (width: number) => void;
 }) {
-  const [search, filter] = useState("");
+  const [search, setSearch] = useState("");
+  const [type, setType] = useState<MediaType>("all");
+  const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
+  const query = search.trim().toLowerCase();
+  const assets = p.assets.filter(
+    (a) => (type === "all" || a.kind === type) && a.name.toLowerCase().includes(query),
+  );
   const openNotes = p.notes.filter((n) => n.status === "open").length;
+  const updateNote = (next: Note, modified: boolean) => {
+    const updated = edit({
+      ...p,
+      notes: p.notes.map((n) =>
+        n.id === next.id ? { ...next, status: modified ? "open" : next.status } : n,
+      ),
+    });
+    if (updated && modified) noteModified();
+    return updated;
+  };
   return (
     <aside className="pane library">
       <div className="tabs">
-        <button aria-pressed={tab === "Media"} onClick={() => changeTab("Media")}>
+        <button type="button" aria-pressed={tab === "Media"} onClick={() => changeTab("Media")}>
           <LayoutGrid />
           Media
         </button>
-        <button aria-pressed={tab === "Notes"} onClick={() => changeTab("Notes")}>
+        <button type="button" aria-pressed={tab === "Notes"} onClick={() => changeTab("Notes")}>
           <MessageSquareText />
           Notes{openNotes > 0 && <b>{openNotes}</b>}
         </button>
       </div>
-      {tab === "Media" ? (
+      {tab === "Media" && (
         <>
           <div className="row p-3 gap-2">
             <label className="search">
               <Search />
               <input
+                type="search"
                 aria-label="Search media"
                 value={search}
-                placeholder="Search media"
-                onChange={(e) => filter(e.target.value)}
+                placeholder="Search"
+                onChange={(e) => setSearch(e.target.value)}
               />
             </label>
-            <Button className="soft" label="Import media" onClick={() => command("import")}>
+            <MediaFilter value={type} onChange={setType} />
+            <Button className="soft" label="Add media" onClick={() => command("import")}>
               <Plus />
-              Import
+              Add
             </Button>
           </div>
+          {type !== "all" && (
+            <div className="row px-3 pb-3 text-[12px] text-(--dim)">
+              <Button
+                className="filter-chip"
+                label={`Clear ${typeLabel} filter`}
+                onClick={() => setType("all")}
+              >
+                {typeLabel}
+                <X />
+              </Button>
+              <span role="status">
+                {assets.length} of {p.assets.length}
+              </span>
+            </div>
+          )}
           <div className="grow overflow-auto px-3">
             <div className="assets">
-              {p.assets
-                .filter((a) => a.name.toLowerCase().includes(search.toLowerCase()))
-                .map((a) => (
-                  <div className="asset" key={a.id}>
-                    <button
-                      className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
-                      draggable
-                      onDragStart={(e) => e.dataTransfer.setData("asset", a.id)}
-                      title={"Add " + a.name + " to timeline"}
-                      aria-label={"Add " + a.name + " to timeline"}
-                      onClick={() => add(a)}
-                    >
-                      {a.kind === "audio" ? (
-                        <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
-                      ) : (
-                        <img alt="" src={thumb(a)} />
-                      )}
-                      <span>{time(a.frames).slice(3, 8)}</span>
-                    </button>
-                    <div className="filename">
-                      {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
-                      <span title={a.name}>{a.name}</span>
-                      {a.kind === "audio" && (
-                        <Button
-                          label={"Add " + a.name + " as music"}
-                          onClick={() => add(a, "music")}
-                        >
-                          <Plus />
-                        </Button>
-                      )}
-                    </div>
+              {assets.map((a) => (
+                <div className="asset" key={a.id}>
+                  <button
+                    type="button"
+                    className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
+                    draggable
+                    onDragStart={(e) => e.dataTransfer.setData("asset", a.id)}
+                    title={"Add " + a.name + " to timeline"}
+                    aria-label={"Add " + a.name + " to timeline"}
+                    onClick={() => add(a)}
+                  >
+                    {a.kind === "audio" ? (
+                      <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
+                    ) : (
+                      <img alt="" src={thumb(a)} />
+                    )}
+                    <span>{time(a.frames).slice(3, 8)}</span>
+                  </button>
+                  <div className="filename">
+                    {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
+                    <span title={a.name}>{a.name}</span>
+                    {a.kind === "audio" && (
+                      <Button label={"Add " + a.name + " as music"} onClick={() => add(a, "music")}>
+                        <Plus />
+                      </Button>
+                    )}
                   </div>
-                ))}
+                </div>
+              ))}
             </div>
+            {p.assets.length > 0 && !assets.length && (
+              <div className="grid justify-items-center gap-2 py-6 text-(--dim)">
+                <p role="status">No matching media</p>
+                <button
+                  type="button"
+                  className="soft"
+                  onClick={() => {
+                    setSearch("");
+                    setType("all");
+                  }}
+                >
+                  Show all media
+                </button>
+              </div>
+            )}
             {!p.assets.length && (
-              <button className="empty" onClick={() => command("import")}>
+              <button type="button" className="empty" onClick={() => command("import")}>
                 <Upload />
-                Import recordings, audio or images
+                Add recordings, audio or images
               </button>
             )}
           </div>
           <div className="library-foot">
-            <button onClick={() => command("card")}>
+            <button type="button" onClick={() => command("card")}>
               <Type />
               Add card
             </button>
-            <button onClick={() => command("transcript")}>
+            <button type="button" onClick={() => command("transcript")}>
               <FileText />
               Transcript
             </button>
           </div>
         </>
-      ) : (
+      )}
+      <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
         <div className="grow overflow-auto p-3">
           <div className="row mb-3">
             <h3>Review notes</h3>
-            <button className="soft" onClick={() => command("note")}>
+            <button type="button" className="soft" onClick={() => command("note")}>
               <Plus />
               Add note
             </button>
           </div>
           {p.notes.map((n) => (
-            <article key={n.id}>
-              <button onClick={() => seek(noteFrame(p, n))}>
-                {time(noteFrame(p, n))}
-                {n.end ? " – " + time(n.end) : n.clip ? " · Clip" : ""}
-              </button>
-              <p>{n.text}</p>
-              <div className="row">
-                <select
-                  aria-label="Note status"
-                  value={n.status}
-                  onChange={(e) =>
-                    edit({
-                      ...p,
-                      notes: p.notes.map((m) =>
-                        m === n ? { ...m, status: e.target.value as Note["status"] } : m,
-                      ),
-                    })
-                  }
-                >
-                  {["open", "addressed", "accepted"].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-                <Button
-                  label="Remove note"
-                  onClick={() => edit({ ...p, notes: p.notes.filter((m) => m !== n) })}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-            </article>
+            <NoteCard
+              key={n.id}
+              note={n}
+              frame={noteFrame(p, n)}
+              selection={activeNote?.id === n.id ? activeNote : undefined}
+              open={() => openNote(n.id)}
+              finish={() => finishNote(n.id)}
+              update={(next, modified) => updateNote(next, modified)}
+              remove={() => edit({ ...p, notes: p.notes.filter((m) => m !== n) })}
+            />
           ))}
           <h3>Beats &amp; phrases</h3>
           {p.markers.map((m) => (
             <div className="row my-2" key={m.id}>
-              <button onClick={() => seek(m.at)}>
+              <button type="button" onClick={() => seek(m.at)}>
                 {time(m.at)} {m.text}
               </button>
               <Button
@@ -180,7 +394,7 @@ export function Library({
             </div>
           ))}
         </div>
-      )}
+      </Activity>
       <Divider
         axis="left"
         label="Media panel width"

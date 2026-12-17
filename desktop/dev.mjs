@@ -1,0 +1,73 @@
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import path from "node:path";
+import electron from "electron";
+import { createServer } from "vite-plus";
+
+let child, timer;
+let rebuildModel = false;
+function restart() {
+  if (rebuildModel) {
+    const build = spawnSync(process.execPath, [process.env.npm_execpath, "run", "build:model"], {
+      stdio: "inherit",
+    });
+    if (build.status !== 0) {
+      return;
+    }
+    rebuildModel = false;
+  }
+  if (child?.connected) {
+    child.send("restart");
+  }
+}
+
+const server = await createServer({
+  server: { host: "127.0.0.1" },
+  plugins: [
+    {
+      name: "clawcut-desktop",
+      hotUpdate({ file }) {
+        if (this.environment.name !== "client") {
+          return;
+        }
+        const name = path.relative(process.cwd(), file).split(path.sep).join("/");
+        if (name === "src/model.ts") {
+          rebuildModel = true;
+        } else if (!/^desktop\/(main\.mjs|openclaw\.mjs|openshell\.mjs|preload\.cjs)$/.test(name)) {
+          return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(restart, 150);
+        // The new window will load the shared model after the main process rebuilds.
+        return [];
+      },
+    },
+  ],
+});
+try {
+  await server.listen();
+  server.printUrls();
+  const { port } = server.httpServer.address();
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => child?.kill(signal));
+  }
+  while (true) {
+    child = spawn(electron, ["."], {
+      env: { ...process.env, CLAWCUT_DEV_PORT: String(port), CLAWCUT_DEVTOOLS: "1" },
+      stdio: ["inherit", "inherit", "inherit", "ipc"],
+    });
+    const [code, signal] = await once(child, "exit");
+    if (code === 75) {
+      server.config.logger.info("Restarting Electron…");
+      continue;
+    }
+    if (signal) {
+      server.config.logger.error(`Electron exited with ${signal}`);
+    }
+    process.exitCode = code ?? (signal === "SIGINT" ? 130 : 1);
+    break;
+  }
+} finally {
+  clearTimeout(timer);
+  await server.close();
+}

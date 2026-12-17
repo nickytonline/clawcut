@@ -34,6 +34,7 @@ export function Timeline({
   seek,
   select,
   openNote,
+  activeNoteId,
   selected,
   command,
   thumb,
@@ -45,6 +46,7 @@ export function Timeline({
   seek: (f: number) => void;
   select: (id: string | undefined) => void;
   openNote: (id: string) => void;
+  activeNoteId?: string;
   selected?: string;
   command: (s: string) => void;
   thumb: (a: Asset) => string;
@@ -286,12 +288,15 @@ export function Timeline({
                     key={n.id}
                     className="pin"
                     data-frame={noteFrame(p, n)}
-                    aria-haspopup="dialog"
-                    title={"Open note · " + n.text}
+                    aria-current={n.id === activeNoteId ? "true" : undefined}
+                    title={"Edit note · " + n.text}
                     aria-label={n.text}
                     style={{ left: "clamp(10px, " + percent(noteFrame(p, n)) + ", 100% - 10px)" }}
                     onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => openNote(n.id)}
+                    onClick={() => {
+                      seek(noteFrame(p, n));
+                      openNote(n.id);
+                    }}
                   >
                     <Flag fill="currentColor" />
                   </button>

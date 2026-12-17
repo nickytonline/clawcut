@@ -18,7 +18,11 @@ import {
 import { ask, localModels } from "./openclaw.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
-const page = pathToFileURL(path.join(base, "dist/index.html")).href;
+const devPort = process.env.CLAWCUT_DEV_PORT;
+const development = !app.isPackaged && devPort && /^\d{1,5}$/.test(devPort);
+const page = development
+  ? `http://127.0.0.1:${devPort}/`
+  : pathToFileURL(path.join(base, "dist/index.html")).href;
 let win,
   session,
   dirty = false;
@@ -28,7 +32,7 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true },
   },
 ]);
-if (!app.isPackaged && process.env.CLAWCUT_DEVTOOLS === "1") {
+if (development && process.env.CLAWCUT_DEVTOOLS === "1") {
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   app.commandLine.appendSwitch("remote-debugging-port", "9222");
 }
@@ -303,6 +307,7 @@ app
       minHeight: 700,
       backgroundColor: "#101114",
       webPreferences: {
+        devTools: Boolean(development),
         sandbox: true,
         nodeIntegration: false,
         contextIsolation: true,
@@ -312,17 +317,22 @@ app
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (event) => event.preventDefault());
     win.webContents.session.setPermissionRequestHandler((_web, _perm, cb) => cb(false));
+    const canClose = () =>
+      !dirty ||
+      dialog.showMessageBoxSync(win, {
+        message: "Discard unsaved changes?",
+        buttons: ["Keep editing", "Discard"],
+        cancelId: 0,
+      }) === 1;
     win.on("close", (event) => {
-      if (
-        dirty &&
-        dialog.showMessageBoxSync(win, {
-          message: "Discard unsaved changes?",
-          buttons: ["Keep editing", "Discard"],
-          cancelId: 0,
-        }) === 0
-      )
-        event.preventDefault();
+      if (!canClose()) event.preventDefault();
     });
+    if (development) {
+      process.on("message", (message) => {
+        // Only the dev launcher interprets this exit code as a restart.
+        if (message === "restart" && canClose()) app.exit(75);
+      });
+    }
     const item = (label, key, action) => ({
       label,
       accelerator: "CmdOrCtrl+" + key,
@@ -337,7 +347,7 @@ app
             item("New Project…", "N", "new"),
             item("Open Project…", "O", "open"),
             item("Save Project", "S", "save"),
-            item("Import Media…", "I", "import"),
+            item("Add Media…", "I", "import"),
             item("Export…", "E", "export"),
             { role: "close" },
           ],

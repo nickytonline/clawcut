@@ -247,6 +247,26 @@ textarea::placeholder {
   border: 1px solid #393a40;
   height: 32px;
 }
+.media-filter {
+  width: 32px;
+  padding: 0;
+}
+.media-filter[data-active="true"],
+.media-filter[aria-expanded="true"],
+.filter-chip {
+  color: #ff9688;
+  background: #ff705e16;
+  border: 1px solid #ff705e66;
+}
+.filter-chip {
+  padding: 3px 7px;
+  gap: 5px;
+  border-radius: 12px;
+}
+.filter-chip svg {
+  width: 13px;
+  height: 13px;
+}
 .assets {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -398,7 +418,7 @@ h3 {
 .timer,
 .tc,
 .ruler,
-article > button,
+.note-time,
 kbd {
   font-family: ui-monospace, Menlo, monospace;
   font-variant-numeric: tabular-nums;
@@ -546,8 +566,42 @@ article {
   overflow-wrap: anywhere;
   user-select: text;
 }
-article > button {
+.note-card[aria-current] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: #302528;
+}
+.note-summary {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+  justify-content: stretch;
+  text-align: left;
+  white-space: pre-wrap;
+  font-weight: 400;
+}
+.note-time {
   color: #ff9387;
+  font-size: 12px;
+}
+.note-time svg {
+  color: var(--dim);
+  width: 13px;
+  height: 13px;
+}
+.note-summary small {
+  color: #ffc264;
+}
+.note-card .row {
+  margin: 8px 0 0;
+}
+.note-card select {
+  width: auto;
+  margin: 0;
+  padding: 6px 9px;
+}
+.note-card .primary {
+  padding: 6px 10px;
+  font-size: 12px;
 }
 .timeline {
   height: 100%;
@@ -897,6 +951,12 @@ main > .error,
 }
 .timeline-menu {
   min-width: 208px;
+}
+.media-menu {
+  min-width: 158px;
+}
+.timeline-menu,
+.media-menu {
   max-height: var(--available-height);
   overflow: auto;
   background: #24252a;
@@ -914,7 +974,8 @@ main > .error,
     monospace;
   padding: 6px 10px;
 }
-.timeline-menu [role="menuitem"] {
+.timeline-menu [role="menuitem"],
+.media-menu [role="menuitemradio"] {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -923,7 +984,8 @@ main > .error,
   cursor: pointer;
   outline: none;
 }
-.timeline-menu [role="menuitem"][data-highlighted] {
+.timeline-menu [role="menuitem"][data-highlighted],
+.media-menu [role="menuitemradio"][data-highlighted] {
   background: #3a3c44;
 }
 .timeline-menu [data-disabled] {
@@ -952,4 +1014,10 @@ main > .error,
 .ruler button.pin:hover {
   background: #584729;
   color: #ffd48b;
+}
+.ruler button.pin[aria-current] {
+  z-index: 3;
+  color: #211010;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px #141518;
 }

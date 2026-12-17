@@ -50,12 +50,20 @@ npm start
 In a fresh terminal, enable mise and run `source .venv/bin/activate` from the
 repository root before starting the desktop app or tests.
 
-| Command         | Purpose                                                                                 |
-| --------------- | --------------------------------------------------------------------------------------- |
-| `npm start`     | Build the renderer and launch Electron for project folders, local media, and exports.   |
-| `npm run dev`   | Run the browser demo with Vite+ hot reload. Open the local URL printed in the terminal. |
-| `npm run check` | Run static checks.                                                                      |
-| `npm test`      | Run automated tests.                                                                    |
+| Command           | Purpose                                                                 |
+| ----------------- | ----------------------------------------------------------------------- |
+| `npm run dev`     | Launch Electron with Vite+ hot module replacement and React Fast Refresh. |
+| `npm run dev:web` | Run the browser demo at the URL printed in the terminal.                 |
+| `npm start`       | Build the renderer and launch Electron from the local build.             |
+| `npm run check`   | Run static checks.                                                       |
+| `npm test`        | Run automated tests.                                                     |
+
+Use `npm run dev` for desktop development. CSS and compatible React component
+edits update the open window and preserve editor state. Changes to the main
+process, preload, or OpenClaw integration restart Electron. Editing
+`src/model.ts` rebuilds the shared model before restarting. Save your project
+before a restart and reopen it afterward. Python worker edits take effect on
+the next media operation. Quit Electron to stop the dev server.
 
 For a desktop smoke test, create a project in an empty folder, import a short
 screen recording and a voiceover, and add them to the timeline. Trim a clip,
@@ -87,7 +95,9 @@ the window. The browser build only runs this sample.
    playhead, N adds a review note, M adds a story beat, and ? shows shortcuts.
    Right-click the timeline or press Shift+F10 on a focused clip or ruler
    to add a note or story beat. A clip’s menu also offers split, settings,
-   and delete. Click a yellow flag to open that note and update its text or status.
+   and delete. Click a note in the sidebar or its yellow flag to jump to it and
+   edit it inline. The selected note and flag stay highlighted. Choose **Save note**
+   (⌘/Ctrl+Enter) to apply the text and status together, or Escape to cancel.
    Use Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z to undo and redo. Transcript accepts
    a text file or pasted lines such as `4.5 Open the dashboard`, in seconds.
 5. Save to update `project.json`. External edits to this file prompt for

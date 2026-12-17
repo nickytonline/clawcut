@@ -9,10 +9,12 @@ import { addClip } from "../out/model.js";
 const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
   dialog: vi.fn(),
+  confirm: vi.fn(),
+  exit: vi.fn(),
   request: undefined,
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: true, whenReady: () => Promise.resolve(), on: vi.fn() },
+  app: { isPackaged: true, whenReady: () => Promise.resolve(), on: vi.fn(), exit: shell.exit },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {
     webContents = {
@@ -26,7 +28,7 @@ vi.mock("electron", () => ({
       shell.event.senderFrame.url = url;
     }
   },
-  dialog: { showOpenDialog: shell.dialog },
+  dialog: { showOpenDialog: shell.dialog, showMessageBoxSync: shell.confirm },
   ipcMain: {
     handle: (_, callback) => {
       shell.request = callback;
@@ -38,7 +40,10 @@ vi.mock("electron", () => ({
 }));
 
 it("creates a folder, imports media, saves, previews and detects conflicting external edits", async () => {
+  vi.stubEnv("CLAWCUT_DEV_PORT", "5173");
   await import("./main.mjs");
+  vi.unstubAllEnvs();
+  expect(shell.event.senderFrame.url).toMatch(/^file:.*\/dist\/index\.html$/);
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-folder-"));
   try {
     const folder = path.join(dir, "Demo");
@@ -79,3 +84,36 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     await fs.rm(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+it("limits dev IPC to the active Vite page and asks before a restart discards edits", async () => {
+  vi.resetModules();
+  const { app } = await import("electron");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-dev-"));
+  const listeners = new Set(process.listeners("message"));
+  app.isPackaged = false;
+  vi.stubEnv("CLAWCUT_DEV_PORT", "5188");
+  try {
+    await import("./main.mjs");
+    const frame = shell.event.senderFrame;
+    expect(frame.url).toBe("http://127.0.0.1:5188/");
+    frame.url = "http://127.0.0.1:5189/";
+    await expect(shell.request(shell.event, "new")).rejects.toThrow("Invalid sender");
+    frame.url = "http://127.0.0.1:5188/#/";
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    await shell.request(shell.event, "dirty", { id, value: true });
+    const restart = process.listeners("message").find((fn) => !listeners.has(fn));
+    shell.confirm.mockReturnValueOnce(0).mockReturnValueOnce(1);
+    restart("restart");
+    expect(shell.exit).not.toHaveBeenCalled();
+    restart("restart");
+    expect(shell.exit).toHaveBeenCalledWith(75);
+  } finally {
+    for (const fn of process.listeners("message")) {
+      if (!listeners.has(fn)) process.off("message", fn);
+    }
+    app.isPackaged = true;
+    vi.unstubAllEnvs();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});

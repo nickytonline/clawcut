@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import clawLogo from "./assets/claw.png";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { z } from "zod";
 import {
@@ -48,6 +49,7 @@ import {
 import { Button, Modal, Divider, playback } from "./ui";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
+import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
@@ -78,8 +80,9 @@ export function Editor() {
     [future, redo] = useState<Project[]>([]);
   const [at, setAt] = useState(132),
     [selected, select] = useState<string | undefined>("c0");
-  const [noteId, setNoteId] = useState<string>();
-  const activeNote = p.notes.find((n) => n.id === noteId);
+  const [activeNote, setActiveNote] = useState<NoteSelection>();
+  const [showReopenNotice, setShowReopenNotice] = useState(false);
+  const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
   const [modal, show] = useState(""),
     [error, fail] = useState(""),
     [busy, status] = useState("");
@@ -154,11 +157,9 @@ export function Editor() {
   function openNote(id: string) {
     const note = p.notes.find((n) => n.id === id);
     if (!note) return;
-    seek(noteFrame(p, note));
     changeTab("Notes");
-    setNoteId(id);
+    setActiveNote({ id, editing: true });
     fail("");
-    show("review");
   }
   function play() {
     if (playing) {
@@ -194,20 +195,30 @@ export function Editor() {
   useEffect(() => {
     if (id) void desktop.invoke("dirty", { id, value: p !== saved });
   }, [id, p, saved]);
+  function applyProject(next: Project) {
+    set(next);
+    setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
+    if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
+      setActiveNote(undefined);
+    }
+  }
   function edit(next: Project, fromImport = false) {
     try {
-      if (busy && !fromImport) return;
+      if (busy && !fromImport) {
+        return false;
+      }
       projectSchema.parse(next);
       stop();
       past((h) => [...h.slice(-79), p]);
       redo([]);
-      set(next);
-      setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
+      applyProject(next);
       if (!next.clips.some((c) => c.id === selected)) select(undefined);
       show("");
       fail("");
+      return true;
     } catch (e) {
       fail(displayError(e));
+      return false;
     }
   }
   function add(a: Asset, t: Clip["track"] = "voice", pos?: number) {
@@ -232,6 +243,7 @@ export function Editor() {
     redo([]);
     select(undefined);
     setAt(0);
+    setActiveNote(undefined);
     changeTab("Media");
     show("");
 
@@ -333,8 +345,7 @@ export function Editor() {
             past([...history, p]);
             redo(future.slice(0, -1));
           }
-          set(target);
-          setAt(Math.max(0, Math.min(at, compile(target).duration - 1)));
+          applyProject(target);
           show("");
         }
         return;
@@ -439,7 +450,7 @@ export function Editor() {
         [FilePlus, "New project", "new"],
         [FolderOpen, "Open project", "open"],
         [Save, "Save project", "save"],
-        [Upload, "Import media", "import"],
+        [Upload, "Add media", "import"],
         [FileText, "Import transcript", "transcript"],
       ].map(([Icon, label, k]) => (
         <button key={String(k)} onClick={() => command(String(k))}>
@@ -455,7 +466,7 @@ export function Editor() {
         <div className="flex items-center gap-3">
           <div className="brand">
             <span className="shrink-0 p-[8px]">
-              <img src="./claw.png" width="100" height="50" alt="" />
+              <img src={clawLogo} width="100" height="50" alt="" />
             </span>
             Claw Cut
           </div>
@@ -516,6 +527,12 @@ export function Editor() {
           p={p}
           tab={tab}
           changeTab={changeTab}
+          activeNote={activeNote}
+          openNote={openNote}
+          finishNote={(id) => setActiveNote({ id, editing: false })}
+          noteModified={() => {
+            if (!reopenNoticeDismissed) setShowReopenNotice(true);
+          }}
           command={command}
           thumb={thumb}
           add={add}
@@ -523,7 +540,7 @@ export function Editor() {
           seek={seek}
           left={left}
           resize={L}
-          key={id}
+          key={generation}
         />
         <section className={"viewer " + (full ? "full" : "")}>
           <div className="panel-title row">
@@ -650,6 +667,7 @@ export function Editor() {
           p={p}
           selected={selected}
           select={select}
+          activeNoteId={activeNote?.id}
           openNote={openNote}
           at={at}
           seek={seek}
@@ -660,6 +678,29 @@ export function Editor() {
         />
       </div>
       {!modal && errorBox}
+      {showReopenNotice && (
+        <Modal
+          title="Note reopened"
+          close={() => {
+            setShowReopenNotice(false);
+            show("");
+          }}
+        >
+          <p>This note was modified, so its status has been set back to Open.</p>
+          <label className="notice-choice">
+            <input
+              type="checkbox"
+              onChange={(event) => {
+                if (event.target.checked) setReopenNoticeDismissed(true);
+              }}
+            />
+            Don’t show this again
+          </label>
+          <button type="button" className="primary" onClick={() => setShowReopenNotice(false)}>
+            Continue editing
+          </button>
+        </Modal>
+      )}
       {external.data && (
         <button className="notice" onClick={() => command("reload")}>
           Project changed on disk · Reload
@@ -699,53 +740,6 @@ export function Editor() {
               <kbd>{k === " " ? "Space" : k}</kbd>
             </div>
           )),
-        )}
-      {modal === "review" &&
-        activeNote &&
-        dialog(
-          "Review note",
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              const text = String(data.get("text")).trim();
-              const status = data.get("status") as typeof activeNote.status;
-              if (activeNote.text === text && activeNote.status === status) {
-                show("");
-                return;
-              }
-              edit({
-                ...p,
-                notes: p.notes.map((n) => (n === activeNote ? { ...n, text, status } : n)),
-              });
-            }}
-          >
-            <label>
-              {time(noteFrame(p, activeNote))}
-              {activeNote.clip
-                ? " · Clip"
-                : activeNote.end !== undefined
-                  ? " – " + time(activeNote.end)
-                  : ""}
-              <textarea
-                name="text"
-                aria-label="Note text"
-                rows={4}
-                required
-                maxLength={1500}
-                defaultValue={activeNote.text}
-              />
-            </label>
-            <label>
-              Review status
-              <select name="status" defaultValue={activeNote.status}>
-                <option value="open">Open</option>
-                <option value="addressed">Addressed</option>
-                <option value="accepted">Accepted</option>
-              </select>
-            </label>
-            <button className="primary">Save note</button>
-          </form>,
         )}
       {modal === "clip" &&
         picked &&
@@ -858,12 +852,13 @@ export function Editor() {
                 text = String(data.get("text")).trim();
               if (modal === "note") {
                 const pin = data.has("pin");
-                edit({
+                const noteId = uid();
+                const added = edit({
                   ...p,
                   notes: [
                     ...p.notes,
                     {
-                      id: uid(),
+                      id: noteId,
                       text,
                       status: "open",
                       at,
@@ -872,7 +867,10 @@ export function Editor() {
                     },
                   ],
                 });
-                changeTab("Notes");
+                if (added) {
+                  setActiveNote({ id: noteId, editing: false });
+                  changeTab("Notes");
+                }
               } else if (modal === "card") {
                 const c: Clip = {
                   id: uid(),
