@@ -98,11 +98,11 @@ const application = path.resolve(import.meta.dirname, "..");
 async function findTool(name, key, appDir, env) {
   let configured = env[key]?.trim();
   if (!configured) {
-    const local = await fs.readFile(path.join(appDir, ".env.local"), "utf8").catch((error) => {
-      if (error.code === "ENOENT") {
+    const local = await fs.readFile(path.join(appDir, ".env.local"), "utf8").catch((error_) => {
+      if (error_ && typeof error_ === "object" && "code" in error_ && error_.code === "ENOENT") {
         return "";
       }
-      throw error;
+      throw error_;
     });
     configured = parseEnv(local)[key]?.trim();
   }
