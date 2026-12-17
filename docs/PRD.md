@@ -1,4 +1,4 @@
-# Claw Cut: Product requirements
+# Clawcut product requirements
 
 **Status:** Draft  
 **Date:** 2026-12-16
@@ -7,13 +7,13 @@
 
 Making a polished work demo video takes more than recording a screen. The editor has to choose and order takes, trim pauses, line up narration, keep the story clear, handle different screen shapes, add branded cards, and review the result repeatedly. Small changes often mean another round of manual timeline work and another export.
 
-I have been editing videos for work and looking for ways to use agentic workflows to speed up putting them together. Agents are good at taking direction, inspecting project information, and carrying out repeatable operations. Video editing still needs a person to make creative decisions and judge whether the result works. Claw Cut connects those strengths: an agent helps with mechanical and review-heavy work while the project stays understandable, inspectable, and under the editor's control.
+I have been editing videos for work and looking for ways to use agentic workflows to speed up putting them together. Agents are good at taking direction, inspecting project information, and carrying out repeatable operations. Video editing still needs a person to make creative decisions and judge whether the result works. Clawcut connects those strengths: an agent helps with mechanical and review-heavy work while the project stays understandable, inspectable, and under the editor's control.
 
 The name joins the editing action of a cut with OpenClaw's claw.
 
 ## Product
 
-Claw Cut helps a person turn recorded work demos into reviewed, exportable videos. It combines a visual timeline editor, a predictable project format, a local rendering pipeline, and an in-editor agent panel powered by OpenClaw. The agent can assist with bounded tasks such as organizing clips, suggesting trims, applying requested edits, or addressing review notes. The person remains responsible for the story and final approval.
+Clawcut helps a person turn recorded work demos into reviewed, exportable videos. It combines a visual timeline editor, a predictable project format, a local rendering pipeline, and an in-editor agent panel powered by OpenClaw. The agent can assist with bounded tasks such as organizing clips, suggesting trims, applying requested edits, or addressing review notes. The person remains responsible for the story and final approval.
 
 The first product is for narrated software demonstrations assembled from screen recordings, voiceover, and a small set of reusable visual assets. It is not intended to replace a general-purpose nonlinear editor.
 
@@ -81,7 +81,8 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Make a curated set of local media tools available to the agent, starting with ffmpeg, ffprobe, Python, and approved video scripts.
 - Keep installed tools and their dependencies outside the project folder and read-only to the agent. Limit agent writes to the session workspace. Apply project edits through the editor after approval.
 - Give media tools a dedicated scratch directory for temporary renders and intermediates. Prefer a project-local hidden directory such as `.clawcut/tmp` unless testing shows a sandbox-private temp directory works better; keep scratch files out of final exports and define cleanup behavior.
-- Expose supported operations through a Claw Cut tool broker that validates arguments and resolves media paths inside the active project folder.
+- Expose supported operations through a Clawcut tool broker that validates arguments and resolves media paths inside the active project folder.
+- Let the agent request named, project-scoped media analysis operations through the broker. For the first example, detect dead air at the beginning and end of a selected clip locally, then return a proposed frame-accurate trim for review. Keep media and analysis local; do not give OpenClaw raw shell or unrestricted FFmpeg access.
 - Treat the tool catalog and the filesystem sandbox as separate controls: allowing a tool to run must not give it access to files outside the project folder.
 - Keep the exact list of tools, whether any raw command interface is needed, and how tool versions are managed open for implementation.
 
@@ -89,7 +90,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 - Make Chrome DevTools MCP available to OpenClaw for inspecting and interacting with the editor UI during development and troubleshooting.
 - Prefer connecting to the active Electron renderer when the development build exposes a suitable DevTools Protocol endpoint. If that is unsupported or unreliable, use a separate isolated Chrome instance against the same app UI.
-- Use this as a UI inspection tool, not as a replacement for Claw Cut's project-scoped editing operations.
+- Use this as a UI inspection tool, not as a replacement for Clawcut's project-scoped editing operations.
 - Enable Electron remote debugging only in development or test builds, and keep its endpoint restricted to local use.
 
 #### Project and media
@@ -112,12 +113,15 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 #### OpenClaw agent panel
 
 - Provide an in-editor panel as the primary user-facing OpenClaw integration.
+- Let the person start a new chat and reopen previous chats in the current project. Changing chats clears the draft and dismisses unapproved edits. Each request gets the current timeline context and a fresh OpenClaw session, even when the person reopens an earlier chat.
+- Keep reusable prompts available throughout the conversation. Insert them into the editable draft for review before sending. In an empty composer, Up recalls the current project's previous questions and Down moves forward to a blank draft. Editing a recalled question ends history navigation.
 - Let the person ask about the current project, discuss timeline notes, and request bounded editing help without leaving the editor.
 - Show when the agent is working, what it proposed or changed, and any questions or errors. Keep the timeline and review controls available so the person can judge its work.
 - Use an Ollama endpoint with a local model as the default model route. Let the person choose a different provider, including frontier models, when they prefer.
 - Make the selected provider and model visible. For remote providers, explain what project or timeline text will be sent and require the person to opt into that provider.
 - Expose project context and editing capabilities through a documented, constrained interface suitable for OpenClaw.
 - Start with useful operations: inspect the timeline, summarize project state, propose edits, apply supported edits, and read or update review notes.
+- Support requests such as “remove the dead air at the beginning and end of overview.mp4” by identifying the timeline clip, asking the local media worker to analyze its audio, and proposing a trim in frames. Show the detected boundaries and resulting duration; require approval, preserve undo, and leave the source media unchanged. If the clip has no usable audio or silence cannot be detected confidently, explain that and make no change.
 - Validate applied changes against project rules and report the result in plain language.
 - Record agent edits in the same undo and version history as UI edits.
 - Keep media local; only send the minimum timeline text needed for an explicitly configured model interaction.
@@ -169,7 +173,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - **Model access:** Use a local Ollama endpoint by default. Allow the person to select frontier models, with the provider and text shared with it made clear.
 - **Desktop shell:** Electron. The renderer remains the Vite+ React SPA and communicates with privileged desktop or Python functionality through a deliberate boundary. Decide the Electron build and packaging tools during implementation. Options include Electron Forge with its Vite plugin or electron-vite for building, and Electron Forge or electron-builder for packaging and distribution.
 - **Agent sandbox:** Use NVIDIA OpenShell for OpenClaw and its child processes. The desktop broker supplies the approved timeline context and mediates project operations. Keep source media, project files and provider credentials on the host. If isolation cannot be established, stop the agent request and keep local editing available.
-- **Agent tools:** Keep approved tools (for example, ffmpeg, ffprobe, Python, and video scripts) in a curated catalog exposed by Claw Cut. Sandbox filesystem and network rules remain in force for every tool invocation.
+- **Agent tools:** Keep approved tools (for example, ffmpeg, ffprobe, Python, and video scripts) in a curated catalog exposed by Clawcut. Sandbox filesystem and network rules remain in force for every tool invocation.
 - **UI inspection:** Evaluate Chrome DevTools MCP against the Electron renderer's Chrome DevTools Protocol endpoint. Treat this as a development and troubleshooting integration; do not expose remote debugging in production builds.
 - **Initial media target:** Narrated software demos and common landscape and portrait outputs. Exact output formats and quality defaults will be decided during implementation.
 
@@ -191,11 +195,11 @@ Create a usable project format and a thin editing workflow around one real narra
 
 ## Later: integrate the existing scripting pipeline
 
-There is an existing collection of scripts and workflows for assembling narrated work videos. Bring that pipeline into Claw Cut over time, after the first editor and agent workflow is established. Identify which scripts, formats, and conventions are worth reusing, then integrate or replace them incrementally so useful work is preserved and the pipeline can be driven from the project and editor.
+There is an existing collection of scripts and workflows for assembling narrated work videos. Bring that pipeline into Clawcut over time, after the first editor and agent workflow is established. Identify which scripts, formats, and conventions are worth reusing, then integrate or replace them incrementally so useful work is preserved and the pipeline can be driven from the project and editor.
 
 ## Stretch goal: turn agent work into editor tools
 
-As people use agents to edit, look for repeated, reliable workflows that can become deterministic operations in Claw Cut itself. A recurring request an agent handles well could become a named edit, check, or timeline action with predictable results and tests. First learn which agentic workflows are useful in V1, then promote stable ones into editor tooling.
+As people use agents to edit, look for repeated, reliable workflows that can become deterministic operations in Clawcut itself. A recurring request an agent handles well could become a named edit, check, or timeline action with predictable results and tests. First learn which agentic workflows are useful in V1, then promote stable ones into editor tooling.
 
 ## Stretch goal: detach clip audio
 
@@ -205,11 +209,13 @@ Allow a person to extract or detach audio embedded in a video clip into its own 
 
 The first milestone uses a project-local Vite+ install, an Electron main process with a sandboxed preload, Zod schemas, and a Python worker. The development toolchain uses mise with Node 26 and Python 3.15. Distribution packaging remains open.
 
-The project format is version 1 of `project.json`. Imports copy originals under `media/`. Cuts use integer frames at 30 fps. The first outputs are landscape and portrait MP4 at 1920 × 1080 or 1080 × 1920, with H.264 video and AAC stereo audio. Preview uses the same plan at half resolution. Exports have numbered directories, immutable-by-convention project snapshots, technical checks and story-beat frames. The editor keeps the current undo stack in memory. The bundled sample is a temporary UI exercise.
+The project format is version 1 of `project.json`. Imports copy originals under `media/`. Cuts use integer frames at 30 fps. The first outputs are landscape and portrait MP4 at 1920 × 1080 or 1080 × 1920, with H.264 video and AAC stereo audio. Preview uses the same plan at half resolution. Exports have numbered directories, immutable-by-convention project snapshots, technical checks and story-beat frames. The editor keeps the current undo stack in memory. Electron opens a saved demo project under the default `Documents/Clawcut` projects folder on first launch. Settings let the person choose a different projects folder. The demo includes local generated media so the agent can work as soon as the app opens.
 
-The initial OpenClaw integration uses a custom panel and one local CLI turn per request within a saved project session. All proposed edits require approval. The desktop app brokers timeline context and model access. It defaults to the installed Ollama models at 127.0.0.1:11434 and offers an explicit per-request OpenAI option. It retains the latest 100 completed exchanges in a project-local file separate from export snapshots. Prior chat is excluded from new requests.
+The initial OpenClaw integration uses a custom panel and one local CLI turn per request within a saved project session. All proposed edits require approval. The desktop app brokers timeline context and model access. It defaults to the installed Ollama models at 127.0.0.1:11434 and offers an explicit per-request OpenAI option. Clawcut retains the latest 100 completed exchanges across all chats in the project's `.clawcut/conversation.json`, separate from export snapshots. Chat IDs group the saved exchanges for display only. Prior chat is excluded from new requests.
 
 The desktop runs OpenClaw inside a fresh NVIDIA OpenShell sandbox for each model request. The host project stays outside the sandbox. A fixed bridge carries authenticated requests over standard input and output to the desktop broker. The isolation check requires a successful workspace write and a denied read of a known test file. Verify the live gateway, policy and model before release. See the [setup guide](../README.md#openshell-setup).
+
+For local Ollama requests Clawcut registers a [media MCP tool](media-jobs.md) with OpenClaw on the temporary loopback listener. The broker can keep the first N seconds or the first half of a named or selected clip. For dead air it measures quiet edges in the current source range through the local worker. Job status and pending edits live in a separate Zustand store. Show removals on the timeline, offer playback of the proposed cut, and commit only on approval. Independent voice and music tracks keep their positions. Transcription remains a separate future capability.
 
 ## Open questions
 
@@ -217,7 +223,7 @@ The desktop runs OpenClaw inside a fresh NVIDIA OpenShell sandbox for each model
 - How should OpenClaw configuration, conversation history, and memory be isolated and persisted per project without granting access to a user's global agent workspace?
 - Which global media tools should be available to the agent, and should it invoke only named operations through the tool broker or also have a constrained command interface?
 - Can Chrome DevTools MCP reliably inspect the Electron renderer over its DevTools Protocol endpoint, or should UI automation use a separate isolated Chrome instance?
-- Should temporary media files live in a project-local scratch directory or a separately allowed sandbox temp directory, and when should Claw Cut clean them up?
+- Should temporary media files live in a project-local scratch directory or a separately allowed sandbox temp directory, and when should Clawcut clean them up?
 - Which export formats and aspect ratios are required for the first real project?
 - Which review and technical checks are essential for the first release?
 - Which parts of the existing scripting pipeline should be integrated, and in what order?

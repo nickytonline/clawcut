@@ -1,0 +1,50 @@
+# Media jobs and OpenClaw
+
+Clawcut registers one tool, `media__propose_trim`, for each local Ollama turn. To try it on the desktop demo, ask “Keep the first five seconds of Overview.mp4”. At 30 fps the retained range is 150 frames starting at the clip’s current source offset.
+
+```mermaid
+sequenceDiagram
+    participant UI as Editor
+    participant E as Electron
+    participant A as OpenClaw in OpenShell
+    participant O as Ollama
+    participant W as Python and FFmpeg
+    UI->>E: Question and current project snapshot
+    E->>A: Start local session with temporary MCP configuration
+    A->>E: Discover media tool
+    E->>O: Fixed instructions and previewed timeline context
+    O-->>E: Structured decision
+    E-->>A: Function call for the approved tool
+    A->>E: MCP tools/call
+    E-->>UI: Job started
+    opt Trim quiet edges
+        E->>W: Analyze current source range
+        W-->>E: Quiet frame counts or reason to skip
+    end
+    E-->>UI: Job finished
+    E-->>A: Validated result
+    E-->>UI: Proposal for review
+    UI->>UI: Apply once or dismiss
+```
+
+## Scope of a turn
+
+The desktop process starts a temporary listener on 127.0.0.1. The model relay and Streamable HTTP MCP route have separate random credentials. Inside OpenShell, a separate listener on the sandbox loopback forwards only the model and MCP routes over the sandbox process’s standard streams. OpenClaw has no host project mount. Electron controls the active project and resolves the media path for the local worker. Only the local route registers the tool. The tool accepts a timeline clip ID, mode and optional duration. The broker checks the target against the validated request snapshot. The Python worker checks the project path again.
+
+OpenClaw lists tools before the relay asks Ollama for a JSON decision. For tool requests the relay converts that decision into a streaming function call. The broker accepts one matching call and supplies its result directly for the follow-up completion. This keeps audio, source paths and arbitrary CLI messages out of model requests. Ordinary discussion and supported edits still use the structured reply format.
+
+## Trim modes
+
+| Mode | Behavior |
+| --- | --- |
+| `first_seconds` | Round seconds to the nearest frame and keep that many frames from the current in point. |
+| `first_half` | Keep the first half, rounding down to a whole frame. |
+| `edge_silence` | Measure audio peaks across channels in 1,600-sample windows at 48 kHz. Trim each edge with at least nine consecutive frames below −45 dBFS, leaving three frames of padding. |
+
+Missing, muted, entirely quiet or incomplete audio yields an explanation. Interior pauses are preserved. The generated Overview.mp4 has no audio stream. The separate demo voice and music tracks stay at their existing times when video is shortened.
+
+## Review
+
+The preload subscription forwards job state over IPC. The transient Zustand store filters by project session, request and job ID. Cancellation aborts the active request and analysis process group. The editor validates the proposed project with the shared edit operations. Hatched overlays show removals on the original timeline. **Preview trim** feeds the proposed project to the existing preview renderer and shows its timeline. **Show original** restores the previous playhead. **Apply edits** commits that same snapshot to project history in one undoable edit. A changed base project invalidates the proposal.
+
+See [OpenClaw MCP configuration](https://docs.openclaw.ai/tools/mcp) and [tool discovery](https://docs.openclaw.ai/tools/tool-search).

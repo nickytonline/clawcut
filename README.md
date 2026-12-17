@@ -1,6 +1,6 @@
-# Claw Cut
+# Clawcut
 
-Claw Cut is a local desktop editor for narrated software demos. See the
+Clawcut is a local desktop editor for narrated software demos. See the
 [product requirements](docs/PRD.md) for the editing and review workflow.
 
 ## Prerequisites
@@ -50,13 +50,13 @@ npm start
 In a fresh terminal, enable mise and run `source .venv/bin/activate` from the
 repository root before starting the desktop app or tests.
 
-| Command           | Purpose                                                                 |
-| ----------------- | ----------------------------------------------------------------------- |
+| Command           | Purpose                                                                   |
+| ----------------- | ------------------------------------------------------------------------- |
 | `npm run dev`     | Launch Electron with Vite+ hot module replacement and React Fast Refresh. |
-| `npm run dev:web` | Run the browser demo at the URL printed in the terminal.                 |
-| `npm start`       | Build the renderer and launch Electron from the local build.             |
-| `npm run check`   | Run static checks.                                                       |
-| `npm test`        | Run automated tests.                                                     |
+| `npm run dev:web` | Run the browser demo at the URL printed in the terminal.                  |
+| `npm start`       | Build the renderer and launch Electron from the local build.              |
+| `npm run check`   | Run static checks.                                                        |
+| `npm test`        | Run automated tests.                                                      |
 
 Use `npm run dev` for desktop development. CSS and compatible React component
 edits update the open window and preserve editor state. Changes to the main
@@ -81,9 +81,10 @@ The initial Orbit tour is an editable, silent sample made of illustrations
 and example waveforms. Its edits last until you open another project or close
 the window. The browser build only runs this sample.
 
-1. In Electron, use the project menu or **File → New Project** to pick an
-   empty folder. Use **Open Project** for an existing Claw Cut folder.
-2. Import recordings, images, voiceover and music. Claw Cut copies originals
+1. On first launch, Clawcut opens a saved demo project in `Documents/Clawcut`.
+   Change the projects folder in Settings. Use **File → New Project** to pick
+   another folder, or **Open Project** for an existing project.
+2. Import recordings, images, voiceover and music. Clawcut copies originals
    into `media/` and prepares thumbnails and waveforms. Click to append,
    or drag an asset to its track. Audio defaults to Voice. The plus next to
    an audio filename adds it as Music.
@@ -111,7 +112,7 @@ the window. The browser build only runs this sample.
 
 Temporary renders live in `.clawcut/tmp/`. The worker cleans its staging
 directory on completion. The app retains up to two recent previews per
-session. With Claw Cut closed you can remove the scratch directory.
+session. With Clawcut closed you can remove the scratch directory.
 Keep the other project files together when moving a project.
 
 ## OpenClaw
@@ -161,16 +162,23 @@ anywhere through the file picker. The editor copies it into the project's
   review notes. Keep sensitive information out of requests and notes.
 - OpenAI is optional. It requires `OPENAI_API_KEY` in the desktop environment,
   a model selection and native confirmation of each request. Media, paths,
-  transcript phrases and previous exchanges are excluded. The desktop app
-  keeps the last 100 completed questions and replies in
-  `.clawcut/conversation.json`. That file travels with the project.
+  transcript phrases and previous exchanges are excluded.
+- **New chat** clears the panel, draft and pending proposal. Use the history
+  menu next to it to reopen a saved chat. Clawcut stores the project's last
+  100 completed exchanges across all chats in `.clawcut/conversation.json`.
+  Older messages without a chat ID appear together. Press ↑ in an empty
+  composer to recall a previous question from any chat in the project.
+  Each Send starts a fresh OpenClaw session with the current timeline context.
+  Refer to clips or notes directly because earlier exchanges are never sent.
 - The response contract is `{answer, edits}` with at most ten edits.
   `src/model.ts` defines the strict schemas and operations. Supported
   proposals are trim (source offset and duration in frames), mute, layout,
   move (zero-based video index), note status and new comment. The panel
   requires approval and rejects stale edits. The renderer and agent share
-  validation, undo and export behavior. The CLI gets no raw shell or media
-  operations. Only the desktop worker calls Python, FFprobe and FFmpeg.
+  validation, undo and export behavior. On Ollama turns OpenClaw discovers
+  the [media tool](docs/media-jobs.md) over authenticated loopback HTTP.
+  Electron resolves clip IDs and dispatches analysis to the local worker.
+  The sandbox receives no shell tool or direct access to media.
 
 ### Development inspection
 
