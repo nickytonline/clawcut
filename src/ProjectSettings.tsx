@@ -165,13 +165,13 @@ export default function ProjectSettings({ id }: { id: string }) {
               }
             }}
           >
-            {save.isPending ? "Saving…" : "Save and restart agent"}
+            {save.isPending ? "Saving…" : "Save"}
           </button>
         </div>
       </fieldset>
       {save.isSuccess && (
         <p role="status" className="mt-3">
-          Settings saved. Check the Agent panel for restart status.
+          Settings saved.
         </p>
       )}
       {save.isError && (

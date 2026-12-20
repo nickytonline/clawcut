@@ -52,6 +52,7 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     const boxes = el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(Array.from(boxes, (box) => box.checked)).toEqual([false, false]);
     await click('[aria-label="Include subdomains of example.com"]');
+    expect(el.querySelector("button.primary")?.textContent).toBe("Save");
     await click("button.primary");
     expect(invoke).toHaveBeenCalledWith("saveProjectSettings", {
       id: "demo",
@@ -66,6 +67,7 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
       });
     });
     expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(el.querySelector('[role="status"]')?.textContent).toBe("Settings saved.");
     await click('button.soft[type="button"]');
     await click("button.primary");
     expect(invoke).toHaveBeenLastCalledWith("saveProjectSettings", { id: "demo", domains: [] });

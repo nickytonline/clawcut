@@ -141,9 +141,8 @@ access starts blocked. Importing media through the editor still works.
    `images.assets.example.com`. Clawcut sends both `example.com` and
    `**.example.com` to [OpenShell](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/policies/schema).
    Enter a specific hostname if you only trust one subdomain.
-3. Choose **Save and restart agent**. Clawcut replaces this project's
-   sandbox and warms up OpenClaw. Wait for **Ready** in the Agent panel.
-   To revoke all external access, choose **Clear list** and save again.
+3. Choose **Save**. To revoke all external access, choose **Clear list**
+   and save again.
 
 With Ollama selected, try “Check network access to example.com” and
 “Check network access to example.org” with only `example.com` allowed.

@@ -21,7 +21,7 @@ A healthy Gateway stays warm across saves, model changes and chat changes. A bou
 
 The desktop validates `.clawcut/network.json` independently of timeline saves and undo. A matching local approval under the app's user data directory is bound to the folder path and the identity of its `.clawcut` directory. Missing, invalid or unapproved settings grant no external access. Review a shared project's domains before saving them locally.
 
-Finish any active turn before choosing **Save and restart agent**. Saving closes the old sandbox, creates a new one with the approved network rules and repeats the startup checks. The OpenShell service, timeline, chat and project log stay open. The raw log viewer switches to the new sandbox. Clearing the list and saving restores default denial. The desktop uses the bundled filesystem policy for every sandbox. Only sandbox Node receives the read-only HTTPS grants on port 443.
+Finish any active turn before choosing **Save**. Clawcut automatically closes the old sandbox, creates a new one with the approved network rules and repeats the startup checks. The OpenShell service, timeline, chat and project log stay open. The raw log viewer switches to the new sandbox. Clearing the list and saving restores default denial. The desktop uses the bundled filesystem policy for every sandbox. Only sandbox Node receives the read-only HTTPS grants on port 443.
 
 ## One question
 
