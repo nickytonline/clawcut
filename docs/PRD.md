@@ -73,6 +73,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 #### Project folder and agent boundary
 
 - A project is a folder. The person can create a project folder or open an existing one, and save project changes within it.
+- On macOS, let local MCP clients and sandboxed OpenClaw inspect the open cut and request reviewable changes through the desktop broker. See the [editor MCP requirements](editor-mcp.md).
 - Start one sandboxed OpenClaw Gateway in the background as soon as a saved folder opens or a new project is saved. Reuse it across requests and chats until the project closes or changes. Let early requests wait for readiness. See the [agent lifecycle](agent-lifecycle.md). Electron retains control of the host project folder.
 - Keep the agent's filesystem access confined to the active project folder. Enforce this at the operating-system or sandbox boundary; setting the working directory or telling the agent to stay in the folder is not sufficient.
 - If a new project has not been saved to a folder yet, ask the person to choose a folder before starting its agent session.
