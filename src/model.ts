@@ -222,6 +222,14 @@ export const reply = z.strictObject({
   answer: z.string().min(1).max(4000),
   edits: z.array(operation).max(10),
 });
+// Only the desktop can attach an image proposal. The model reply stays strict.
+export const imagePreview = z.strictObject({
+  width: z.int().positive().max(16_000_000),
+  height: z.int().positive().max(16_000_000),
+  thumbnail: z.string().max(200_000).base64(),
+});
+export const editorReply = reply.extend({ image: imagePreview.optional() });
+export type EditorReply = z.infer<typeof editorReply>;
 export type Reply = z.infer<typeof reply>;
 type Revision = { clipId: string; maxFrames: number };
 export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {

@@ -223,6 +223,7 @@ export function startSandbox(cli, config, port, log, domains = []) {
     signal,
     ready: ready.promise.finally(() => clearTimeout(timeout)),
     check: (events, domain) => check(events, domain),
+    download: (events, image) => check(events, image.hostname, image),
     async run(hostPort, requestSignal) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();

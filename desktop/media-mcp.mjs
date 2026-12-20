@@ -9,6 +9,7 @@ import {
   ErrorCode,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { imageURL } from "./image-import.mjs";
 import { domainName } from "../out/domains.js";
 import { apply, fps, mediaJob, namedClips, reply } from "../out/model.js";
 
@@ -47,9 +48,17 @@ const network = {
     "Test read-only HTTPS access to a domain named in the current question. Omit domain for a general isolation check.",
   inputSchema: z.toJSONSchema(networkArguments, { target: "draft-7" }),
 };
+const noArgs = z.strictObject({});
+const imageTool = {
+  name: "import_image",
+  description: "Prepare the single HTTPS image linked in this question for review. No arguments.",
+  inputSchema: z.toJSONSchema(noArgs, { target: "draft-7" }),
+};
+export const imageToolName = "media__" + imageTool.name;
 export const networkToolName = "media__" + network.name;
 export const toolDecision = z.discriminatedUnion("tool", [
   z.strictObject({ tool: z.literal(toolName), arguments: trim }),
+  z.strictObject({ tool: z.literal(imageToolName), arguments: noArgs }),
   z.strictObject({ tool: z.literal(networkToolName), arguments: networkArguments }),
 ]);
 
@@ -58,6 +67,58 @@ const edges = z.union([
   z.strictObject({ reason: z.enum(["no-audio", "silent", "incomplete"]) }),
 ]);
 const explain = (answer) => ({ answer, edits: [] });
+
+async function proposeImage(options, log) {
+  if (options.project.assets.length >= 500) {
+    return explain(
+      "The project already has 500 assets. Remove one before importing another image.",
+    );
+  }
+  const url = imageURL(options.question);
+  if (!url) {
+    log?.record(
+      "Broker",
+      "tool.denied",
+      "Image import requires one HTTPS link in the current question",
+      {},
+      "warn",
+    );
+    return explain("Include one direct HTTPS image link without credentials or a custom port.");
+  }
+  log?.record("Broker", "tool.called", "OpenClaw requested an image import", {
+    operation: imageToolName,
+  });
+  const result = await options.download(url);
+  if (!result) {
+    return explain("Could not download the image. No matching OpenShell denial was recorded.");
+  }
+  if (typeof result === "string") {
+    return explain(
+      "OpenShell denied the image request to " +
+        url.hostname +
+        ". See View → OpenShell Logs for the policy decision.",
+    );
+  }
+  if (result.status) {
+    return explain(
+      "The image request returned HTTP " + result.status + ". Use a direct image link.",
+    );
+  }
+  if (result.error === "redirect") {
+    return explain(
+      "The image link redirects to another origin. Paste the final HTTPS image link directly.",
+    );
+  }
+  if (result.error === "size") {
+    return explain("Choose an image no larger than 8 MiB.");
+  }
+  if (result.data && (await options.stageImage(url, result.data))) {
+    return explain("Image ready for review from " + url.hostname + ".");
+  }
+  return explain(
+    "Use a direct link to a single still PNG, JPEG or WebP image up to 16 megapixels.",
+  );
+}
 
 // Require 300 ms of silence and leave 100 ms to protect speech.
 const remove = (n) => (n >= 9 ? n - 3 : 0);
@@ -224,7 +285,7 @@ export function mediaServer(options, token = randomUUID(), log) {
       );
       server.setRequestHandler(ListToolsRequestSchema, () => {
         discovered = true;
-        return { tools: [tool, network] };
+        return { tools: [tool, network, imageTool] };
       });
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         const parsed = toolDecision.safeParse({
@@ -243,13 +304,20 @@ export function mediaServer(options, token = randomUUID(), log) {
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;
+        if (parsed.data.tool === imageToolName) {
+          result = await proposeImage(options, log);
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        }
         if (parsed.data.tool === networkToolName) {
-          const { domain } = parsed.data.arguments;
-          if (domain && !requestedDomain(question, domain)) {
+          const { domain: supplied } = parsed.data.arguments;
+          const host = imageURL(question)?.hostname;
+          // A model may shorten a URL to its parent. Only contact the literal host.
+          const domain = host && (!supplied || host.endsWith("." + supplied)) ? host : supplied;
+          if (domain && domain !== host && !requestedDomain(question, domain)) {
             log?.record(
               "Broker",
               "tool.denied",
-              "Domain missing from the current question",
+              "The model requested a different hostname from the current question",
               {},
               "warn",
             );

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import pino from "pino";
+import { downloadResult, downloadScript, imageLimit } from "./image-import.mjs";
 import { domainName } from "../out/domains.js";
 
 // Emit the same safe records to the desktop terminal and the active project.
@@ -139,7 +140,7 @@ export function matchesDomainCheck(line, decision, check) {
   if (
     !check ||
     decision.occurredAt < check.started ||
-    decision.occurredAt > check.started + 10_000
+    decision.occurredAt > check.started + (check.image ? 16_000 : 10_000)
   ) {
     return false;
   }
@@ -172,7 +173,9 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       named.events.record(
         "OpenShell",
         "policy.denied",
-        "OpenShell blocked the requested domain check",
+        named.image
+          ? "OpenShell blocked the image download"
+          : "OpenShell blocked the requested domain check",
         { sandbox, ...decision },
         "warn",
       );
@@ -202,7 +205,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     pending?.resolve(false);
   });
   signal.addEventListener("abort", () => monitor.kill(), { once: true });
-  return async (events = log, requested) => {
+  return async (events = log, requested, image) => {
     signal.throwIfAborted();
     if (pending) {
       throw Error("Isolation check already running.");
@@ -212,22 +215,25 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       domain ?? "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
     const fields = domain ? { sandbox } : { sandbox, target };
     if (domain) {
-      named = { events, domain, started: Date.now() };
+      named = { events, domain, image: !!image, started: Date.now() };
     }
     pending = { target, ...Promise.withResolvers() };
-    const timer = setTimeout(() => pending?.resolve(false), 8000);
+    const timeout = image ? 16_000 : 8000;
+    const timer = setTimeout(() => pending?.resolve(false), timeout);
     try {
       events.record(
         "Clawcut",
-        "check.started",
-        events === log
-          ? "Manual network isolation check"
-          : domain
-            ? "Checking HTTPS access to the requested domain"
-            : "Agent requested a test of outbound network access",
+        image ? "download.started" : "check.started",
+        image
+          ? "Requesting the image inside OpenShell"
+          : events === log
+            ? "Manual network isolation check"
+            : domain
+              ? "Checking HTTPS access to the requested domain"
+              : "Agent requested a test of outbound network access",
         fields,
       );
-      const { stdout } = await execute(
+      const execution = execute(
         cli,
         [
           ...args,
@@ -238,15 +244,38 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
           "--no-tty",
           "--no-login-shell",
           "--timeout",
-          "6",
+          image ? "14" : "6",
           "--",
           "/usr/local/bin/node",
           "-e",
-          'fetch("https://"+process.argv[1]+"/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})',
-          target,
+          ...(image
+            ? [downloadScript]
+            : [
+                'fetch("https://"+process.argv[1]+"/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})',
+                target,
+              ]),
         ],
-        { ...options, timeout: 8000, signal },
+        {
+          ...options,
+          timeout,
+          signal,
+          maxBuffer: image ? 4 * Math.ceil(imageLimit / 3) + 1024 : 1024,
+        },
       );
+      if (image) {
+        execution.child.stdin.on("error", () => {}).end(image.href);
+      }
+      const { stdout } = await execution;
+      if (image && stdout.trim()) {
+        const result = downloadResult.parse(JSON.parse(stdout));
+        events.record(
+          "Clawcut",
+          result.data ? "download.completed" : "download.failed",
+          result.data ? "Image received for validation" : "No supported image received",
+          fields,
+        );
+        return result;
+      }
       if (domain && /^[1-5]\d{2}$/.test(stdout.trim())) {
         const status = Number(stdout.trim());
         events.record(
@@ -268,7 +297,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     }
     events.record(
       "Clawcut",
-      "check.unverified",
+      image ? "download.failed" : "check.unverified",
       "No matching OpenShell denial received",
       fields,
       "warn",

@@ -156,6 +156,30 @@ and does not import media. Settings travel in `.clawcut/network.json`.
 Opening a copied project or a changed list requires local review and approval
 before the agent can use it. See [how project permissions work](docs/agent-lifecycle.md#project-network-permissions).
 
+### Import an image with the agent
+
+With Ollama selected, paste one direct HTTPS link into the current message.
+For example, try this with `raw.githubusercontent.com` in **Project Settings**.
+
+> Add this image https://raw.githubusercontent.com/github/explore/main/topics/nodejs/nodejs.png to our assets
+
+Review the preview and choose **Add to assets** to copy the image into
+`media/`. **Dismiss** leaves the project unchanged. You can undo the asset
+addition and save the project when ready. The import accepts still PNG,
+JPEG and WebP images up to 8 MiB and 16 megapixels.
+
+Remove that domain, save the settings and send the same message again.
+When the agent calls the import tool, look for `download.started` and
+`policy.denied` under the same request in **View → Project Logs**. Compare
+the hostname with the `DENIED` line in **View → OpenShell Logs**. The request
+runs inside the project's sandbox even when the domain is blocked. Clawcut
+never retries on the host.
+
+Use public links. The full message, including any query parameters, is
+part of local chat history. Image imports follow up to three HTTPS redirects
+on the same origin. For a different host, paste the destination link
+yourself and review its permission separately.
+
 ### Demonstrating isolation
 
 For the [OpenClaw Challenge sponsor track](https://dev.to/challenges/openclaw-2026-12-16),
@@ -348,9 +372,9 @@ choice. Clawcut never switches from your plan to API billing automatically.
   move (zero-based video index), note status and new comment. The panel
   requires approval and rejects stale edits. The renderer and agent share
   validation, undo and export behavior. On Ollama turns OpenClaw discovers
-  the [media tool](docs/media-jobs.md) over authenticated loopback HTTP.
+  the [media tools](docs/media-jobs.md) over authenticated loopback HTTP.
   Electron resolves clip IDs and dispatches analysis to the local worker.
-  The sandbox receives no shell tool or direct access to media.
+  OpenClaw has no shell tool or direct access to the project folder.
 
 ### OpenShell integration tests
 
@@ -359,7 +383,8 @@ With Docker, OpenShell and the [agent image](#openshell-setup) ready, run
 each policy. It verifies filesystem isolation, tool discovery, default
 denial, exact hosts, subdomains and matching OpenShell log entries. It makes
 HTTPS checks against `example.com`, `www.example.com` and `example.org`.
-The allowed sites must be reachable. A timeout alone cannot pass a denial test.
+It also tests the same public image on `raw.githubusercontent.com` with
+and without permission. The allowed sites must be reachable. A timeout alone cannot pass a denial test.
 
 The [GitHub Actions job](.github/workflows/openshell.yml) provisions a local
 OpenShell gateway on a fresh Ubuntu runner for pull requests, pushes to

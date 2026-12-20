@@ -18,7 +18,8 @@ import {
   chatContext,
   apply,
   context,
-  reply,
+  editorReply,
+  assetSchema,
   compile,
   fps,
   time,
@@ -208,7 +209,7 @@ export function Agent({
       if (!id) {
         throw Error("Choose a saved project first");
       }
-      const response = reply.parse(
+      const response = editorReply.parse(
         await window.desktop.invoke("ask", {
           request,
           chatId,
@@ -224,8 +225,9 @@ export function Agent({
           model,
         }),
       );
-      return response.edits.length
+      return response.edits.length || response.image
         ? {
+            image: response.image,
             request,
             p: base,
             edits: response.edits,
@@ -249,7 +251,7 @@ export function Agent({
     }
   }, [prior.data, activeChat, task.isPending, proposal, error]);
   function switchChat(chat: string) {
-    if (task.isPending || chat === activeChat) {
+    if (task.isPending || addImage.isPending || chat === activeChat) {
       return;
     }
     dismiss();
@@ -259,7 +261,22 @@ export function Agent({
     composer.current?.focus();
   }
   const prompt = context(project, text.trim(), at, selected, memory);
-  const waiting = task.isPending || updatingHistory || (!!id && prior.isPending);
+  const addImage = useMutation({
+    mutationFn: async (request: string) =>
+      assetSchema.parse(await window.desktop.invoke("addImage", { id, request })),
+    onSuccess: (asset, request) => {
+      if (review.getState().proposal?.request !== request || proposal?.p !== project) {
+        setError("Project changed. Ask again to refresh.");
+        return;
+      }
+      if (edit({ ...project, assets: [...project.assets, asset] }, request)) {
+        review.reset();
+      }
+    },
+    onError: (e) => setError(e.message),
+  });
+  const waiting =
+    addImage.isPending || task.isPending || updatingHistory || (!!id && prior.isPending);
   function send() {
     if (!id) {
       save();
@@ -348,7 +365,7 @@ export function Agent({
         <ChatPicker
           history={prior.data}
           active={activeChat}
-          disabled={task.isPending}
+          disabled={task.isPending || addImage.isPending}
           onSelect={switchChat}
           composer={composer}
         />
@@ -439,7 +456,19 @@ export function Agent({
         )}
         {proposal && (
           <div className="proposal">
-            <h3>Proposed changes</h3>
+            <h3>{proposal.image ? "Image preview" : "Proposed changes"}</h3>
+            {proposal.image && (
+              <>
+                <img
+                  className="max-h-44 max-w-full"
+                  alt="Image to add to assets"
+                  src={"data:image/jpeg;base64," + proposal.image.thumbnail}
+                />
+                <p>
+                  {proposal.image.width} × {proposal.image.height}
+                </p>
+              </>
+            )}
             {proposal.edits.map((e, i) => {
               const c = compile(proposal.p).clips.findIndex((c) => "id" in e && e.id === c.id);
               const clip = proposal.p.clips[c];
@@ -493,6 +522,15 @@ export function Agent({
             )}
             {proposal.p !== project ? (
               <p>Timeline changed. Ask again to refresh.</p>
+            ) : proposal.image ? (
+              <button
+                className="primary"
+                type="button"
+                disabled={addImage.isPending}
+                onClick={() => addImage.mutate(proposal.request)}
+              >
+                {addImage.isPending ? "Adding…" : "Add to assets"}
+              </button>
             ) : (
               <button
                 type="button"
@@ -511,7 +549,7 @@ export function Agent({
                 Apply edits
               </button>
             )}
-            <button type="button" onClick={dismiss}>
+            <button type="button" disabled={addImage.isPending} onClick={dismiss}>
               Dismiss
             </button>
           </div>

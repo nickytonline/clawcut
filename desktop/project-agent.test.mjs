@@ -32,7 +32,13 @@ function fixture() {
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         });
         expect(await response.json()).toMatchObject({
-          result: { tools: [{ name: "propose_trim" }, { name: "check_network_access" }] },
+          result: {
+            tools: [
+              { name: "propose_trim" },
+              { name: "check_network_access" },
+              { name: "import_image" },
+            ],
+          },
         });
         return JSON.stringify({ answer: "ready", edits: [] });
       })

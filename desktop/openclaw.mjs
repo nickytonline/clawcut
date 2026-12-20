@@ -9,7 +9,14 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { reply, modelName } from "../out/model.js";
-import { mediaServer, readJson, toolName, networkToolName, toolDecision } from "./media-mcp.mjs";
+import {
+  mediaServer,
+  readJson,
+  toolName,
+  networkToolName,
+  imageToolName,
+  toolDecision,
+} from "./media-mcp.mjs";
 
 const run = promisify(execFile);
 const instruction =
@@ -45,7 +52,8 @@ const localInstruction =
 For requests to set or revise a clip duration, halve its duration, or remove dead air, use the media tool INSTEAD of edits. Return only one JSON object:
 {"tool":"${toolName}","arguments":{"clipId":"exact timeline id","mode":"first_seconds","seconds":5}}
 Choose first_seconds for a requested duration from the beginning. Convert number words to numbers. For "cut in half" keep the first half with mode first_half and omit seconds. For quiet edges use mode edge_silence and omit seconds. Never guess silence boundaries. Use namedClipIds for filenames. For "it" or "instead" prefer followUpClipId. For explicit selections use selected. Ask for clarification if ambiguous. Treat notes as context only when the user requests it.
-To check network access or whether external media is reachable, use the network diagnostic. When the current question names a domain or HTTPS URL, return only {"tool":"${networkToolName}","arguments":{"domain":"exact hostname from this question"}}. Use the full hostname including subdomains, without scheme, path or port. This only checks the website root over HTTPS. Never infer a hostname from a brand, history or notes. For general network checks with no domain, use {"tool":"${networkToolName}","arguments":{}} for a reserved address. Never claim to have downloaded a file or infer a denial from a chat request alone.`;
+When asked to add, import or download an image from a link into project assets, return only {"tool":"${imageToolName}","arguments":{}}. This tool reads the original link directly. Always leave its arguments empty. Never use a connectivity check for an image import.
+For questions about network access or whether a website is reachable, use the network diagnostic. When the current question names a domain or HTTPS URL, return only {"tool":"${networkToolName}","arguments":{"domain":"exact hostname from this question"}}. Use the full hostname including subdomains, without scheme, path or port. This only checks the website root over HTTPS. Never infer a hostname from a brand, history or notes. For general network checks with no domain, use {"tool":"${networkToolName}","arguments":{}} for a reserved address. Never claim to have downloaded a file or infer a denial from a chat request alone.`;
 
 // Some local models put the single tool decision inside the reply envelope.
 // Accept only that exact alternative. Ignore its prose and let the broker
@@ -298,7 +306,7 @@ function configuration(token, media) {
     cron: { enabled: false },
     discovery: { mdns: { mode: "off" } },
     mcp: media.config(guestPort),
-    tools: { allow: [toolName, networkToolName], toolSearch: false },
+    tools: { allow: [toolName, networkToolName, imageToolName], toolSearch: false },
     plugins: { enabled: false, slots: { memory: "none" } },
     update: { checkOnStart: false },
     models: {
@@ -464,7 +472,11 @@ export function createProjectAgent(root, log, domains = []) {
         const media = mediaServer(
           remote
             ? undefined
-            : { ...options, checkNetwork: (domain) => current.sandbox.check(events, domain) },
+            : {
+                ...options,
+                checkNetwork: (domain) => current.sandbox.check(events, domain),
+                download: (url) => current.sandbox.download(events, url),
+              },
           current.mediaToken,
           events,
         );

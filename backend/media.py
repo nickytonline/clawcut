@@ -1,5 +1,7 @@
 """Local media worker. stdin carries one validated job from the desktop process."""
+import base64
 import datetime
+from io import BytesIO
 import json
 import math
 from pathlib import Path
@@ -50,6 +52,27 @@ def probe(path):
     return dict(kind="image" if still else "video" if video else "audio",
                 frames=max(1, round(duration * 30)), audio=audio,
                 width=video.get("width", 0), height=video.get("height", 0), peaks=[])
+
+
+def inspect_image(data):
+    """Decode only bounded still images. No URL, filesystem path or media playlist."""
+    from PIL import Image, ImageOps
+    raw = base64.b64decode(data, validate=True)
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError("Image too large")
+    formats = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
+    with Image.open(BytesIO(raw), formats=list(formats)) as image:
+        if image.width * image.height > 16_000_000 or getattr(image, "is_animated", False):
+            raise ValueError("Expected a still image up to 16 megapixels")
+        extension = formats[image.format]
+        image.load()
+        oriented = ImageOps.exif_transpose(image)
+        width, height = oriented.size
+        oriented.thumbnail((320, 180))
+        thumb = BytesIO()
+        oriented.convert("RGB").save(thumb, format="JPEG")
+        return dict(extension=extension, width=width, height=height,
+                    thumbnail=base64.b64encode(thumb.getvalue()).decode("ascii"))
 
 
 def prepare(root, relative):
@@ -205,6 +228,8 @@ def process(root, job):
         if directory.is_symlink():
             raise ValueError("Unsafe project directory")
         directory.mkdir(exist_ok=True)
+    if job["op"] == "inspect-image":
+        return inspect_image(job["data"])
     if job["op"] == "prepare":
         return prepare(root, job["path"])
     if job["op"] == "edge-silence":

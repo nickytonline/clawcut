@@ -36,3 +36,20 @@ class MediaTest(TestCase):
         for path in ["../secret", "media/link.mp4", "https://example.org/a.mp4"]:
             with self.assertRaises(ValueError):
                 process(self.root, dict(op="prepare", path=path))
+
+    def test_remote_still_image(self):
+        from base64 import b64encode, b64decode
+        from io import BytesIO
+        from PIL import Image
+        for kind, extension in [("PNG", "png"), ("JPEG", "jpg"), ("WEBP", "webp")]:
+            raw = BytesIO()
+            Image.new("RGB", (384, 384)).save(raw, kind)
+            result = process(self.root, dict(op="inspect-image",
+                                             data=b64encode(raw.getvalue()).decode("ascii")))
+            self.assertEqual(result["extension"], extension)
+            self.assertEqual((result["width"], result["height"]), (384, 384))
+            with Image.open(BytesIO(b64decode(result["thumbnail"]))) as thumb:
+                self.assertEqual(thumb.size, (180, 180))
+        self.assertFalse(list((self.root / "media").iterdir()))
+        with self.assertRaises(OSError):
+            process(self.root, dict(op="inspect-image", data=b64encode(b"<html>").decode("ascii")))

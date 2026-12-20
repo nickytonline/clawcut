@@ -27,7 +27,7 @@ Finish any active turn before choosing **Save**. Clawcut automatically closes th
 
 1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim goes directly to the [media broker](media-jobs.md), even during startup.
 2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. **Single request** omits history. **Conversation** adds up to three exchanges from the selected chat. The last 100 completed exchanges live in `.clawcut/conversation.json`.
-3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. Both the optional ChatGPT plan and OpenAI API routes require native confirmation every time. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching trim or network check. The sandbox has no mount of the project or Desktop.
+3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. Both the optional ChatGPT plan and OpenAI API routes require native confirmation every time. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching trim, network check or image import. The sandbox has no mount of the project or Desktop.
 4. The temporary listener closes. A proposal needs review before it changes the timeline. A failed request is never replayed automatically.
 
 Cancelling while startup is in progress withdraws the waiting question. Cancelling an active Gateway turn aborts the provider request and replaces the interrupted sandbox so late results cannot affect another turn. A cancelled project picker or a declined discard prompt keeps the existing agent.
@@ -43,7 +43,7 @@ Each accepted question gets a fresh request ID. **Project Logs** shows its first
 - Expand **Prompt** on `request.started` as soon as you submit a question. **Response** on `request.completed` shows the final answer. A failed or cancelled turn keeps the prompt and records the outcome.
 - Expand `model.started` for the instructions and timeline context sent to the provider. Expand `model.completed` for its response, which can be a tool decision. Direct trims skip both model events.
 - Enable **Show chat text** to display prompts and replies as they arrive. With **Denials only** selected, expand **Original prompt** on a linked denial to see the question, including any URL you typed. Manual checks and startup probes have no chat prompt.
-- A general check uses a unique reserved address. A named check matches the host, sandbox and decision time within ten seconds of starting the check. The raw OpenShell event contains the destination. Named hosts stay out of structured metadata.
+- A general check uses a unique reserved address. A named check matches the host, sandbox and decision time within ten seconds of starting the check. Image imports use the same matching rules with a sixteen-second window. The raw OpenShell event contains the destination. Named hosts stay out of structured metadata.
 
 Private text lives in memory separately from structured events. It stays out of terminal logs, clipboard copies and default JSON exports. File export includes it only if you select **Include prompts and responses in export** and confirm. This also includes linked prompts in a denials-only export. Project conversation history is stored separately.
 
@@ -51,7 +51,7 @@ Private text lives in memory separately from structured events. It stays out of 
 | --- | --- |
 | Bridge · `probe.denied` | During startup the guest wrote under `/sandbox` and received `EACCES` or `EPERM` reading `/clawcut-denied.txt`. The image build checks that its non-root user can read this file before policy enforcement. It contains only `synthetic test fixture`. Missing files or a successful read fail startup. |
 | OpenShell · `policy.denied` | An explicit OCSF denial from the active sandbox’s [OpenShell log stream](https://docs.nvidia.com/openshell/latest/tutorials/first-network-policy). Only recognized decisions appear. A filesystem permission error may only be visible inside the guest. |
-| Broker · `tool.called` | OpenClaw invoked the network check after a matching local model decision. Expand the preceding `model.completed` to see what the model requested. |
+| Broker · `tool.called` | OpenClaw invoked a tool after a matching local model decision. Expand the preceding `model.completed` to see what the model requested. |
 | Broker · `request.denied` or `tool.denied` | The desktop rejected an unexpected relay request or unauthorized tool call. A plain-language refusal from a model is just a chat response. |
 | OpenClaw · `agent.ready` | Time spent starting the sandbox, Gateway and discovery turn. |
 | Ollama, ChatGPT or OpenAI · `model.completed` | Provider round trip, including any model loading and generation. |
@@ -66,6 +66,8 @@ With Ollama selected, ask the agent to check network access. The model can reque
 
 - Without a domain, the broker chooses a fresh reserved `.invalid` address. **Run isolation check** in Project Logs always uses this mode. Match the address in `check.started`, `policy.denied` and the original OpenShell line.
 - With a domain, the broker requires that exact hostname in the current question, either alone or in an HTTPS URL. A host supplied only by notes or previous messages is rejected by the broker. Sandbox Node sends a single `HEAD` request to the HTTPS root without following redirects. A response produces `check.completed` with the HTTP status. A matched OpenShell denial produces `policy.denied`. Try the [project settings example](../README.md#project-settings).
+
+An [image import](../README.md#import-an-image-with-the-agent) uses `media__import_image`. It requests the full HTTPS image URL in the active sandbox. Follow the request ID from `download.started` to `download.completed` and `image.validated`, or to a matching OpenShell `policy.denied`. Only **Add to assets** writes project media and emits `import.completed`. A different-origin redirect stops at the downloader. It does not count as an OpenShell denial.
 
 One attempt can yield both `NET:REFUSE` for DNS and `NET:OPEN` for the blocked connection. The second can arrive after the reply. A timeout or ordinary network failure alone is inconclusive. The test verifies a policy decision for that destination. A successful root check says nothing about the availability of a particular image or path.
 

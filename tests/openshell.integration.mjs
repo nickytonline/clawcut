@@ -7,18 +7,22 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createProjectAgent } from "../desktop/openclaw.mjs";
-import { networkToolName } from "../desktop/media-mcp.mjs";
+import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
 
 const exact = { host: "example.com", includeSubdomains: false };
+const imageHost = "raw.githubusercontent.com";
 const project = empty("Integration");
 for (const [title, domains, allowed, blocked] of [
   ["default deny", [], [], ["example.com"]],
   ["exact host", [exact], ["example.com"], ["www.example.com"]],
   [
     "include subdomains",
-    [{ ...exact, includeSubdomains: true }],
+    [
+      { ...exact, includeSubdomains: true },
+      { host: imageHost, includeSubdomains: false },
+    ],
     ["example.com", "www.example.com"],
     ["example.org"],
   ],
@@ -26,7 +30,7 @@ for (const [title, domains, allowed, blocked] of [
   test(title, { timeout: 360_000 }, async (t) => {
     const root = await mkdtemp(path.join(tmpdir(), "clawcut-integration-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    let domain;
+    let decision;
     const model = "integration:local";
     const original = globalThis.fetch;
     t.mock.method(globalThis, "fetch", (url, options) => {
@@ -34,7 +38,7 @@ for (const [title, domains, allowed, blocked] of [
         return Response.json({ models: [{ name: model }] });
       }
       if (url === "http://127.0.0.1:11434/v1/chat/completions") {
-        const content = JSON.stringify({ tool: networkToolName, arguments: { domain } });
+        const content = JSON.stringify(decision);
         return Response.json({ choices: [{ message: { content } }] });
       }
       assert.match(String(url), /^http:\/\/127\.0\.0\.1:\d+\/(mcp|v1\/chat\/completions)$/);
@@ -46,8 +50,8 @@ for (const [title, domains, allowed, blocked] of [
       await agent.close();
       assert(!log.entries.some((e) => e.event === "cleanup.failed"), "Sandbox cleanup failed");
     });
-    for (domain of [...allowed, ...blocked]) {
-      const question = "Check network access to " + domain;
+    async function ask(question, tool, args, stageImage) {
+      decision = { tool, arguments: args };
       const events = log.request();
       events.record("Clawcut", "request.started", "Received", {}, "info", { prompt: question });
       const { requestId } = log.entries[0];
@@ -56,9 +60,15 @@ for (const [title, domains, allowed, blocked] of [
         question,
         signal: t.signal,
         log: events,
+        stageImage,
       });
       const turn = log.entries.filter((e) => e.requestId === requestId);
-      assert(turn.some((e) => e.event === "tool.called" && e.operation === networkToolName));
+      assert(turn.some((e) => e.event === "tool.called" && e.operation === tool));
+      return { result, turn };
+    }
+    for (const domain of [...allowed, ...blocked]) {
+      const question = "Check network access to " + domain;
+      const { result, turn } = await ask(question, networkToolName, { domain });
       assert(turn.some((e) => e.event === "check.started"));
       if (allowed.includes(domain)) {
         assert.match(result.answer, /HTTP [23]\d\d/);
@@ -73,6 +83,30 @@ for (const [title, domains, allowed, blocked] of [
       }
       assert(!JSON.stringify(log.snapshot(false, false)).includes(domain));
     }
+    // Exercise the same image URL in different real sandboxes. No desktop
+    // fetch is permitted by the loopback assertion in the provider stub.
+    const href = "https://" + imageHost + "/github/explore/main/topics/nodejs/nodejs.png";
+    const question = "Add this image " + href + " to our assets";
+    let received;
+    const { result, turn } = await ask(question, imageToolName, {}, (url, data) => {
+      assert.equal(url.href, href);
+      received = Buffer.from(data, "base64");
+      return true;
+    });
+    assert(turn.some((e) => e.event === "download.started"));
+    if (domains.some((d) => d.host === imageHost)) {
+      assert.match(result.answer, /ready for review/);
+      assert.equal(received.subarray(1, 4).toString(), "PNG");
+      assert(turn.some((e) => e.event === "download.completed"));
+    } else {
+      assert.equal(received, undefined);
+      assert.match(result.answer, /OpenShell denied/);
+      const denial = turn.find((e) => e.event === "policy.denied" && e.source === "OpenShell");
+      assert(denial);
+      assert.equal(log.detail(denial.detailId).prompt, question);
+      assert(log.openShell().lines.some((row) => row.denied && row.line.includes(imageHost)));
+    }
+    assert(!JSON.stringify(log.snapshot(false, false)).includes(imageHost));
     assert.equal(log.entries.filter((e) => e.event === "agent.ready").length, 1);
     assert(
       log.entries.some((e) => e.event === "probe.denied" && ["EACCES", "EPERM"].includes(e.reason)),

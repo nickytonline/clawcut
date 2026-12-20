@@ -1,5 +1,11 @@
 # Media jobs and OpenClaw
 
+## Image imports
+
+For [image imports](../README.md#import-an-image-with-the-agent), the local model selects `media__import_image` with no arguments. The broker reads one explicit HTTPS URL from the current question. The model cannot supply a replacement host, path, query or filename. The broker passes the URL over standard input to a fixed Node program inside the project's OpenShell sandbox. The network policy applies to every request, including up to three same-origin redirects. There is no host download path.
+
+The guest bounds the response to 8 MiB. The local Python worker uses Pillow to validate a single still PNG, JPEG or WebP up to 16 megapixels and generate a thumbnail. Only the desktop can attach a preview to a reply. Original bytes stay in memory until the person accepts the proposal. The desktop writes a fresh file under `media/` and a thumbnail under `.clawcut/`. Undo removes the asset from the library and leaves the file available for redo. Dismissal, a new question, changing permissions or closing the project invalidates the pending import.
+
 ## Direct duration trims
 
 With Ollama selected, Electron checks the complete request after verifying the timeline context. “Keep the first five seconds of Overview.mp4” calls the local trim broker directly. At 30 fps the retained range is 150 frames starting at the clip’s current source offset. The broker validates the proposal and publishes the same job events as an MCP call. The chat records **Local trim** as the source.
@@ -8,7 +14,7 @@ The command must identify one clip by name, selection or playhead. If a filename
 
 ## Model requests
 
-Other local requests go to OpenClaw. The [project Gateway](agent-lifecycle.md) exposes `media__propose_trim` and a separate [network diagnostic](agent-lifecycle.md#reading-openshell-logs), `media__check_network_access`. The diagnostic accepts an optional hostname from the current question. It checks only the HTTPS root using the [project network permissions](agent-lifecycle.md#project-network-permissions). With no hostname it tests a fresh reserved address. Each local turn has its own authorization. The sequence below shows a model request that uses the tool.
+Other local requests go to OpenClaw. The [project Gateway](agent-lifecycle.md) exposes `media__import_image`, `media__propose_trim` and a separate [network diagnostic](agent-lifecycle.md#reading-openshell-logs), `media__check_network_access`. The diagnostic accepts an optional hostname from the current question. It checks only the HTTPS root using the [project network permissions](agent-lifecycle.md#project-network-permissions). With no hostname it tests a fresh reserved address. Each local turn has its own authorization. The sequence below shows a model request that uses the tool.
 
 ```mermaid
 sequenceDiagram

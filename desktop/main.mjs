@@ -15,6 +15,8 @@ import {
   mediaJob,
   modelName,
   assetSchema,
+  imagePreview,
+  fps,
   compile,
   context,
   empty,
@@ -434,6 +436,48 @@ async function importMedia(s, one) {
   }
   return assets;
 }
+
+// A single pending download belongs to one project and request. Only the
+// desktop chooses the filenames. The renderer can accept by request ID only.
+async function addImage(s, request) {
+  const image = s.pendingImage;
+  if (!image || image.request !== request || s.restarting || s.asking) {
+    throw Error("Image proposal expired. Ask again to refresh.");
+  }
+  s.pendingImage = undefined;
+  const { preview, extension, bytes, name, log } = image;
+  const id = randomUUID();
+  const relative = "media/" + id + "." + extension;
+  const asset = assetSchema.parse({
+    id,
+    name,
+    path: relative,
+    kind: "image",
+    frames: 5 * fps,
+    audio: false,
+    width: preview.width,
+    height: preview.height,
+    peaks: [],
+  });
+  const media = await inside(s.root, "media");
+  const cache = await inside(s.root, ".clawcut");
+  if (session !== s) {
+    throw Error("Project changed.");
+  }
+  const file = path.join(media, id + "." + extension);
+  await fs.writeFile(file, bytes, { flag: "wx" });
+  try {
+    await fs.writeFile(path.join(cache, id + ".jpg"), Buffer.from(preview.thumbnail, "base64"), {
+      flag: "wx",
+    });
+  } catch (error) {
+    await fs.unlink(file).catch(() => {});
+    throw error;
+  }
+  log.record("Clawcut", "import.completed", "Image added to project media");
+  return asset;
+}
+
 async function messages(s) {
   const directory = await inside(s.root, ".clawcut");
   const name = "conversation.json";
@@ -689,6 +733,7 @@ async function request(event, action, data) {
         if (s !== session) {
           throw Error("Project changed.");
         }
+        s.pendingImage = undefined;
         s.network = network;
         s.log.record(
           "Clawcut",
@@ -712,9 +757,14 @@ async function request(event, action, data) {
     case "conversation":
       await s.historyWrite;
       return messages(s);
+    case "addImage":
+      return addImage(s, mediaJob.shape.request.parse(data.request));
     case "reviewOutcome": {
       const request = mediaJob.shape.request.parse(data.request);
       const next = outcome.exclude(["unapplied"]).parse(data.outcome);
+      if (next === "dismissed" && s.pendingImage?.request === request) {
+        s.pendingImage = undefined;
+      }
       return updateMessages(s, (history) => {
         const review = history.find((m) => m.review?.request === request)?.review;
         // Old entries may have aged out of the 100-message project history.
@@ -738,6 +788,7 @@ async function request(event, action, data) {
     case "changed":
       return !s.saving && s.raw !== (await read(s.root, "project.json"));
     case "reload": {
+      s.pendingImage = undefined;
       const raw = await read(s.root, "project.json");
       const project = projectSchema.parse(JSON.parse(raw));
       s.raw = raw;
@@ -824,6 +875,7 @@ async function request(event, action, data) {
     }
     const request = mediaJob.shape.request.parse(data.request);
     const controller = new AbortController();
+    s.pendingImage = undefined;
     s.asking = { request, controller };
     const log = s.log.request();
     const started = performance.now();
@@ -837,7 +889,7 @@ async function request(event, action, data) {
         "info",
         { prompt: question },
       );
-      let jobStarted;
+      let jobStarted, image;
       const options = {
         log,
         project: p,
@@ -846,6 +898,34 @@ async function request(event, action, data) {
         selected,
         signal: controller.signal,
         analyze: (job) => worker(s, job, controller.signal),
+        stageImage: async (url, data) => {
+          try {
+            const meta = await worker(s, { op: "inspect-image", data }, controller.signal);
+            const { extension, ...preview } = imagePreview
+              .extend({
+                extension: z.enum(["png", "jpg", "webp"]),
+              })
+              .parse(meta);
+            const basename = path.basename(url.pathname);
+            const stem = /^[a-z0-9_-]{1,120}\.(png|jpe?g|webp)$/i.test(basename)
+              ? path.parse(basename).name
+              : url.hostname.slice(0, 120);
+            image = {
+              request,
+              preview,
+              extension,
+              name: stem + "." + extension,
+              bytes: Buffer.from(data, "base64"),
+              log,
+            };
+            log.record("Broker", "image.validated", "Image ready for review");
+            return true;
+          } catch {
+            controller.signal.throwIfAborted();
+            log.record("Broker", "image.failed", "Image validation failed", {}, "warn");
+            return false;
+          }
+        },
         publish: (job) => {
           if (session !== s || controller.signal.aborted || win.isDestroyed()) {
             return;
@@ -874,6 +954,9 @@ async function request(event, action, data) {
         throw Error("Agent request cancelled.");
       }
       const { response, changes } = prepareReply(p, result, memory?.revision);
+      if (image) {
+        changes.push({ description: "Add image to assets" });
+      }
       await updateMessages(s, (history) => [
         ...history.slice(-99),
         {
@@ -901,6 +984,10 @@ async function request(event, action, data) {
         "info",
         { response: response.answer },
       );
+      if (image && session === s && !controller.signal.aborted) {
+        s.pendingImage = image;
+        return { ...response, image: image.preview };
+      }
       return response;
     } catch (error) {
       if (controller.signal.aborted) {

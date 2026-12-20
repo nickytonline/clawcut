@@ -1,8 +1,14 @@
 import { createStore } from "zustand/vanilla";
 import { mediaJob } from "./model";
-import type { MediaJob, Project, Reply } from "./model";
+import type { MediaJob, Project, Reply, EditorReply } from "./model";
 
-type Proposal = { request: string; p: Project; next: Project; edits: Reply["edits"] };
+type Proposal = {
+  request: string;
+  p: Project;
+  next: Project;
+  edits: Reply["edits"];
+  image?: EditorReply["image"];
+};
 type Review = {
   request?: string;
   job?: MediaJob;

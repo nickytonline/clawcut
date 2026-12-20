@@ -167,6 +167,70 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
   }
 }, 30_000);
 
+it("keeps downloaded images in memory until a single approval in the original project", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-images-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await shell.request(shell.event, "new");
+    const png = execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=s=64x32",
+      "-frames:v",
+      "1",
+      "-f",
+      "image2pipe",
+      "-vcodec",
+      "png",
+      "pipe:1",
+    ]);
+    const url = new URL("https://www.example.com/Photo.png?token=private");
+    const question = "Import " + url.href;
+    const ask = async (request) => {
+      shell.ask.mockImplementationOnce(async (_prompt, _remote, _model, options) => {
+        expect(await options.stageImage(url, png.toString("base64"))).toBe(true);
+        return { answer: "Ready for review", edits: [] };
+      });
+      return shell.request(shell.event, "ask", {
+        id,
+        request,
+        project,
+        question,
+        chatId: "legacy",
+        model: "test",
+        at: 0,
+        prompt: context(project, question, 0),
+      });
+    };
+    const add = (request) => shell.request(shell.event, "addImage", { id, request });
+    const first = await ask("first");
+    expect(first.image).toMatchObject({ width: 64, height: 32 });
+    expect(await fs.readdir(path.join(folder, "media"))).toEqual([]);
+    await shell.request(shell.event, "reviewOutcome", {
+      id,
+      request: "first",
+      outcome: "dismissed",
+    });
+    await expect(add("first")).rejects.toThrow("expired");
+    await ask("second");
+    await expect(add("first")).rejects.toThrow("expired");
+    const asset = await add("second");
+    expect(asset).toMatchObject({ name: "Photo.png", kind: "image", width: 64, height: 32 });
+    expect(await fs.readFile(path.join(folder, asset.path))).toEqual(png);
+    await expect(add("second")).rejects.toThrow("expired");
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
+    await ask("third");
+    await shell.request(shell.event, "saveProjectSettings", { id, domains: [] });
+    await expect(add("third")).rejects.toThrow("expired");
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("routes duration requests to local review and keeps model and confirmation fallbacks", async () => {
   await import("./main.mjs");
   const ask = shell.ask.mockResolvedValue({ answer: "Which clip?", edits: [] });
