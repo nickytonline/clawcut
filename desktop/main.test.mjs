@@ -9,6 +9,7 @@ import { sample } from "../src/sample";
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
+  nativeLogs: { senderFrame: { url: "" } },
   logs: { senderFrame: { url: "" } },
   saveDialog: vi.fn(),
   dialog: vi.fn(),
@@ -37,8 +38,10 @@ vi.mock("electron", () => ({
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {
     constructor(options) {
-      if (options.title === "Project Logs") {
-        this.webContents.mainFrame = shell.logs.senderFrame;
+      if (options.title === "Project Logs" || options.title === "OpenShell Logs") {
+        this.webContents.mainFrame = (
+          options.title === "Project Logs" ? shell.logs : shell.nativeLogs
+        ).senderFrame;
         this.webContents.send = vi.fn();
       }
     }
@@ -120,6 +123,24 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const { entries } = await shell.request(shell.logs, "projectLogs", { id: reopened.id });
     expect(entries.map((item) => item.event)).toEqual(["project.opened"]);
     expect(JSON.stringify(entries)).not.toContain(folder);
+    const active = { id: reopened.id };
+    await request("showOpenShellLogs", active);
+    const stream = shell.start.mock.calls.at(-1)[1].startStream("sandbox");
+    stream.append("private path");
+    await expect(shell.request(shell.nativeLogs, "openShellLogs", active)).resolves.toMatchObject({
+      stream: { sandbox: "sandbox", lines: [{ line: "private path" }] },
+    });
+    await expect(shell.request(shell.nativeLogs, "openShellLogs", { id })).rejects.toThrow();
+    await expect(shell.request(shell.nativeLogs, "projectLogs", active)).rejects.toThrow();
+    await expect(shell.request(shell.logs, "openShellLogs", active)).rejects.toThrow();
+    await expect(
+      shell.request(shell.nativeLogs, "exportOpenShellLogs", {
+        ...active,
+        sandbox: "stale",
+        denials: false,
+      }),
+    ).rejects.toThrow();
+    await expect(shell.request(shell.nativeLogs, "new", active)).rejects.toThrow();
     await expect(request("save", { id, project })).rejects.toThrow();
     const external = JSON.stringify({ ...project, name: "Revised" });
     await fs.writeFile(file, external);

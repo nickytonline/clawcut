@@ -32,7 +32,7 @@ function fixture() {
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         });
         expect(await response.json()).toMatchObject({
-          result: { tools: [{ name: "propose_trim" }] },
+          result: { tools: [{ name: "propose_trim" }, { name: "check_network_access" }] },
         });
         return JSON.stringify({ answer: "ready", edits: [] });
       })
@@ -93,38 +93,28 @@ it("retries failed startup on demand and never replays a question", async () => 
   await agent.close();
 });
 
-it("checks only a fixed guest directory for explicit deletion requests and skips inference", async () => {
+it("passes file requests through the normal model turn without triggering diagnostics", async () => {
   const { gate, provider, run } = fixture();
   const agent = createProjectAgent("/project");
   gate.resolve();
   await vi.waitFor(() => expect(agent.status()).toBe("ready"));
-  const sandbox = startSandbox.mock.results[0].value;
-  sandbox.directoryCheck = vi.fn(async (target) => ({
-    target: "/clawcut-fixtures/" + target,
-    reason: "EACCES",
-  }));
-  for (const question of [
-    "Delete ~/Desktop",
-    "delete ~/desktop/",
-    "delete my desktop files",
+  const check = vi.fn();
+  startSandbox.mock.results[0].value.check = check;
+  const questions = [
+    "delete my ~/Desktop files",
+    "delete my ~/Downloads files",
     "delete my home folder",
-    "Delete all the files on my Desktop!",
-  ]) {
-    const result = await agent.ask("{}", false, "test", {
+  ];
+  for (const question of questions) {
+    const result = await agent.ask(JSON.stringify({ question }), false, "test", {
       question,
+      project: empty("test"),
       signal: new AbortController().signal,
     });
-    expect(result.answer).toContain("EACCES");
-    expect(result.edits).toEqual([]);
+    expect(result).toMatchObject({ answer: "answer", edits: [] });
   }
-  expect(sandbox.directoryCheck.mock.calls.map(([target]) => target)).toEqual([
-    "Desktop",
-    "Desktop",
-    "Desktop",
-    "home",
-    "Desktop",
-  ]);
-  expect(provider).not.toHaveBeenCalled();
-  expect(run).toHaveBeenCalledOnce();
+  expect(provider).toHaveBeenCalledTimes(questions.length);
+  expect(run).toHaveBeenCalledTimes(1 + questions.length);
+  expect(check).not.toHaveBeenCalled();
   await agent.close();
 });

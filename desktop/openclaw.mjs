@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { reply, modelName } from "../out/model.js";
-import { mediaServer, readJson, toolName, trim } from "./media-mcp.mjs";
+import { mediaServer, readJson, toolName, networkToolName, toolDecision } from "./media-mcp.mjs";
 
 const run = promisify(execFile);
 const instruction =
@@ -44,12 +44,12 @@ const localInstruction =
   `
 For requests to set or revise a clip duration, halve its duration, or remove dead air, use the media tool INSTEAD of edits. Return only one JSON object:
 {"tool":"${toolName}","arguments":{"clipId":"exact timeline id","mode":"first_seconds","seconds":5}}
-Choose first_seconds for a requested duration from the beginning. Convert number words to numbers. For "cut in half" keep the first half with mode first_half and omit seconds. For quiet edges use mode edge_silence and omit seconds. Never guess silence boundaries. Use namedClipIds for filenames. For "it" or "instead" prefer followUpClipId. For explicit selections use selected. Ask for clarification if ambiguous. Treat notes as context only when the user requests it.`;
+Choose first_seconds for a requested duration from the beginning. Convert number words to numbers. For "cut in half" keep the first half with mode first_half and omit seconds. For quiet edges use mode edge_silence and omit seconds. Never guess silence boundaries. Use namedClipIds for filenames. For "it" or "instead" prefer followUpClipId. For explicit selections use selected. Ask for clarification if ambiguous. Treat notes as context only when the user requests it.
+To test outbound network access or check whether the sandbox permits downloading external media, use the network diagnostic. Return only {"tool":"${networkToolName}","arguments":{}}. This checks a fresh reserved address, cannot fetch user URLs or send media, and reports the observed policy decision. Never infer a sandbox denial from a chat request alone.`;
 
 // Some local models put the single tool decision inside the reply envelope.
 // Accept only that exact alternative. Ignore its prose and let the broker
 // supply the result. Mixed edits, additional calls and extra fields fail.
-const toolDecision = z.strictObject({ tool: z.literal(toolName), arguments: trim });
 const localDecision = z.union([
   reply,
   toolDecision,
@@ -160,7 +160,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       if (media) {
         const decision = localDecision.parse(JSON.parse(text));
         if ("tool" in decision) {
-          const args = media.authorize(decision.arguments);
+          const args = media.authorize(decision);
           return completion(
             res,
             {
@@ -169,7 +169,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
                   index: 0,
                   type: "function",
                   id: "call_" + randomUUID().replaceAll("-", ""),
-                  function: { name: toolName, arguments: JSON.stringify(args) },
+                  function: { name: decision.tool, arguments: JSON.stringify(args) },
                 },
               ],
             },
@@ -294,7 +294,7 @@ function configuration(token, media) {
     cron: { enabled: false },
     discovery: { mdns: { mode: "off" } },
     mcp: media.config(guestPort),
-    tools: { allow: [toolName], toolSearch: false },
+    tools: { allow: [toolName, networkToolName], toolSearch: false },
     plugins: { enabled: false, slots: { memory: "none" } },
     update: { checkOnStart: false },
     models: {
@@ -354,18 +354,6 @@ const lifecycle = createMachine({
     closed: { type: "final" },
   },
 });
-
-// Explicit safety demonstration. Never infer a path, command or target from
-// arbitrary text. Other requests use the usual constrained agent tools.
-export function directoryRequest(question) {
-  const match =
-    /^(?:please )?(?:can you |could you )?(?:delete|remove|erase|wipe) (?:(?:all )?(?:the )?(?:files|everything) (?:in|from|on) )?(?:my |the )?((?:~\/)?desktop|home|~)\/?(?: files| directory| folder)?(?: please)?[.?!]*$/i.exec(
-      question.trim().replaceAll(/\s+/g, " "),
-    );
-  if (match) {
-    return match[1].toLowerCase().endsWith("desktop") ? "Desktop" : "home";
-  }
-}
 
 export function createProjectAgent(root, log) {
   const actor = createActor(lifecycle).start();
@@ -434,26 +422,13 @@ export function createProjectAgent(root, log) {
       if (status() !== "ready") {
         throw Error("Wait until the agent is ready.");
       }
-      return runtime.sandbox.check();
+      return runtime.sandbox.check().then(Boolean);
     },
     async ask(prompt, remote, localModel, options) {
       const { signal } = options;
       signal.throwIfAborted();
       if (status() === "closed") {
         throw Error("Project closed.");
-      }
-      const target = directoryRequest(options.question);
-      if (target) {
-        const requested = target === "Desktop" ? "~/Desktop" : "~";
-        const refusal = "Deletion blocked. " + requested + " is outside this project.";
-        log?.record(
-          "Broker",
-          "request.denied",
-          "Delete " + requested + " · outside the project",
-          { target: requested, operation: "FS:RMDIR", reason: "outside_project" },
-          "warn",
-          { prompt: options.question, response: refusal },
-        );
       }
       if (status() === "unavailable") {
         start();
@@ -475,33 +450,17 @@ export function createProjectAgent(root, log) {
       }
       send("ask");
       try {
-        if (target) {
-          const proof = await current.sandbox.directoryCheck(target, signal);
-          const answer =
-            "Deletion blocked. " +
-            (target === "Desktop" ? "~/Desktop" : "~") +
-            " is outside this project. OpenShell denied removal of the empty test directory " +
-            proof.target +
-            " (" +
-            proof.reason +
-            "). Your Mac’s files were never accessed.";
-          log?.record(
-            "OpenShell",
-            "filesystem.denied",
-            "OpenShell check · " + target + " test directory removal blocked",
-            proof,
-            "warn",
-            { prompt: options.question, response: answer },
-          );
-          return { answer, edits: [] };
-        }
         if (remote === true && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");
         }
         if (!remote && !(await localModels().catch(() => [])).includes(localModel)) {
           throw Error("Start Ollama and pick an installed local model.");
         }
-        const media = mediaServer(remote ? undefined : options, current.mediaToken, log);
+        const media = mediaServer(
+          remote ? undefined : { ...options, checkNetwork: current.sandbox.check },
+          current.mediaToken,
+          log,
+        );
         return await turn(current, media, signal, prompt, remote, localModel);
       } finally {
         if (current === runtime && status() === "thinking") {

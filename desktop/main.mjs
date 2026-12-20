@@ -22,7 +22,7 @@ import {
   reportSchema,
 } from "../out/model.js";
 import { projectLog } from "./project-log.mjs";
-import { createProjectAgent, localModels, directoryRequest } from "./openclaw.mjs";
+import { createProjectAgent, localModels } from "./openclaw.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 
@@ -34,9 +34,9 @@ const page = development
   ? `http://127.0.0.1:${devPort}/`
   : pathToFileURL(path.join(base, "dist/index.html")).href;
 let win,
-  logsWindow,
   session,
   dirty = false;
+const logWindows = new Map();
 const defaultProjectsDirectory = () => path.join(app.getPath("documents"), "Clawcut");
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 protocol.registerSchemesAsPrivileged([
@@ -104,12 +104,12 @@ function retire() {
 function activate(next) {
   retire();
   session = next;
-  if (logsWindow) {
-    void logsWindow.loadURL(logPage(next));
+  for (const [kind, window] of logWindows) {
+    void window.loadURL(logPage(next, kind));
   }
   session.log = projectLog(session.id, () => {
-    if (logsWindow && session === next) {
-      logsWindow.webContents.send("command", "refreshLogs");
+    if (session === next) {
+      logWindows.get("project")?.webContents.send("command", "refreshLogs");
     }
   });
   session.log.record("Clawcut", "project.opened", "Project opened");
@@ -433,27 +433,27 @@ function desktopWindow(options) {
   return window;
 }
 
-const logPage = (s) => page + "?logs=" + s.id;
-function showLogs(s) {
+const logPage = (s, kind) => page + "?logs=" + s.id + "&source=" + kind;
+function showLogs(s, kind) {
+  const logsWindow = logWindows.get(kind);
   if (logsWindow) {
     logsWindow.show();
     logsWindow.focus();
     return;
   }
-  logsWindow = desktopWindow({
-    title: "Project Logs",
+  const window = desktopWindow({
+    title: kind === "openshell" ? "OpenShell Logs" : "Project Logs",
     width: 730,
     height: 770,
     minWidth: 490,
     minHeight: 380,
   });
-  logsWindow.on("closed", () => {
-    logsWindow = undefined;
-  });
-  return logsWindow.loadURL(logPage(s));
+  logWindows.set(kind, window);
+  window.on("closed", () => logWindows.delete(kind));
+  return window.loadURL(logPage(s, kind));
 }
 
-async function exportLogs(s, data) {
+async function exportLogs(s, data, logsWindow) {
   const includeText = z.boolean().parse(data.includeText);
   const entries = s.log.snapshot(z.boolean().parse(data.denials), includeText);
   if (includeText) {
@@ -469,15 +469,20 @@ async function exportLogs(s, data) {
       return false;
     }
   }
+  return saveLogFile(s, logsWindow, JSON.stringify(entries, null, 2), "json");
+}
+
+async function saveLogFile(s, logsWindow, content, extension) {
+  const raw = extension === "log";
   const result = await dialog.showSaveDialog(logsWindow, {
-    title: "Export project logs",
-    defaultPath: "clawcut-logs-" + Date.now() + ".json",
-    filters: [{ name: "JSON", extensions: ["json"] }],
+    title: raw ? "Export raw OpenShell logs" : "Export project logs",
+    defaultPath: (raw ? "openshell-" : "clawcut-logs-") + Date.now() + "." + extension,
+    filters: [{ name: raw ? "Log" : "JSON", extensions: [extension] }],
   });
   if (result.canceled || session !== s) {
     return false;
   }
-  await fs.writeFile(result.filePath, JSON.stringify(entries, null, 2) + "\n", {
+  await fs.writeFile(result.filePath, content + "\n", {
     flag: "wx",
     mode: 0o600,
   });
@@ -485,20 +490,41 @@ async function exportLogs(s, data) {
 }
 
 async function request(event, action, data) {
-  if (logsWindow && event.senderFrame === logsWindow.webContents.mainFrame) {
+  for (const [kind, logsWindow] of logWindows) {
+    if (event.senderFrame !== logsWindow.webContents.mainFrame) {
+      continue;
+    }
     const s = session;
-    if (!s || data?.id !== s.id || event.senderFrame.url.split("#")[0] !== logPage(s)) {
+    if (!s || data?.id !== s.id || event.senderFrame.url.split("#")[0] !== logPage(s, kind)) {
       throw Error("Invalid log session");
     }
+    if (kind === "openshell") {
+      if (action === "exportOpenShellLogs") {
+        const stream = s.log.openShell();
+        if (!stream || data.sandbox !== stream.sandbox) {
+          throw Error("Sandbox changed");
+        }
+        const denials = z.boolean().parse(data.denials);
+        const rows = stream.lines.filter((row) => !denials || row.denied);
+        if (!rows.length) {
+          return false;
+        }
+        return saveLogFile(s, logsWindow, rows.map((row) => row.line).join("\n"), "log");
+      }
+      if (action !== "openShellLogs") {
+        throw Error("Invalid OpenShell log command");
+      }
+      return { stream: s.log.openShell(), status: s.agent.status() };
+    }
     switch (action) {
+      case "checkIsolation":
+        return s.agent.check();
       case "projectLogs":
         return { entries: s.log.entries, status: s.agent.status() };
       case "logDetail":
         return s.log.detail(z.uuid().parse(data.detailId));
-      case "checkIsolation":
-        return s.agent.check();
       case "exportLogs":
-        return exportLogs(s, data);
+        return exportLogs(s, data, logsWindow);
       default:
         throw Error("Invalid log command");
     }
@@ -570,7 +596,9 @@ async function request(event, action, data) {
       return true;
     }
     case "showLogs":
-      return showLogs(s);
+      return showLogs(s, "project");
+    case "showOpenShellLogs":
+      return showLogs(s, "openshell");
     case "agentStatus":
       return s.agent.status();
     case "models":
@@ -662,13 +690,8 @@ async function request(event, action, data) {
     if (requestPrompt !== prompt) {
       throw Error("Timeline context changed; send the request again");
     }
-    const check = directoryRequest(question);
-    const remote = check ? false : data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
-    const model = check
-      ? "OpenShell check"
-      : remote === true
-        ? "gpt-4.1-mini"
-        : modelName.parse(data.model);
+    const remote = data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
+    const model = remote === true ? "gpt-4.1-mini" : modelName.parse(data.model);
     if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
       throw Error("Connect ChatGPT in Settings and select an available model.");
     }
@@ -751,13 +774,12 @@ async function request(event, action, data) {
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);
-      const summary = check
-        ? "Isolation check completed"
-        : jobStarted !== undefined
+      const summary =
+        jobStarted !== undefined
           ? "Media job returned"
           : changes.length
             ? "Edit proposal returned"
-            : "Text reply only · no media tool ran";
+            : "Answer returned without a timeline edit";
       s.log.record(
         "Clawcut",
         "request.completed",
@@ -838,7 +860,11 @@ app
       minWidth: 1050,
       minHeight: 700,
     });
-    win.on("closed", () => logsWindow?.destroy());
+    win.on("closed", () => {
+      for (const window of logWindows.values()) {
+        window.destroy();
+      }
+    });
     const canClose = () =>
       !dirty ||
       dialog.showMessageBoxSync(win, {
@@ -881,7 +907,13 @@ app
           ],
         },
         { role: "editMenu" },
-        { label: "View", submenu: [item("Project Logs…", "Shift+L", "logs")] },
+        {
+          label: "View",
+          submenu: [
+            item("Project Logs…", "Shift+L", "logs"),
+            item("OpenShell Logs…", "Alt+L", "openShellLogs"),
+          ],
+        },
         { label: "Help", submenu: [item("Keyboard Shortcuts", "/", "shortcuts")] },
       ]),
     );

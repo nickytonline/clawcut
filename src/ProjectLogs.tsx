@@ -104,7 +104,9 @@ export function ProjectLogs({ id }: { id: string }) {
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Project Logs</h1>
         <span className="flex items-center gap-2 text-zinc-300">
-          <i className="size-2 rounded-full bg-emerald-400" />
+          <span
+            className={`size-2 rounded-full ${logs.isError ? "bg-red-400" : "bg-emerald-400"}`}
+          />
           {logs.isError ? "Disconnected" : "Live"} · {logs.data?.status ?? "connecting"}
         </span>
       </div>
@@ -206,6 +208,108 @@ export function ProjectLogs({ id }: { id: string }) {
           </li>
         ))}
         {entries.length === 0 && <li>{denials ? "No denials recorded." : "No events yet."}</li>}
+      </ol>
+    </section>
+  );
+}
+
+const nativeSnapshot = z.object({
+  status: snapshot.shape.status,
+  stream: z
+    .object({
+      sandbox: z.string(),
+      live: z.boolean(),
+      lines: z.array(z.object({ line: z.string(), denied: z.boolean() })).max(200),
+    })
+    .optional(),
+});
+
+export function OpenShellLogs({ id }: { id: string }) {
+  const [denials, filter] = useState(false);
+  const logs = useQuery({
+    queryKey: ["openShellLogs", id],
+    queryFn: async () => nativeSnapshot.parse(await window.desktop.invoke("openShellLogs", { id })),
+    refetchInterval: 750,
+    refetchIntervalInBackground: true,
+    gcTime: 0,
+    retry: false,
+  });
+  const stream = logs.data?.stream;
+  const rows = stream?.lines.filter((row) => !denials || row.denied) ?? [];
+  const live = !logs.isError && stream?.live;
+  const save = useMutation({
+    mutationFn: async () =>
+      z.boolean().parse(
+        await window.desktop.invoke("exportOpenShellLogs", {
+          id,
+          denials,
+          sandbox: stream?.sandbox,
+        }),
+      ),
+  });
+  return (
+    <section className="project-logs">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">OpenShell Logs</h1>
+        <span className="flex items-center gap-2 text-zinc-300">
+          <span className={`size-2 rounded-full ${live ? "bg-emerald-400" : "bg-amber-400"}`} />
+          {live
+            ? "Live"
+            : logs.isError || stream || logs.data?.status === "unavailable"
+              ? "Disconnected"
+              : "Connecting"}
+        </span>
+      </div>
+      {stream && (
+        <code className="mt-2 select-text">
+          openshell logs {stream.sandbox} --source sandbox --tail
+        </code>
+      )}
+      <p className="mt-2">
+        Latest 200 lines, newest first. Raw logs may contain private paths and network addresses.
+        Review before sharing.
+      </p>
+      <div className="log-actions justify-between">
+        <div className="log-filters">
+          <label>
+            <input type="checkbox" checked={denials} onChange={(e) => filter(e.target.checked)} />
+            Denials only
+          </label>
+        </div>
+        <button
+          type="button"
+          className="soft"
+          disabled={!rows.length || save.isPending}
+          onClick={() => save.mutate()}
+        >
+          <Download />
+          Export log
+        </button>
+      </div>
+      <p role="status">
+        {save.isError
+          ? "Export failed. Check the sandbox and choose a new filename."
+          : save.data
+            ? "Log exported."
+            : ""}
+      </p>
+      <ol aria-label="OpenShell log lines" className="select-text" tabIndex={0}>
+        {rows.map(({ line, denied }, index) => (
+          <li key={index} className={denied ? "bg-amber-300/5 text-amber-300" : "text-zinc-300"}>
+            <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{line}</code>
+          </li>
+        ))}
+        {!rows.length && (
+          <li>
+            {logs.isError || logs.data?.status === "unavailable"
+              ? "OpenShell logs unavailable."
+              : !stream
+                ? "Waiting for the project sandbox…"
+                : denials
+                  ? "No OpenShell denials recorded."
+                  : "No sandbox output yet."}
+          </li>
+        )}
       </ol>
     </section>
   );

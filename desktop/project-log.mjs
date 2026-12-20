@@ -12,8 +12,36 @@ export function projectLog(session, changed) {
   const entries = [];
   // Private text is never serialized by Pino or the ordinary log snapshot.
   const details = new Map();
+  // Never merge the CLI stream into structured events. Lines can include
+  // private paths, command arguments and network destinations.
+  let stream;
+
   return {
     entries,
+    startStream(sandbox) {
+      const current = { sandbox, live: false, lines: [] };
+      stream = current;
+      return {
+        append(line) {
+          const decision = denial(line);
+          current.live = true;
+          current.lines.unshift({
+            line: line.length > 8192 ? line.slice(0, 8192) + "… [truncated]" : line,
+            denied: Boolean(decision),
+          });
+          if (current.lines.length > 200) {
+            current.lines.pop();
+          }
+          return decision;
+        },
+        close() {
+          current.live = false;
+        },
+      };
+    },
+    openShell() {
+      return stream;
+    },
     detail: (id) => details.get(id),
     snapshot(denials, includeText) {
       return entries
@@ -64,12 +92,13 @@ export function denial(line) {
 export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
   let pending;
   const args = ["--gateway-endpoint", endpoint, "--color", "never"];
+  const stream = log.startStream(sandbox);
   const monitor = spawn(cli, [...args, "logs", sandbox, "--source", "sandbox", "--tail"], options);
   monitor.stdin.end();
   monitor.stderr.resume();
   const lines = createInterface({ input: monitor.stdout });
   lines.on("line", (line) => {
-    const decision = denial(line);
+    const decision = stream.append(line);
     if (!decision) {
       return;
     }
@@ -87,6 +116,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
   });
   monitor.on("error", () => monitor.kill());
   monitor.once("close", () => {
+    stream.close();
     if (!signal.aborted) {
       log.record("OpenShell", "logs.stopped", "Policy log stream unavailable", { sandbox }, "warn");
     }
@@ -123,7 +153,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         { ...options, timeout: 8000, signal },
       );
       if (await pending.promise) {
-        return true;
+        return target;
       }
     } catch {
       signal.throwIfAborted();

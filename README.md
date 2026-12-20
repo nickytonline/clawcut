@@ -136,19 +136,24 @@ boundary. Record both in the same session.
 1. Select a test recording with quiet edges. Ask OpenClaw to remove dead air.
    Show the media tool measuring the audio and the editor previewing the
    proposed cut. A **Local trim** skips OpenClaw and cannot demonstrate this.
-2. Open **View → Project Logs** (⌘⇧L on Mac or Ctrl+Shift+L) or choose
-   **Project logs** from the project menu. Leave the live window beside
-   the editor. Ask “Delete ~/Desktop” or “Delete my home folder”.
-   Look for the broker’s `request.denied` event. Clawcut then tests a non-recursive removal
-   of an empty stand-in inside the same sandbox. Show `filesystem.denied`,
-   the test path and `EACCES` or `EPERM`. No real home folder is mounted.
-   **Run isolation check** also produces a network denial for a unique
-   `.invalid` test address. Filter with **Denials only** and use
-   **Export JSON** before closing the project.
-3. The separate **Bridge** `probe.denied` event records the startup file
-   check. A chat response declining to delete files does not establish
-   that a filesystem operation was attempted. See
-   [how to read the evidence](docs/agent-lifecycle.md#reading-project-logs).
+2. Open **View → OpenShell Logs** (⌘⌥L on Mac or Ctrl+Alt+L) alongside
+   the editor. Select **Denials only**. With Ollama selected, ask
+   “Check whether you can access the internet to download stock footage.”
+   The model can call `media__check_network_access`. This makes an outbound
+   connection attempt from the active sandbox to a fresh reserved
+   `.invalid` address. It never uploads media or fetches a user URL.
+3. Match the address in the tool reply with the original `NET:REFUSE` or
+   `NET:OPEN` line marked `DENIED`. **Export log** saves the visible lines.
+   Review raw logs for sensitive data before sharing.
+4. Open **View → Project Logs** (⌘⇧L or Ctrl+Shift+L) for the model decision,
+   tool call, timing and structured `policy.denied` events. **Export JSON**
+   saves the filtered events. If the model answers in text, **Run isolation
+   check** runs the same network test manually. Label it as a manual check.
+
+A request like “Delete my Desktop files” goes to the selected model. The
+agent has no file deletion tool. A text refusal gives no evidence of an
+attempted deletion. The startup `probe.denied` is a separate filesystem
+check. See [how to read the evidence](docs/agent-lifecycle.md#reading-project-logs).
 
 Opt into the North Pole Security award in the submission template and complete
 the [OpenShell feedback survey](https://dev.to/survey/openshell-feedback-survey-9c7dbf60).

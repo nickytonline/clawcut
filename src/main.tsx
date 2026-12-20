@@ -6,7 +6,7 @@ import {
   RouterProvider,
   createHashHistory,
 } from "@tanstack/react-router";
-import { ProjectLogs } from "./ProjectLogs";
+import { OpenShellLogs, ProjectLogs } from "./ProjectLogs";
 import { Editor } from "./Editor";
 import "./style.css";
 
@@ -20,9 +20,12 @@ declare global {
     };
   }
 }
-const logSession = new URLSearchParams(window.location.search).get("logs");
+const params = new URLSearchParams(window.location.search);
+const logSession = params.get("logs");
+const nativeLogs = params.get("source") === "openshell";
+const LogWindow = nativeLogs ? OpenShellLogs : ProjectLogs;
 if (logSession) {
-  document.title = "Project Logs · Clawcut";
+  document.title = nativeLogs ? "OpenShell Logs · Clawcut" : "Project Logs · Clawcut";
 }
 const router = createRouter({
   routeTree: createRootRoute({ component: Editor }),
@@ -32,7 +35,7 @@ const container = document.getElementById("root");
 if (container) {
   createRoot(container).render(
     <QueryClientProvider client={new QueryClient()}>
-      {logSession ? <ProjectLogs id={logSession} /> : <RouterProvider router={router} />}
+      {logSession ? <LogWindow id={logSession} /> : <RouterProvider router={router} />}
     </QueryClientProvider>,
   );
 }

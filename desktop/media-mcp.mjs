@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -22,6 +23,18 @@ const tool = {
   inputSchema: z.toJSONSchema(trim, { target: "draft-7" }),
 };
 export const toolName = "media__" + tool.name;
+const noArguments = z.strictObject({});
+const network = {
+  name: "check_network_access",
+  description:
+    "Test outbound network policy in the current sandbox using a reserved address. Takes no URL or project data.",
+  inputSchema: z.toJSONSchema(noArguments, { target: "draft-7" }),
+};
+export const networkToolName = "media__" + network.name;
+export const toolDecision = z.discriminatedUnion("tool", [
+  z.strictObject({ tool: z.literal(toolName), arguments: trim }),
+  z.strictObject({ tool: z.literal(networkToolName), arguments: noArguments }),
+]);
 
 const edges = z.union([
   z.strictObject({ leading: z.int().nonnegative(), trailing: z.int().nonnegative() }),
@@ -166,9 +179,9 @@ export function mediaServer(options, token = randomUUID(), log) {
     get discovered() {
       return discovered;
     },
-    authorize(args) {
-      expected = trim.parse(args);
-      return expected;
+    authorize(decision) {
+      expected = toolDecision.parse(decision);
+      return expected.arguments;
     },
     async handle(req, res) {
       if (
@@ -194,26 +207,40 @@ export function mediaServer(options, token = randomUUID(), log) {
       );
       server.setRequestHandler(ListToolsRequestSchema, () => {
         discovered = true;
-        return { tools: [tool] };
+        return { tools: [tool, network] };
       });
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-        const parsed = trim.safeParse(params.arguments);
+        const parsed = toolDecision.safeParse({
+          tool: "media__" + params.name,
+          arguments: params.arguments ?? {},
+        });
         if (
           !options ||
           !discovered ||
           started ||
-          params.name !== tool.name ||
-          !parsed.success ||
           !expected ||
-          parsed.data.clipId !== expected.clipId ||
-          parsed.data.mode !== expected.mode ||
-          parsed.data.seconds !== expected.seconds
+          !parsed.success ||
+          !isDeepStrictEqual(parsed.data, expected)
         ) {
           log?.record("Broker", "tool.denied", "Rejected unauthorized media call", {}, "warn");
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;
-        const args = parsed.data;
+        if (parsed.data.tool === networkToolName) {
+          log?.record("Broker", "tool.called", "OpenClaw requested a network check", {
+            operation: networkToolName,
+          });
+          const address = await options.checkNetwork();
+          result = explain(
+            address
+              ? "OpenShell denied the outbound network check to " +
+                  address +
+                  ". See View → OpenShell Logs for the policy decision."
+              : "No matching OpenShell denial was recorded. Network access is unverified.",
+          );
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        }
+        const args = parsed.data.arguments;
         if (matches.length > 1 && !target) {
           result = explain("Several clips match. Select the one you want to trim and ask again.");
         } else if (

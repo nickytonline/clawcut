@@ -29,6 +29,7 @@ import {
   FilePlus,
   FileText,
   Logs,
+  ShieldCheck,
   Monitor,
   Minimize,
   Settings,
@@ -404,10 +405,11 @@ export function Editor() {
       if (busy) {
         return;
       }
-      if (action === "logs" && id && desktop) {
+      const logAction = action === "logs" || action === "openShellLogs";
+      if (logAction && id && desktop) {
         show("");
         void desktop
-          .invoke("showLogs", { id })
+          .invoke(action === "logs" ? "showLogs" : "showOpenShellLogs", { id })
           .catch((error_: unknown) => fail(displayError(error_)));
         return;
       }
@@ -423,7 +425,7 @@ export function Editor() {
         seek(action === "home" ? 0 : duration);
         return;
       }
-      if (reviewing && !["shortcuts", "history", "logs"].includes(action)) {
+      if (reviewing && !logAction && !["shortcuts", "history"].includes(action)) {
         fail("Show the original or apply the proposed trim first.");
         return;
       }
@@ -481,7 +483,7 @@ export function Editor() {
         changeTab("Notes");
         return;
       }
-      if ((action === "export" || action === "logs") && !id) {
+      if ((action === "export" || logAction) && !id) {
         show(desktop ? "folder" : "desktop");
         return;
       }
@@ -572,6 +574,7 @@ export function Editor() {
         [Upload, "Add media", "import"],
         [FileText, "Import transcript", "transcript"],
         [Logs, "Project logs", "logs"],
+        [ShieldCheck, "OpenShell logs", "openShellLogs"],
       ].map(([Icon, label, k]) => (
         <button key={String(k)} onClick={() => command(String(k))}>
           <Icon />
