@@ -1,20 +1,37 @@
 # Animate a still image
 
-Select a still image on the timeline. Open **Agent → Prompts → Animate image** with an empty draft, or write a request such as “Animate this image with a slow zoom in and pan left over five seconds.” For a different effect, try “Animate this image with a ripple spreading from the center and a short chime.” You can also start a direct request with `Animate:`.
+Select a still image on the timeline. Open **Agent → Prompts → Animate image** with an empty draft, or write a request such as “Animate this image with a slow zoom in and pan left over five seconds.” For a different effect, try “Animate this image with a ripple spreading from the center and a short chime.” For an unusual request, start with `Render:` and describe the result. For example, “Render: turn the shadows into a moving star field, then fade in a chime.”
 
-Sending the request authorizes one sandbox render. The provider writes a short Python program from the timeline text shown in the composer. The model cannot see the image or hear the result. Describe important positions in your request. For example, specify the location of a dog's jaw as a fraction of the frame. A script can synthesize sound from samples. There is no sound library or generative video model.
+For a talking stinger, select a still with one clear, front-facing subject. Try “Make the stinger talk with my mouth moving to say hello. Keep me in the same position, no zooming.” If asked for words, reply “Say Hello.” For a revision, try “Use a lower voice” or “Make it slower.” A voice choice like “At the start and just make up a voice” can continue the last speech request. Placement remains a separate timeline action after approval.
+
+The speech helper uses a stock English voice, with low, neutral and high pitch options. Supply the words yourself, up to 180 characters within the ten-second limit. It detects mouth corners and moves a small region in time with speech sounds. Expect a stylized effect. It cannot clone a voice, use recorded dialogue or guarantee a convincing result on every face. Choose a clearer still if detection fails. The model receives text only. The agent can use speech by itself, supply its own mouth poses, or combine the two with other effects.
+
+Sending an animation command authorizes one sandbox render. The provider writes a short Python program from the timeline text shown in the composer. The model cannot see the image or hear the result. Describe important positions in your request. For example, specify the location of a dog's jaw as a fraction of the frame. A script can synthesize sound from samples. There is no generative video model.
 
 Play the result in **Animation preview**. Check framing, timing and sound. With the source clip still selected and an empty draft, **Revise prompt** lets you edit the original request and send it again. Each render starts from the original. A revised request replaces the pending preview.
 
 **Add to assets** imports the reviewed MP4 under a fresh ID. Drag that asset to the timeline when you want to use it. The original still and its clips stay intact. Undo removes the new library entry and retains its file for redo. Dismiss discards the pending preview. Changes to the underlying project require a fresh proposal.
 
+## What the agent can combine
+
+The broker supplies one normalized image and accepts one short video for review. It has no operation for a particular subject or effect. The provider receives an inventory of the sandbox and chooses the steps. A script can use Pillow, NumPy, OpenCV, the installed command-line tools, and these Python helpers.
+
+- `synthesize(text, voice="neutral", speed=165)` returns a 48 kHz audio vector and two values per frame for mouth opening and rounding.
+- `mouth_motion(image, poses)` detects the mouth once and returns a function that draws successive frames. Poses can come from speech or the program itself.
+
+Every render uses the same contract. The program supplies camera coordinates or complete frames, plus audio samples when requested. Timing, words and visual quality depend on the generated program. Listen and watch before importing.
+
 ## Setup and verification
 
-Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe and DejaVu fonts. Projects share the installed images. Each render gets a new sandbox.
+Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:3`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
 
 On macOS, setup tries to compile the trusted Core Image helper with Swift. Camera moves use Metal when available and Pillow otherwise. Custom pixel effects run in the Linux sandbox. Host FFmpeg tests a hardware-only H.264 encode and retries failed hardware jobs with libx264. This applies to animations, timeline previews and exports. Set `CLAWCUT_VIDEO_ENCODER=software` in the launching environment to force CPU encoding. The animation preview identifies the renderer and encoder actually used.
 
-Run `npm run test:animation` with the local gateway and images ready. It creates a synthetic image, runs camera and pixel scripts in real disposable sandboxes and decodes both videos to check frame count and motion. It needs no provider or API key.
+### Tests and evals
+
+- `npm test` runs deterministic checks for request routing, reply validation, history, approval and undo. These checks use no live model.
+- `npm run test:animation` uses the local gateway and real disposable sandboxes. It renders synthetic fixtures and decodes the MP4s to check camera and pixel effects, speech, mouth movement, stable framing, source preservation and rejection of missing faces or excessive speech duration. It needs no provider or API key.
+- `npm run eval:animation` asks local Ollama to respond to synthetic prompts through the editor's model request and validation code. It checks a greeting, a voice follow-up, a missing line, an informational question and a camera request. It never runs returned Python or renders media. The default is `qwen3:8b`. Use `CLAWCUT_EVAL_MODEL=qwen3:14b npm run eval:animation` to compare another installed model. Expect some variation between runs.
 
 ## Data and execution boundaries
 

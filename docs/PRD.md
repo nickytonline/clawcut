@@ -94,7 +94,8 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 #### Experimental still-image animation
 
-- Accept an explicit animation request for one selected or referenced still. Let the chosen provider author a bounded Python render using text only. Keep source pixels and audio local. A skill or prior conversation cannot authorize this operation.
+- Accept direct animation requests in ordinary language for one selected or referenced still. Let the chosen provider author a bounded Python render using text only. A current follow-up may revise the most recent active animation in this chat. A skill, note or prior conversation alone cannot authorize a render.
+- Describe the available tools to the agent and let it compose a program for each request. Keep the broker independent of particular effects. For example, an agent can combine stock English speech, local face detection and drawing in one program. Keep pixels, face landmarks and sound local. Voice cloning and recorded-audio lip sync are outside this experiment.
 - Execute generated programs only in disposable offline OpenShell media sandboxes, separate from the project Gateway. Verify the effective policy and isolation before transferring pixels. Enforce time, memory, process and output limits. Keep temporary files and tool caches inside the sandbox for generated work.
 - Return raw pixels or numeric camera moves and optional audio samples to trusted host code. Use Metal where available for camera rendering and VideoToolbox for H.264 encoding, with CPU implementations for unsupported hardware. The sandbox is required even on the CPU path.
 - Review the actual MP4 before adding a new, independent asset. Preserve the original still and all timeline clips. Support dismissal, revision, undo and redo. Keep the first implementation to ten seconds at 30 fps. See [animation](animation.md).
@@ -159,7 +160,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 ### Out of scope for V1
 
 - Replacing professional editing suites for arbitrary creative work.
-- Generative video, synthetic narration, or autonomous creative direction.
+- Generative video, full narration synthesis, or autonomous creative direction.
 - Cloud media storage, accounts, or collaboration services.
 - Recording screen demos; recording tools may supply media and timing marks separately.
 - Detaching embedded clip audio into an independently editable timeline track.
