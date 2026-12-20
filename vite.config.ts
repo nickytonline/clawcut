@@ -1,8 +1,10 @@
 import { defineConfig } from "vite-plus";
+import { configDefaults } from "vite-plus/test/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   base: "./",
+  test: { exclude: [...configDefaults.exclude, "**/.clawcut/**"] },
   build: {
     rolldownOptions: {
       output: {
