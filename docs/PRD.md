@@ -63,6 +63,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Provide undo and redo for editing operations, including agent-applied changes.
 - Show clear status for project saving, media preparation, agent work, and exports, including progress and actionable errors where relevant.
 - Make interactive controls keyboard-operable with visible focus. Give icon-only buttons accessible names and tooltips; maintain readable contrast.
+- Use the neutral Export button palette for actions, including confirmation, hover and pressed states. Keep the red playhead distinct from controls.
 - Support adding notes directly to a timeline time or range so feedback stays attached to the relevant part of the edit.
 - Offer a keyboard-accessible context menu on the timeline for adding notes and story beats at the targeted frame, with editing actions for the targeted clip.
 - Selecting a note in the sidebar or its timeline flag seeks to the note and opens the same inline editor in Notes. Highlight the selected note and flag for the current session. Save text and status together as one undoable edit.

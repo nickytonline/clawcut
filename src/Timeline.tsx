@@ -522,7 +522,7 @@ export function Timeline({
                         <SlidersHorizontal />
                         Clip settings<kbd aria-hidden="true">Enter</kbd>
                       </ContextMenu.Item>
-                      <ContextMenu.Item className="remove" onClick={() => command("delete")}>
+                      <ContextMenu.Item onClick={() => command("delete")}>
                         <Trash2 />
                         Delete clip<kbd aria-hidden="true">⌫</kbd>
                       </ContextMenu.Item>

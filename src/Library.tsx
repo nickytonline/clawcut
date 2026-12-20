@@ -54,7 +54,7 @@ function MediaFilter({
                 <Menu.RadioItem key={value} value={value} closeOnClick>
                   <Icon />
                   {label}
-                  <Menu.RadioItemIndicator className="ml-auto text-(--accent)">
+                  <Menu.RadioItemIndicator className="ml-auto">
                     <Check />
                   </Menu.RadioItemIndicator>
                 </Menu.RadioItem>
