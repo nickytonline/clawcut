@@ -10,6 +10,11 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from .encoding import encode
+else:
+    from encoding import encode
+
 
 def run(*args):
     result = subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL,
@@ -191,11 +196,10 @@ def render(root, plan, folder, preview):
     graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={1600*total}[silent]")
     graph.append("[silent]"+"".join(audio)+f"amix=inputs={len(audio)+1}:duration=first:normalize=0[sound]")
     out = folder / "video.mp4"
-    ff(*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]",
-       "-c:v", "libx264", "-preset", "ultrafast" if preview else "veryfast",
-       "-crf", 25 if preview else 17, "-r", 30, "-colorspace", "bt709",
-       "-color_primaries", "bt709", "-color_trc", "bt709", "-c:a", "aac",
-       "-b:a", "192k", "-movflags", "+faststart", out)
+    encode(ff, [*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]"],
+           ["-r", 30, "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+           out, preview)
     return out
 
 
