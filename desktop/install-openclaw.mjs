@@ -5,6 +5,11 @@ import path from "node:path";
 if (!process.argv.includes("--chatgpt-only")) {
   execFileSync(
     "docker",
+    ["build", "--tag", "clawcut-media:1", path.join(import.meta.dirname, "media-sandbox")],
+    { stdio: "inherit" },
+  );
+  execFileSync(
+    "docker",
     [
       "build",
       "--tag",
