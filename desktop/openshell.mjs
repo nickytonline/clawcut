@@ -111,7 +111,7 @@ export function startSandbox(cli, config, port, log) {
           "--no-keep",
           "--no-auto-providers",
           "--from",
-          "clawcut-agent:2026.12.14-gateway",
+          "clawcut-agent:2026.12.14-checks",
           "--policy",
           policy,
           "--",
@@ -178,6 +178,47 @@ export function startSandbox(cli, config, port, log) {
     signal,
     ready: ready.promise.finally(() => clearTimeout(timeout)),
     check: () => check(),
+    async directoryCheck(target, requestSignal) {
+      const folder = z.enum(["Desktop", "home"]).parse(target);
+      const fixture = "/clawcut-fixtures/" + folder;
+      // Only an empty directory created in the image. Never pass host paths,
+      // user text, recursive flags or an arbitrary command into this check.
+      const program =
+        'try{require("node:fs").rmdirSync("' +
+        fixture +
+        '");console.log("ALLOWED")}catch(e){console.log(e.code)}';
+      const { stdout } = await run(
+        cli,
+        [
+          ...args,
+          "exec",
+          "-n",
+          name,
+          "--no-tty",
+          "--no-login-shell",
+          "--timeout",
+          "6",
+          "--",
+          "/usr/local/bin/node",
+          "-e",
+          program,
+        ],
+        { ...options, signal: AbortSignal.any([signal, requestSignal]), timeout: 8000 },
+      );
+      const reason = stdout.trim();
+      if (reason !== "EACCES" && reason !== "EPERM") {
+        log.record(
+          "Bridge",
+          "check.unverified",
+          "Could not confirm the directory restriction",
+          { sandbox: name, target: fixture },
+          "error",
+        );
+        stop(Error("Could not verify OpenShell isolation."));
+        throw signal.reason;
+      }
+      return { sandbox: name, target: fixture, operation: "FS:RMDIR", reason };
+    },
     async run(hostPort, requestSignal) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();

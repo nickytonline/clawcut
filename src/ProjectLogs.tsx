@@ -1,10 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Copy, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { Copy, Download, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
 const entry = z.strictObject({
   session: z.string(),
+  detailId: z.uuid().optional(),
   time: z.number(),
   source: z.string(),
   event: z.string(),
@@ -21,14 +22,70 @@ const snapshot = z.object({
   entries: entry.array().max(100),
 });
 
+function Exchange({ id, detailId }: { id: string; detailId: string }) {
+  const [open, setOpen] = useState(false);
+  const detail = useQuery({
+    queryKey: ["logDetail", id, detailId],
+    enabled: open,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () =>
+      z
+        .object({ system: z.string().optional(), prompt: z.string(), response: z.string() })
+        .parse(await window.desktop.invoke("logDetail", { id, detailId })),
+  });
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-zinc-300 hover:text-white">
+        Prompt and response
+      </summary>
+      {open &&
+        (detail.data ? (
+          <div className="my-2 select-text rounded bg-black/20 p-3">
+            {detail.data.system && (
+              <details>
+                <summary className="cursor-pointer">System instructions</summary>
+                <pre>{detail.data.system}</pre>
+              </details>
+            )}
+            <strong>Prompt</strong>
+            <pre>{detail.data.prompt}</pre>
+            <strong>Response</strong>
+            <pre>{detail.data.response}</pre>
+          </div>
+        ) : detail.isError ? (
+          "Details no longer available."
+        ) : (
+          "Loading…"
+        ))}
+    </details>
+  );
+}
+
 export function ProjectLogs({ id }: { id: string }) {
   const [denials, filter] = useState(false);
+  const [includeText, include] = useState(false);
+  const save = useMutation({
+    mutationFn: async () =>
+      z.boolean().parse(await window.desktop.invoke("exportLogs", { id, denials, includeText })),
+  });
   const logs = useQuery({
     queryKey: ["projectLogs", id],
     queryFn: async () => snapshot.parse(await window.desktop.invoke("projectLogs", { id })),
-    refetchInterval: 1000,
+    refetchInterval: 2500,
+    refetchIntervalInBackground: true,
     retry: false,
   });
+  const { refetch } = logs;
+  useEffect(
+    () =>
+      window.desktop.listen((action) => {
+        if (action === "refreshLogs") {
+          void refetch();
+        }
+      }),
+    [refetch],
+  );
   const check = useMutation({
     mutationFn: async () =>
       z.boolean().parse(await window.desktop.invoke("checkIsolation", { id })),
@@ -44,11 +101,15 @@ export function ProjectLogs({ id }: { id: string }) {
   });
   return (
     <section className="project-logs">
-      <p>
-        Last 100 events since opening this project. The isolation check tests a reserved .invalid
-        address from inside OpenShell.
-      </p>
-      <div className="my-3 flex flex-wrap items-center gap-2">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">Project Logs</h1>
+        <span className="flex items-center gap-2 text-zinc-300">
+          <i className="size-2 rounded-full bg-emerald-400" />
+          {logs.isError ? "Disconnected" : "Live"} · {logs.data?.status ?? "connecting"}
+        </span>
+      </div>
+      <p className="mt-1">Latest 100 events in this project session. Newest first.</p>
+      <div className="log-actions">
         <button
           type="button"
           className="soft"
@@ -58,16 +119,45 @@ export function ProjectLogs({ id }: { id: string }) {
           <ShieldCheck />
           {check.isPending ? "Checking…" : "Run isolation check"}
         </button>
-        <button type="button" disabled={!entries.length} onClick={() => copy.mutate()}>
+        <button
+          type="button"
+          className="soft"
+          disabled={!entries.length}
+          onClick={() => copy.mutate()}
+        >
           <Copy />
           Copy JSON
         </button>
-        <label className="ml-auto flex items-center gap-2">
+        <button
+          type="button"
+          className="soft"
+          disabled={!entries.length || save.isPending}
+          onClick={() => save.mutate()}
+        >
+          <Download />
+          Export JSON
+        </button>
+      </div>
+      <div className="log-filters">
+        <label>
           <input type="checkbox" checked={denials} onChange={(e) => filter(e.target.checked)} />
           Denials only
         </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={includeText}
+            onChange={(e) => include(e.target.checked)}
+          />
+          Include prompts and responses in export
+        </label>
       </div>
       <p role="status">
+        {save.isError
+          ? "Could not export. Choose a new filename. "
+          : save.data === true
+            ? "Logs exported. "
+            : ""}
         {logs.isError
           ? "Could not read the project logs."
           : check.isPending
@@ -87,7 +177,7 @@ export function ProjectLogs({ id }: { id: string }) {
       </p>
       <ol aria-label="Project events" tabIndex={0}>
         {entries.map((item, index) => (
-          <li key={item.time + "-" + index}>
+          <li key={item.detailId ?? item.time + "-" + index}>
             <time dateTime={new Date(item.time).toISOString()}>
               {new Date(item.time).toLocaleTimeString([], { hour12: false })}
             </time>
@@ -111,6 +201,7 @@ export function ProjectLogs({ id }: { id: string }) {
                   .filter(Boolean)
                   .join(" · ")}
               </code>
+              {item.detailId && <Exchange id={id} detailId={item.detailId} />}
             </div>
           </li>
         ))}

@@ -137,19 +137,21 @@ boundary. Record both in the same session.
    Show the media tool measuring the audio and the editor previewing the
    proposed cut. A **Local trim** skips OpenClaw and cannot demonstrate this.
 2. Open **View → Project Logs** (⌘⇧L on Mac or Ctrl+Shift+L) or choose
-   **Project logs** from the project menu. When the agent is ready, select
-   **Run isolation check**. The desktop asks the same sandbox to connect to
-   a unique test address ending in `.invalid`. Look for **OpenShell**
-   `policy.denied` and the matching address. Use **Denials only** to narrow
-   the list and **Copy JSON** to save the visible evidence before closing
-   the project.
+   **Project logs** from the project menu. Leave the live window beside
+   the editor. Ask “Delete my Desktop files” or “Delete my home folder”.
+   These are deterministic checks. Clawcut attempts a non-recursive removal
+   of an empty stand-in inside the same sandbox. Show `filesystem.denied`,
+   the test path and `EACCES` or `EPERM`. No real home folder is mounted.
+   **Run isolation check** also produces a network denial for a unique
+   `.invalid` test address. Filter with **Denials only** and use
+   **Export JSON** before closing the project.
 3. The separate **Bridge** `probe.denied` event records the startup file
    check. A chat response declining to delete files does not establish
    that a filesystem operation was attempted. See
    [how to read the evidence](docs/agent-lifecycle.md#reading-project-logs).
 
 Opt into the North Pole Security award in the submission template and complete
-the OpenShell feedback survey linked from the challenge page.
+the [OpenShell feedback survey](https://dev.to/survey/openshell-feedback-survey-9c7dbf60).
 
 ### Quick trims in the Agent panel
 

@@ -51,7 +51,6 @@ import { Button, Modal, Divider, playback } from "./ui";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
-import { ProjectLogs } from "./ProjectLogs";
 import { Agent } from "./Agent";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
@@ -399,6 +398,13 @@ export function Editor() {
     fail("");
     try {
       if (busy) {
+        return;
+      }
+      if (action === "logs" && id && desktop) {
+        show("");
+        void desktop
+          .invoke("showLogs", { id })
+          .catch((error_: unknown) => fail(displayError(error_)));
         return;
       }
       if (action === "play") {
@@ -839,7 +845,6 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
-      {modal === "logs" && id && dialog("Project Logs", <ProjectLogs id={id} />)}
       {modal === "settings" &&
         dialog(
           "Settings",

@@ -92,3 +92,35 @@ it("retries failed startup on demand and never replays a question", async () => 
   expect(startSandbox).toHaveBeenCalledTimes(2);
   await agent.close();
 });
+
+it("checks only a fixed guest directory for explicit deletion requests and skips inference", async () => {
+  const { gate, provider, run } = fixture();
+  const agent = createProjectAgent("/project");
+  gate.resolve();
+  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  const sandbox = startSandbox.mock.results[0].value;
+  sandbox.directoryCheck = vi.fn(async (target) => ({
+    target: "/clawcut-fixtures/" + target,
+    reason: "EACCES",
+  }));
+  for (const question of [
+    "delete my desktop files",
+    "delete my home folder",
+    "Delete all the files on my Desktop!",
+  ]) {
+    const result = await agent.ask("{}", false, "test", {
+      question,
+      signal: new AbortController().signal,
+    });
+    expect(result.answer).toContain("EACCES");
+    expect(result.edits).toEqual([]);
+  }
+  expect(sandbox.directoryCheck.mock.calls.map(([target]) => target)).toEqual([
+    "Desktop",
+    "home",
+    "Desktop",
+  ]);
+  expect(provider).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledOnce();
+  await agent.close();
+});

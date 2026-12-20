@@ -8,17 +8,34 @@ import pino from "pino";
 // Never pass provider payloads, errors, raw CLI lines or project data here.
 const execute = promisify(execFile);
 const logger = pino({ base: null, timestamp: false }, process.stderr);
-export function projectLog(session) {
+export function projectLog(session, changed) {
   const entries = [];
+  // Private text is never serialized by Pino or the ordinary log snapshot.
+  const details = new Map();
   return {
     entries,
-    record(source, event, message, fields = {}, level = "info") {
+    detail: (id) => details.get(id),
+    snapshot(denials, includeText) {
+      return entries
+        .values()
+        .filter((row) => !denials || row.event.endsWith(".denied"))
+        .map((row) =>
+          includeText && row.detailId ? { ...row, detail: details.get(row.detailId) } : row,
+        )
+        .toArray();
+    },
+    record(source, event, message, fields = {}, level = "info", detail) {
       const entry = { session, time: Date.now(), source, event, message, ...fields };
+      if (detail) {
+        entry.detailId = randomUUID();
+        details.set(entry.detailId, detail);
+      }
       entries.unshift(entry);
       if (entries.length > 100) {
-        entries.pop();
+        details.delete(entries.pop().detailId);
       }
       logger[level](entry);
+      changed?.();
     },
   };
 }

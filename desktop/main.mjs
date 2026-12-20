@@ -21,7 +21,7 @@ import {
   reportSchema,
 } from "../out/model.js";
 import { projectLog } from "./project-log.mjs";
-import { createProjectAgent, localModels } from "./openclaw.mjs";
+import { createProjectAgent, localModels, directoryRequest } from "./openclaw.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 
@@ -33,6 +33,7 @@ const page = development
   ? `http://127.0.0.1:${devPort}/`
   : pathToFileURL(path.join(base, "dist/index.html")).href;
 let win,
+  logsWindow,
   session,
   dirty = false;
 const defaultProjectsDirectory = () => path.join(app.getPath("documents"), "Clawcut");
@@ -102,7 +103,14 @@ function retire() {
 function activate(next) {
   retire();
   session = next;
-  session.log = projectLog(session.id);
+  if (logsWindow) {
+    void logsWindow.loadURL(logPage(next));
+  }
+  session.log = projectLog(session.id, () => {
+    if (logsWindow && session === next) {
+      logsWindow.webContents.send("command", "refreshLogs");
+    }
+  });
   session.log.record("Clawcut", "project.opened", "Project opened");
   session.agent = createProjectAgent(next.root, session.log);
   dirty = false;
@@ -406,7 +414,94 @@ function updateMessages(s, update) {
   return result;
 }
 
+function desktopWindow(options) {
+  const window = new BrowserWindow({
+    ...options,
+    backgroundColor: "#101114",
+    webPreferences: {
+      devTools: Boolean(development),
+      sandbox: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      preload: path.join(base, "desktop/preload.cjs"),
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.webContents.session.setPermissionRequestHandler((_web, _perm, cb) => cb(false));
+  return window;
+}
+
+const logPage = (s) => page + "?logs=" + s.id;
+function showLogs(s) {
+  if (logsWindow) {
+    logsWindow.show();
+    logsWindow.focus();
+    return;
+  }
+  logsWindow = desktopWindow({
+    title: "Project Logs",
+    width: 730,
+    height: 770,
+    minWidth: 490,
+    minHeight: 380,
+  });
+  logsWindow.on("closed", () => {
+    logsWindow = undefined;
+  });
+  return logsWindow.loadURL(logPage(s));
+}
+
+async function exportLogs(s, data) {
+  const includeText = z.boolean().parse(data.includeText);
+  const entries = s.log.snapshot(z.boolean().parse(data.denials), includeText);
+  if (includeText) {
+    const confirm = await dialog.showMessageBox(logsWindow, {
+      message: "Include private text in this log file?",
+      detail:
+        "This can include questions, replies, model instructions, timeline details, notes and chat history.",
+      buttons: ["Cancel", "Include text"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (confirm.response !== 1) {
+      return false;
+    }
+  }
+  const result = await dialog.showSaveDialog(logsWindow, {
+    title: "Export project logs",
+    defaultPath: "clawcut-logs-" + Date.now() + ".json",
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  });
+  if (result.canceled || session !== s) {
+    return false;
+  }
+  await fs.writeFile(result.filePath, JSON.stringify(entries, null, 2) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  return true;
+}
+
 async function request(event, action, data) {
+  if (logsWindow && event.senderFrame === logsWindow.webContents.mainFrame) {
+    const s = session;
+    if (!s || data?.id !== s.id || event.senderFrame.url.split("#")[0] !== logPage(s)) {
+      throw Error("Invalid log session");
+    }
+    switch (action) {
+      case "projectLogs":
+        return { entries: s.log.entries, status: s.agent.status() };
+      case "logDetail":
+        return s.log.detail(z.uuid().parse(data.detailId));
+      case "checkIsolation":
+        return s.agent.check();
+      case "exportLogs":
+        return exportLogs(s, data);
+      default:
+        throw Error("Invalid log command");
+    }
+  }
   if (
     event.senderFrame !== win.webContents.mainFrame ||
     event.senderFrame.url.split("#")[0] !== page
@@ -446,10 +541,8 @@ async function request(event, action, data) {
         s.asking.controller.abort();
       }
       return;
-    case "projectLogs":
-      return { entries: s.log.entries, status: s.agent.status() };
-    case "checkIsolation":
-      return s.agent.check();
+    case "showLogs":
+      return showLogs(s);
     case "agentStatus":
       return s.agent.status();
     case "models":
@@ -541,7 +634,8 @@ async function request(event, action, data) {
     if (requestPrompt !== prompt) {
       throw Error("Timeline context changed; send the request again");
     }
-    if (data.remote === true) {
+    const check = directoryRequest(question);
+    if (!check && data.remote === true) {
       const result = await dialog.showMessageBox(win, {
         message: "Send this text to OpenAI?",
         detail: requestPrompt,
@@ -553,8 +647,8 @@ async function request(event, action, data) {
         throw Error("Request cancelled");
       }
     }
-    const remote = data.remote === true;
-    const model = remote ? "gpt-4.1-mini" : modelName.parse(data.model);
+    const remote = !check && data.remote === true;
+    const model = check ? "OpenShell check" : remote ? "gpt-4.1-mini" : modelName.parse(data.model);
     if (session !== s) {
       throw Error("Project changed. Ask again.");
     }
@@ -619,9 +713,23 @@ async function request(event, action, data) {
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);
-      s.log.record("Clawcut", "request.completed", "Proposal or answer returned", {
-        durationMs: Math.round(performance.now() - started),
-      });
+      const summary = check
+        ? "Isolation check completed"
+        : jobStarted !== undefined
+          ? "Media job returned"
+          : changes.length
+            ? "Edit proposal returned"
+            : "Text reply only · no media tool ran";
+      s.log.record(
+        "Clawcut",
+        "request.completed",
+        summary,
+        {
+          durationMs: Math.round(performance.now() - started),
+        },
+        "info",
+        { prompt: question, response: response.answer },
+      );
       return response;
     } catch (error) {
       if (controller.signal.aborted) {
@@ -685,24 +793,14 @@ app
       return net.fetch(pathToFileURL(file).href, { headers: req.headers });
     });
     ipcMain.handle("editor", request);
-    win = new BrowserWindow({
+    win = desktopWindow({
       title: "Clawcut",
       width: 1480,
       height: 940,
       minWidth: 1050,
       minHeight: 700,
-      backgroundColor: "#101114",
-      webPreferences: {
-        devTools: Boolean(development),
-        sandbox: true,
-        nodeIntegration: false,
-        contextIsolation: true,
-        preload: path.join(base, "desktop/preload.cjs"),
-      },
     });
-    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    win.webContents.on("will-navigate", (event) => event.preventDefault());
-    win.webContents.session.setPermissionRequestHandler((_web, _perm, cb) => cb(false));
+    win.on("closed", () => logsWindow?.destroy());
     const canClose = () =>
       !dirty ||
       dialog.showMessageBoxSync(win, {

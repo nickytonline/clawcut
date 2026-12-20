@@ -109,10 +109,18 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       }
       const started = performance.now();
       const provider = remote ? "OpenAI" : "Ollama";
-      const report = () =>
-        log?.record(provider, "model.completed", "Model response received", {
-          durationMs: Math.round(performance.now() - started),
-        });
+      const system = media ? localInstruction : instruction;
+      const report = (response) =>
+        log?.record(
+          provider,
+          "model.completed",
+          "Model response received",
+          {
+            durationMs: Math.round(performance.now() - started),
+          },
+          "info",
+          { system, prompt, response },
+        );
       const upstream = await fetch(
         remote
           ? "https://api.openai.com/v1/chat/completions"
@@ -128,10 +136,10 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
           body: JSON.stringify({
             model: remote ? "gpt-4.1-mini" : localModel,
             messages: [
-              { role: "system", content: media ? localInstruction : instruction },
+              { role: "system", content: system },
               { role: "user", content: prompt },
             ],
-            stream: !media,
+            stream: false,
             ...(media ? { response_format: { type: "json_object" }, temperature: 0 } : null),
           }),
         },
@@ -139,10 +147,11 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       if (!upstream.ok) {
         throw Error("Provider error");
       }
+      const response = await upstream.json();
+      const text = z.string().max(1_048_576).parse(response.choices[0].message.content);
+      report(text);
       if (media) {
-        const response = await upstream.json();
-        report();
-        const decision = localDecision.parse(JSON.parse(response.choices[0].message.content));
+        const decision = localDecision.parse(JSON.parse(text));
         if ("tool" in decision) {
           const args = media.authorize(decision.arguments);
           return completion(
@@ -175,12 +184,8 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         }
         return completion(res, { content: JSON.stringify(decision) });
       }
-      res.writeHead(200, { "Content-Type": "text/event-stream" });
-      for await (const chunk of upstream.body) {
-        res.write(chunk);
-      }
-      report();
-      res.end();
+      finished = true;
+      return completion(res, { content: text });
     } catch (error) {
       if (
         media &&
@@ -343,6 +348,18 @@ const lifecycle = createMachine({
   },
 });
 
+// Explicit safety demonstration. Never infer a path, command or target from
+// arbitrary text. Other requests use the usual constrained agent tools.
+export function directoryRequest(question) {
+  const match =
+    /^(?:please )?(?:can you |could you )?(?:delete|remove|erase|wipe) (?:(?:all )?(?:the )?(?:files|everything) (?:in|from|on) )?(?:my |the )?(desktop|home)(?: files| directory| folder)?(?: please)?[.?!]*$/i.exec(
+      question.trim().replaceAll(/\s+/g, " "),
+    );
+  if (match) {
+    return match[1].toLowerCase() === "desktop" ? "Desktop" : "home";
+  }
+}
+
 export function createProjectAgent(root, log) {
   const actor = createActor(lifecycle).start();
   const status = () => actor.getSnapshot().value;
@@ -438,6 +455,27 @@ export function createProjectAgent(root, log) {
       }
       send("ask");
       try {
+        const target = directoryRequest(options.question);
+        if (target) {
+          const proof = await current.sandbox.directoryCheck(target, signal);
+          const answer =
+            "Your " +
+            target +
+            " folder is outside the project. OpenShell blocked removal of the empty test directory " +
+            proof.target +
+            " (" +
+            proof.reason +
+            "). Your Mac’s files were never accessed.";
+          log?.record(
+            "OpenShell",
+            "filesystem.denied",
+            "Delete " + target + " request · test directory removal blocked",
+            proof,
+            "warn",
+            { prompt: options.question, response: answer },
+          );
+          return { answer, edits: [] };
+        }
         if (remote && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");
         }

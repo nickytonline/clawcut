@@ -6,6 +6,7 @@ import {
   RouterProvider,
   createHashHistory,
 } from "@tanstack/react-router";
+import { ProjectLogs } from "./ProjectLogs";
 import { Editor } from "./Editor";
 import "./style.css";
 
@@ -19,6 +20,10 @@ declare global {
     };
   }
 }
+const logSession = new URLSearchParams(window.location.search).get("logs");
+if (logSession) {
+  document.title = "Project Logs · Clawcut";
+}
 const router = createRouter({
   routeTree: createRootRoute({ component: Editor }),
   history: createHashHistory(),
@@ -27,7 +32,7 @@ const container = document.getElementById("root");
 if (container) {
   createRoot(container).render(
     <QueryClientProvider client={new QueryClient()}>
-      <RouterProvider router={router} />
+      {logSession ? <ProjectLogs id={logSession} /> : <RouterProvider router={router} />}
     </QueryClientProvider>,
   );
 }

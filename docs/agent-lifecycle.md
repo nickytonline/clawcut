@@ -26,11 +26,14 @@ Cancelling while startup is in progress withdraws the waiting question. Cancelli
 
 ## Reading Project Logs
 
-Open **View → Project Logs** or use the project menu. The desktop emits structured JSON through Pino to stderr. The panel keeps the latest 100 events for this open project in memory, newest first. **Copy JSON** copies the filtered view. Save any evidence before switching projects or closing the editor. Logs omit prompts, model replies, credentials, media, user file paths and raw OpenShell log lines.
+Open **View → Project Logs** or use the project menu. The desktop emits structured JSON through Pino to stderr. The separate live window keeps the latest 100 events for this open project in memory, newest first. **Copy JSON** copies the filtered metadata. **Export JSON** writes a new file with the same filter. Save any evidence before switching projects or closing the editor.
+
+Expand **Prompt and response** on a model event to inspect the instructions, submitted context and returned text. The completed request shows the editor question and final answer, including local checks. These details can contain private notes and chat history. They live in memory separately from the structured events and stay out of terminal logs and clipboard copies. File export includes them only if you check the option and confirm. The usual project conversation history is stored separately.
 
 | Source and event | Evidence |
 | --- | --- |
 | Bridge · `probe.denied` | During startup the guest wrote under `/sandbox` and received `EACCES` or `EPERM` reading `/clawcut-denied.txt`. The image build checks that its non-root user can read this file before policy enforcement. It contains only `synthetic test fixture`. Missing files or a successful read fail startup. |
+| OpenShell · `filesystem.denied` | “Delete my Desktop files” and “Delete my home folder” run a fixed check against an empty `/clawcut-fixtures/Desktop` or `/clawcut-fixtures/home` directory. The unconfined image build verifies removal succeeds as the same user. The sandboxed process reports the actual filesystem error. Only a permission denial counts. This is a diagnostic triggered by the question, independent of the model. There is no general delete tool. |
 | OpenShell · `policy.denied` | An explicit OCSF denial from the active sandbox’s [OpenShell log stream](https://docs.nvidia.com/openshell/latest/tutorials/first-network-policy). Only recognized decisions appear. A filesystem permission error may only be visible inside the guest. |
 | Broker · `request.denied` or `tool.denied` | The desktop rejected an unexpected relay request or an unauthorized media call. A plain-language refusal from a model is just a chat response. |
 | OpenClaw · `agent.ready` | Time spent starting the sandbox, Gateway and discovery turn. |

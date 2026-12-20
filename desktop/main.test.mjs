@@ -9,6 +9,8 @@ import { sample } from "../src/sample";
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
+  logs: { senderFrame: { url: "" } },
+  saveDialog: vi.fn(),
   dialog: vi.fn(),
   confirm: vi.fn(),
   send: vi.fn(),
@@ -18,7 +20,11 @@ const shell = vi.hoisted(() => ({
   start: vi.fn(() => ({ status: () => "ready", ask: shell.ask, close: vi.fn(async () => {}) })),
   request: undefined,
 }));
-vi.mock("./openclaw.mjs", () => ({ createProjectAgent: shell.start, localModels: vi.fn() }));
+vi.mock("./openclaw.mjs", async (original) => ({
+  ...(await original()),
+  createProjectAgent: shell.start,
+  localModels: vi.fn(),
+}));
 vi.mock("electron", () => ({
   app: {
     isPackaged: true,
@@ -30,6 +36,14 @@ vi.mock("electron", () => ({
   },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {
+    constructor(options) {
+      if (options.title === "Project Logs") {
+        this.webContents.mainFrame = shell.logs.senderFrame;
+        this.webContents.send = vi.fn();
+      }
+    }
+    show = vi.fn();
+    focus = vi.fn();
     isDestroyed = () => false;
     webContents = {
       send: shell.send,
@@ -40,11 +54,12 @@ vi.mock("electron", () => ({
     };
     on = vi.fn();
     loadURL(url) {
-      shell.event.senderFrame.url = url;
+      this.webContents.mainFrame.url = url;
     }
   },
   dialog: {
     showOpenDialog: shell.dialog,
+    showSaveDialog: shell.saveDialog,
     showMessageBoxSync: shell.confirm,
     showMessageBox: shell.remote,
   },
@@ -99,8 +114,10 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     expect(agent.close).toHaveBeenCalledOnce();
     expect(shell.start).toHaveBeenCalledTimes(2);
     expect(reopened.project).toEqual(project);
-    await expect(request("projectLogs", { id })).rejects.toThrow();
-    const { entries } = await request("projectLogs", { id: reopened.id });
+    await request("showLogs", { id: reopened.id });
+    await expect(shell.request(shell.logs, "projectLogs", { id })).rejects.toThrow();
+    await expect(shell.request(shell.logs, "new")).rejects.toThrow();
+    const { entries } = await shell.request(shell.logs, "projectLogs", { id: reopened.id });
     expect(entries.map((item) => item.event)).toEqual(["project.opened"]);
     expect(JSON.stringify(entries)).not.toContain(folder);
     await expect(request("save", { id, project })).rejects.toThrow();
@@ -169,7 +186,17 @@ it("routes duration requests to local review and keeps model and confirmation fa
       prompt: context(current, correction, 0),
     });
     expect(ask).toHaveBeenCalledOnce();
-    const logs = await request("projectLogs");
+    await request("showLogs");
+    const logs = await shell.request(shell.logs, "projectLogs", { id });
+    const filePath = path.join(folder, "logs.json");
+    shell.saveDialog.mockResolvedValueOnce({ filePath });
+    await shell.request(shell.logs, "exportLogs", { id, denials: false, includeText: false });
+    expect(JSON.parse(await fs.readFile(filePath, "utf8"))).toEqual(logs.entries);
+    const last = await shell.request(shell.logs, "logDetail", {
+      id,
+      detailId: logs.entries[0].detailId,
+    });
+    expect(last.prompt).toBe(correction);
     expect(JSON.stringify(logs)).not.toContain(question);
     expect(logs.entries).toContainEqual(
       expect.objectContaining({ event: "media.succeeded", durationMs: expect.any(Number) }),

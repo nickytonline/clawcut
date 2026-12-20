@@ -4,6 +4,6 @@ import path from "node:path";
 
 execFileSync(
   "docker",
-  ["build", "--tag", "clawcut-agent:2026.12.14-gateway", path.join(import.meta.dirname, "sandbox")],
+  ["build", "--tag", "clawcut-agent:2026.12.14-checks", path.join(import.meta.dirname, "sandbox")],
   { stdio: "inherit" },
 );
