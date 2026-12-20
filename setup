@@ -45,6 +45,12 @@ fi
 .venv/bin/python3 -c 'from PIL import Image' || fail "Cannot load Pillow from .venv."
 
 .venv/bin/python3 backend/encoding.py
+if [ "$(uname -s)" = Darwin ] && command -v swiftc >/dev/null; then
+  mkdir -p out
+  if ! swiftc -O backend/camera.swift -o out/clawcut-camera || ! out/clawcut-camera; then
+    printf '%s\n' 'Camera effects: Pillow (CPU)'
+  fi
+fi
 printf '%s\n' 'Installing editor dependencies…'
 npm ci --include=dev || fail "npm ci failed. Check the error above and rerun ./setup."
 node_modules/.bin/install-electron || fail "Electron download failed. Check your connection and rerun ./setup."

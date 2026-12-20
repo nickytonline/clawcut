@@ -1,0 +1,104 @@
+"""Host half of an animation job, in a fresh private directory. No guest code."""
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from PIL import Image, ImageOps
+
+if __package__:
+    from .media import ff, probe
+    from .encoding import encode
+else:
+    from media import ff, probe
+    from encoding import encode
+
+
+def canvas(size):
+    with Image.open("source.img", formats=["JPEG", "PNG", "WEBP"]) as im:
+        if im.width * im.height > 16_000_000 or getattr(im, "is_animated", False):
+            raise ValueError("Choose a still image up to 16 megapixels")
+        oriented = ImageOps.exif_transpose(im).convert("RGBA")
+        result = Image.new("RGB", size, "#151824")
+        fitted = ImageOps.contain(oriented, size, Image.Resampling.LANCZOS)
+        result.paste(fitted, ((size[0]-fitted.width)//2, (size[1]-fitted.height)//2), fitted)
+        Path("source.rgb").write_bytes(result.tobytes())
+
+
+def camera_moves(data):
+    moves = list(struct.iter_unpack("<4d", data))
+    for zoom, x, y, angle in moves:
+        if not (0.1 <= zoom <= 10 and -2 <= x <= 2 and -2 <= y <= 2 and -360 <= angle <= 360):
+            raise ValueError("Invalid camera transform")
+    return moves
+
+
+def camera(size, moves):
+    w, h = size
+    source = Image.frombytes("RGB", size, Path("source.rgb").read_bytes())
+    helper = Path(__file__).resolve().parents[1] / "out" / "clawcut-camera"
+    output = Path("camera.raw")
+    if sys.platform == "darwin" and helper.is_file():
+        Path("source.rgba").write_bytes(source.convert("RGBA").tobytes())
+        try:
+            with output.open("xb") as stream:
+                subprocess.run([helper, str(w), str(h)], input=json.dumps(moves).encode(),
+                               stdout=stream, timeout=45, check=True)
+            if output.stat().st_size == 4*w*h*len(moves):
+                return "rgba", "Metal"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    with output.open("wb") as stream:
+        for zoom, x, y, angle in moves:
+            a = math.cos(math.radians(angle))/zoom
+            b = math.sin(math.radians(angle))/zoom
+            cx, cy = w*(0.5+x), h*(0.5+y)
+            matrix = (a, b, w/2-a*cx-b*cy, -b, a, h/2+b*cx-a*cy)
+            image = source.transform(size, Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC)
+            stream.write(image.tobytes())
+    return "rgb24", "Pillow"
+
+
+def finish(size, frames, mode, audio):
+    w, h = size
+    raw = Path("frames.raw")
+    length = frames * (32 if mode == "camera" else w*h*3)
+    if raw.stat().st_size != length + (frames*3200 if audio else 0):
+        raise ValueError("Incorrect frame count")
+    with raw.open("r+b") as f:
+        if audio:
+            f.seek(length)
+            Path("sound.raw").write_bytes(f.read())
+            f.truncate(length)
+        if mode == "camera":
+            f.seek(0)
+            moves = camera_moves(f.read())
+    pixel, renderer = "rgb24", "OpenShell"
+    if mode == "camera":
+        pixel, renderer = camera(size, moves)
+        raw = Path("camera.raw")
+    inputs = ["-f", "rawvideo", "-pixel_format", pixel, "-video_size", f"{w}x{h}",
+              "-framerate", 30, "-i", raw]
+    if audio:
+        inputs.extend(["-f", "s16le", "-ar", 48000, "-ac", 1, "-i", "sound.raw"])
+    video = Path("video.mp4")
+    codec = encode(ff, inputs, ["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"], video)
+    meta = probe(video)
+    if (meta["frames"], meta["width"], meta["height"], meta["audio"]) != (frames, w, h, audio):
+        raise ValueError("Unexpected animation format")
+    # Decode the entire result, including audio, before offering it for review.
+    ff("-xerror", "-i", video, "-f", "null", "-")
+    print(json.dumps(dict(renderer=renderer, codec=codec)))
+
+
+if __name__ == "__main__":
+    op, orientation = sys.argv[1:3]
+    size = (720, 1280) if orientation == "portrait" else (1280, 720)
+    if op == "canvas":
+        canvas(size)
+    elif op == "finish":
+        count, mode, audio = sys.argv[3:]
+        if not 1 <= int(count) <= 300 or mode not in ("pixels", "camera"):
+            raise ValueError("Invalid render")
+        finish(size, int(count), mode, audio == "sound")
