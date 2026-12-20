@@ -20,7 +20,8 @@ import {
   projectSchema,
   reportSchema,
 } from "../out/model.js";
-import { ask, localModels } from "./openclaw.mjs";
+import { projectLog } from "./project-log.mjs";
+import { createProjectAgent, localModels } from "./openclaw.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 
@@ -85,6 +86,32 @@ async function save(s, p) {
     s.saving = false;
   }
 }
+const retiring = new Set();
+function retire() {
+  if (!session) {
+    return;
+  }
+  const previous = session;
+  session = undefined;
+  previous.log.record("Clawcut", "project.closed", "Project closed");
+  previous.asking?.controller.abort();
+  const cleanup = previous.agent.close();
+  retiring.add(cleanup);
+  void cleanup.finally(() => retiring.delete(cleanup));
+}
+function activate(next) {
+  retire();
+  session = next;
+  session.log = projectLog(session.id);
+  session.log.record("Clawcut", "project.opened", "Project opened");
+  session.agent = createProjectAgent(next.root, session.log);
+  dirty = false;
+}
+async function shutdown(code) {
+  retire();
+  await Promise.allSettled(retiring);
+  app.exit(code);
+}
 async function choose(create) {
   const settings = await readSettings();
   const result = await dialog.showOpenDialog(win, {
@@ -109,8 +136,7 @@ async function choose(create) {
   if (create) {
     await save(next, p);
   }
-  session = next;
-  dirty = false;
+  activate(next);
   return { project: p, id: next.id };
 }
 async function readSettings() {
@@ -266,8 +292,7 @@ async function openStarter() {
     await fs.mkdir(path.join(root, directory), { recursive: true });
   }
   const raw = await fs.readFile(path.join(root, "project.json"), "utf8");
-  session = { root, raw, id: randomUUID(), previews: [], queue: Promise.resolve(), revision: 0 };
-  dirty = false;
+  activate({ root, raw, id: randomUUID(), previews: [], queue: Promise.resolve(), revision: 0 });
   return { id: session.id, project };
 }
 function enqueuePreview(s, job) {
@@ -409,9 +434,6 @@ async function request(event, action, data) {
     return openStarter();
   }
   if (action === "new" || action === "open") {
-    if (session?.asking) {
-      throw Error("Wait for OpenClaw before switching projects");
-    }
     return choose(action === "new");
   }
   const s = session;
@@ -420,8 +442,16 @@ async function request(event, action, data) {
   }
   switch (action) {
     case "cancelAsk":
-      if (s.asking && s.asking.request === data.request) s.asking.controller.abort();
+      if (s.asking && s.asking.request === data.request) {
+        s.asking.controller.abort();
+      }
       return;
+    case "projectLogs":
+      return { entries: s.log.entries, status: s.agent.status() };
+    case "checkIsolation":
+      return s.agent.check();
+    case "agentStatus":
+      return s.agent.status();
     case "models":
       return localModels();
     case "conversation":
@@ -458,8 +488,13 @@ async function request(event, action, data) {
       s.raw = raw;
       return project;
     }
-    case "import":
-      return importMedia(s, data.one === true);
+    case "import": {
+      const assets = await importMedia(s, data.one === true);
+      if (assets.length) {
+        s.log.record("Clawcut", "import.completed", "Media imported");
+      }
+      return assets;
+    }
     case "reports": {
       const dir = await inside(s.root, "exports");
       const versions = (await fs.readdir(dir))
@@ -488,7 +523,9 @@ async function request(event, action, data) {
   }
   const p = projectSchema.parse(data.project);
   if (action === "save") {
-    return save(s, p);
+    await save(s, p);
+    s.log.record("Clawcut", "project.saved", "Project saved");
+    return;
   }
   if (action === "ask") {
     const chat = chatId.parse(data.chatId);
@@ -527,8 +564,15 @@ async function request(event, action, data) {
     const request = mediaJob.shape.request.parse(data.request);
     const controller = new AbortController();
     s.asking = { request, controller };
+    const started = performance.now();
     try {
       const direct = !remote && directTrim(p, question, at, selected, exchanges?.at(-1)?.review);
+      s.log.record(
+        "Clawcut",
+        "request.started",
+        direct ? "Local trim requested" : "Agent request started",
+      );
+      let jobStarted;
       const options = {
         project: p,
         question,
@@ -537,14 +581,32 @@ async function request(event, action, data) {
         signal: controller.signal,
         analyze: (job) => worker(s, job, controller.signal),
         publish: (job) => {
-          if (session !== s || controller.signal.aborted || win.isDestroyed()) return;
+          if (session !== s || controller.signal.aborted || win.isDestroyed()) {
+            return;
+          }
+          if (job.phase === "running") {
+            jobStarted = performance.now();
+          }
+          s.log.record(
+            "Broker",
+            "media." + job.phase,
+            "Media job " + job.phase,
+            {
+              operation: job.mode,
+              durationMs:
+                job.phase === "running" ? undefined : Math.round(performance.now() - jobStarted),
+            },
+            job.phase === "failed" ? "error" : "info",
+          );
           win.webContents.send("media-job", mediaJob.parse({ ...job, session: s.id, request }));
         },
       };
       const result = direct
         ? await runTrim(options, direct)
-        : await ask(s.root, requestPrompt, remote, model, options);
-      if (controller.signal.aborted || s !== session) throw Error("Agent request cancelled.");
+        : await s.agent.ask(requestPrompt, remote, model, options);
+      if (controller.signal.aborted || s !== session) {
+        throw Error("Agent request cancelled.");
+      }
       const { response, changes } = prepareReply(p, result, memory?.revision);
       await updateMessages(s, (history) => [
         ...history.slice(-99),
@@ -557,7 +619,17 @@ async function request(event, action, data) {
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);
+      s.log.record("Clawcut", "request.completed", "Proposal or answer returned", {
+        durationMs: Math.round(performance.now() - started),
+      });
       return response;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        s.log.record("Clawcut", "request.cancelled", "Request cancelled");
+      } else {
+        s.log.record("Clawcut", "request.failed", "Request failed", {}, "error");
+      }
+      throw error;
     } finally {
       controller.abort();
       s.asking = undefined;
@@ -565,11 +637,21 @@ async function request(event, action, data) {
   }
   if (action === "export" || action === "preview") {
     const plan = compile(p);
-    const run = action === "preview" ? enqueuePreview : worker;
-    const result = await run(s, { op: action, plan, project: p });
     if (action === "export") {
-      return reportSchema.parse(result);
+      const started = performance.now();
+      s.log.record("Clawcut", "export.started", "Export started");
+      try {
+        const report = reportSchema.parse(await worker(s, { op: action, plan, project: p }));
+        s.log.record("Clawcut", "export.completed", "Export completed", {
+          durationMs: Math.round(performance.now() - started),
+        });
+        return report;
+      } catch (error) {
+        s.log.record("Clawcut", "export.failed", "Export failed", {}, "error");
+        throw error;
+      }
     }
+    const result = await enqueuePreview(s, { op: action, plan, project: p });
     const name = z
       .string()
       .regex(/^[a-f0-9]{32}\.mp4$/)
@@ -637,7 +719,7 @@ app
       process.on("message", (message) => {
         // Only the dev launcher interprets this exit code as a restart.
         if (message === "restart" && canClose()) {
-          app.exit(75);
+          void shutdown(75);
         }
       });
     }
@@ -663,6 +745,7 @@ app
           ],
         },
         { role: "editMenu" },
+        { label: "View", submenu: [item("Project Logs…", "Shift+L", "logs")] },
         { label: "Help", submenu: [item("Keyboard Shortcuts", "/", "shortcuts")] },
       ]),
     );
@@ -672,5 +755,10 @@ app
     dialog.showErrorBox("Clawcut", String(error));
     app.quit();
   });
-app.on("before-quit", () => session?.asking?.controller.abort());
+app.on("will-quit", (event) => {
+  if (session || retiring.size) {
+    event.preventDefault();
+    void shutdown(0);
+  }
+});
 app.on("window-all-closed", () => app.quit());

@@ -28,6 +28,7 @@ import {
   ArrowRight,
   FilePlus,
   FileText,
+  Logs,
   Monitor,
   Minimize,
   Settings,
@@ -50,6 +51,7 @@ import { Button, Modal, Divider, playback } from "./ui";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
+import { ProjectLogs } from "./ProjectLogs";
 import { Agent } from "./Agent";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
@@ -411,7 +413,7 @@ export function Editor() {
         seek(action === "home" ? 0 : duration);
         return;
       }
-      if (reviewing && !["shortcuts", "history"].includes(action)) {
+      if (reviewing && !["shortcuts", "history", "logs"].includes(action)) {
         fail("Show the original or apply the proposed trim first.");
         return;
       }
@@ -469,7 +471,7 @@ export function Editor() {
         changeTab("Notes");
         return;
       }
-      if (action === "export" && !id) {
+      if ((action === "export" || action === "logs") && !id) {
         show(desktop ? "folder" : "desktop");
         return;
       }
@@ -559,6 +561,7 @@ export function Editor() {
         [Save, "Save project", "save"],
         [Upload, "Add media", "import"],
         [FileText, "Import transcript", "transcript"],
+        [Logs, "Project logs", "logs"],
       ].map(([Icon, label, k]) => (
         <button key={String(k)} onClick={() => command(String(k))}>
           <Icon />
@@ -836,6 +839,7 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "logs" && id && dialog("Project Logs", <ProjectLogs id={id} />)}
       {modal === "settings" &&
         dialog(
           "Settings",

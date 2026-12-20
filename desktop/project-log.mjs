@@ -1,0 +1,126 @@
+import { spawn, execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+import pino from "pino";
+
+// Emit the same safe records to the desktop terminal and the active project.
+// Never pass provider payloads, errors, raw CLI lines or project data here.
+const execute = promisify(execFile);
+const logger = pino({ base: null, timestamp: false }, process.stderr);
+export function projectLog(session) {
+  const entries = [];
+  return {
+    entries,
+    record(source, event, message, fields = {}, level = "info") {
+      const entry = { session, time: Date.now(), source, event, message, ...fields };
+      entries.unshift(entry);
+      if (entries.length > 100) {
+        entries.pop();
+      }
+      logger[level](entry);
+    },
+  };
+}
+
+// OpenShell 0.1.12 emits OCSF decisions through its text CLI. Keep only the
+// decision fields, never arbitrary URLs, process arguments or file names.
+export function denial(line) {
+  const match =
+    /^\[(\d{10}\.\d+)\] \[sandbox\] \[OCSF\s*\] \[ocsf\] ((?:NET|HTTP|DNS|FS):[A-Z_]+) \[[A-Z]+\] DENIED (.+)$/.exec(
+      line,
+    );
+  if (!match) {
+    return;
+  }
+  const [, timestamp, operation, detail] = match;
+  const target = /(?:^| -> )(clawcut-check-[a-f0-9]{12}\.invalid)(?::443)? /.exec(detail)?.[1];
+  const reason =
+    /\[reason:(policy_dns_ineligible|transparent_tcp_policy_denied|network connections not allowed by policy)\]$/.exec(
+      detail,
+    )?.[1];
+  return { operation, occurredAt: Number(timestamp) * 1000, reason, target };
+}
+
+// A fixed synthetic destination lets us match a particular check to a real
+// OpenShell decision. A client error by itself is never proof of enforcement.
+export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
+  let pending;
+  const args = ["--gateway-endpoint", endpoint, "--color", "never"];
+  const monitor = spawn(cli, [...args, "logs", sandbox, "--source", "sandbox", "--tail"], options);
+  monitor.stdin.end();
+  monitor.stderr.resume();
+  const lines = createInterface({ input: monitor.stdout });
+  lines.on("line", (line) => {
+    const decision = denial(line);
+    if (!decision) {
+      return;
+    }
+    const check = !!decision.target;
+    log.record(
+      "OpenShell",
+      "policy.denied",
+      check ? "Isolation check blocked" : "Sandbox access blocked",
+      { sandbox, ...decision },
+      "warn",
+    );
+    if (check && pending?.target === decision.target) {
+      pending.resolve(true);
+    }
+  });
+  monitor.on("error", () => monitor.kill());
+  monitor.once("close", () => {
+    if (!signal.aborted) {
+      log.record("OpenShell", "logs.stopped", "Policy log stream unavailable", { sandbox }, "warn");
+    }
+    pending?.resolve(false);
+  });
+  signal.addEventListener("abort", () => monitor.kill(), { once: true });
+  return async () => {
+    signal.throwIfAborted();
+    if (pending) {
+      throw Error("Isolation check already running.");
+    }
+    const target = "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
+    pending = { target, ...Promise.withResolvers() };
+    const timer = setTimeout(() => pending?.resolve(false), 8000);
+    try {
+      log.record("Clawcut", "check.started", "Testing network isolation", { sandbox, target });
+      await execute(
+        cli,
+        [
+          ...args,
+          "sandbox",
+          "exec",
+          "-n",
+          sandbox,
+          "--no-tty",
+          "--no-login-shell",
+          "--timeout",
+          "6",
+          "--",
+          "/usr/local/bin/node",
+          "-e",
+          'fetch("https://' + target + '",{signal:AbortSignal.timeout(4000)}).catch(()=>{})',
+        ],
+        { ...options, timeout: 8000, signal },
+      );
+      if (await pending.promise) {
+        return true;
+      }
+    } catch {
+      signal.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+      pending = undefined;
+    }
+    log.record(
+      "Clawcut",
+      "check.unverified",
+      "No matching OpenShell denial received",
+      { sandbox, target },
+      "warn",
+    );
+    return false;
+  };
+}

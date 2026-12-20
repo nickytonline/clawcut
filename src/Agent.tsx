@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { z } from "zod";
 import { Menu } from "@base-ui/react/menu";
 import {
   ArrowUp,
@@ -65,6 +66,17 @@ export function Agent({
   const [choice, choose] = useState(""),
     [text, setText] = useState(""),
     [inspect, setInspect] = useState(false);
+  const agent = useQuery({
+    queryKey: ["agentStatus", id],
+    enabled: Boolean(id),
+    retry: false,
+    refetchInterval: (query) =>
+      query.state.data === "starting" || query.state.data === "thinking" ? 400 : 2000,
+    queryFn: async () =>
+      z
+        .enum(["starting", "ready", "thinking", "unavailable"])
+        .parse(await window.desktop.invoke("agentStatus", { id })),
+  });
   const models = useQuery({
     queryKey: ["models", id],
     enabled: Boolean(id),
@@ -263,6 +275,22 @@ export function Agent({
     <aside className="agent pane">
       <div className="panel-title row">
         <h2>Agent</h2>
+        {id && (
+          <small
+            role="status"
+            className="shrink-0 text-[11px] text-zinc-400"
+            title="OpenClaw Gateway"
+          >
+            {
+              {
+                starting: "Starting…",
+                ready: "Ready",
+                thinking: "Thinking…",
+                unavailable: "Unavailable",
+              }[agent.data ?? (agent.isError ? "unavailable" : "starting")]
+            }
+          </small>
+        )}
         <div className="provider">
           <span className={remote ? "remote" : ""} />
           <select
@@ -356,7 +384,9 @@ export function Agent({
                   : "Calculating trim…"
                 : job?.phase === "succeeded"
                   ? "Preparing proposal…"
-                  : "Reviewing timeline…"}
+                  : agent.data === "starting"
+                    ? "Starting OpenClaw…"
+                    : "Reviewing timeline…"}
             </p>
             <button
               type="button"

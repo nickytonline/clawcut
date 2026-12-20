@@ -117,6 +117,16 @@ Keep the other project files together when moving a project.
 
 ## OpenClaw
 
+### Agent lifecycle
+
+Opening a saved project or saving a new one starts a private OpenShell
+sandbox and an OpenClaw Gateway in the background. The Agent panel shows
+**Starting…**, **Ready**, **Thinking…** or **Unavailable**. An early question
+waits for startup. Later questions and new chats reuse the Gateway. Each
+request gets a fresh conversation context. See the
+[agent lifecycle](docs/agent-lifecycle.md) for cancellation, recovery,
+timing and shutdown.
+
 ### Demonstrating isolation
 
 For the [OpenClaw Challenge sponsor track](https://dev.to/challenges/openclaw-2026-12-16),
@@ -126,9 +136,17 @@ boundary. Record both in the same session.
 1. Select a test recording with quiet edges. Ask OpenClaw to remove dead air.
    Show the media tool measuring the audio and the editor previewing the
    proposed cut. A **Local trim** skips OpenClaw and cannot demonstrate this.
-2. Show the startup check in the desktop terminal for the same turn.
-   Capture the denied read of the synthetic file outside the workspace.
-   This check runs inside the sandbox before OpenClaw starts.
+2. Open **View → Project Logs** (⌘⇧L on Mac or Ctrl+Shift+L) or choose
+   **Project logs** from the project menu. When the agent is ready, select
+   **Run isolation check**. The desktop asks the same sandbox to connect to
+   a unique test address ending in `.invalid`. Look for **OpenShell**
+   `policy.denied` and the matching address. Use **Denials only** to narrow
+   the list and **Copy JSON** to save the visible evidence before closing
+   the project.
+3. The separate **Bridge** `probe.denied` event records the startup file
+   check. A chat response declining to delete files does not establish
+   that a filesystem operation was attempted. See
+   [how to read the evidence](docs/agent-lifecycle.md#reading-project-logs).
 
 Opt into the North Pole Security award in the submission template and complete
 the OpenShell feedback survey linked from the challenge page.
@@ -143,7 +161,7 @@ requests in the desktop demo.
 - “Trim the video clip at the playhead to 0.75 seconds”
 
 Clawcut handles these commands directly and labels the reply **Local trim**.
-It skips OpenClaw startup and model inference, so these trims also work when
+It bypasses the Gateway and model, so these trims also work when
 Ollama is offline. The same broker that backs the media MCP tool calculates
 the duration from the clip’s current in point. At 30 fps, 0.75 seconds rounds
 to 23 frames. FFmpeg runs separately for preview and export.
@@ -208,9 +226,9 @@ on each side, the proposed duration is 36 frames (1.2 seconds).
 
 ### What the agent can access
 
-- Every model request starts OpenClaw in a fresh local OpenShell sandbox.
+- Each open project gets its own local OpenShell sandbox.
   The [policy](desktop/sandbox/policy.yaml) requires Landlock, grants writes
-  under `/sandbox` and lists no external network destinations. The host
+  under `/sandbox` and to the `/dev/null` discard device, and lists no external network destinations. The host
   project, original files and API credentials stay outside the sandbox.
 - Before the agent starts, the bridge writes a test file under `/sandbox`
   and tries to read `/clawcut-denied.txt`. The image build checks that the
@@ -219,8 +237,9 @@ on each side, the proposed duration is 36 frames (1.2 seconds).
   failed sandbox stops the request. There is no host agent fallback.
 - The bridge passes requests over OpenShell's standard input and output.
   The desktop accepts only the designated local routes and checks a
-  per-request token. The model relay sends a fixed instruction and the
-  previewed context. Electron deletes the sandbox after the turn.
+  fresh turn ID and separate model and MCP credentials. The model relay
+  sends a fixed instruction and the previewed context. Electron closes the
+  listener after each turn and deletes the sandbox when the project closes.
 
 - Choose a saved project first. The panel queries the local Ollama model list
   and allows switching models. Use **Timeline context** to inspect what the

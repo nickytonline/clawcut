@@ -6,7 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context } from "../out/model.js";
 import { sample } from "../src/sample";
 
-// Exercise the desktop broker with real folders and media, replacing only Electron.
+// Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
   dialog: vi.fn(),
@@ -14,8 +14,11 @@ const shell = vi.hoisted(() => ({
   send: vi.fn(),
   remote: vi.fn(),
   exit: vi.fn(),
+  ask: vi.fn(),
+  start: vi.fn(() => ({ status: () => "ready", ask: shell.ask, close: vi.fn(async () => {}) })),
   request: undefined,
 }));
+vi.mock("./openclaw.mjs", () => ({ createProjectAgent: shell.start, localModels: vi.fn() }));
 vi.mock("electron", () => ({
   app: {
     isPackaged: true,
@@ -82,13 +85,24 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
       .mockResolvedValueOnce({ filePaths: [folder] });
     const { id, project: initial } = await request("new");
     expect(initial.name).toBe("Demo");
+    expect(shell.start).toHaveBeenCalledWith(await fs.realpath(folder), expect.anything());
+    const agent = shell.start.mock.results.at(-1).value;
+    expect(await request("agentStatus", { id })).toBe("ready");
     const assets = await request("import", { id });
     const project = addClip({ ...initial, assets }, assets[0], "video");
     await request("save", { id, project });
     const preview = await request("preview", { id, project });
     expect((await fs.stat(path.join(folder, ".clawcut/tmp", preview))).size).toBeGreaterThan(0);
+    expect(shell.start).toHaveBeenCalledOnce();
+    expect(agent.close).not.toHaveBeenCalled();
     const reopened = await request("open");
+    expect(agent.close).toHaveBeenCalledOnce();
+    expect(shell.start).toHaveBeenCalledTimes(2);
     expect(reopened.project).toEqual(project);
+    await expect(request("projectLogs", { id })).rejects.toThrow();
+    const { entries } = await request("projectLogs", { id: reopened.id });
+    expect(entries.map((item) => item.event)).toEqual(["project.opened"]);
+    expect(JSON.stringify(entries)).not.toContain(folder);
     await expect(request("save", { id, project })).rejects.toThrow();
     const external = JSON.stringify({ ...project, name: "Revised" });
     await fs.writeFile(file, external);
@@ -103,8 +117,7 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
 
 it("routes duration requests to local review and keeps model and confirmation fallbacks", async () => {
   await import("./main.mjs");
-  const agent = await import("./openclaw.mjs");
-  const ask = vi.spyOn(agent, "ask").mockResolvedValue({ answer: "Which clip?", edits: [] });
+  const ask = shell.ask.mockResolvedValue({ answer: "Which clip?", edits: [] });
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-trim-"));
   try {
     shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
@@ -156,6 +169,11 @@ it("routes duration requests to local review and keeps model and confirmation fa
       prompt: context(current, correction, 0),
     });
     expect(ask).toHaveBeenCalledOnce();
+    const logs = await request("projectLogs");
+    expect(JSON.stringify(logs)).not.toContain(question);
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({ event: "media.succeeded", durationMs: expect.any(Number) }),
+    );
   } finally {
     ask.mockRestore();
     await fs.rm(folder, { recursive: true, force: true });
@@ -181,10 +199,13 @@ it("limits dev IPC to the active Vite page and asks before a restart discards ed
     await shell.request(shell.event, "dirty", { id, value: true });
     const restart = process.listeners("message").find((fn) => !listeners.has(fn));
     shell.confirm.mockReturnValueOnce(0).mockReturnValueOnce(1);
+    const agent = shell.start.mock.results.at(-1).value;
     restart("restart");
     expect(shell.exit).not.toHaveBeenCalled();
+    expect(agent.close).not.toHaveBeenCalled();
     restart("restart");
-    expect(shell.exit).toHaveBeenCalledWith(75);
+    expect(agent.close).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(shell.exit).toHaveBeenCalledWith(75));
   } finally {
     for (const fn of process.listeners("message")) {
       if (!listeners.has(fn)) {

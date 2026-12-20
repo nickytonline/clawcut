@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { watchDenials } from "./project-log.mjs";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import path from "node:path";
@@ -36,41 +37,9 @@ async function forward(message, port, signal) {
   };
 }
 
-export async function exchange(input, output, config, port, signal) {
-  const lines = createInterface({ input });
-  let ready = false;
-  let stdout;
-  try {
-    for await (const line of lines) {
-      const message = JSON.parse(line);
-      if (!ready) {
-        const probe = z.strictObject({ denied: z.enum(["EACCES", "EPERM"]) }).parse(message);
-        process.stderr.write(
-          "OpenShell: /sandbox write succeeded, /clawcut-denied.txt read blocked (" +
-            probe.denied +
-            ")\n",
-        );
-        ready = true;
-        output.write(JSON.stringify({ config, port }) + "\n");
-      } else if (stdout !== undefined) {
-        throw Error("Unexpected sandbox output");
-      } else if ("stdout" in message) {
-        stdout = z.string().max(1_048_576).parse(message.stdout);
-        output.end();
-      } else {
-        output.write(JSON.stringify(await forward(message, port, signal)) + "\n");
-      }
-    }
-    if (stdout === undefined) {
-      throw Error("Incomplete OpenShell response");
-    }
-    return stdout;
-  } finally {
-    lines.close();
-  }
-}
-
-export async function runSandbox(cli, config, port, signal) {
+// The bridge has one active turn. A late packet must never reach a later
+// turn's listener, even when the OS reuses the same host port.
+export function startSandbox(cli, config, port, log) {
   const endpoint = process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670";
   if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint)) {
     throw Error("CLAWCUT_OPENSHELL_GATEWAY must point to localhost or 127.0.0.1.");
@@ -81,74 +50,161 @@ export async function runSandbox(cli, config, port, signal) {
     cwd: import.meta.dirname,
     env: { HOME: process.env.HOME, PATH: process.env.PATH },
   };
-  let created = false;
-  try {
-    await run(
-      cli,
-      [
-        ...args,
-        "create",
-        "--name",
-        name,
-        "--detach",
-        "--no-keep",
-        "--no-auto-providers",
-        "--from",
-        "clawcut-agent:2026.12.14",
-        "--policy",
-        policy,
-        "--",
-        "/usr/bin/sleep",
-        "360",
-      ],
-      { ...options, timeout: 300_000, signal },
+  const controller = new AbortController();
+  const { signal } = controller;
+  const ready = Promise.withResolvers();
+  let active;
+  let child, check;
+  const send = (message) => child.stdin.write(JSON.stringify(message) + "\n");
+  const stop = (error) => controller.abort(error);
+  signal.addEventListener(
+    "abort",
+    () => {
+      ready.reject(signal.reason);
+      active?.reject(signal.reason);
+      child?.kill();
+    },
+    { once: true },
+  );
+
+  async function exchange() {
+    const lines = createInterface({ input: child.stdout });
+    const stream = lines[Symbol.asyncIterator]();
+    const next = async () => JSON.parse((await stream.next()).value);
+    const probe = z.strictObject({ denied: z.enum(["EACCES", "EPERM"]) }).parse(await next());
+    log?.record(
+      "Bridge",
+      "probe.denied",
+      "Startup check wrote to /sandbox and blocked a read of /clawcut-denied.txt",
+      { sandbox: name, operation: "FS:READ", reason: probe.denied },
     );
-    created = true;
-    const exec = run(
-      cli,
-      [
-        ...args,
-        "exec",
-        "-n",
-        name,
-        "--no-tty",
-        "--no-login-shell",
-        "--timeout",
-        "135",
-        "--",
-        "/usr/local/bin/node",
-        "/usr/local/lib/clawcut-bridge.mjs",
-      ],
-      { ...options, timeout: 140_000, signal, maxBuffer: 6_000_000 },
-    );
-    const child = exec.child;
-    child.stdin.on("error", () => child.kill());
-    try {
-      const [, stdout] = await Promise.all([
-        exec,
-        exchange(child.stdout, child.stdin, config, port, signal),
-      ]);
-      return stdout;
-    } finally {
-      child.kill();
-    }
-  } catch (error) {
-    if (signal.aborted) {
-      throw Error("Agent request cancelled.", { cause: error });
-    }
-    throw Error(
-      created
-        ? "OpenShell isolation check or OpenClaw execution failed. Check the policy and rebuild the agent image."
-        : "Could not create an OpenShell sandbox. Check the local gateway and run npm run setup:openclaw.",
-      { cause: error },
-    );
-  } finally {
-    // A cancelled create can still finish remotely. The bounded main process
-    // and --no-keep also remove any instance the CLI could not reach.
-    await run(cli, [...args, "delete", name], { ...options, timeout: 15_000 }).catch(() => {
-      if (created) {
-        process.stderr.write("Check OpenShell cleanup for " + name + "\n");
+    send({ config, port });
+    z.strictObject({ ready: z.literal(true) }).parse(await next());
+    ready.resolve();
+    for await (const line of stream) {
+      const { turn, ...message } = JSON.parse(line);
+      if (!active || turn !== active.turn) {
+        throw Error("Unexpected OpenShell turn");
       }
-    });
+      if ("content" in message) {
+        active.resolve(z.string().max(1_048_576).parse(message.content));
+      } else if (message.failed === true) {
+        active.reject(Error("OpenClaw request failed. Check the model and provider."));
+      } else {
+        send(await forward(message, active.port, active.signal));
+      }
+    }
+    throw Error("OpenClaw stopped");
   }
+
+  async function serve() {
+    let created = false;
+    try {
+      await run(
+        cli,
+        [
+          ...args,
+          "create",
+          "--name",
+          name,
+          "--detach",
+          "--no-keep",
+          "--no-auto-providers",
+          "--from",
+          "clawcut-agent:2026.12.14-gateway",
+          "--policy",
+          policy,
+          "--",
+          "/usr/bin/sleep",
+          "86400",
+        ],
+        { ...options, timeout: 300_000, signal },
+      );
+      created = true;
+      if (log) {
+        check = watchDenials(cli, endpoint, name, options, signal, log);
+      }
+      child = spawn(
+        cli,
+        [
+          ...args,
+          "exec",
+          "-n",
+          name,
+          "--no-tty",
+          "--no-login-shell",
+          "--timeout",
+          "0",
+          "--",
+          "/usr/local/bin/node",
+          "/usr/local/lib/clawcut-bridge.mjs",
+        ],
+        options,
+      );
+      child.on("error", stop);
+      child.stdin.on("error", stop);
+      child.stderr.resume();
+      await exchange();
+    } catch (error) {
+      stop(
+        Error(
+          created
+            ? "OpenShell isolation check or OpenClaw execution failed. Check the policy and rebuild the agent image."
+            : "Could not create an OpenShell sandbox. Check the local gateway and run npm run setup:openclaw.",
+          { cause: error },
+        ),
+      );
+    } finally {
+      // A cancelled create can still finish remotely. The bounded main process
+      // and --no-keep also remove any instance the CLI could not reach.
+      await run(cli, [...args, "delete", name], { ...options, timeout: 15_000 }).catch(() => {
+        if (created) {
+          log?.record(
+            "OpenShell",
+            "cleanup.failed",
+            "Check sandbox cleanup",
+            { sandbox: name },
+            "warn",
+          );
+        }
+      });
+    }
+  }
+
+  const cancel = () => stop(Error("Agent request cancelled."));
+  const timeout = setTimeout(() => stop(Error("OpenClaw startup timed out.")), 300_000);
+  const closed = serve();
+  return {
+    signal,
+    ready: ready.promise.finally(() => clearTimeout(timeout)),
+    check: () => check(),
+    async run(hostPort, requestSignal) {
+      signal.throwIfAborted();
+      requestSignal.throwIfAborted();
+      if (active) {
+        throw Error("Wait for the current request");
+      }
+      const turn = randomUUID();
+      const timer = setTimeout(() => stop(Error("OpenClaw request timed out.")), 135_000);
+      requestSignal.addEventListener("abort", cancel, { once: true });
+      active = {
+        ...Promise.withResolvers(),
+        turn,
+        port: hostPort,
+        signal: AbortSignal.any([signal, requestSignal]),
+      };
+      try {
+        send({ turn });
+        return await active.promise;
+      } finally {
+        clearTimeout(timer);
+        requestSignal.removeEventListener("abort", cancel);
+        active = undefined;
+      }
+    },
+    close() {
+      stop(Error("Project closed."));
+      return closed;
+    },
+  };
 }

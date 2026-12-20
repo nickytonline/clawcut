@@ -1,107 +1,121 @@
 import { expect, it, vi, afterEach } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { PassThrough, Readable } from "node:stream";
-import { exchange, runSandbox } from "./openshell.mjs";
+import { startSandbox } from "./openshell.mjs";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
-const line = (message) => JSON.stringify(message) + "\n";
-
-it.each([{ denied: "ENOENT" }, { denied: "allowed" }, { stdout: "unconfined" }])(
-  "withholds credentials on a failed probe %j",
-  async (probe) => {
-    const output = new PassThrough();
-    await expect(
-      exchange(Readable.from([line(probe)]), output, { secret: "private" }, 8111),
-    ).rejects.toThrow();
-    expect(output.read()).toBeNull();
-  },
-);
-
-it("passes only authenticated broker requests to the fixed desktop listener", async () => {
-  const fetch = vi.fn(async () => Response.json({ ok: true }));
-  vi.stubGlobal("fetch", fetch);
-  const request = { id: randomUUID(), path: "/mcp", auth: "Bearer " + randomUUID(), body: "{}" };
-  const output = new PassThrough();
-  const input = Readable.from([
-    line({ denied: "EACCES" }),
-    line(request),
-    line({ stdout: "finished" }),
-  ]);
-  expect(await exchange(input, output, {}, 8111)).toBe("finished");
-  expect(fetch).toHaveBeenCalledWith(
-    "http://127.0.0.1:8111/mcp",
-    expect.objectContaining({ method: "POST", redirect: "error" }),
-  );
-  expect((await output.toArray()).join("")).toContain(request.id);
-  const bad = Readable.from([
-    line({ denied: "EPERM" }),
-    line({ ...request, path: "https://untrusted.invalid/" }),
-  ]);
-  await expect(exchange(bad, new PassThrough(), {}, 8111)).rejects.toThrow();
-  expect(fetch).toHaveBeenCalledOnce();
-});
-
-it("refuses a remote OpenShell gateway", async () => {
+it("refuses a remote OpenShell gateway", () => {
   vi.stubEnv("CLAWCUT_OPENSHELL_GATEWAY", "https://untrusted.invalid:1234");
-  await expect(runSandbox("openshell", {}, 8111, new AbortController().signal)).rejects.toThrow(
-    "localhost",
-  );
+  expect(() => startSandbox("openshell", {}, 8111)).toThrow("localhost");
 });
 
-it.each([true, false])(
-  "runs the agent only inside a fresh sandbox and cleans up (probe passes: %s)",
-  async (ok) => {
-    const dir = await mkdtemp(path.join(tmpdir(), "clawcut-cli-"));
-    try {
-      const cli = path.join(dir, "openshell");
-      const log = path.join(dir, "commands");
-      vi.stubEnv("OPENAI_API_KEY", "fake-key");
-      await writeFile(
-        cli,
-        `#!/usr/bin/env node
+// Exercise the real persistent stdio protocol without Docker or a model.
+async function fixture(test, mode = "ok") {
+  const dir = await mkdtemp(path.join(tmpdir(), "clawcut-cli-"));
+  const log = path.join(dir, "commands");
+  const cli = path.join(dir, "openshell");
+  vi.stubEnv("OPENAI_API_KEY", "fake-key");
+  await writeFile(
+    cli,
+    `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (process.env.OPENAI_API_KEY) process.exit(3);
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+"\\n");
+const log = ${JSON.stringify(log)};
+fs.appendFileSync(log, JSON.stringify(args)+"\\n");
+const mode = ${JSON.stringify(mode)};
 if (args.includes("exec")) {
-  console.log(JSON.stringify({denied:${JSON.stringify(ok ? "EACCES" : "ENOENT")}}));
-  process.stdin.once("data", data => {
-    console.log(JSON.stringify({stdout:JSON.parse(data).config.test}));
-    process.stdin.pause();
+  const send = data => console.log(JSON.stringify(data));
+  send({denied:mode==="missing"?"ENOENT":"EACCES"});
+  let turn,secret;
+  require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
+    const msg=JSON.parse(line);
+    if(msg.config){
+      if(mode==="missing") fs.appendFileSync(log, "leaked");
+      secret=msg.config.test;
+      send({ready:true});
+    } else if(msg.turn) {
+      if(mode==="hang") return;
+      turn=msg.turn;
+      send({
+        turn:mode==="late"?"stale":turn,
+        id:crypto.randomUUID(),auth:"Bearer "+crypto.randomUUID(),
+        path:mode==="bad"?"https://untrusted.invalid/":"/mcp",body:"{}"
+      });
+    } else send({turn,content:secret+msg.body});
   });
 }
 `,
-        { mode: 0o755 },
+    { mode: 0o755 },
+  );
+  const sandbox = startSandbox(cli, { test: "only over stdin" }, 18_291);
+  try {
+    await test(sandbox);
+  } finally {
+    await sandbox.close();
+    await sandbox.close();
+    const logText = await readFile(log, "utf8");
+    await rm(dir, { recursive: true, force: true });
+    expect(logText).not.toContain("only over stdin");
+    expect(logText).not.toContain("leaked");
+    const commands = logText
+      .trim()
+      .split("\n")
+      .map((s) => JSON.parse(s));
+    expect(commands).toHaveLength(3);
+    const [create, exec, cleanup] = commands;
+    const name = create[create.indexOf("--name") + 1];
+    expect(name).toMatch(/^clawcut-[a-f0-9]{11}$/);
+    expect(create).toContain("--no-auto-providers");
+    expect(create).toContain("--policy");
+    expect(create).not.toContain("--upload");
+    expect(exec).toContain(name);
+    expect(exec).toContain("/usr/local/lib/clawcut-bridge.mjs");
+    expect(cleanup.slice(-2)).toEqual(["delete", name]);
+  }
+}
+
+it("keeps the same sandbox and routes each turn only to its temporary listener", async () => {
+  const fetch = vi.fn(async () => new Response("!"));
+  vi.stubGlobal("fetch", fetch);
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    for (const port of [8111, 8112]) {
+      expect(await sandbox.run(port, new AbortController().signal)).toBe("only over stdin!");
+      expect(fetch).toHaveBeenLastCalledWith(
+        "http://127.0.0.1:" + port + "/mcp",
+        expect.objectContaining({ method: "POST", redirect: "error" }),
       );
-      const task = runSandbox(cli, { test: "only over stdin" }, 8111, new AbortController().signal);
-      if (ok) {
-        expect(await task).toBe("only over stdin");
-      } else {
-        await expect(task).rejects.toThrow("isolation");
-      }
-      const logText = await readFile(log, "utf8");
-      expect(logText).not.toContain("only over stdin");
-      const [create, execute, cleanup] = logText
-        .trim()
-        .split("\n")
-        .map((s) => JSON.parse(s));
-      const name = create[create.indexOf("--name") + 1];
-      expect(name).toMatch(/^clawcut-[a-f0-9]{11}$/);
-      expect(create).toContain("--no-auto-providers");
-      expect(create).toContain("--policy");
-      expect(create).not.toContain("--upload");
-      expect(execute).toContain(name);
-      expect(execute).toContain("/usr/local/lib/clawcut-bridge.mjs");
-      expect(cleanup.slice(-2)).toEqual(["delete", name]);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
     }
-  },
-);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+it.each(["missing", "bad", "late"])("fails closed on %s probe or packet", async (mode) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await fixture(async (sandbox) => {
+    if (mode === "missing") {
+      await expect(sandbox.ready).rejects.toThrow("isolation");
+    } else {
+      await sandbox.ready;
+      await expect(sandbox.run(8111, new AbortController().signal)).rejects.toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  }, mode);
+});
+it("rejects concurrent turns and tears down on cancellation", async () => {
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    const controller = new AbortController();
+    const first = sandbox.run(8111, controller.signal);
+    await expect(sandbox.run(8112, controller.signal)).rejects.toThrow("Wait");
+    controller.abort();
+    await expect(first).rejects.toThrow("cancelled");
+    expect(sandbox.signal.aborted).toBe(true);
+  }, "hang");
+});

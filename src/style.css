@@ -1155,3 +1155,41 @@ main > .error,
   background: var(--accent);
   box-shadow: 0 0 0 2px #141518;
 }
+
+dialog:has(.project-logs) {
+  width: min(680px, 92vw);
+}
+.project-logs {
+  font-size: 13px;
+}
+.project-logs p,
+.project-logs time,
+.project-logs li > div > code {
+  color: #b5b7c1;
+}
+.project-logs input {
+  width: auto;
+  accent-color: var(--accent);
+}
+.project-logs ol {
+  height: min(48vh, 430px);
+  margin-top: 12px;
+  overflow-y: auto;
+  border-block: 1px solid #43444a;
+}
+.project-logs li {
+  display: flex;
+  gap: 16px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.project-logs li > div {
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.project-logs time,
+.project-logs code {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+}

@@ -1,4 +1,5 @@
-import { runSandbox } from "./openshell.mjs";
+import { createMachine, createActor } from "xstate";
+import { startSandbox } from "./openshell.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -57,13 +58,16 @@ const localDecision = z.union([
 ]);
 
 // Never forward arbitrary agent messages, tool definitions or workspace data.
-function relay(prompt, remote, token, localModel, media, signal) {
+function relay(prompt, remote, token, localModel, broker, signal, log) {
+  // The Gateway refreshes the tool catalog even on remote turns. Refusing
+  // discovery makes it suppress the server on the next local request.
+  const media = remote ? undefined : broker;
   let used = false;
   let finished = false;
   return createServer(async (req, res) => {
-    if (media && req.url === "/mcp") {
+    if (req.url === "/mcp") {
       try {
-        await media.handle(req, res);
+        await broker.handle(req, res);
       } catch {
         res.destroy();
       }
@@ -75,6 +79,7 @@ function relay(prompt, remote, token, localModel, media, signal) {
       req.url !== "/v1/chat/completions" ||
       req.headers.authorization !== "Bearer " + token
     ) {
+      log?.record("Broker", "request.denied", "Rejected unexpected model request", {}, "warn");
       res.writeHead(403).end();
       return;
     }
@@ -83,7 +88,9 @@ function relay(prompt, remote, token, localModel, media, signal) {
         req.resume();
         finished = true;
         // The one permitted follow-up is entirely determined by the broker.
-        if (!media?.result) return res.writeHead(403).end();
+        if (!media?.result) {
+          return res.writeHead(403).end();
+        }
         return completion(res, { content: JSON.stringify(media.result) });
       }
       used = true;
@@ -92,7 +99,20 @@ function relay(prompt, remote, token, localModel, media, signal) {
         if (!media.discovered || !request.tools?.some((t) => t.function?.name === toolName)) {
           throw Error("Missing media tool");
         }
-      } else req.resume();
+      } else {
+        req.resume();
+      }
+      // Only the synthetic discovery turn has no prompt. It cannot reach a provider.
+      if (prompt === undefined) {
+        finished = true;
+        return completion(res, { content: JSON.stringify({ answer: "ready", edits: [] }) });
+      }
+      const started = performance.now();
+      const provider = remote ? "OpenAI" : "Ollama";
+      const report = () =>
+        log?.record(provider, "model.completed", "Model response received", {
+          durationMs: Math.round(performance.now() - started),
+        });
       const upstream = await fetch(
         remote
           ? "https://api.openai.com/v1/chat/completions"
@@ -112,7 +132,7 @@ function relay(prompt, remote, token, localModel, media, signal) {
               { role: "user", content: prompt },
             ],
             stream: !media,
-            ...(media ? { response_format: { type: "json_object" }, temperature: 0 } : {}),
+            ...(media ? { response_format: { type: "json_object" }, temperature: 0 } : null),
           }),
         },
       );
@@ -121,6 +141,7 @@ function relay(prompt, remote, token, localModel, media, signal) {
       }
       if (media) {
         const response = await upstream.json();
+        report();
         const decision = localDecision.parse(JSON.parse(response.choices[0].message.content));
         if ("tool" in decision) {
           const args = media.authorize(decision.arguments);
@@ -158,6 +179,7 @@ function relay(prompt, remote, token, localModel, media, signal) {
       for await (const chunk of upstream.body) {
         res.write(chunk);
       }
+      report();
       res.end();
     } catch (error) {
       if (
@@ -243,50 +265,60 @@ export async function resolveOpenShell(root, appDir = application, env = process
   return cli;
 }
 
-export async function ask(root, prompt, remote, localModel, options = {}) {
-  const cli = await resolveOpenShell(root);
-  if (remote && !process.env.OPENAI_API_KEY) {
-    throw Error("Set OPENAI_API_KEY before choosing OpenAI");
-  }
-  if (!remote && !(await localModels().catch(() => [])).includes(localModel)) {
-    throw Error("Start Ollama and pick an installed local model.");
-  }
-  const home = "/sandbox";
-  const media = !remote && options.project ? mediaServer(options) : undefined;
-  const signal = options.signal ?? new AbortController().signal;
-  const token = randomUUID(),
-    server = relay(prompt, remote, token, localModel, media, signal);
+// Only the guest uses this fixed loopback port. The host listener is new
+// for every turn and is reachable through the bridge only while it is active.
+const guestPort = 18_291;
+function configuration(token, media) {
+  return {
+    agents: {
+      defaults: {
+        workspace: "/sandbox",
+        skipBootstrap: true,
+        model: { primary: "clawcut/edit" },
+        heartbeat: { every: "0m" },
+      },
+    },
+    browser: { enabled: false },
+    cron: { enabled: false },
+    discovery: { mdns: { mode: "off" } },
+    mcp: media.config(guestPort),
+    tools: { allow: [toolName], toolSearch: false },
+    plugins: { enabled: false, slots: { memory: "none" } },
+    update: { checkOnStart: false },
+    models: {
+      catalogRefresh: { enabled: false },
+      providers: {
+        clawcut: {
+          baseUrl: "http://127.0.0.1:" + guestPort + "/v1",
+          api: "openai-completions",
+          apiKey: token,
+          models: [{ id: "edit", name: "Clawcut", contextWindow: 32_768, maxTokens: 2048 }],
+        },
+      },
+    },
+  };
+}
+
+async function turn(runtime, media, signal, prompt, remote, localModel) {
+  const { sandbox, token, log } = runtime;
+  const server = relay(
+    prompt,
+    remote,
+    token,
+    localModel,
+    media,
+    AbortSignal.any([signal, sandbox.signal]),
+    log,
+  );
   try {
     await new Promise((resolve, reject) => {
       server.once("error", reject).listen(0, "127.0.0.1", resolve);
     });
-    const port = server.address().port;
-    const model = { id: "edit", name: "Clawcut", contextWindow: 32_768, maxTokens: 2048 };
-    const config = {
-      agents: {
-        defaults: { workspace: home, skipBootstrap: true, model: { primary: "clawcut/edit" } },
-      },
-      ...(media ? { mcp: media.config(port) } : {}),
-      tools: media ? { allow: [toolName], toolSearch: false } : { deny: ["*"] },
-      plugins: { enabled: false, slots: { memory: "none" } },
-      models: {
-        providers: {
-          clawcut: {
-            baseUrl: "http://127.0.0.1:" + port + "/v1",
-            api: "openai-completions",
-            apiKey: token,
-            models: [model],
-          },
-        },
-      },
-    };
-    const stdout = await runSandbox(cli, config, port, signal);
+    const content = await sandbox.run(server.address().port, signal);
     if (media?.result) {
       return media.result;
     }
     try {
-      const result = JSON.parse(stdout);
-      const content = (result.payloads ?? result.result?.payloads)?.[0]?.text;
       return reply.parse(JSON.parse(content.replaceAll(/^```(?:json)?\s*|\s*```$/g, "")));
     } catch (error) {
       throw Error("OpenClaw did not return a valid edit proposal. Retry or choose another model.", {
@@ -294,7 +326,139 @@ export async function ask(root, prompt, remote, localModel, options = {}) {
       });
     }
   } finally {
-    server.closeAllConnections();
     server.close();
+    server.closeAllConnections();
   }
+}
+
+const lifecycle = createMachine({
+  initial: "starting",
+  on: { close: ".closed", failed: ".unavailable" },
+  states: {
+    starting: { on: { ready: "ready" } },
+    ready: { on: { ask: "thinking" } },
+    thinking: { on: { done: "ready" } },
+    unavailable: { on: { retry: "starting" } },
+    closed: { type: "final" },
+  },
+});
+
+export function createProjectAgent(root, log) {
+  const actor = createActor(lifecycle).start();
+  const status = () => actor.getSnapshot().value;
+  const send = (type) => {
+    if (type === "failed" && status() !== "unavailable") {
+      log?.record("OpenClaw", "agent.unavailable", "Agent unavailable", {}, "warn");
+    }
+    actor.send({ type });
+  };
+  let runtime;
+  let cleanup = Promise.resolve();
+  async function warm(current) {
+    const started = performance.now();
+    log?.record("OpenClaw", "agent.starting", "Starting project agent");
+    const cli = await resolveOpenShell(root);
+    if (status() === "closed") {
+      return;
+    }
+    const media = mediaServer(undefined, current.mediaToken, log);
+    const sandbox = startSandbox(cli, configuration(current.token, media), guestPort, log);
+    current.sandbox = sandbox;
+    sandbox.signal.addEventListener(
+      "abort",
+      () => {
+        if (current === runtime && status() !== "closed") {
+          send("failed");
+        }
+      },
+      { once: true },
+    );
+    await sandbox.ready;
+    const result = await turn(current, media, sandbox.signal);
+    if (!media.discovered || result.answer !== "ready") {
+      throw Error("Media tool discovery failed.");
+    }
+    if (current === runtime) {
+      log?.record("OpenClaw", "agent.ready", "Gateway and media tool ready", {
+        durationMs: Math.round(performance.now() - started),
+      });
+      send("ready");
+    }
+  }
+
+  function start() {
+    if (runtime) {
+      send("retry");
+      cleanup = Promise.all([cleanup, runtime.sandbox?.close()]).then(() => {});
+    }
+    const current = { token: randomUUID(), mediaToken: randomUUID(), log };
+    runtime = current;
+    current.ready = warm(current).catch(
+      /** @param {unknown} error */ (error) => {
+        current.error = error;
+        if (current === runtime && status() !== "closed") {
+          send("failed");
+        }
+        void current.sandbox?.close();
+      },
+    );
+  }
+  start();
+  return {
+    status,
+    check() {
+      if (status() !== "ready") {
+        throw Error("Wait until the agent is ready.");
+      }
+      return runtime.sandbox.check();
+    },
+    async ask(prompt, remote, localModel, options) {
+      const { signal } = options;
+      signal.throwIfAborted();
+      if (status() === "closed") {
+        throw Error("Project closed.");
+      }
+      if (status() === "unavailable") {
+        start();
+      }
+      const current = runtime;
+      const cancelled = Promise.withResolvers();
+      const cancel = () => cancelled.reject(Error("Agent request cancelled."));
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        await Promise.race([current.ready, cancelled.promise]);
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
+      if (current.error) {
+        throw current.error;
+      }
+      if (current !== runtime || status() !== "ready") {
+        throw Error("OpenClaw is unavailable.");
+      }
+      send("ask");
+      try {
+        if (remote && !process.env.OPENAI_API_KEY) {
+          throw Error("Set OPENAI_API_KEY before choosing OpenAI");
+        }
+        if (!remote && !(await localModels().catch(() => [])).includes(localModel)) {
+          throw Error("Start Ollama and pick an installed local model.");
+        }
+        const media = mediaServer(remote ? undefined : options, current.mediaToken, log);
+        return await turn(current, media, signal, prompt, remote, localModel);
+      } finally {
+        if (current === runtime && status() === "thinking") {
+          send("done");
+        }
+        // Discard an interrupted Gateway before accepting another turn.
+        if (signal.aborted && current === runtime && status() === "unavailable") {
+          start();
+        }
+      }
+    },
+    async close() {
+      send("close");
+      await Promise.all([cleanup, runtime.sandbox?.close()]);
+    },
+  };
 }

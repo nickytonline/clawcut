@@ -133,12 +133,12 @@ export async function readJson(req, limit) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-// One authenticated, stateless Streamable HTTP endpoint per local turn.
+// Discovery works in every turn. Only local model requests get project
+// context and can authorize a matching tool call.
 // No GET event stream, server-initiated requests, resources or write tools.
-export function mediaServer(options) {
-  const { project, question, selected, memory } = options;
-  const token = randomUUID();
-  const matches = namedClips(project, question);
+export function mediaServer(options, token = randomUUID(), log) {
+  const { project, question, selected, memory } = options ?? {};
+  const matches = options ? namedClips(project, question) : [];
   const target =
     matches.length === 1
       ? matches[0]
@@ -176,6 +176,7 @@ export function mediaServer(options) {
         req.headers.origin !== undefined ||
         req.headers.authorization !== "Bearer " + token
       ) {
+        log?.record("Broker", "request.denied", "Rejected unauthenticated MCP request", {}, "warn");
         return res.writeHead(403).end();
       }
       if (req.method !== "POST") {
@@ -198,6 +199,7 @@ export function mediaServer(options) {
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         const parsed = trim.safeParse(params.arguments);
         if (
+          !options ||
           !discovered ||
           started ||
           params.name !== tool.name ||
@@ -207,6 +209,7 @@ export function mediaServer(options) {
           parsed.data.mode !== expected.mode ||
           parsed.data.seconds !== expected.seconds
         ) {
+          log?.record("Broker", "tool.denied", "Rejected unauthorized media call", {}, "warn");
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;

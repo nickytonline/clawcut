@@ -29,6 +29,7 @@
     "@tanstack/react-query": "^5.90.21",
     "@tanstack/react-router": "^1.163.2",
     "lucide-react": "^1.0.0",
+    "pino": "^10.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "xstate": "^5.24.0",

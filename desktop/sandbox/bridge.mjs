@@ -2,8 +2,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 
 const home = "/sandbox";
@@ -23,9 +23,12 @@ try {
   send({ denied: error.code });
 }
 
+let active;
 const pending = new Map();
 const server = createServer((req, res) => {
+  const turn = active;
   if (
+    !turn ||
     req.method !== "POST" ||
     !["/mcp", "/v1/chat/completions"].includes(req.url) ||
     req.headers.origin
@@ -49,6 +52,7 @@ const server = createServer((req, res) => {
     res.once("close", () => pending.delete(id));
     send({
       id,
+      turn,
       path: req.url,
       auth: req.headers.authorization,
       body: Buffer.concat(chunks).toString("utf8"),
@@ -59,51 +63,88 @@ const server = createServer((req, res) => {
 const input = createInterface({ input: process.stdin });
 const lines = input[Symbol.asyncIterator]();
 const { config, port } = JSON.parse((await lines.next()).value);
+const token = randomUUID();
+config.gateway = {
+  mode: "local",
+  bind: "loopback",
+  port: 18_789,
+  auth: { mode: "token", token },
+  http: { endpoints: { chatCompletions: { enabled: true } } },
+  controlUi: { enabled: false },
+};
 await writeFile(configPath, JSON.stringify(config), { flag: "wx", mode: 0o600 });
 await new Promise((resolve, reject) => {
   server.once("error", reject).listen(port, "127.0.0.1", resolve);
 });
 
-async function receive() {
-  for await (const line of lines) {
-    const { id, status, type, body } = JSON.parse(line);
-    const res = pending.get(id);
-    if (res) {
-      res.writeHead(status, { "Content-Type": type }).end(body);
+const gateway = spawn("/usr/local/bin/openclaw", ["gateway", "run"], {
+  cwd: home,
+  stdio: ["pipe", "pipe", "inherit"],
+  env: {
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    HOME: home,
+    TMPDIR: home,
+    OPENCLAW_HOME: home,
+    OPENCLAW_STATE_DIR: home,
+    OPENCLAW_CONFIG_PATH: configPath,
+  },
+});
+gateway.stdin.end();
+gateway.stdout.resume();
+gateway.on("error", () => process.exit(1));
+gateway.on("exit", () => process.exit(1));
+const base = "http://127.0.0.1:18789";
+
+// Without a user or session key the Gateway creates a fresh session per request.
+// Only the desktop broker knows the actual prompt and provider.
+async function ask(turn) {
+  active = turn;
+  try {
+    const response = await fetch(base + "/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "openclaw",
+        messages: [
+          {
+            role: "user",
+            content: "Review the current Clawcut request through the configured editor model.",
+          },
+        ],
+        stream: false,
+      }),
+    });
+    if (!response.ok) {
+      throw Error("OpenClaw request failed");
     }
+    const result = await response.json();
+    send({ turn, content: result.choices[0].message.content });
+  } catch {
+    send({ turn, failed: true });
+  } finally {
+    active = undefined;
   }
 }
-void receive().catch(() => process.exit(1));
 
 try {
-  const { stdout } = await promisify(execFile)(
-    "/usr/local/bin/openclaw",
-    [
-      "agent",
-      "--local",
-      "--json",
-      "--session-id",
-      randomUUID(),
-      "--message",
-      "Review the current Clawcut request through the configured editor model.",
-    ],
-    {
-      cwd: home,
-      timeout: 120_000,
-      env: {
-        PATH: "/usr/local/bin:/usr/bin:/bin",
-        HOME: home,
-        TMPDIR: home,
-        OPENCLAW_HOME: home,
-        OPENCLAW_STATE_DIR: home,
-        OPENCLAW_CONFIG_PATH: configPath,
-      },
-    },
-  );
-  send({ stdout });
+  while (!(await fetch(base + "/healthz").catch(() => null))?.ok) {
+    await delay(100);
+  }
+  send({ ready: true });
+  for await (const line of lines) {
+    const { turn, id, status, type, body } = JSON.parse(line);
+    if (turn) {
+      if (active) {
+        throw Error("Concurrent turns");
+      }
+      // Keep reading stdin so the model and MCP calls can finish.
+      void ask(turn);
+    } else {
+      pending.get(id)?.writeHead(status, { "Content-Type": type }).end(body);
+    }
+  }
 } finally {
+  gateway.kill();
   server.closeAllConnections();
   server.close();
-  input.close();
-  process.stdin.pause();
 }

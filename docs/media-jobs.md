@@ -8,7 +8,7 @@ The command must identify one clip by name, selection or playhead. If a filename
 
 ## Model requests
 
-Other local requests go to OpenClaw. Clawcut registers one tool, `media__propose_trim`, for each such turn. The sequence below shows a model request that uses the tool.
+Other local requests go to OpenClaw. The [project Gateway](agent-lifecycle.md) has one media tool, `media__propose_trim`. Each local turn has its own authorization. The sequence below shows a model request that uses the tool.
 
 ```mermaid
 sequenceDiagram
@@ -18,7 +18,7 @@ sequenceDiagram
     participant O as Ollama
     participant W as Python and FFmpeg
     UI->>E: Question and current project snapshot
-    E->>A: Start local session with temporary MCP configuration
+    E->>A: Start a fresh turn on the running Gateway
     A->>E: Discover media tool
     E->>O: Fixed instructions and previewed timeline context
     O-->>E: Structured decision
@@ -37,13 +37,13 @@ sequenceDiagram
 
 ## Scope of a turn
 
-The desktop process starts a temporary listener on 127.0.0.1. The model relay and Streamable HTTP MCP route have separate random credentials. Inside OpenShell, a separate listener on the sandbox loopback forwards only the model and MCP routes over the sandbox process’s standard streams. OpenClaw has no host project mount. Electron controls the active project and resolves the media path for the local worker. Only the local route registers the tool. The tool accepts a timeline clip ID, mode and optional duration. The broker checks the target against the validated request snapshot. The Python worker checks the project path again.
+The desktop process starts a temporary listener on 127.0.0.1. The model relay and Streamable HTTP MCP route have separate random credentials. Inside OpenShell, a separate listener on the sandbox loopback forwards only the model and MCP routes over the sandbox process’s standard streams. OpenClaw has no host project mount. Electron controls the active project and resolves the media path for the local worker. Discovery can run on every turn. Only local model turns can authorize a call. The tool accepts a timeline clip ID, mode and optional duration. The broker checks the target against the validated request snapshot. The Python worker checks the project path again.
 
 OpenClaw lists tools before the relay asks Ollama for a JSON decision. For tool requests the relay converts that decision into a streaming function call. The broker accepts one matching call and supplies its result directly for the follow-up completion. This keeps audio, source paths and arbitrary CLI messages out of model requests. Ordinary discussion and supported edits still use the structured reply format.
 
 ## Following up on an edit
 
-Each OpenClaw process starts fresh. In Conversation mode the request contains two optional history sections, both scoped to the last three turns of the selected chat. The turn number links dialogue to the edit outcome.
+Each request starts a fresh session on the same project Gateway. In Conversation mode the request contains two optional history sections, both scoped to the last three turns of the selected chat. The turn number links dialogue to the edit outcome.
 
 - `previousActions` describes changes by clip ID and outcome. The editor records `unapplied`, `dismissed`, `applied` or `undone`. Redo restores `applied`. Earlier exchanges without recorded edits have no action entry.
 - `conversation` contains short user and assistant excerpts. New chat starts empty. Single requests omit both sections.
