@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { projectSkills } from "./skills";
-import type { Skill } from "./skills";
+import type { Skill, SkillDraft } from "./skills";
 
 export function useProjectSkills(id?: string) {
   return useQuery({
@@ -118,5 +118,61 @@ export function ProjectSkills({ id }: { id: string }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+export function SkillDraftReview({ id, draft }: { id: string; draft: SkillDraft }) {
+  const client = useQueryClient();
+  const list = useProjectSkills(id);
+  const installed = list.data?.find((item) => item.name === draft.name);
+  const save = useMutation({
+    mutationFn: async () =>
+      projectSkills.parse(
+        await window.desktop.invoke("updateSkills", {
+          id,
+          change: { action: "saveDraft", draft },
+        }),
+      ),
+    onSuccess: (items) => client.setQueryData(["skills", id], items),
+  });
+  const matches =
+    installed?.approved &&
+    installed.instructions === draft.instructions &&
+    installed.description === draft.description;
+  return (
+    <details className="mt-2 rounded border border-zinc-700 p-2">
+      <summary className="cursor-pointer break-words font-medium text-zinc-100">
+        Review /{draft.name}
+      </summary>
+      <p>{draft.description}</p>
+      <div
+        className="max-h-56 overflow-auto whitespace-pre-wrap break-words text-xs text-zinc-200"
+        tabIndex={0}
+      >
+        {draft.instructions}
+      </div>
+      {installed ? (
+        <p role="status">
+          {matches
+            ? "Saved. Use /" + draft.name + " with a new request."
+            : "This name is taken. Ask for a different name."}
+        </p>
+      ) : (
+        <>
+          <p>
+            Save these instructions to this project for manual use. Review them before approving.
+          </p>
+          <button
+            type="button"
+            className="primary"
+            disabled={save.isPending || !list.isSuccess}
+            onClick={() => save.mutate()}
+          >
+            {save.isPending ? "Saving…" : "Save and approve skill"}
+          </button>
+        </>
+      )}
+      {save.error && <p role="alert">{save.error.message}</p>}
+    </details>
   );
 }

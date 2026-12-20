@@ -12,6 +12,12 @@ Play the result in **Animation preview**. Check framing, timing and sound. With 
 
 **Add to assets** imports the reviewed MP4 under a fresh ID. Drag that asset to the timeline when you want to use it. The original still and its clips stay intact. Undo removes the new library entry and retains its file for redo. Dismiss discards the pending preview. Changes to the underlying project require a fresh proposal.
 
+## Reuse the workflow as a project skill
+
+After adding the result to Media, ask in the same chat, “Turn that into a reusable stinger skill.” The selected provider drafts Markdown using the recent conversation, the render request and settings. The draft appears in chat. Review it for project-specific words, names and details. No skill is installed until you choose **Save and approve skill**.
+
+Use the displayed command with another selected image and an explicit new request, for example `/stinger Render: make this image say Welcome.` The command name comes from the draft. The agent writes a new program each time, so review each result. The project stores the instructions in `skills/<name>/SKILL.md`. The skill is manual, cannot overwrite another skill and can be removed in Agent settings. Its instructions alone cannot start a render.
+
 ## What the agent can combine
 
 The broker supplies one normalized image and accepts one short video for review. It has no operation for a particular subject or effect. The provider receives an inventory of the sandbox and chooses the steps. A script can use Pillow, NumPy, OpenCV, the installed command-line tools, and these Python helpers.

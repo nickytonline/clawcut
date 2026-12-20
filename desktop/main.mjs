@@ -27,7 +27,7 @@ import {
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
-import { resolveSkill } from "../out/skills.js";
+import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
@@ -840,6 +840,16 @@ async function request(event, action, data) {
       s.savingSkills = true;
       try {
         let picked;
+        if (data.change?.action === "saveDraft") {
+          const draft = skillDraft.parse(data.change.draft);
+          await s.historyWrite;
+          const reviewed = (await messages(s)).some(
+            (m) => m.skillDraft && JSON.stringify(m.skillDraft) === JSON.stringify(draft),
+          );
+          if (!reviewed || session !== s) {
+            throw Error("Skill draft changed. Review it again.");
+          }
+        }
         if (data.change?.action === "add") {
           const result = await dialog.showOpenDialog(win, {
             title: "Add a skill",
@@ -1001,6 +1011,7 @@ async function request(event, action, data) {
     }
     const remote = data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
     const model = remote === true ? "gpt-4.1-mini" : modelName.parse(data.model);
+    const drafting = requestsSkill(question);
     const still = animationTarget(p, requestPrompt);
     if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
       throw Error("Connect ChatGPT in Settings and select an available model.");
@@ -1035,6 +1046,7 @@ async function request(event, action, data) {
     try {
       s.pendingAnimation = undefined;
       const direct =
+        !drafting &&
         !still &&
         !remote &&
         !activeSkill &&
@@ -1174,32 +1186,36 @@ async function request(event, action, data) {
           throw Error("Animation cancelled.");
         }
       }
-      const proposal = animation
-        ? {
-            answer:
-              "Preview the video before adding it to Media. The original stays in your project.",
-            edits: [],
-          }
-        : !direct &&
-            result.edits.some(
-              (edit) =>
-                !requestedEdit(question, edit.op) ||
-                (edit.op !== "note" && edit.op !== "comment" && !requestedClip(options, edit.id)),
-            )
-          ? clarifyEdit()
-          : result;
+      const draft = drafting ? skillDraft.parse(result.skillDraft) : undefined;
+      const proposal = draft
+        ? { answer: "Review the instructions below before saving /" + draft.name + ".", edits: [] }
+        : animation
+          ? {
+              answer:
+                "Preview the video before adding it to Media. The original stays in your project.",
+              edits: [],
+            }
+          : !direct &&
+              result.edits.some(
+                (edit) =>
+                  !requestedEdit(question, edit.op) ||
+                  (edit.op !== "note" && edit.op !== "comment" && !requestedClip(options, edit.id)),
+              )
+            ? clarifyEdit()
+            : result;
       const { response, changes } = prepareReply(p, proposal, memory?.revision);
       if (animation) {
+        const { animationContext, animationSource } = JSON.parse(requestPrompt);
+        const previousBrief =
+          animationContext?.brief ??
+          (animationSource ? memory?.conversation.at(-1)?.user : undefined);
         changes.push({
           animation: {
             source: still.id,
             mode: result.animation.mode,
             frames: animation.preview.frames,
             audio: result.animation.audio,
-            brief: [JSON.parse(requestPrompt).animationContext?.brief, question]
-              .filter(Boolean)
-              .join(" ")
-              .slice(-500),
+            brief: [previousBrief, question].filter(Boolean).join(" ").slice(-500),
           },
           description: "Create " + animation.preview.frames + "-frame animation from a still image",
         });
@@ -1214,6 +1230,7 @@ async function request(event, action, data) {
           completedAt: new Date().toISOString(),
           question: message,
           animationSource: still && !animation ? still.id : undefined,
+          skillDraft: draft,
           answer: response.answer,
           model: direct ? "Local trim" : remote === "chatgpt" ? "ChatGPT · " + model : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,

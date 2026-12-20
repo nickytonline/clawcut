@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requestsSkill, skillDraft } from "./skills.js";
 import type { Skill } from "./skills.js";
 
 export const fps = 30;
@@ -450,7 +451,7 @@ export function context(
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
-    animationContext: followUp ? memory?.animationContext : undefined,
+    animationContext: followUp || requestsSkill(question) ? memory?.animationContext : undefined,
     animationSource: followUp ? memory?.animationSource : undefined,
     skill: skill && {
       name: skill.name,
@@ -515,6 +516,7 @@ export const conversation = z
       chatId: chatId.default("legacy"),
       completedAt: z.iso.datetime().optional(),
       animationSource: id.optional(),
+      skillDraft: skillDraft.optional(),
       model: z.string().max(160),
       question: z.string().max(1500),
       answer: z.string().max(4000),

@@ -32,7 +32,7 @@ import type { Project } from "./model";
 import { useStore } from "zustand";
 import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
-import { useProjectSkills } from "./ProjectSkills";
+import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
 import { ChatPicker } from "./ChatPicker";
 
@@ -385,6 +385,7 @@ export function Agent({
             <div key={i} className="message">
               <strong>{m.question}</strong>
               <p>{m.answer}</p>
+              {id && m.skillDraft && <SkillDraftReview id={id} draft={m.skillDraft} />}
               {m.review && (
                 <div className="edit-record">
                   <b>

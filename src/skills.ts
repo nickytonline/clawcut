@@ -60,3 +60,20 @@ export function resolveSkill(skills: Array<Skill>, text: string) {
   }
   return { selected, explicit: false, question: text };
 }
+
+export const skillDraft = z.strictObject({
+  name: skillName,
+  description: z.string().trim().min(1).max(512),
+  instructions: z.string().trim().min(1).max(6000),
+});
+export type SkillDraft = z.infer<typeof skillDraft>;
+
+// Creating instructions never grants permission to perform the workflow.
+export function requestsSkill(question = "") {
+  const text = question.trim().toLowerCase();
+  return (
+    /^(?:(?:can|could|would|will) you )?(?:please )?(?:save|turn|convert|capture|create|generate|draft|write|make|package|build)\b.*\bskill\b/.test(
+      text,
+    ) && !/\b(?:do not|don['’]t|never|avoid|not|what if|instead of)\b/.test(text)
+  );
+}

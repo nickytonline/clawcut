@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import ProjectSettings from "./ProjectSettings";
+import { SkillDraftReview } from "./ProjectSkills";
 
 it("reviews copied permissions, opts into subdomains per row and revokes all access", async () => {
   const client = new QueryClient();
@@ -171,6 +172,54 @@ it("adds, enables and removes a skill without saving network settings", async ()
     await act(async () => root.unmount());
     client.clear();
     el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows the entire generated skill and installs it only after approval", async () => {
+  const client = new QueryClient();
+  const draft = {
+    name: "intro",
+    description: "Build an intro",
+    instructions: "Use the selected still.\n<em>Ask for the words.</em>",
+  };
+  const item = { ...draft, approved: true, manualOnly: true, automatic: false };
+  client.setQueryData(["skills", "demo"], []);
+  const invoke = vi.fn(async (action: string) => (action === "skills" ? [] : [item]));
+  vi.stubGlobal("desktop", { invoke });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <SkillDraftReview id="demo" draft={draft} />
+        </QueryClientProvider>,
+      ),
+    );
+    el.querySelector("summary")!.click();
+    expect(el.textContent).toContain(draft.instructions);
+    expect(el.querySelector("em")).toBeNull();
+    expect(invoke.mock.calls.every(([action]) => action === "skills")).toBe(true);
+    await act(async () => {
+      el.querySelector("button")!.click();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 25);
+      });
+    });
+    expect(invoke).toHaveBeenCalledWith("updateSkills", {
+      id: "demo",
+      change: { action: "saveDraft", draft },
+    });
+    expect(client.getQueryData(["skills", "demo"])).toEqual([item]);
+    expect(el.textContent).toContain("Saved. Use /intro");
+    expect(el.querySelector("button")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    client.clear();
     vi.unstubAllGlobals();
   }
 });

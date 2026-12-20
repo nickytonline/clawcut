@@ -172,3 +172,38 @@ it("revises a speech preview from the original without exposing old scripts or r
   }
   expect(chatContext({ ...project, assets: [] }, history).animationContext).toBeUndefined();
 });
+
+it("uses a separate text-only response for a skill draft and includes the render brief on request", () => {
+  const project = sample();
+  const memory = {
+    animationContext: {
+      source: "a0",
+      mode: "pixels",
+      audio: true,
+      frames: 60,
+      brief: "Give the dog a bark.",
+    },
+  };
+  for (const question of [
+    "Save that as a stinger skill.",
+    "Can you turn that into a reusable skill?",
+    "Generate a skill from this.",
+  ]) {
+    const input = context(project, question, 0, undefined, memory);
+    expect(JSON.parse(input).animationContext).toEqual(memory.animationContext);
+    expect(animationTarget(project, input)).toBeUndefined();
+    expect(modelRequest(input, "test").response_format.json_schema.name).toBe("skill_draft");
+    expect(modelRequest(input, "test", true).messages[0].content).toContain(
+      "reusable Claw Cut project skill",
+    );
+  }
+  for (const question of [
+    "How do I create a stinger skill?",
+    "Do not create a skill.",
+    "Summarize this cut.",
+  ]) {
+    const input = context(project, question, 0, undefined, memory);
+    expect(JSON.parse(input).animationContext).toBeUndefined();
+    expect(modelRequest(input, "test").response_format.type).toBe("json_object");
+  }
+});

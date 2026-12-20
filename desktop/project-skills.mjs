@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { z } from "zod";
-import { projectSkills, skill, skillFileBytes, skillName } from "../out/skills.js";
+import { projectSkills, skill, skillDraft, skillFileBytes, skillName } from "../out/skills.js";
 import { projectIdentity, replace } from "./project-files.mjs";
 import { python } from "./python.mjs";
 
@@ -159,6 +159,7 @@ export async function loadSkills(root, userData, builtinsDir = bundled) {
 
 const edit = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("add") }),
+  z.strictObject({ action: z.literal("saveDraft"), draft: skillDraft }),
   z.strictObject({ action: z.literal("approve"), item: skill }),
   z.strictObject({ action: z.literal("remove"), name: skillName }),
   z.strictObject({ action: z.literal("automatic"), name: skillName, enabled: z.boolean() }),
@@ -206,6 +207,10 @@ async function copySkill(dir, source) {
   }
   const file = folder ? path.join(source, "SKILL.md") : source;
   const { item, markdown } = await readSkill(file);
+  return installSkill(dir, item, markdown, folder ? { source, file } : undefined);
+}
+
+async function installSkill(dir, item, markdown, folder) {
   const target = path.join(dir, item.name);
   if (await fs.lstat(target).catch(() => null)) {
     throw Error("This skill already exists. Remove it first to replace it.");
@@ -213,6 +218,7 @@ async function copySkill(dir, source) {
   const stage = await fs.mkdtemp(path.join(dir, ".import-"));
   try {
     if (folder) {
+      const { source, file } = folder;
       // Keep supporting files with the skill, without following links, copying
       // hidden metadata or making any of those files available to the model.
       await fs.cp(source, stage, {
@@ -242,11 +248,30 @@ export async function updateSkills(root, userData, input, { picked, trash, built
   const change = edit.parse(input);
   const { dir, approvalFile } = await locations(root, userData);
   const current = await loadSkills(root, userData, builtinsDir);
-  if (change.action === "add") {
+  if (change.action === "add" || change.action === "saveDraft") {
     if (current.length >= 24) {
       throw Error("A project can have up to 24 skills.");
     }
-    current.push(await importSkill(dir, picked));
+    if (change.action === "saveDraft") {
+      const { name, description, instructions } = change.draft;
+      if (current.some((item) => item.name === name)) {
+        throw Error("This skill already exists. Choose another name.");
+      }
+      const header = stringify({ name, description, "disable-model-invocation": true });
+      const markdown = "---\n" + header + "---\n" + instructions + "\n";
+      if (Buffer.byteLength(markdown) > skillFileBytes) {
+        throw Error("Skill exceeds 64 KiB.");
+      }
+      const item = skill.parse({
+        ...change.draft,
+        manualOnly: true,
+        approved: false,
+        automatic: false,
+      });
+      current.push(await installSkill(dir, item, markdown));
+    } else {
+      current.push(await importSkill(dir, picked));
+    }
   } else {
     const name = change.action === "approve" ? change.item.name : change.name;
     const item = current.find((entry) => entry.name === name);

@@ -367,10 +367,34 @@ it("reviews an animation as a separate asset and keeps the selected still intact
     const history = await request("conversation", { id });
     expect(chatContext(project, history).animationContext).toMatchObject({
       source: image.id,
-      brief: "Say Hello.",
+      brief: "Make this still talk. Say Hello.",
       mode: "pixels",
     });
     expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
+    const draft = {
+      name: "stinger",
+      description: "Create a short intro",
+      instructions: "Ask for a line and keep the camera fixed.",
+    };
+    const draftRequest = "Save that as a stinger skill.";
+    shell.ask.mockResolvedValueOnce({ skillDraft: draft });
+    const rendered = render.mock.calls.length;
+    const proposed = await send("draft", draftRequest, undefined);
+    expect(proposed.edits).toEqual([]);
+    expect(render).toHaveBeenCalledTimes(rendered);
+    expect((await request("conversation", { id })).at(-1).skillDraft).toEqual(draft);
+    expect(await request("skills", { id })).toEqual([]);
+    const saveDraft = (item) =>
+      request("updateSkills", { id, change: { action: "saveDraft", draft: item } });
+    await expect(saveDraft({ ...draft, instructions: "Changed" })).rejects.toThrow("Review");
+    const [installed] = await saveDraft(draft);
+    expect(installed).toMatchObject({
+      ...draft,
+      approved: true,
+      automatic: false,
+      manualOnly: true,
+    });
+    await expect(saveDraft(draft)).rejects.toThrow("already exists");
     await request("reviewOutcome", { id, request: "spoken", outcome: "dismissed" });
     const { animation: preview, edits } = await ask("first");
     expect(edits).toEqual([]);
