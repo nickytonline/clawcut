@@ -2,8 +2,31 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { mkdtemp, mkdir, rm, symlink, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { localModels, resolveOpenShell } from "./openclaw.mjs";
+import { localModels, parseLocalDecision, resolveOpenShell } from "./openclaw.mjs";
+import { imageToolName } from "./media-mcp.mjs";
 afterEach(() => vi.unstubAllGlobals());
+
+it("drops an exact image link echo before authorization and rejects replacement arguments", () => {
+  const url = "https://example.com/Photo.png?size=256";
+  const question = "Add this image " + url + " to our assets";
+  const request = { tool: imageToolName, arguments: { url } };
+  const expected = { tool: imageToolName, arguments: {} };
+  expect(parseLocalDecision(request, question)).toEqual(expected);
+  expect(parseLocalDecision(expected, question)).toEqual(expected);
+  for (const other of [
+    "Use the last link",
+    question + " or https://example.org/image.png",
+    question.replace("example.com", "example.org"),
+    question.replace("Photo", "photo"),
+    question.replace("256", "512"),
+  ]) {
+    expect(() => parseLocalDecision(request, other)).toThrow();
+  }
+  expect(() =>
+    parseLocalDecision({ ...request, arguments: { url, path: "x" } }, question),
+  ).toThrow();
+  expect(() => parseLocalDecision({ ...request, edits: [] }, question)).toThrow();
+});
 
 it("filters remote model entries and refuses redirects from Ollama", async () => {
   const fetch = vi.fn(async () =>

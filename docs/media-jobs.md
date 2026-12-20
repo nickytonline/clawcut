@@ -2,7 +2,7 @@
 
 ## Image imports
 
-For [image imports](../README.md#import-an-image-with-the-agent), the local model selects `media__import_image` with no arguments. The broker reads one explicit HTTPS URL from the current question. The model cannot supply a replacement host, path, query or filename. The broker passes the URL over standard input to a fixed Node program inside the project's OpenShell sandbox. The network policy applies to every request, including up to three same-origin redirects. There is no host download path.
+For [image imports](../README.md#import-an-image-with-the-agent), the local model selects `media__import_image` with no arguments. The local adapter discards a model's redundant `url` argument only if it exactly matches the single parsed link in the current question. The broker reads one explicit HTTPS URL from the current question. The model cannot supply a replacement host, path, query or filename. The broker passes the URL over standard input to a fixed Node program inside the project's OpenShell sandbox. The network policy applies to every request, including up to three same-origin redirects. There is no host download path.
 
 The guest bounds the response to 8 MiB. The desktop runs the media worker using Clawcut’s own Python virtual environment when available. Python runs outside the agent sandbox and receives only the downloaded bytes for inspection. Pillow detects the format from those bytes independently of the URL or HTTP content type. It validates a single still PNG, JPEG or WebP up to 16 megapixels and generates a thumbnail. Only the desktop can attach a preview to a reply. Original bytes stay in memory until the person accepts the proposal. The desktop writes a fresh file under `media/` and a thumbnail under `.clawcut/`. Undo removes the asset from the library and leaves the file available for redo. Dismissal, a new question, changing permissions or closing the project invalidates the pending import.
 
@@ -58,11 +58,11 @@ For “actually, seven seconds instead”, the previous edit can identify a sing
 
 ## Trim modes
 
-| Mode | Behavior |
-| --- | --- |
-| `first_seconds` | Round seconds to the nearest frame and keep that many frames from the current in point. |
-| `first_half` | Keep the first half, rounding down to a whole frame. |
-| `edge_silence` | Measure audio peaks across channels in 1,600-sample windows at 48 kHz. Trim each edge with at least nine consecutive frames below −45 dBFS, leaving three frames of padding. |
+| Mode            | Behavior                                                                                                                                                                     |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `first_seconds` | Round seconds to the nearest frame and keep that many frames from the current in point.                                                                                      |
+| `first_half`    | Keep the first half, rounding down to a whole frame.                                                                                                                         |
+| `edge_silence`  | Measure audio peaks across channels in 1,600-sample windows at 48 kHz. Trim each edge with at least nine consecutive frames below −45 dBFS, leaving three frames of padding. |
 
 Missing, muted, entirely quiet or incomplete audio yields an explanation. Interior pauses are preserved. The generated Overview.mp4 has no audio stream. The separate demo voice and music tracks stay at their existing times when video is shortened.
 

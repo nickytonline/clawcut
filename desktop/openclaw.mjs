@@ -1,6 +1,7 @@
 import { chatgpt } from "./chatgpt.mjs";
 import { createMachine, createActor } from "xstate";
 import { startSandbox } from "./openshell.mjs";
+import { imageURL } from "./image-import.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -65,6 +66,21 @@ const localDecision = z.union([
     .strictObject({ answer: z.string().max(4000), edits: z.tuple([toolDecision]) })
     .transform(({ edits }) => edits[0]),
 ]);
+
+// Some local models echo the link despite the no-argument schema. Discard
+// only an exact echo of the current question's single validated URL.
+const imageEcho = z.strictObject({
+  tool: z.literal(imageToolName),
+  arguments: z.strictObject({ url: z.string() }),
+});
+
+export function parseLocalDecision(value, question) {
+  const echo = imageEcho.safeParse(value);
+  if (echo.success && echo.data.arguments.url === imageURL(question)?.href) {
+    return { tool: imageToolName, arguments: {} };
+  }
+  return localDecision.parse(value);
+}
 
 // Never forward arbitrary agent messages, tool definitions or workspace data.
 function relay(prompt, remote, token, localModel, broker, signal, log) {
@@ -170,7 +186,8 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       const text = z.string().max(1_048_576).parse(response.choices[0].message.content);
       report(text);
       if (media) {
-        const decision = localDecision.parse(JSON.parse(text));
+        const { question } = JSON.parse(prompt);
+        const decision = parseLocalDecision(JSON.parse(text), question);
         if ("tool" in decision) {
           const args = media.authorize(decision);
           return completion(
@@ -190,7 +207,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         }
         finished = true;
         if (
-          /\b(dead air|dead sound|silence|silent)\b/i.test(JSON.parse(prompt).question) &&
+          /\b(dead air|dead sound|silence|silent)\b/i.test(question) &&
           decision.edits.some((edit) => edit.op === "trim")
         ) {
           return completion(res, {
