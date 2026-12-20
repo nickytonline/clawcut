@@ -166,9 +166,21 @@ controls which project the agent can use. You can import a recording from
 anywhere through the file picker. The editor copies it into the project's
 `media/` folder and keeps the original untouched.
 
-1. Install [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation)
-   and use a local gateway with the Docker driver. Start Docker and confirm
-   `openshell sandbox list` works. The desktop defaults to
+1. Start Docker. On Apple Silicon with OrbStack, we verified
+   [OpenShell 0.1.12](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12).
+   Its installer includes the Docker driver. The 0.1.13 Homebrew installation
+   alone left the gateway without that driver. For a fresh install, download
+   and review the versioned installer, then run it with the matching tag.
+
+   ```sh
+   installer=$(mktemp)
+   curl -fsSL https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.12/install.sh -o "$installer"
+   less "$installer"
+   OPENSHELL_VERSION=v0.1.12 sh "$installer"
+   ```
+
+   Confirm `openshell status` reports a connected gateway and
+   `openshell sandbox list` succeeds. The desktop defaults to
    `https://localhost:17670`. If needed, set `CLAWCUT_OPENSHELL_GATEWAY` in
    the app environment to your local gateway URL (localhost or 127.0.0.1).
    Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
@@ -180,6 +192,19 @@ anywhere through the file picker. The editor copies it into the project's
 3. Start [Ollama](https://ollama.com/) with a local model. For example,
    run `ollama pull qwen2.5:7b`. Start Clawcut with `npm start` and open a
    saved project.
+
+To reproduce the isolation check, generate a two-second test recording
+outside the project, import it, and place it on the voice track.
+
+```sh
+ffmpeg -f lavfi -i 'sine=frequency=650:sample_rate=48000:duration=1' \
+  -af 'adelay=500:all=1,apad=pad_dur=0.5' quiet-edges.wav
+```
+
+Select the clip and ask “Remove dead air from both edges of the selected
+audio clip. Use the media tool.” Check the terminal for the denied read and
+the proposal for 15 quiet frames on each end. With three frames of padding
+on each side, the proposed duration is 36 frames (1.2 seconds).
 
 ### What the agent can access
 

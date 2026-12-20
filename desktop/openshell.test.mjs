@@ -93,6 +93,7 @@ if (args.includes("exec")) {
         .split("\n")
         .map((s) => JSON.parse(s));
       const name = create[create.indexOf("--name") + 1];
+      expect(name).toMatch(/^clawcut-[a-f0-9]{11}$/);
       expect(create).toContain("--no-auto-providers");
       expect(create).toContain("--policy");
       expect(create).not.toContain("--upload");

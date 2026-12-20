@@ -75,7 +75,7 @@ export async function runSandbox(cli, config, port, signal) {
   if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint)) {
     throw Error("CLAWCUT_OPENSHELL_GATEWAY must point to localhost or 127.0.0.1.");
   }
-  const name = "clawcut-" + randomUUID().replaceAll("-", "").slice(0, 16);
+  const name = "clawcut-" + randomUUID().replaceAll("-", "").slice(0, 11);
   const args = ["--gateway-endpoint", endpoint, "sandbox"];
   const options = {
     cwd: import.meta.dirname,
