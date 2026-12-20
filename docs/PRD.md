@@ -58,6 +58,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Use a familiar editing layout: asset panel on the left, video viewer in the main area, OpenClaw agent panel on the right, and timeline along the bottom.
 - Provide standard playback controls, including play, pause, rewind, and fast-forward, plus a timeline zoom slider. Play and Space start or resume from the playhead and replay from the beginning at the end of the timeline.
 - Make the asset panel, agent panel, and timeline resizable so the workspace can fit different tasks and window sizes.
+- Show both side panels by default. Place a collapse button in each panel heading. When collapsed, show a button on the corresponding edge of the preview heading to restore the panel at its previous width. Reopen the Media and Notes panel when navigating to a note.
 - Provide keyboard shortcuts for common playback and timeline actions, and make them discoverable from the application menu or a shortcuts view.
 - Support frame-accurate scrubbing, visible timecode, frame stepping, snapping, and dragging imported assets onto the timeline.
 - Provide undo and redo for editing operations, including agent-applied changes.

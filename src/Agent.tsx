@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import type { ReactNode } from "react";
 import { z } from "zod";
 import { Menu } from "@base-ui/react/menu";
 import {
@@ -52,6 +53,7 @@ export function useChatGPTModels(id?: string) {
 }
 
 export function Agent({
+  sidebarTrigger,
   review,
   updatingHistory,
   dismissed,
@@ -63,6 +65,7 @@ export function Agent({
   edit,
   save,
 }: {
+  sidebarTrigger: ReactNode;
   project: Project;
   at: number;
   selected?: string;
@@ -310,23 +313,26 @@ export function Agent({
   return (
     <aside className="agent pane">
       <div className="panel-title row">
-        <h2>Agent</h2>
-        {id && (
-          <small
-            role="status"
-            className="shrink-0 text-[11px] text-zinc-400"
-            title="OpenClaw Gateway"
-          >
-            {
+        {sidebarTrigger}
+        <div className="shrink-0 leading-tight">
+          <h2>Agent</h2>
+          {id && (
+            <small
+              role="status"
+              className="block text-[11px] text-zinc-400"
+              title="OpenClaw Gateway"
+            >
               {
-                starting: "Starting…",
-                ready: "Ready",
-                thinking: "Thinking…",
-                unavailable: "Unavailable",
-              }[agent.data ?? (agent.isError ? "unavailable" : "starting")]
-            }
-          </small>
-        )}
+                {
+                  starting: "Starting…",
+                  ready: "Ready",
+                  thinking: "Thinking…",
+                  unavailable: "Unavailable",
+                }[agent.data ?? (agent.isError ? "unavailable" : "starting")]
+              }
+            </small>
+          )}
+        </div>
         <div className="provider">
           <span className={remote ? "remote" : ""} />
           <select

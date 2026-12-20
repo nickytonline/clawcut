@@ -1,4 +1,5 @@
 import { Activity, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
   Check,
@@ -198,6 +199,7 @@ function NoteCard({
 }
 
 export function Library({
+  sidebarTrigger,
   p,
   tab,
   changeTab,
@@ -214,6 +216,7 @@ export function Library({
   left,
   resize,
 }: {
+  sidebarTrigger?: ReactNode;
   p: Project;
   tab: string;
   changeTab: (tab: string) => void;
@@ -261,6 +264,7 @@ export function Library({
           <MessageSquareText />
           Notes{openNotes > 0 && <b>{openNotes}</b>}
         </button>
+        {sidebarTrigger}
       </div>
       {tab === "Media" && (
         <>

@@ -60,6 +60,68 @@ it("edits, undoes, adds a note and inspects local context in the sample workspac
   }
 });
 
+it("collapses each sidebar independently and restores its width and draft", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    const button = (label: string) =>
+      el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const library = button("Collapse Media and Notes panel");
+    const agent = button("Collapse Agent panel");
+    expect(library.closest(".library .tabs")).toBeTruthy();
+    expect(agent.closest(".agent .panel-title")).toBeTruthy();
+    expect(el.querySelector("header [data-slot=sidebar-trigger]")).toBeNull();
+    const left = document.getElementById(library.getAttribute("aria-controls")!)!;
+    const right = document.getElementById(agent.getAttribute("aria-controls")!)!;
+    expect(left.hidden).toBe(false);
+    expect(right.hidden).toBe(false);
+    await act(async () => {
+      left
+        .querySelector(".divider")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      right.querySelector<HTMLButtonElement>(".suggest")!.click();
+    });
+    const draft = () =>
+      el.querySelector<HTMLTextAreaElement>('[aria-label="Ask the agent"]')!.value;
+    const prompt = draft();
+    expect(prompt).toBeTruthy();
+    await act(async () => library.click());
+    expect(left.hidden).toBe(true);
+    expect(right.hidden).toBe(false);
+    const expandLibrary = button("Expand Media and Notes panel");
+    expect(expandLibrary.closest(".viewer .panel-title")).toBeTruthy();
+    expect(document.activeElement).toBe(expandLibrary);
+    await act(async () => agent.click());
+    expect(right.hidden).toBe(true);
+    const expandAgent = button("Expand Agent panel");
+    expect(expandAgent.closest(".viewer .panel-title")).toBeTruthy();
+    expect(expandAgent.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(expandAgent);
+    await act(async () => expandLibrary.click());
+    expect(left.hidden).toBe(false);
+    expect(document.activeElement).toBe(button("Collapse Media and Notes panel"));
+    expect(left.style.width).toBe("284px");
+    expect(right.hidden).toBe(true);
+    await act(async () => expandAgent.click());
+    expect(right.hidden).toBe(false);
+    expect(document.activeElement).toBe(button("Collapse Agent panel"));
+    expect(draft()).toBe(prompt);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("confirms asset removal and undoes all timeline uses together", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
@@ -294,8 +356,13 @@ it("shares inline note selection with timeline flags and saves text and status i
         </QueryClientProvider>,
       ),
     );
+    const library = el.querySelector<HTMLButtonElement>(
+      '[aria-label="Collapse Media and Notes panel"]',
+    )!;
+    await act(async () => library.click());
     const flags = el.querySelectorAll<HTMLButtonElement>(".ruler .pin");
     await act(async () => flags[1].click());
+    expect(el.querySelector(".library .tabs [aria-expanded=true]")).toBeTruthy();
     expect(el.querySelector(".tc")?.textContent).toBe("00:00:23:15");
     expect(el.querySelector("dialog")).toBeNull();
     const cards = el.querySelectorAll("article");

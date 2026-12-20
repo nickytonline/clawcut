@@ -51,6 +51,7 @@ import {
 } from "./model";
 import type { Project, Clip, Asset } from "./model";
 import { Button, Modal, Divider, playback } from "./ui";
+import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
@@ -98,9 +99,9 @@ export function Editor() {
     [busy, status] = useState("");
   const [tab, changeTab] = useState("Media");
   const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
-  const [left, L] = useState(272),
-    [right, R] = useState(312),
-    [bottom, B] = useState(298);
+  const library = useSidebar(272);
+  const agent = useSidebar(312);
+  const [bottom, B] = useState(298);
   const [full, expand] = useState(false),
     [muted, mute] = useState(false);
   const [actor] = useState(playback);
@@ -220,13 +221,17 @@ export function Editor() {
       player.current.currentTime = next / fps;
     }
   }
+  function showNotes() {
+    library.setOpen(true);
+    changeTab("Notes");
+  }
   function openNote(id: string) {
     const note = p.notes.find((n) => n.id === id);
     if (!note) {
       return;
     }
     seek(noteFrame(p, note));
-    changeTab("Notes");
+    showNotes();
     setActiveNote({ id, editing: true });
     fail("");
   }
@@ -499,7 +504,7 @@ export function Editor() {
         }
       }
       if (action === "notes") {
-        changeTab("Notes");
+        showNotes();
         return;
       }
       if ((action === "export" || logAction) && !id) {
@@ -608,6 +613,8 @@ export function Editor() {
       ))}
     </div>
   );
+  const libraryTrigger = <SidebarTrigger sidebar={library} side="left" label="Media and Notes" />;
+  const agentTrigger = <SidebarTrigger sidebar={agent} side="right" label="Agent" />;
   return (
     <main style={{ gridTemplateRows: "auto minmax(0,1fr) min(" + bottom + "px,48vh)" }}>
       <header className="row">
@@ -673,39 +680,41 @@ export function Editor() {
           </Button>
         </div>
       </header>
-      <div
-        inert={!!busy}
-        className="workspace"
-        style={{ gridTemplateColumns: left + "px minmax(0,1fr) " + right + "px" }}
-      >
-        <Library
-          p={p}
-          tab={tab}
-          changeTab={changeTab}
-          activeNote={activeNote}
-          openNote={openNote}
-          finishNote={(id) => setActiveNote({ id, editing: false })}
-          noteModified={() => {
-            if (!reopenNoticeDismissed) {
-              setShowReopenNotice(true);
-            }
-          }}
-          command={command}
-          thumb={thumb}
-          add={add}
-          remove={(asset) => {
-            setRemovalId(asset.id);
-            command("removeAsset");
-          }}
-          edit={edit}
-          seek={seek}
-          left={left}
-          resize={L}
-          key={generation}
-        />
+      <div inert={!!busy} className="workspace">
+        <Sidebar sidebar={library}>
+          <Library
+            sidebarTrigger={library.open && libraryTrigger}
+            p={p}
+            tab={tab}
+            changeTab={changeTab}
+            activeNote={activeNote}
+            openNote={openNote}
+            finishNote={(id) => setActiveNote({ id, editing: false })}
+            noteModified={() => {
+              if (!reopenNoticeDismissed) {
+                setShowReopenNotice(true);
+              }
+            }}
+            command={command}
+            thumb={thumb}
+            add={add}
+            remove={(asset) => {
+              setRemovalId(asset.id);
+              command("removeAsset");
+            }}
+            edit={edit}
+            seek={seek}
+            left={library.width}
+            resize={library.resize}
+            key={generation}
+          />
+        </Sidebar>
         <section className={"viewer " + (full ? "full" : "")}>
           <div className="panel-title row">
-            <h2>{reviewing ? "Proposed cut" : "Preview"}</h2>
+            <div className="flex gap-2 items-center">
+              {!full && !library.open && libraryTrigger}
+              <h2>{reviewing ? "Proposed cut" : "Preview"}</h2>
+            </div>
             <div className="flex gap-2 items-center">
               <button
                 className="ratio"
@@ -719,6 +728,7 @@ export function Editor() {
               <Button label="Expand preview" onClick={() => expand(!full)}>
                 {full ? <Minimize /> : <Expand />}
               </Button>
+              {!full && !agent.open && agentTrigger}
             </div>
           </div>
           <div className="stage" aria-label="Video preview">
@@ -795,16 +805,17 @@ export function Editor() {
             </div>
           </div>
         </section>
-        <div className="relative min-h-0">
+        <Sidebar sidebar={agent}>
           <Divider
             axis="right"
             label="Agent panel width"
-            value={right}
+            value={agent.width}
             min={264}
             max={430}
-            change={R}
+            change={agent.resize}
           />
           <Agent
+            sidebarTrigger={agent.open && agentTrigger}
             review={review}
             updatingHistory={updatingHistory}
             dismissed={(request) => record.mutate({ request, outcome: "dismissed" })}
@@ -824,7 +835,7 @@ export function Editor() {
             }}
             save={() => command(desktop ? "folder" : "desktop")}
           />
-        </div>
+        </Sidebar>
       </div>
       <div inert={!!busy || reviewing} className="relative">
         <Divider
@@ -1141,7 +1152,7 @@ export function Editor() {
                 });
                 if (added) {
                   setActiveNote({ id: noteId, editing: false });
-                  changeTab("Notes");
+                  showNotes();
                 }
               } else if (modal === "card") {
                 const c: Clip = {
@@ -1169,7 +1180,7 @@ export function Editor() {
                   };
                 });
                 edit({ ...p, markers: [...p.markers, ...markers] });
-                changeTab("Notes");
+                showNotes();
               }
             }}
           >
