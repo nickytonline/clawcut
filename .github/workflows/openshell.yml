@@ -1,0 +1,45 @@
+name: OpenShell integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CLAWCUT_OPENSHELL_GATEWAY: https://127.0.0.1:17670
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Start the local OpenShell gateway
+        run: |
+          docker info >/dev/null
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          sudo systemctl start "user@$(id -u).service"
+          systemctl --user daemon-reload
+          installer="$RUNNER_TEMP/openshell-install.sh"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.12/install.sh -o "$installer"
+          echo "83d3bdc5ef140ccfa4cdbca02a0777b8754ebf560d44645b626022db975f97d8  $installer" | sha256sum -c -
+          OPENSHELL_VERSION=v0.1.12 OPENSHELL_INSTALL_METHOD=deb sh "$installer"
+          openshell --gateway-endpoint "$CLAWCUT_OPENSHELL_GATEWAY" sandbox list
+      - run: npm ci --ignore-scripts
+      - run: npm run setup:openclaw
+      - run: npm run test:openshell
+      - name: Stop the runner gateway
+        if: always()
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemctl --user stop openshell-gateway
