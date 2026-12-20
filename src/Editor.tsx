@@ -208,6 +208,7 @@ export function Editor() {
     if (!note) {
       return;
     }
+    seek(noteFrame(p, note));
     changeTab("Notes");
     setActiveNote({ id, editing: true });
     fail("");

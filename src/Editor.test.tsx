@@ -68,6 +68,8 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     switch (action) {
       case "open":
         return { id: "folder", project: sample() };
+      case "reload":
+        return sample();
       case "models":
         return ["offline:1b", "other:2b"];
       case "reports":
@@ -195,7 +197,9 @@ it("shares inline note selection with timeline flags and saves text and status i
     await act(async () => flags[1].click());
     expect(cards[1].querySelector("textarea")?.value).toBe("Aligned with narration.");
     await act(async () => cards[1].querySelector<HTMLButtonElement>('[type="submit"]')!.click());
-    expect(el.querySelector('dialog[aria-label="Note reopened"]')).toBeTruthy();
+    expect(el.querySelector('dialog[aria-label="Note reopened"]')?.textContent).toContain(
+      "Don’t show this again",
+    );
     const checkbox = el.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
     await act(async () => {
       checkbox.click();
@@ -207,9 +211,7 @@ it("shares inline note selection with timeline flags and saves text and status i
     expect(flags[0].getAttribute("aria-label")).toContain("Hold on the revenue");
     expect(flags[1].getAttribute("aria-label")).toBe("Aligned with narration.");
     expect(cards[1].querySelector("select")?.value).toBe("open");
-    expect(el.querySelector('dialog[aria-label="Note reopened"]')?.textContent).toContain(
-      "Don’t show this again",
-    );
+    expect(el.querySelector('dialog[aria-label="Note reopened"]')).toBeNull();
     await act(async () => el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')!.click());
     expect(flags[1].getAttribute("aria-label")).toBe("Check the narration timing here.");
     expect(cards[1].querySelector("select")?.value).toBe("open");
