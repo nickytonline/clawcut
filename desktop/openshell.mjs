@@ -3,11 +3,54 @@ import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import path from "node:path";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { allowedDomains } from "../out/domains.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 
 const run = promisify(execFile);
 const policy = path.join(import.meta.dirname, "sandbox", "policy.yaml");
+// Only the packaged filesystem policy and validated hostnames enter the
+// generated policy. Never load policy text or executable paths from a project.
+export async function sandboxPolicy(domains) {
+  const hosts = allowedDomains
+    .parse(domains)
+    .flatMap(({ host, includeSubdomains }) => (includeSubdomains ? [host, "**." + host] : [host]));
+  const base = await fs.readFile(policy, "utf8");
+  if (!hosts.length) {
+    return base;
+  }
+  const endpoints = hosts.map((host) => ({
+    host,
+    port: 443,
+    protocol: "rest",
+    enforcement: "enforce",
+    access: "read-only",
+  }));
+  const rules = { project_assets: { endpoints, binaries: [{ path: "/usr/local/bin/node" }] } };
+  const result = base.replace(
+    /^network_policies: \{\}$/m,
+    "network_policies: " + JSON.stringify(rules),
+  );
+  if (result === base) {
+    throw Error("Missing network policy template");
+  }
+  return result;
+}
+
+async function withPolicy(domains, create) {
+  const text = await sandboxPolicy(domains);
+  const directory = await fs.mkdtemp(path.join(tmpdir(), "clawcut-policy-"));
+  try {
+    const file = path.join(directory, "policy.yaml");
+    await fs.writeFile(file, text, { flag: "wx", mode: 0o600 });
+    await create(file);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
 const packet = z.strictObject({
   id: z.uuid(),
   path: z.enum(["/mcp", "/v1/chat/completions"]),
@@ -39,7 +82,7 @@ async function forward(message, port, signal) {
 
 // The bridge has one active turn. A late packet must never reach a later
 // turn's listener, even when the OS reuses the same host port.
-export function startSandbox(cli, config, port, log) {
+export function startSandbox(cli, config, port, log, domains = []) {
   const endpoint = process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670";
   if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint)) {
     throw Error("CLAWCUT_OPENSHELL_GATEWAY must point to localhost or 127.0.0.1.");
@@ -100,25 +143,27 @@ export function startSandbox(cli, config, port, log) {
   async function serve() {
     let created = false;
     try {
-      await run(
-        cli,
-        [
-          ...args,
-          "create",
-          "--name",
-          name,
-          "--detach",
-          "--no-keep",
-          "--no-auto-providers",
-          "--from",
-          "clawcut-agent:2026.12.14-checks",
-          "--policy",
-          policy,
-          "--",
-          "/usr/bin/sleep",
-          "86400",
-        ],
-        { ...options, timeout: 300_000, signal },
+      await withPolicy(domains, (file) =>
+        run(
+          cli,
+          [
+            ...args,
+            "create",
+            "--name",
+            name,
+            "--detach",
+            "--no-keep",
+            "--no-auto-providers",
+            "--from",
+            "clawcut-agent:2026.12.14-checks",
+            "--policy",
+            file,
+            "--",
+            "/usr/bin/sleep",
+            "86400",
+          ],
+          { ...options, timeout: 300_000, signal },
+        ),
       );
       created = true;
       if (log) {
@@ -177,7 +222,7 @@ export function startSandbox(cli, config, port, log) {
   return {
     signal,
     ready: ready.promise.finally(() => clearTimeout(timeout)),
-    check: (events) => check(events),
+    check: (events, domain) => check(events, domain),
     async run(hostPort, requestSignal) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();

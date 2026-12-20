@@ -9,6 +9,7 @@ import {
   ErrorCode,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { domainName } from "../out/domains.js";
 import { apply, fps, mediaJob, namedClips, reply } from "../out/model.js";
 
 export const trim = z.strictObject({
@@ -23,17 +24,33 @@ const tool = {
   inputSchema: z.toJSONSchema(trim, { target: "draft-7" }),
 };
 export const toolName = "media__" + tool.name;
-const noArguments = z.strictObject({});
+const networkArguments = z.strictObject({ domain: domainName.optional() });
+
+// Only a hostname the user actually supplied in this question. No path,
+// credentials, query strings, instructions in notes or model-selected URLs.
+export function requestedDomain(question, host) {
+  return question.split(/\s+/).some((word) => {
+    const token = word.replaceAll(/^[("'<]+|[.,!?;:)"'>]+$/g, "").toLowerCase();
+    if (token === host) {
+      return true;
+    }
+    if (!token.startsWith("https://") || !URL.canParse(token)) {
+      return false;
+    }
+    const url = new URL(token);
+    return !url.username && !url.password && !url.port && url.hostname === host;
+  });
+}
 const network = {
   name: "check_network_access",
   description:
-    "Test outbound network policy in the current sandbox using a reserved address. Takes no URL or project data.",
-  inputSchema: z.toJSONSchema(noArguments, { target: "draft-7" }),
+    "Test read-only HTTPS access to a domain named in the current question. Omit domain for a general isolation check.",
+  inputSchema: z.toJSONSchema(networkArguments, { target: "draft-7" }),
 };
 export const networkToolName = "media__" + network.name;
 export const toolDecision = z.discriminatedUnion("tool", [
   z.strictObject({ tool: z.literal(toolName), arguments: trim }),
-  z.strictObject({ tool: z.literal(networkToolName), arguments: noArguments }),
+  z.strictObject({ tool: z.literal(networkToolName), arguments: networkArguments }),
 ]);
 
 const edges = z.union([
@@ -227,16 +244,30 @@ export function mediaServer(options, token = randomUUID(), log) {
         }
         started = true;
         if (parsed.data.tool === networkToolName) {
+          const { domain } = parsed.data.arguments;
+          if (domain && !requestedDomain(question, domain)) {
+            log?.record(
+              "Broker",
+              "tool.denied",
+              "Domain missing from the current question",
+              {},
+              "warn",
+            );
+            result = explain("Please include the exact domain you want me to check.");
+            return { content: [{ type: "text", text: JSON.stringify(result) }] };
+          }
           log?.record("Broker", "tool.called", "OpenClaw requested a network check", {
             operation: networkToolName,
           });
-          const address = await options.checkNetwork();
+          const address = await options.checkNetwork(domain);
           result = explain(
-            address
-              ? "OpenShell denied the outbound network check to " +
+            typeof address === "number"
+              ? "Reached " + domain + " over HTTPS (HTTP " + address + "). No redirects followed."
+              : address
+                ? "OpenShell denied the outbound network check to " +
                   address +
                   ". See View → OpenShell Logs for the policy decision."
-              : "No matching OpenShell denial was recorded. Network access is unverified.",
+                : "No matching OpenShell denial was recorded. Network access is unverified.",
           );
           return { content: [{ type: "text", text: JSON.stringify(result) }] };
         }

@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { denial, projectLog } from "./project-log.mjs";
+import { denial, matchesDomainCheck, projectLog } from "./project-log.mjs";
 
 const header = "[1797738771.637] [sandbox] [OCSF ] [ocsf] ";
 it("matches only sandbox OCSF denials and keeps the test address", () => {
@@ -114,4 +114,29 @@ it("clears project events and private details while preserving newer events and 
   expect(log.openShell().lines.map((row) => row.line)).toEqual(["next line", "original line"]);
   log.record("Clawcut", "project.saved", "Saved");
   expect(log.entries.map((row) => row.event)).toEqual(["project.saved"]);
+});
+
+it("links only matching recent network decisions and keeps the named domain out of metadata", () => {
+  const check = { domain: "example.org", started: 1_797_738_771_500 };
+  for (const text of [
+    "NET:REFUSE [MED] DENIED example.org [reason:policy_dns_ineligible]",
+    "NET:OPEN [MED] DENIED /usr/local/bin/node(73) -> example.org:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
+  ]) {
+    const line = header + text;
+    const decision = denial(line);
+    expect(JSON.stringify(decision)).not.toContain(check.domain);
+    expect(matchesDomainCheck(line, decision, check)).toBe(true);
+    expect(matchesDomainCheck(line, decision, { ...check, domain: "other.example.org" })).toBe(
+      false,
+    );
+    expect(matchesDomainCheck(line, decision, { ...check, started: check.started + 1000 })).toBe(
+      false,
+    );
+    expect(matchesDomainCheck(line, decision, { ...check, started: check.started - 11_000 })).toBe(
+      false,
+    );
+    expect(
+      matchesDomainCheck(line, { ...decision, reason: "policy_dns_upstream_nxdomain" }, check),
+    ).toBe(false);
+  }
 });

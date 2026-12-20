@@ -8,5 +8,5 @@ filesystem_policy:
   include_workdir: false
   read_only: [/usr, /etc, /proc, /dev/urandom]
   read_write: [/sandbox, /dev/null]
-# No external network destinations. Electron handles approved requests over stdio.
+# Default deny. Clawcut fills this field from approved project domains.
 network_policies: {}

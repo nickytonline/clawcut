@@ -21,6 +21,7 @@ import {
   projectSchema,
   reportSchema,
 } from "../out/model.js";
+import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { createProjectAgent, localModels } from "./openclaw.mjs";
@@ -115,7 +116,22 @@ function retire() {
   retiring.add(cleanup);
   void cleanup.finally(() => retiring.delete(cleanup));
 }
-function activate(next) {
+function startAgent(s) {
+  const { domains, approved } = s.network;
+  s.log.record(
+    "Clawcut",
+    "network.policy",
+    !approved
+      ? "Unapproved project settings. External access is blocked until you review Project Settings."
+      : domains.length
+        ? "Applying read-only HTTPS access to " + domains.length + " project domain(s)"
+        : "External network access blocked by default",
+  );
+  s.agent = createProjectAgent(s.root, s.log, approved ? domains : []);
+}
+
+async function activate(next) {
+  next.network = await projectNetwork(next.root, app.getPath("userData"));
   retire();
   session = next;
   for (const [kind, window] of logWindows) {
@@ -131,7 +147,7 @@ function activate(next) {
     files,
   );
   session.log.record("Clawcut", "project.opened", "Project opened");
-  session.agent = createProjectAgent(next.root, session.log);
+  startAgent(next);
   dirty = false;
 }
 async function shutdown(code) {
@@ -164,7 +180,7 @@ async function choose(create) {
   if (create) {
     await save(next, p);
   }
-  activate(next);
+  await activate(next);
   return { project: p, id: next.id };
 }
 async function readSettings() {
@@ -320,7 +336,14 @@ async function openStarter() {
     await fs.mkdir(path.join(root, directory), { recursive: true });
   }
   const raw = await fs.readFile(path.join(root, "project.json"), "utf8");
-  activate({ root, raw, id: randomUUID(), previews: [], queue: Promise.resolve(), revision: 0 });
+  await activate({
+    root: await fs.realpath(root),
+    raw,
+    id: randomUUID(),
+    previews: [],
+    queue: Promise.resolve(),
+    revision: 0,
+  });
   return { id: session.id, project };
 }
 function enqueuePreview(s, job) {
@@ -561,13 +584,21 @@ async function request(event, action, data) {
       if (action !== "openShellLogs") {
         throw Error("Invalid OpenShell log command");
       }
-      return { stream: s.log.openShell(), status: s.agent.status(), archiveFailed: files.failed };
+      return {
+        stream: s.log.openShell(),
+        status: s.restarting ? "starting" : s.agent.status(),
+        archiveFailed: files.failed,
+      };
     }
     switch (action) {
       case "checkIsolation":
         return s.agent.check();
       case "projectLogs":
-        return { entries: s.log.entries, status: s.agent.status(), archiveFailed: files.failed };
+        return {
+          entries: s.log.entries,
+          status: s.restarting ? "starting" : s.agent.status(),
+          archiveFailed: files.failed,
+        };
       case "logDetail":
         return s.log.detail(z.uuid().parse(data.detailId));
       case "exportLogs":
@@ -646,8 +677,36 @@ async function request(event, action, data) {
       return showLogs(s, "project");
     case "showOpenShellLogs":
       return showLogs(s, "openshell");
+    case "projectSettings":
+      return { folder: s.root, ...s.network };
+    case "saveProjectSettings": {
+      if (s.asking || s.restarting) {
+        throw Error("Wait for the current agent request to finish.");
+      }
+      s.restarting = true;
+      try {
+        const network = await saveNetwork(s.root, app.getPath("userData"), data.domains);
+        if (s !== session) {
+          throw Error("Project changed.");
+        }
+        s.network = network;
+        s.log.record(
+          "Clawcut",
+          "agent.restarting",
+          "Restarting the project sandbox with saved network permissions",
+        );
+        await s.agent.close();
+        if (s !== session) {
+          throw Error("Project changed.");
+        }
+        startAgent(s);
+        return { folder: s.root, ...network };
+      } finally {
+        s.restarting = false;
+      }
+    }
     case "agentStatus":
-      return s.agent.status();
+      return s.restarting ? "starting" : s.agent.status();
     case "models":
       return localModels();
     case "conversation":
@@ -760,7 +819,7 @@ async function request(event, action, data) {
     if (session !== s) {
       throw Error("Project changed. Ask again.");
     }
-    if (s.asking) {
+    if (s.asking || s.restarting) {
       throw Error("Wait for the current request");
     }
     const request = mediaJob.shape.request.parse(data.request);
@@ -953,6 +1012,7 @@ app
             item("New Project…", "N", "new"),
             item("Open Project…", "O", "open"),
             item("Save Project", "S", "save"),
+            { label: "Project Settings…", click: () => command("projectSettings") },
             item("Add Media…", "I", "import"),
             item("Export…", "E", "export"),
             { role: "close" },

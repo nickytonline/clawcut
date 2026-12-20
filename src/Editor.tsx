@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { useStore } from "zustand";
@@ -57,6 +57,8 @@ import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
 import { createMediaStore } from "./media-store";
+
+const ProjectSettings = lazy(() => import("./ProjectSettings"));
 
 const keys: Record<string, string> = {
   s: "split",
@@ -405,6 +407,11 @@ export function Editor() {
       if (busy) {
         return;
       }
+      if (action === "projectSettings") {
+        stop();
+        show(!desktop ? "desktop" : id ? "projectSettings" : "folder");
+        return;
+      }
       const logAction = action === "logs" || action === "openShellLogs";
       if (logAction && id && desktop) {
         show("");
@@ -573,6 +580,7 @@ export function Editor() {
         [Save, "Save project", "save"],
         [Upload, "Add media", "import"],
         [FileText, "Import transcript", "transcript"],
+        [Settings, "Project settings", "projectSettings"],
         [Logs, "Project logs", "logs"],
         [ShieldCheck, "OpenShell logs", "openShellLogs"],
       ].map(([Icon, label, k]) => (
@@ -852,6 +860,14 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "projectSettings" &&
+        id &&
+        dialog(
+          "Project Settings",
+          <Suspense fallback={<p role="status">Loading project settings…</p>}>
+            <ProjectSettings key={id} id={id} />
+          </Suspense>,
+        )}
       {modal === "settings" &&
         dialog(
           "Settings",
@@ -867,6 +883,15 @@ export function Editor() {
             >
               Choose folder…
             </button>
+            {id && (
+              <section className="mt-5 border-t border-zinc-700 pt-4">
+                <h3 className="font-semibold">Current project</h3>
+                <p className="my-2 text-zinc-300">Manage agent network access for {p.name}.</p>
+                <button className="soft" type="button" onClick={() => command("projectSettings")}>
+                  <ShieldCheck /> Project settings
+                </button>
+              </section>
+            )}
             {id && (
               <section className="mt-5 border-t border-zinc-700 pt-4">
                 <h3 className="font-semibold">ChatGPT plan</h3>

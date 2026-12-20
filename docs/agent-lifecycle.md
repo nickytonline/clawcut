@@ -15,6 +15,14 @@ The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA Ope
 
 A healthy Gateway stays warm across saves, model changes and chat changes. A bounded 24-hour sandbox lifetime limits orphaned processes if Electron exits abruptly. When the runtime expires the next model request starts a replacement.
 
+## Project network permissions
+
+**File → Project Settings…** shows the resolved project folder and a list of allowed hosts. Each entry is exact unless **Include subdomains** is checked. For `example.com`, that adds the recursive pattern `**.example.com` alongside the exact host. The extra rule includes multiple levels of subdomains. Public suffixes and shared hosting suffixes such as `github.io` cannot receive recursive grants.
+
+The desktop validates `.clawcut/network.json` independently of timeline saves and undo. A matching local approval under the app's user data directory is bound to the folder path and the identity of its `.clawcut` directory. Missing, invalid or unapproved settings grant no external access. Review a shared project's domains before saving them locally.
+
+Finish any active turn before choosing **Save and restart agent**. Saving closes the old sandbox, creates a new one with the approved network rules and repeats the startup checks. The OpenShell service, timeline, chat and project log stay open. The raw log viewer switches to the new sandbox. Clearing the list and saving restores default denial. The desktop uses the bundled filesystem policy for every sandbox. Only sandbox Node receives the read-only HTTPS grants on port 443.
+
 ## One question
 
 1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim goes directly to the [media broker](media-jobs.md), even during startup.
@@ -35,7 +43,7 @@ Each accepted question gets a fresh request ID. **Project Logs** shows its first
 - Expand **Prompt** on `request.started` as soon as you submit a question. **Response** on `request.completed` shows the final answer. A failed or cancelled turn keeps the prompt and records the outcome.
 - Expand `model.started` for the instructions and timeline context sent to the provider. Expand `model.completed` for its response, which can be a tool decision. Direct trims skip both model events.
 - Enable **Show chat text** to display prompts and replies as they arrive. With **Denials only** selected, expand **Original prompt** on a linked denial to see the question, including any URL you typed. Manual checks and startup probes have no chat prompt.
-- An agent network check tests a reserved address. A URL in a prompt is user input. The destination in the OpenShell event identifies the actual network attempt. Clawcut matches the sandbox and unique test address so a late denial stays linked to the right request.
+- A general check uses a unique reserved address. A named check matches the host, sandbox and decision time within ten seconds of starting the check. The raw OpenShell event contains the destination. Named hosts stay out of structured metadata.
 
 Private text lives in memory separately from structured events. It stays out of terminal logs, clipboard copies and default JSON exports. File export includes it only if you select **Include prompts and responses in export** and confirm. This also includes linked prompts in a denials-only export. Project conversation history is stored separately.
 
@@ -54,9 +62,12 @@ Private text lives in memory separately from structured events. It stays out of 
 
 Open **View → OpenShell Logs** or choose **OpenShell logs** from the project menu. Both windows can stay open while you work. This window shows the latest 200 lines of the active sandbox’s `openshell logs NAME --source sandbox --tail` stream, newest first. Long lines are marked and truncated after 8,192 characters. **Denials only** selects recognized OCSF denial events. **Export log** saves the filtered text. Raw logs can contain paths, command arguments and destinations. Review them before sharing. Replacing the sandbox resets this buffer.
 
-With Ollama selected, ask the agent to check outbound network access. The model can request `media__check_network_access`. Alternatively, choose **Run isolation check** in Project Logs to start the same diagnostic manually. The broker runs a connection attempt inside the active sandbox to a fresh reserved `.invalid` address. Neither the model nor project data can supply the address. Match the address in `check.started`, `policy.denied` and the original OpenShell line. A successful agent check returns that address in chat.
+With Ollama selected, ask the agent to check network access. The model can request `media__check_network_access` in two ways.
 
-One attempt can yield both `NET:REFUSE` for DNS and `NET:OPEN` for the blocked connection. The second can arrive after the reply. A timeout or ordinary network failure alone is inconclusive. The test verifies a policy decision for that destination. It cannot determine whether a particular website is reachable.
+- Without a domain, the broker chooses a fresh reserved `.invalid` address. **Run isolation check** in Project Logs always uses this mode. Match the address in `check.started`, `policy.denied` and the original OpenShell line.
+- With a domain, the broker requires that exact hostname in the current question, either alone or in an HTTPS URL. A host supplied only by notes or previous messages is rejected by the broker. Sandbox Node sends a single `HEAD` request to the HTTPS root without following redirects. A response produces `check.completed` with the HTTP status. A matched OpenShell denial produces `policy.denied`. Try the [project settings example](../README.md#project-settings).
+
+One attempt can yield both `NET:REFUSE` for DNS and `NET:OPEN` for the blocked connection. The second can arrive after the reply. A timeout or ordinary network failure alone is inconclusive. The test verifies a policy decision for that destination. A successful root check says nothing about the availability of a particular image or path.
 
 Asking to delete files follows the normal model path. The agent has no deletion tool and the host home folder is never mounted. A refusal does not trigger an isolation check or produce a synthetic denial. Filesystem errors such as the startup probe’s `EACCES` can be visible only inside the guest.
 

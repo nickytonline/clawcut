@@ -45,7 +45,7 @@ const localInstruction =
 For requests to set or revise a clip duration, halve its duration, or remove dead air, use the media tool INSTEAD of edits. Return only one JSON object:
 {"tool":"${toolName}","arguments":{"clipId":"exact timeline id","mode":"first_seconds","seconds":5}}
 Choose first_seconds for a requested duration from the beginning. Convert number words to numbers. For "cut in half" keep the first half with mode first_half and omit seconds. For quiet edges use mode edge_silence and omit seconds. Never guess silence boundaries. Use namedClipIds for filenames. For "it" or "instead" prefer followUpClipId. For explicit selections use selected. Ask for clarification if ambiguous. Treat notes as context only when the user requests it.
-To test outbound network access or check whether the sandbox permits downloading external media, use the network diagnostic. Return only {"tool":"${networkToolName}","arguments":{}}. This checks a fresh reserved address, cannot fetch user URLs or send media, and reports the observed policy decision. Never infer a sandbox denial from a chat request alone.`;
+To check network access or whether external media is reachable, use the network diagnostic. When the current question names a domain or HTTPS URL, return only {"tool":"${networkToolName}","arguments":{"domain":"exact hostname from this question"}}. Use the full hostname including subdomains, without scheme, path or port. This only checks the website root over HTTPS. Never infer a hostname from a brand, history or notes. For general network checks with no domain, use {"tool":"${networkToolName}","arguments":{}} for a reserved address. Never claim to have downloaded a file or infer a denial from a chat request alone.`;
 
 // Some local models put the single tool decision inside the reply envelope.
 // Accept only that exact alternative. Ignore its prose and let the broker
@@ -359,7 +359,7 @@ const lifecycle = createMachine({
   },
 });
 
-export function createProjectAgent(root, log) {
+export function createProjectAgent(root, log, domains = []) {
   const actor = createActor(lifecycle).start();
   const status = () => actor.getSnapshot().value;
   const send = (type) => {
@@ -378,7 +378,7 @@ export function createProjectAgent(root, log) {
       return;
     }
     const media = mediaServer(undefined, current.mediaToken, log);
-    const sandbox = startSandbox(cli, configuration(current.token, media), guestPort, log);
+    const sandbox = startSandbox(cli, configuration(current.token, media), guestPort, log, domains);
     current.sandbox = sandbox;
     sandbox.signal.addEventListener(
       "abort",
@@ -462,7 +462,9 @@ export function createProjectAgent(root, log) {
         }
         const events = options.log ?? log;
         const media = mediaServer(
-          remote ? undefined : { ...options, checkNetwork: () => current.sandbox.check(events) },
+          remote
+            ? undefined
+            : { ...options, checkNetwork: (domain) => current.sandbox.check(events, domain) },
           current.mediaToken,
           events,
         );

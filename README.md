@@ -61,7 +61,7 @@ repository root before starting the desktop app or tests.
 Use `npm run dev` for desktop development. CSS and compatible React component
 edits update the open window and preserve editor state. Changes to the main
 process, preload, or OpenClaw integration restart Electron. Editing
-`src/model.ts` rebuilds the shared model before restarting. Save your project
+either `src/model.ts` or `src/domains.ts` rebuilds the shared model before restarting. Save your project
 before a restart and reopen it afterward. Python worker edits take effect on
 the next media operation. Quit Electron to stop the dev server.
 
@@ -126,6 +126,36 @@ waits for startup. Later questions and new chats reuse the Gateway. Each
 request gets a fresh conversation context. See the
 [agent lifecycle](docs/agent-lifecycle.md) for cancellation, recovery,
 timing and shutdown.
+
+### Project settings
+
+Open a saved project and choose **File → Project Settings…**. The dialog shows
+the project folder and the sites this project's agent may reach. External
+access starts blocked. Importing media through the editor still works.
+
+<img src="docs/images/project-settings.png" width="520" alt="Project Settings with subdomains enabled for example.com and exact access for assets.nickyt.co" />
+
+1. Enter a hostname such as `example.com` and choose **Add**. Leave
+   **Include subdomains** off to allow just that hostname.
+2. Turn it on to include `www.example.com` and deeper names such as
+   `images.assets.example.com`. Clawcut sends both `example.com` and
+   `**.example.com` to [OpenShell](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/policies/schema).
+   Enter a specific hostname if you only trust one subdomain.
+3. Choose **Save and restart agent**. Clawcut replaces this project's
+   sandbox and warms up OpenClaw. Wait for **Ready** in the Agent panel.
+   To revoke all external access, choose **Clear list** and save again.
+
+With Ollama selected, try “Check network access to example.com” and
+“Check network access to example.org” with only `example.com` allowed.
+Look for an HTTP status in the first reply and a matching `DENIED` line
+in **View → OpenShell Logs** for the second. Try `www.example.com` before
+and after enabling subdomains to see the effect of the checkbox.
+
+The policy grants sandbox Node read-only HTTPS on port 443. The diagnostic
+checks the site root with `HEAD`. It skips URL paths, queries and redirects
+and does not import media. Settings travel in `.clawcut/network.json`.
+Opening a copied project or a changed list requires local review and approval
+before the agent can use it. See [how project permissions work](docs/agent-lifecycle.md#project-network-permissions).
 
 ### Demonstrating isolation
 
@@ -273,7 +303,9 @@ choice. Clawcut never switches from your plan to API billing automatically.
 
 - Each open project gets its own local OpenShell sandbox.
   The [policy](desktop/sandbox/policy.yaml) requires Landlock, grants writes
-  under `/sandbox` and to the `/dev/null` discard device, and lists no external network destinations. The host
+  under `/sandbox` and to the `/dev/null` discard device, and blocks external
+  destinations by default. Only [approved domains](#project-settings) are
+  added to the sandbox network policy. The host
   project, original files and API credentials stay outside the sandbox.
 - Before the agent starts, the bridge writes a test file under `/sandbox`
   and tries to read `/clawcut-denied.txt`. The image build checks that the
@@ -320,6 +352,20 @@ choice. Clawcut never switches from your plan to API billing automatically.
   the [media tool](docs/media-jobs.md) over authenticated loopback HTTP.
   Electron resolves clip IDs and dispatches analysis to the local worker.
   The sandbox receives no shell tool or direct access to media.
+
+### OpenShell integration tests
+
+With Docker, OpenShell and the [agent image](#openshell-setup) ready, run
+`npm run test:openshell`. The suite creates and removes a real sandbox for
+each policy. It verifies filesystem isolation, tool discovery, default
+denial, exact hosts, subdomains and matching OpenShell log entries. It makes
+HTTPS checks against `example.com`, `www.example.com` and `example.org`.
+The allowed sites must be reachable. A timeout alone cannot pass a denial test.
+
+The [GitHub Actions job](.github/workflows/openshell.yml) provisions a local
+OpenShell gateway on a fresh Ubuntu runner for pull requests, pushes to
+`main` and manual runs. Only the Ollama replies are scripted. No model
+weights, provider credentials or project footage are required.
 
 ### Development inspection
 

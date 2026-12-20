@@ -8,7 +8,7 @@ The command must identify one clip by name, selection or playhead. If a filename
 
 ## Model requests
 
-Other local requests go to OpenClaw. The [project Gateway](agent-lifecycle.md) exposes `media__propose_trim` and a separate [network diagnostic](agent-lifecycle.md#reading-openshell-logs), `media__check_network_access`. Each local turn has its own authorization. The sequence below shows a model request that uses the tool.
+Other local requests go to OpenClaw. The [project Gateway](agent-lifecycle.md) exposes `media__propose_trim` and a separate [network diagnostic](agent-lifecycle.md#reading-openshell-logs), `media__check_network_access`. The diagnostic accepts an optional hostname from the current question. It checks only the HTTPS root using the [project network permissions](agent-lifecycle.md#project-network-permissions). With no hostname it tests a fresh reserved address. Each local turn has its own authorization. The sequence below shows a model request that uses the tool.
 
 ```mermaid
 sequenceDiagram

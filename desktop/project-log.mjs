@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import pino from "pino";
+import { domainName } from "../out/domains.js";
 
 // Emit the same safe records to the desktop terminal and the active project.
 // Never pass provider payloads, errors, raw CLI lines or project data here.
@@ -132,10 +133,30 @@ export function denial(line) {
   return { operation, occurredAt: Number(timestamp) * 1000, reason, target };
 }
 
-// A fixed synthetic destination lets us match a particular check to a real
-// OpenShell decision. A client error by itself is never proof of enforcement.
+// Keep named targets private in structured logs. Correlate only matching
+// network events emitted after the check began, including a delayed TCP denial.
+export function matchesDomainCheck(line, decision, check) {
+  if (
+    !check ||
+    decision.occurredAt < check.started ||
+    decision.occurredAt > check.started + 10_000
+  ) {
+    return false;
+  }
+  const host =
+    / NET:(?:OPEN|REFUSE) \[[A-Z]+\] DENIED (?:\/usr\/local\/bin\/node\(\d+\) -> )?([a-z0-9.-]+)(?::443)? /.exec(
+      line,
+    )?.[1];
+  return (
+    host === check.domain &&
+    (decision.reason === "policy_dns_ineligible" ||
+      decision.reason === "transparent_tcp_policy_denied")
+  );
+}
+
+// A client error by itself is never proof of policy enforcement.
 export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
-  let pending;
+  let pending, named;
   const args = ["--gateway-endpoint", endpoint, "--color", "never"];
   const stream = log.startStream(sandbox);
   const monitor = spawn(cli, [...args, "logs", sandbox, "--source", "sandbox", "--tail"], options);
@@ -145,6 +166,19 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
   lines.on("line", (line) => {
     const decision = stream.append(line);
     if (!decision) {
+      return;
+    }
+    if (matchesDomainCheck(line, decision, named)) {
+      named.events.record(
+        "OpenShell",
+        "policy.denied",
+        "OpenShell blocked the requested domain check",
+        { sandbox, ...decision },
+        "warn",
+      );
+      if (pending?.target === named.domain) {
+        pending.resolve(true);
+      }
       return;
     }
     const check = !!decision.target;
@@ -168,12 +202,18 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     pending?.resolve(false);
   });
   signal.addEventListener("abort", () => monitor.kill(), { once: true });
-  return async (events = log) => {
+  return async (events = log, requested) => {
     signal.throwIfAborted();
     if (pending) {
       throw Error("Isolation check already running.");
     }
-    const target = "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
+    const domain = domainName.optional().parse(requested);
+    const target =
+      domain ?? "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
+    const fields = domain ? { sandbox } : { sandbox, target };
+    if (domain) {
+      named = { events, domain, started: Date.now() };
+    }
     pending = { target, ...Promise.withResolvers() };
     const timer = setTimeout(() => pending?.resolve(false), 8000);
     try {
@@ -182,10 +222,12 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         "check.started",
         events === log
           ? "Manual network isolation check"
-          : "Agent requested a test of outbound network access",
-        { sandbox, target },
+          : domain
+            ? "Checking HTTPS access to the requested domain"
+            : "Agent requested a test of outbound network access",
+        fields,
       );
-      await execute(
+      const { stdout } = await execute(
         cli,
         [
           ...args,
@@ -200,10 +242,21 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
           "--",
           "/usr/local/bin/node",
           "-e",
-          'fetch("https://' + target + '",{signal:AbortSignal.timeout(4000)}).catch(()=>{})',
+          'fetch("https://"+process.argv[1]+"/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})',
+          target,
         ],
         { ...options, timeout: 8000, signal },
       );
+      if (domain && /^[1-5]\d{2}$/.test(stdout.trim())) {
+        const status = Number(stdout.trim());
+        events.record(
+          "Clawcut",
+          "check.completed",
+          "HTTPS response received (HTTP " + status + ")",
+          fields,
+        );
+        return status;
+      }
       if (await pending.promise) {
         return target;
       }
@@ -217,7 +270,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       "Clawcut",
       "check.unverified",
       "No matching OpenShell denial received",
-      { sandbox, target },
+      fields,
       "warn",
     );
     return false;

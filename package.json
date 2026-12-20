@@ -21,7 +21,8 @@
     "test": "npm run build:model && vp test run && python3 -m unittest discover -s tests -v",
     "format": "vp fmt src desktop",
     "lint": "vp lint -c vite.lint.config.ts src desktop",
-    "build:model": "tsc src/model.ts --ignoreConfig --outDir out --target es2023 --module nodenext --skipLibCheck --strict"
+    "build:model": "tsc src/model.ts src/domains.ts --ignoreConfig --outDir out --target es2023 --module nodenext --skipLibCheck --strict",
+    "test:openshell": "npm run build:model && node --test tests/openshell.integration.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -33,6 +34,7 @@
     "pino": "^10.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "tldts": "^7.4.16",
     "xstate": "^5.24.0",
     "zod": "^4.3.0",
     "zustand": "^5.0.0"
