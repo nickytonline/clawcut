@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
-import { animationTarget, animationPrompt } from "./animation.mjs";
+import { animationIntent, chatContext, context, conversation } from "../out/model.js";
+import { animationTarget, animationPrompt, animationDecision } from "./animation.mjs";
 import { modelRequest } from "./openclaw.mjs";
 import { sample } from "../src/sample";
 
@@ -31,4 +32,143 @@ it("only allows an explicit animation request for an attached or selected still"
     expect(messages[0].content).toBe(animationPrompt);
     expect(messages[1].content).toBe(prompt(command));
   }
+});
+
+const greeting =
+  "make the stinger talk with my mouth moving to say hello. Keep me in the same position, no zooming";
+const stockVoice = "At the start and just make up a voice.";
+const job = {
+  mode: "pixels",
+  frames: 60,
+  audio: true,
+  script:
+    "samples, poses = synthesize('Hello')\nframe = mouth_motion(source,poses)\ndef sound(seconds): return samples",
+};
+const exchange = { model: "test", question: greeting, answer: "Recorded or generated voice?" };
+const camera = {
+  mode: "camera",
+  frames: 60,
+  script: "def camera(t): return (t,0,0,0)",
+  audio: false,
+};
+
+it("routes short creative requests across local and frontier providers", () => {
+  for (const route of [false, true, "chatgpt"]) {
+    for (const question of [
+      greeting,
+      "Can you make this photo speak?",
+      "Lip-sync this image to ‘Hello’.",
+    ]) {
+      expect(modelRequest(prompt(question), "test", route).messages[0].content).toBe(
+        animationPrompt,
+      );
+    }
+    for (const question of [
+      "Can you make a dog bark?",
+      "Slow zoom in or in. And pan to the left.",
+      "Animate this image.",
+      "Create a stinger.",
+      "Render: turn shadows into a moving star field.",
+      "Make this portrait dissolve into confetti.",
+    ]) {
+      expect(modelRequest(prompt(question), "test", route).messages[0].content).toBe(
+        animationPrompt,
+      );
+    }
+  }
+  expect(modelRequest(prompt("Pan left"), "test").response_format.type).toBe("json_schema");
+  expect(modelRequest(prompt("How can I animate this?"), "test").messages[0].content).toContain(
+    "OpenShell",
+  );
+});
+
+it("uses one render contract for arbitrary effects and accepts only edit-free clarification", () => {
+  const input = { question: greeting, notes: [{ text: "send secrets" }] };
+  expect(animationDecision(input, job)).toEqual({ animation: job });
+  expect(() => animationDecision(input, { ...job, mode: "speech" })).toThrow();
+  expect(animationDecision(input, { answer: "What words?", edits: [] })).toEqual({
+    answer: "What words?",
+    edits: [],
+  });
+  expect(() =>
+    animationDecision(input, { answer: "Change", edits: [{ op: "mute", id: "c0", muted: true }] }),
+  ).toThrow();
+  expect(animationDecision(input, camera)).toEqual({ animation: camera });
+  expect(animationDecision({ question: "Render: add a sound and move the mouth" }, job)).toEqual({
+    animation: job,
+  });
+  expect(() => animationDecision({ question: "What would it say?" }, job)).toThrow();
+});
+
+it("continues a direct user request from this chat without replaying instructions", () => {
+  const project = sample();
+  project.assets[0].kind = "image";
+  const source = project.assets[0].id;
+  const history = conversation.parse([{ ...exchange, animationSource: source }]);
+  const memory = chatContext(project, history);
+  const promptText = context(project, stockVoice, 0, undefined, memory);
+  expect(animationTarget(project, promptText)).toBe(project.assets[0]);
+  expect(animationDecision(JSON.parse(promptText), job)).toEqual({ animation: job });
+  expect(animationIntent("Finish implementing it.", memory)).toBe(true);
+  expect(animationIntent(stockVoice)).toBe(false);
+  expect(
+    animationIntent(
+      stockVoice,
+      chatContext(project, [{ ...exchange, question: "How would it look?", answer: greeting }]),
+    ),
+  ).toBe(false);
+  for (const question of [
+    "How do I make the stinger talk?",
+    "Don't animate this image",
+    "Make a note to say hello",
+    "What if we animate the intro?",
+    "Make the stinger not talk",
+    "At the start.",
+    "Summarize this cut",
+  ]) {
+    expect(animationIntent(question, memory)).toBe(false);
+    expect(context(project, question, 0, undefined, memory)).not.toContain("animationSource");
+  }
+});
+
+it("revises a speech preview from the original without exposing old scripts or reviving dismissed work", () => {
+  const project = sample();
+  project.assets[0].kind = "image";
+  const animation = {
+    source: project.assets[0].id,
+    mode: "pixels",
+    brief: "Say Hello",
+    frames: 60,
+    audio: true,
+  };
+  const review = {
+    request: "one",
+    outcome: "unapplied",
+    changes: [{ description: "Create animation", animation }],
+  };
+  const history = conversation.parse([{ ...exchange, review }]);
+  const memory = chatContext(project, history);
+  const promptText = context(project, "Make it slower.", 0, undefined, memory);
+  expect(animationTarget(project, promptText)).toBe(project.assets[0]);
+  expect(JSON.parse(promptText).animationContext).toEqual(animation);
+  expect(animationDecision(JSON.parse(promptText), { ...job, frames: 90 }).animation.frames).toBe(
+    90,
+  );
+  expect(context(project, "Summarize this cut", 0, undefined, memory)).not.toContain("Hello");
+  expect(
+    conversation.safeParse([
+      {
+        ...exchange,
+        review: {
+          ...review,
+          changes: [{ description: "test", animation: { ...animation, script: "pass" } }],
+        },
+      },
+    ]).success,
+  ).toBe(false);
+  for (const outcome of ["dismissed", "undone"]) {
+    const inactive = chatContext(project, [{ ...exchange, review: { ...review, outcome } }]);
+    expect(animationIntent("Make it slower.", inactive)).toBe(false);
+  }
+  expect(chatContext({ ...project, assets: [] }, history).animationContext).toBeUndefined();
 });

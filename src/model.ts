@@ -249,13 +249,86 @@ export const reply = z.strictObject({
   answer: z.string().min(1).max(4000),
   edits: z.array(operation).max(10),
 });
-// Only the desktop can attach an image proposal. The model reply stays strict.
-// Keep permission tied to a direct request in the current message.
-export function isAnimation(question = "") {
-  return /^(?:(?:can|could|would) you )?(?:please )?animate(?:\s*:\s*\S|\s+(?:this|the selected|the attached|my selected)(?:\s+(?:image|photo|picture|still|clip|asset|one))?\b)/i.test(
-    question.trim(),
+const animationInfo = z.strictObject({
+  source: id,
+  mode: z.enum(["camera", "pixels"]),
+  frames: z.int().min(1).max(300),
+  audio: z.boolean(),
+  brief: z.string().max(500),
+});
+
+type AnimationHistory = {
+  animationContext?: z.infer<typeof animationInfo>;
+  conversation?: Array<{ user: string; turn: number }>;
+  previousActions?: Array<{ turn: number }>;
+};
+
+function commandText(question: string) {
+  return question
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:(?:can|could|would|will) you )?(?:please )?/, "");
+}
+
+// Only direct user commands grant permission. Never scan assistant text,
+// notes or a skill for a request to run code.
+function directAnimation(text: string) {
+  if (/\bskills?\b|^make (?:it|that) (?:slower|faster|shorter|longer)\b/.test(text)) {
+    return false;
+  }
+  if (
+    /^(?:make|create) (?:a |an |the )?(?:comment|note|caption|title|skill)\b|\b(?:do not|don['’]t|never|not|avoid|what if|no edits)\b/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  if (/^(?:animate|render|create|make)\s*:\s*\S/.test(text)) {
+    return true;
+  }
+  if (
+    /^(?:animate|lip[ -]?sync|(?:slowly |slow )?(?:zoom (?:in|out)|pan (?:to (?:the )?)?(?:left|right|up|down)))\b/.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:make|create|render|generate)\b.*\b(?:stinger|animation|animated|loop|intro|outro|motion graphic|video effect)\b/.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  // A creative brief can describe an effect the editor has never seen.
+  // Leave ordinary clip operations and skill management on their own routes.
+  return (
+    /^(?:make|have) (?:this|the|my|that|a|an|me|it)\s+\S/.test(text) &&
+    !/\b(?:notes?|comments?|skills?|clips?|timeline|shorter|longer|trim|fit|fill|inset|duration|mute|seconds?|frames?|silence|half)\b/.test(
+      text,
+    )
   );
 }
+
+export function animationIntent(question = "", history?: AnimationHistory) {
+  const text = commandText(question);
+  if (directAnimation(text)) {
+    return true;
+  }
+  const last = history?.conversation?.at(-1);
+  const active =
+    history?.animationContext ||
+    (last &&
+      last.turn > (history?.previousActions?.at(-1)?.turn ?? 0) &&
+      directAnimation(commandText(last.user)));
+  if (!active || /\b(?:do not|don['’]t|never|avoid|no edits|skills?|notes?)\b/.test(text)) {
+    return false;
+  }
+  return /^(?:(?:at the (?:start|end)[,.]? (?:and )?)?(?:just )?(?:make up|use|say|change|try|give it|make (?:it|that))\s+\S|finish (?:implementing |rendering )?it\b|render (?:it|that)\b)/.test(
+    text,
+  );
+}
+
 export const imagePreview = z.strictObject({
   width: z.int().positive().max(16_000_000),
   height: z.int().positive().max(16_000_000),
@@ -352,6 +425,9 @@ export function context(
   memory?: ChatContext,
   skill?: Skill,
 ) {
+  const followUp =
+    animationIntent(question, memory) &&
+    (!animationIntent(question) || /^(?:make (?:it|that)|give it)\b/i.test(question));
   const plan = compile(p);
   return JSON.stringify({
     playhead,
@@ -374,6 +450,8 @@ export function context(
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
+    animationContext: followUp ? memory?.animationContext : undefined,
+    animationSource: followUp ? memory?.animationSource : undefined,
     skill: skill && {
       name: skill.name,
       description: skill.description,
@@ -415,6 +493,7 @@ export const modelName = z
 export const chatId = z.union([z.uuid(), z.literal("legacy")]);
 export const outcome = z.enum(["unapplied", "applied", "dismissed", "undone"]);
 const change = z.strictObject({
+  animation: animationInfo.optional(),
   description: z.string().max(140),
   clipId: id.optional(),
   // Stored locally so we can verify a duration revision against the live source.
@@ -435,6 +514,7 @@ export const conversation = z
       // Exchanges saved before chat grouping form one project conversation.
       chatId: chatId.default("legacy"),
       completedAt: z.iso.datetime().optional(),
+      animationSource: id.optional(),
       model: z.string().max(160),
       question: z.string().max(1500),
       answer: z.string().max(4000),
@@ -507,7 +587,26 @@ export function chatContext(p: Project, messages: Conversation) {
     duration.maxFrames >= clip.frames
       ? { clipId: clip.id, maxFrames: duration.maxFrames, originalOffset: duration.originalOffset }
       : undefined;
-  return { previousActions, conversation: dialogue, followUpClipId: clip?.id, revision };
+  const review = recent.at(-1)?.review;
+  const pending = recent.at(-1)?.animationSource;
+  const info = review?.changes[0]?.animation;
+  const animationContext =
+    info &&
+    (review?.outcome === "applied" || review?.outcome === "unapplied") &&
+    p.assets.some((a) => a.kind === "image" && a.id === info.source)
+      ? info
+      : undefined;
+  return {
+    previousActions,
+    conversation: dialogue,
+    followUpClipId: clip?.id,
+    revision,
+    animationContext,
+    animationSource:
+      !review && pending && p.assets.some((a) => a.kind === "image" && a.id === pending)
+        ? pending
+        : undefined,
+  };
 }
 type ChatContext = ReturnType<typeof chatContext>;
 

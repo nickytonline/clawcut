@@ -21,7 +21,7 @@ import {
   apply,
   context,
   editorReply,
-  isAnimation,
+  animationIntent,
   assetSchema,
   compile,
   fps,
@@ -275,6 +275,7 @@ export function Agent({
     explicit,
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
+  const animationMode = animationIntent(question, memory);
   const prompt = context(project, question, at, selected, memory, activeSkill);
   const addMedia = useMutation({
     mutationFn: async (request: string) =>
@@ -617,10 +618,10 @@ export function Agent({
             Ollama unavailable · Retry
           </button>
         )}
-        {isAnimation(question) && (
+        {animationMode && (
           <p role="status" className="mb-2 text-xs text-zinc-300">
-            Runs generated Python on a copy of one image in an offline OpenShell sandbox. Review
-            before adding to Media. Up to 10 seconds.
+            The agent can combine local tools in a Python script on a copy of one image in offline
+            OpenShell. Review before adding to Media. Up to 10 seconds.
           </p>
         )}
         <textarea

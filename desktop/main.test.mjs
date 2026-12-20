@@ -296,6 +296,24 @@ it("reviews an animation as a separate asset and keeps the selected still intact
     const project = addClip({ ...empty, assets: [image] }, image, "video");
     const selected = project.clips[0].id;
     const before = structuredClone(project);
+    const send = async (key, question, selected) =>
+      request("ask", {
+        id,
+        project,
+        question,
+        at: 0,
+        selected,
+        request: key,
+        model: "test",
+        chatId: "legacy",
+        prompt: context(
+          project,
+          question,
+          0,
+          selected,
+          chatContext(project, await request("conversation", { id })),
+        ),
+      });
     const question = "Animate this image with a slow zoom";
     const ask = async (key) => {
       render.mockResolvedValueOnce({
@@ -317,25 +335,43 @@ it("reviews an animation as a separate asset and keeps the selected still intact
           audio: false,
         },
       });
-      return request("ask", {
-        id,
-        project,
-        question,
-        at: 0,
-        selected,
-        request: key,
-        model: "test",
-        chatId: "legacy",
-        prompt: context(
-          project,
-          question,
-          0,
-          selected,
-          chatContext(project, await request("conversation", { id })),
-        ),
-      });
+      return send(key, question, selected);
     };
     const add = (key, p = project) => request("addAnimation", { id, project: p, request: key });
+    shell.ask.mockResolvedValueOnce({ answer: "What should the person say?", edits: [] });
+    const clarification = await send("line", "Make this still talk.", selected);
+    expect(clarification.animation).toBeUndefined();
+    expect(render).not.toHaveBeenCalled();
+    const speech = {
+      mode: "pixels",
+      frames: 60,
+      script:
+        "samples, poses = synthesize('Hello')\nframe = mouth_motion(source,poses)\ndef sound(seconds): return samples",
+      audio: true,
+    };
+    shell.ask.mockResolvedValueOnce({ animation: speech });
+    render.mockResolvedValueOnce({
+      bytes,
+      preview: {
+        frames: 60,
+        audio: true,
+        width: 1280,
+        height: 720,
+        renderer: "OpenShell",
+        codec: "libx264",
+      },
+    });
+    const spoken = await send("spoken", "Say Hello.", undefined);
+    expect(spoken.animation.source).toBe(image.id);
+    expect(spoken.edits).toEqual([]);
+    const history = await request("conversation", { id });
+    expect(chatContext(project, history).animationContext).toMatchObject({
+      source: image.id,
+      brief: "Say Hello.",
+      mode: "pixels",
+    });
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
+    await request("reviewOutcome", { id, request: "spoken", outcome: "dismissed" });
     const { animation: preview, edits } = await ask("first");
     expect(edits).toEqual([]);
     expect(preview.source).toBe(image.id);

@@ -1140,10 +1140,7 @@ async function request(event, action, data) {
         throw Error("Agent request cancelled.");
       }
       let animation;
-      if (still) {
-        if (!result.animation) {
-          throw Error("The model did not return an animation. Try again.");
-        }
+      if (still && result.animation) {
         const target = p.clips.find((c) => c.id === selected && c.asset === still.id);
         const job = { job: randomUUID(), clipId: target?.id ?? still.id, mode: "animation" };
         options.publish({ ...job, phase: "running" });
@@ -1180,7 +1177,7 @@ async function request(event, action, data) {
       const proposal = animation
         ? {
             answer:
-              "Preview the animation before adding it to Media. The original stays in your project.",
+              "Preview the video before adding it to Media. The original stays in your project.",
             edits: [],
           }
         : !direct &&
@@ -1194,6 +1191,16 @@ async function request(event, action, data) {
       const { response, changes } = prepareReply(p, proposal, memory?.revision);
       if (animation) {
         changes.push({
+          animation: {
+            source: still.id,
+            mode: result.animation.mode,
+            frames: animation.preview.frames,
+            audio: result.animation.audio,
+            brief: [JSON.parse(requestPrompt).animationContext?.brief, question]
+              .filter(Boolean)
+              .join(" ")
+              .slice(-500),
+          },
           description: "Create " + animation.preview.frames + "-frame animation from a still image",
         });
       }
@@ -1206,6 +1213,7 @@ async function request(event, action, data) {
           chatId: chat,
           completedAt: new Date().toISOString(),
           question: message,
+          animationSource: still && !animation ? still.id : undefined,
           answer: response.answer,
           model: direct ? "Local trim" : remote === "chatgpt" ? "ChatGPT · " + model : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
