@@ -208,6 +208,7 @@ export function Library({
   command,
   thumb,
   add,
+  remove,
   edit,
   seek,
   left,
@@ -223,6 +224,7 @@ export function Library({
   command: (action: string) => void;
   thumb: (a: Asset) => string;
   add: (a: Asset, t?: Clip["track"]) => void;
+  remove: (a: Asset) => void;
   edit: (p: Project) => boolean;
   seek: (frame: number) => void;
   left: number;
@@ -297,7 +299,16 @@ export function Library({
           <div className="grow overflow-auto px-3">
             <div className="assets">
               {assets.map((a) => (
-                <div className="asset" key={a.id}>
+                <div
+                  className="asset relative"
+                  key={a.id}
+                  onKeyDown={(event) => {
+                    if (event.key === "Delete" || event.key === "Backspace") {
+                      event.preventDefault();
+                      remove(a);
+                    }
+                  }}
+                >
                   <button
                     type="button"
                     className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
@@ -314,6 +325,13 @@ export function Library({
                     )}
                     <span>{time(a.frames).slice(3, 8)}</span>
                   </button>
+                  <Button
+                    className="remove-asset"
+                    label={"Remove " + a.name + " from project"}
+                    onClick={() => remove(a)}
+                  >
+                    <Trash2 />
+                  </Button>
                   <div className="filename">
                     {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
                     <span title={a.name}>{a.name}</span>

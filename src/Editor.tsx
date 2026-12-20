@@ -42,6 +42,8 @@ import {
   compile,
   fps,
   noteFrame,
+  removeAsset,
+  removeClips,
   reorder,
   split,
   time,
@@ -88,6 +90,7 @@ export function Editor() {
   const [at, setAt] = useState(132),
     [selected, select] = useState<string | undefined>("c0");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
+  const [removalId, setRemovalId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
   const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
   const [modal, show] = useState(""),
@@ -155,6 +158,8 @@ export function Editor() {
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
   const picked = p.clips.find((c) => c.id === selected);
+  const removal = modal === "removeAsset" && p.assets.find((asset) => asset.id === removalId);
+  const uses = removal ? p.clips.filter((clip) => clip.asset === removal.id).length : 0;
   const source = p.assets.find((a) => a.id === picked?.asset);
   const thumb = (a: Asset) =>
     id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
@@ -477,13 +482,7 @@ export function Editor() {
           return;
         }
         if (action === "delete") {
-          edit({
-            ...p,
-            clips: p.clips.filter((c) => c !== picked),
-            notes: p.notes.map((n) =>
-              n.clip === selected ? { ...n, at: noteFrame(p, n), clip: undefined } : n,
-            ),
-          });
+          edit(removeClips(p, new Set([picked.id])));
           return;
         }
       }
@@ -675,6 +674,10 @@ export function Editor() {
           command={command}
           thumb={thumb}
           add={add}
+          remove={(asset) => {
+            setRemovalId(asset.id);
+            command("removeAsset");
+          }}
           edit={edit}
           seek={seek}
           left={left}
@@ -861,6 +864,34 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
+      {removal &&
+        dialog(
+          "Remove from project?",
+          <>
+            <p className="wrap-anywhere">
+              <strong>{removal.name}</strong>{" "}
+              {uses === 0
+                ? "isn’t used on the timeline."
+                : `will be removed along with ${uses} timeline ${uses === 1 ? "clip" : "clips"}.`}
+            </p>
+            {uses > 0 && removal.kind !== "audio" && (
+              <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
+            )}
+            <p className="mt-2">Files on disk will stay intact. You can undo this change.</p>
+            <div className="mt-5 flex justify-end gap-3">
+              <button type="button" className="soft" onClick={() => show("")}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => edit(removeAsset(p, removal.id))}
+              >
+                Remove from project
+              </button>
+            </div>
+          </>,
+        )}
       {modal === "projectSettings" &&
         id &&
         dialog(

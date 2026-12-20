@@ -100,6 +100,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Let the user choose files outside the project through the editor. Copy each import into the project’s `media/` directory and keep the original untouched. On import, gather media metadata and generate lightweight preview assets such as proxies, thumbnails, and waveforms.
 - Let the local agent propose an image import from one HTTPS link supplied in the current question. Run the download inside the active OpenShell sandbox with project permissions. Allow only same-origin HTTPS redirects. Identify supported images by decoding the bytes regardless of the URL extension or HTTP content type. Require a decoded still-image preview and explicit approval before writing to project media. Keep imports undoable and separate from timeline edits.
 - Show all media by default. Let people combine a filename search with a single type filter for video, audio, or images.
+- Keep assets available when deleting individual timeline clips. Removing an asset from Media requires confirmation showing the affected clip count. Remove all its uses in one undoable edit, keep pinned notes at their previous times, and leave source and project files on disk.
 - Allow a take to be replaced while preserving its timing and layout where possible.
 - Detect changes made to project files outside the editor and reflect them safely.
 

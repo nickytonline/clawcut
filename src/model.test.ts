@@ -1,7 +1,46 @@
 import { describe, expect, it } from "vite-plus/test";
-import { apply, compile, context, noteFrame, projectSchema, split, time, addClip } from "./model";
+import {
+  apply,
+  compile,
+  context,
+  noteFrame,
+  projectSchema,
+  split,
+  time,
+  addClip,
+  removeAsset,
+  removeClips,
+} from "./model";
 import { sample } from "./sample";
 describe("project operations", () => {
+  it("removes all uses of one asset by ID and keeps pinned notes at their previous times", () => {
+    const p = sample();
+    p.assets[0].name = p.assets[1].name;
+    p.notes[0].clip = "c1";
+    p.notes[1].clip = "c2";
+    const repeated = addClip(p, p.assets[1], "video");
+    const next = projectSchema.parse(removeAsset(repeated, "a1"));
+    expect(next.assets.map((a) => a.id)).toEqual(["a0", "a2", "a3", "a4", "a5"]);
+    expect(next.clips.map((c) => c.id)).toEqual(["c0", "c2", "c3", "c4", "c5"]);
+    expect(next.notes[0].clip).toBeUndefined();
+    expect(next.notes[0].at).toBe(360);
+    expect(next.notes[1].clip).toBe("c2");
+    expect(noteFrame(next, next.notes[1])).toBe(360);
+    expect(repeated.clips).toHaveLength(7);
+    expect(repeated.notes[0].clip).toBe("c1");
+  });
+  it("removes matching audio from both tracks without shifting other clips", () => {
+    const p = sample();
+    p.clips[5].start = 30;
+    const next = removeAsset(addClip(p, p.assets[4], "music"), "a4");
+    expect(next.clips).toEqual(p.clips.filter((c) => c.id !== "c4"));
+  });
+  it("keeps media after deleting one clip and lets unused media be removed separately", () => {
+    const p = sample();
+    const next = removeClips(p, new Set(["c0"]));
+    expect(next.assets).toEqual(p.assets);
+    expect(removeAsset(next, "a0")).toEqual({ ...next, assets: p.assets.slice(1) });
+  });
   it("keeps a split frame exact and source aligned", () => {
     const p = sample(),
       next = split(p, "c0", 132);

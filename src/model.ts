@@ -153,6 +153,32 @@ export function compile(p: Project) {
 export function noteFrame(p: Project, n: Note) {
   return compile(p).clips.find((c) => c.id === n.clip)?.start ?? n.at;
 }
+export function removeClips(p: Project, ids: Set<string>): Project {
+  const starts = new Map(compile(p).clips.map((clip) => [clip.id, clip.start]));
+  return {
+    ...p,
+    clips: p.clips.filter((clip) => !ids.has(clip.id)),
+    notes: p.notes.map((note) => {
+      if (!note.clip || !ids.has(note.clip)) {
+        return note;
+      }
+      const at = starts.get(note.clip) ?? note.at;
+      return {
+        ...note,
+        clip: undefined,
+        at,
+        end: note.end === undefined ? undefined : Math.max(at, note.end),
+      };
+    }),
+  };
+}
+export function removeAsset(p: Project, assetId: string): Project {
+  const uses = p.clips.filter((clip) => clip.asset === assetId);
+  return {
+    ...removeClips(p, new Set(uses.map((clip) => clip.id))),
+    assets: p.assets.filter((asset) => asset.id !== assetId),
+  };
+}
 export function addClip(p: Project, a: Asset, t: Clip["track"], at?: number): Project {
   const audio = a.kind === "audio";
   const lane = audio ? (t === "music" ? "music" : "voice") : "video";

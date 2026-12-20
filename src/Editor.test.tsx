@@ -60,6 +60,50 @@ it("edits, undoes, adds a note and inspects local context in the sample workspac
   }
 });
 
+it("confirms asset removal and undoes all timeline uses together", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
+  const click = (selector: string) => act(async () => button(selector).click());
+  const add = '[aria-label="Add Projects.mov to timeline"]';
+  const remove = '[aria-label="Remove Projects.mov from project"]';
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      button(add).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(el.querySelector("dialog")?.textContent).toContain("1 timeline clip");
+    await click("dialog .soft");
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    await click(add);
+    await click(remove);
+    expect(el.querySelector("dialog")?.textContent).toContain("2 timeline clips");
+    await click("dialog .primary");
+    expect(button(add)).toBeNull();
+    expect(el.querySelectorAll(".clip")).toHaveLength(5);
+    await click('[aria-label^="Undo"]');
+    expect(button(add)).toBeTruthy();
+    expect(el.querySelectorAll(".clip")).toHaveLength(7);
+    await click('[aria-label^="Redo"]');
+    expect(button(add)).toBeNull();
+    expect(el.querySelectorAll(".clip")).toHaveLength(5);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows agent proposals for review and makes applied edits undoable", async () => {
   const { sample } = await import("./sample");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});

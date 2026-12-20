@@ -89,6 +89,10 @@ the window. The browser build only runs this sample.
    into `media/` and prepares thumbnails and waveforms. Click to append,
    or drag an asset to its track. Audio defaults to Voice. The plus next to
    an audio filename adds it as Music.
+   Deleting a timeline clip keeps the asset in Media. To remove the asset,
+   click its trash icon in Media. Clawcut shows how many timeline clips will
+   also be removed before you confirm. Undo restores them together. Both
+   the original file and the copy in `media/` stay on disk.
 3. Drag to reorder video, drag a selected edge to trim, or double-click a
    clip to enter exact frames, change layout, fade, mute, or replace a take.
    Video runs continuously at 30 fps. Audio uses independent starts. Audio
