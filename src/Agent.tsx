@@ -597,8 +597,10 @@ export function Agent({
       {inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
           <p>
-            {remote ? "OpenAI" : "Local Ollama"} receives the text below. Each request starts a
-            fresh OpenClaw session. Clawcut saves the last 100 exchanges in this project.
+            {remote
+              ? "OpenAI receives the text below after you confirm."
+              : "Clawcut handles simple duration trims locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
+            Clawcut saves the last 100 exchanges in this project.
           </p>
           {memory ? (
             <>

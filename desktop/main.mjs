@@ -21,6 +21,8 @@ import {
   reportSchema,
 } from "../out/model.js";
 import { ask, localModels } from "./openclaw.mjs";
+import { directTrim } from "./direct-trim.mjs";
+import { runTrim } from "./media-mcp.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
 app.setName("Clawcut");
@@ -492,20 +494,12 @@ async function request(event, action, data) {
     const chat = chatId.parse(data.chatId);
     const question = z.string().trim().min(1).max(1500).parse(data.question);
     await s.historyWrite;
-    const memory =
-      data.conversation === true
-        ? chatContext(
-            p,
-            (await messages(s)).filter((m) => m.chatId === chat),
-          )
-        : undefined;
-    const prompt = context(
-      p,
-      question,
-      z.int().nonnegative().parse(data.at),
-      z.string().max(64).optional().parse(data.selected),
-      memory,
-    );
+    const exchanges =
+      data.conversation === true ? (await messages(s)).filter((m) => m.chatId === chat) : undefined;
+    const memory = exchanges && chatContext(p, exchanges);
+    const at = z.int().nonnegative().parse(data.at);
+    const selected = z.string().max(64).optional().parse(data.selected);
+    const prompt = context(p, question, at, selected, memory);
     const requestPrompt = z.string().max(100_000).parse(data.prompt);
     if (requestPrompt !== prompt) {
       throw Error("Timeline context changed; send the request again");
@@ -534,18 +528,22 @@ async function request(event, action, data) {
     const controller = new AbortController();
     s.asking = { request, controller };
     try {
-      const result = await ask(s.root, requestPrompt, remote, model, {
+      const direct = !remote && directTrim(p, question, at, selected, exchanges?.at(-1)?.review);
+      const options = {
         project: p,
         question,
         memory,
-        selected: data.selected,
+        selected,
         signal: controller.signal,
         analyze: (job) => worker(s, job, controller.signal),
         publish: (job) => {
           if (session !== s || controller.signal.aborted || win.isDestroyed()) return;
           win.webContents.send("media-job", mediaJob.parse({ ...job, session: s.id, request }));
         },
-      });
+      };
+      const result = direct
+        ? await runTrim(options, direct)
+        : await ask(s.root, requestPrompt, remote, model, options);
       if (controller.signal.aborted || s !== session) throw Error("Agent request cancelled.");
       const { response, changes } = prepareReply(p, result, memory?.revision);
       await updateMessages(s, (history) => [
@@ -555,7 +553,7 @@ async function request(event, action, data) {
           completedAt: new Date().toISOString(),
           question,
           answer: response.answer,
-          model,
+          model: direct ? "Local trim" : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);

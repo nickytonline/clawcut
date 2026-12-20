@@ -102,6 +102,24 @@ async function propose(project, args, analyze, revision) {
   return { answer: detail + "Preview the proposed trim before applying it.", edits };
 }
 
+// Both the desktop command parser and authenticated MCP calls use this broker.
+export async function runTrim({ project, analyze, memory, publish }, input) {
+  const args = trim.parse(input);
+  const job = { job: randomUUID(), clipId: args.clipId, mode: args.mode };
+  publish({ ...job, phase: "running" });
+  try {
+    const result = reply.parse(await propose(project, args, analyze, memory?.revision));
+    publish({ ...job, phase: "succeeded" });
+    return result;
+  } catch (error) {
+    publish({ ...job, phase: "failed" });
+    if (args.mode !== "edge_silence") {
+      throw error;
+    }
+    return explain("Audio analysis failed. Check the source file and local FFmpeg installation.");
+  }
+}
+
 export async function readJson(req, limit) {
   let size = 0;
   const chunks = [];
@@ -117,7 +135,8 @@ export async function readJson(req, limit) {
 
 // One authenticated, stateless Streamable HTTP endpoint per local turn.
 // No GET event stream, server-initiated requests, resources or write tools.
-export function mediaServer({ project, question, selected, memory, analyze, publish }) {
+export function mediaServer(options) {
+  const { project, question, selected, memory } = options;
   const token = randomUUID();
   const matches = namedClips(project, question);
   const target =
@@ -192,7 +211,6 @@ export function mediaServer({ project, question, selected, memory, analyze, publ
         }
         started = true;
         const args = parsed.data;
-        const job = { job: randomUUID(), clipId: args.clipId, mode: args.mode };
         if (matches.length > 1 && !target) {
           result = explain("Several clips match. Select the one you want to trim and ask again.");
         } else if (
@@ -204,16 +222,7 @@ export function mediaServer({ project, question, selected, memory, analyze, publ
             "The proposed clip doesn't match the target. Select the clip and ask again.",
           );
         } else {
-          publish({ ...job, phase: "running" });
-          try {
-            result = reply.parse(await propose(project, args, analyze, memory?.revision));
-            publish({ ...job, phase: "succeeded" });
-          } catch {
-            publish({ ...job, phase: "failed" });
-            result = explain(
-              "Audio analysis failed. Check the source file and local FFmpeg installation.",
-            );
-          }
+          result = await runTrim(options, args);
         }
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       });

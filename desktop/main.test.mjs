@@ -3,13 +3,16 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { expect, it, vi } from "vite-plus/test";
-import { addClip } from "../out/model.js";
+import { addClip, apply, chatContext, context } from "../out/model.js";
+import { sample } from "../src/sample";
 
 // Exercise the desktop broker with real folders and media, replacing only Electron.
 const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
   dialog: vi.fn(),
   confirm: vi.fn(),
+  send: vi.fn(),
+  remote: vi.fn(),
   exit: vi.fn(),
   request: undefined,
 }));
@@ -24,7 +27,9 @@ vi.mock("electron", () => ({
   },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {
+    isDestroyed = () => false;
     webContents = {
+      send: shell.send,
       mainFrame: shell.event.senderFrame,
       setWindowOpenHandler: vi.fn(),
       on: vi.fn(),
@@ -35,7 +40,11 @@ vi.mock("electron", () => ({
       shell.event.senderFrame.url = url;
     }
   },
-  dialog: { showOpenDialog: shell.dialog, showMessageBoxSync: shell.confirm },
+  dialog: {
+    showOpenDialog: shell.dialog,
+    showMessageBoxSync: shell.confirm,
+    showMessageBox: shell.remote,
+  },
   ipcMain: {
     handle: (_, callback) => {
       shell.request = callback;
@@ -91,6 +100,67 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     await fs.rm(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("routes duration requests to local review and keeps model and confirmation fallbacks", async () => {
+  await import("./main.mjs");
+  const agent = await import("./openclaw.mjs");
+  const ask = vi.spyOn(agent, "ask").mockResolvedValue({ answer: "Which clip?", edits: [] });
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-trim-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const project = sample();
+    const question = "Cut the Dashboard.mov to 0.25 seconds from the beginning";
+    const data = {
+      chatId: "legacy",
+      project,
+      question,
+      at: 0,
+      model: "qwen3:14b",
+      request: "one",
+      prompt: context(project, question, 0),
+    };
+    await expect(request("ask", { ...data, at: 1 })).rejects.toThrow("Timeline context changed");
+    const first = await request("ask", data);
+    expect(first.edits).toEqual([{ op: "trim", id: "c0", offset: 0, frames: 8 }]);
+    expect(project.clips[0].frames).toBe(360);
+    expect(shell.send.mock.calls.map(([, job]) => job.phase)).toEqual(["running", "succeeded"]);
+    expect(await request("conversation")).toMatchObject([
+      { model: "Local trim", review: { outcome: "unapplied" } },
+    ]);
+    await request("reviewOutcome", { request: "one", outcome: "applied" });
+    const current = apply(project, first.edits);
+    const memory = chatContext(current, await request("conversation"));
+    const correction = "I mean 0,75 seconds";
+    const second = await request("ask", {
+      ...data,
+      request: "two",
+      project: current,
+      question: correction,
+      conversation: true,
+      prompt: context(current, correction, 0, undefined, memory),
+    });
+    expect(second.edits).toEqual([{ op: "trim", id: "c0", offset: 0, frames: 23 }]);
+    expect(ask).not.toHaveBeenCalled();
+
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    await expect(request("ask", { ...data, remote: true })).rejects.toThrow("Request cancelled");
+    expect(shell.remote).toHaveBeenCalledOnce();
+    expect(ask).not.toHaveBeenCalled();
+    await request("ask", {
+      ...data,
+      request: "three",
+      project: current,
+      question: correction,
+      prompt: context(current, correction, 0),
+    });
+    expect(ask).toHaveBeenCalledOnce();
+  } finally {
+    ask.mockRestore();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
 
 it("limits dev IPC to the active Vite page and asks before a restart discards edits", async () => {
   vi.resetModules();

@@ -117,6 +117,48 @@ Keep the other project files together when moving a project.
 
 ## OpenClaw
 
+### Demonstrating isolation
+
+For the [OpenClaw Challenge sponsor track](https://dev.to/challenges/openclaw-2026-12-16),
+the demo needs to show both a useful workflow and an enforced permission
+boundary. Record both in the same session.
+
+1. Select a test recording with quiet edges. Ask OpenClaw to remove dead air.
+   Show the media tool measuring the audio and the editor previewing the
+   proposed cut. A **Local trim** skips OpenClaw and cannot demonstrate this.
+2. Show the startup check in the desktop terminal for the same turn.
+   Capture the denied read of the synthetic file outside the workspace.
+   This check runs inside the sandbox before OpenClaw starts.
+
+Opt into the North Pole Security award in the submission template and complete
+the OpenShell feedback survey linked from the challenge page.
+
+### Quick trims in the Agent panel
+
+Open a saved project and leave the provider on **Ollama**. Try one of these
+requests in the desktop demo.
+
+- “Keep the first five seconds of Overview.mp4”
+- “Cut the selected clip in half”
+- “Trim the video clip at the playhead to 0.75 seconds”
+
+Clawcut handles these commands directly and labels the reply **Local trim**.
+It skips OpenClaw startup and model inference, so these trims also work when
+Ollama is offline. The same broker that backs the media MCP tool calculates
+the duration from the clip’s current in point. At 30 fps, 0.75 seconds rounds
+to 23 frames. FFmpeg runs separately for preview and export.
+
+The hatched area shows the proposed removal. **Preview trim** shows the
+shorter cut in the viewer and timeline. Use **Show original** to compare,
+**Apply edits** to commit one undoable change, or **Dismiss** to discard it.
+In **Conversation**, you can follow a duration trim with “I mean 0,75 seconds”
+or “Actually, make it seven seconds instead.”
+
+Ambiguous targets, multi-step requests and audio analysis still use OpenClaw.
+For “Trim the dead air at both ends”, select a recording with audio. The
+generated Overview video has no embedded audio. Selecting **OpenAI** keeps
+the confirmation step for every request, including trims.
+
 ### OpenShell setup
 
 OpenClaw plans the edit. NVIDIA OpenShell isolates the process. Electron
@@ -179,7 +221,6 @@ anywhere through the file picker. The editor copies it into the project's
   100 completed exchanges across all chats in `.clawcut/conversation.json`.
   Older messages without a chat ID appear together. Press ↑ in an empty
   composer to recall a previous question from any chat in the project.
-  Each Send starts a fresh OpenClaw session with the current timeline context.
   Switching back to **Single request** immediately excludes history.
 - The response contract is `{answer, edits}` with at most ten edits.
   `src/model.ts` defines the strict schemas and operations. Supported

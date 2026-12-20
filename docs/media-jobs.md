@@ -1,6 +1,14 @@
 # Media jobs and OpenClaw
 
-Clawcut registers one tool, `media__propose_trim`, for each local Ollama turn. To try it on the desktop demo, ask “Keep the first five seconds of Overview.mp4”. At 30 fps the retained range is 150 frames starting at the clip’s current source offset.
+## Direct duration trims
+
+With Ollama selected, Electron checks the complete request after verifying the timeline context. “Keep the first five seconds of Overview.mp4” calls the local trim broker directly. At 30 fps the retained range is 150 frames starting at the clip’s current source offset. The broker validates the proposal and publishes the same job events as an MCP call. The chat records **Local trim** as the source.
+
+The command must identify one clip by name, selection or playhead. If a filename appears more than once on the timeline, select the intended instance. In Conversation, a correction such as “I mean 0,75 seconds” can refer to the immediately preceding pending or applied duration proposal. The normal source and revision limits still apply.
+
+## Model requests
+
+Other local requests go to OpenClaw. Clawcut registers one tool, `media__propose_trim`, for each such turn. The sequence below shows a model request that uses the tool.
 
 ```mermaid
 sequenceDiagram
