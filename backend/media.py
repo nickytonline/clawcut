@@ -56,23 +56,31 @@ def probe(path):
 
 def inspect_image(data):
     """Decode only bounded still images. No URL, filesystem path or media playlist."""
-    from PIL import Image, ImageOps
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return {"error": "missing_pillow"}
     raw = base64.b64decode(data, validate=True)
     if len(raw) > 8 * 1024 * 1024:
         raise ValueError("Image too large")
     formats = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
-    with Image.open(BytesIO(raw), formats=list(formats)) as image:
-        if image.width * image.height > 16_000_000 or getattr(image, "is_animated", False):
-            raise ValueError("Expected a still image up to 16 megapixels")
-        extension = formats[image.format]
-        image.load()
-        oriented = ImageOps.exif_transpose(image)
-        width, height = oriented.size
-        oriented.thumbnail((320, 180))
-        thumb = BytesIO()
-        oriented.convert("RGB").save(thumb, format="JPEG")
-        return dict(extension=extension, width=width, height=height,
-                    thumbnail=base64.b64encode(thumb.getvalue()).decode("ascii"))
+    try:
+        with Image.open(BytesIO(raw), formats=list(formats)) as image:
+            if image.width * image.height > 16_000_000 or getattr(image, "is_animated", False):
+                return {"error": "dimensions"}
+            extension = formats[image.format]
+            image.load()
+            oriented = ImageOps.exif_transpose(image)
+    except Image.DecompressionBombError:
+        return {"error": "dimensions"}
+    except (OSError, ValueError, SyntaxError):
+        return {"error": "invalid_image"}
+    width, height = oriented.size
+    oriented.thumbnail((320, 180))
+    thumb = BytesIO()
+    oriented.convert("RGB").save(thumb, format="JPEG")
+    return dict(extension=extension, width=width, height=height,
+                thumbnail=base64.b64encode(thumb.getvalue()).decode("ascii"))
 
 
 def prepare(root, relative):

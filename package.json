@@ -18,7 +18,7 @@
     "start": "npm run build && electron .",
     "build": "npm run build:model && vp build",
     "check": "tsc --noEmit && npm run lint && vp fmt --check src desktop",
-    "test": "npm run build:model && vp test run && python3 -m unittest discover -s tests -v",
+    "test": "npm run build:model && vp test run && node desktop/python.mjs -m unittest discover -s tests -v",
     "format": "vp fmt src desktop",
     "lint": "vp lint -c vite.lint.config.ts src desktop",
     "build:model": "tsc src/model.ts src/domains.ts --ignoreConfig --outDir out --target es2023 --module nodenext --skipLibCheck --strict",

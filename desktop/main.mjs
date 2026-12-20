@@ -23,6 +23,7 @@ import {
   projectSchema,
   reportSchema,
 } from "../out/model.js";
+import { python } from "./python.mjs";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
@@ -363,7 +364,7 @@ function enqueuePreview(s, job) {
 function worker(s, job, signal) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const child = spawn("python3", ["-B", path.join(base, "backend/media.py"), s.root], {
+    const child = spawn(python, ["-B", path.join(base, "backend/media.py"), s.root], {
       cwd: base,
       detached: !!signal,
     });
@@ -889,6 +890,10 @@ async function request(event, action, data) {
         "info",
         { prompt: question },
       );
+      function imageFailure(reason, message) {
+        log.record("Broker", "image.failed", message, { reason }, "warn");
+        return message;
+      }
       let jobStarted, image;
       const options = {
         log,
@@ -901,6 +906,21 @@ async function request(event, action, data) {
         stageImage: async (url, data) => {
           try {
             const meta = await worker(s, { op: "inspect-image", data }, controller.signal);
+            if (meta.error === "missing_pillow") {
+              return imageFailure(
+                "missing_pillow",
+                "The image downloaded, but Clawcut needs Pillow. Install the Python dependencies in the setup guide.",
+              );
+            }
+            if (meta.error === "invalid_image") {
+              return imageFailure(
+                "invalid_image",
+                "The downloaded file could not be decoded as a still PNG, JPEG or WebP image.",
+              );
+            }
+            if (meta.error === "dimensions") {
+              return imageFailure("dimensions", "Choose a still image up to 16 megapixels.");
+            }
             const { extension, ...preview } = imagePreview
               .extend({
                 extension: z.enum(["png", "jpg", "webp"]),
@@ -918,12 +938,15 @@ async function request(event, action, data) {
               bytes: Buffer.from(data, "base64"),
               log,
             };
-            log.record("Broker", "image.validated", "Image ready for review");
+            const mime = extension === "jpg" ? "image/jpeg" : "image/" + extension;
+            log.record("Broker", "image.validated", "Image ready for review · " + mime);
             return true;
           } catch {
             controller.signal.throwIfAborted();
-            log.record("Broker", "image.failed", "Image validation failed", {}, "warn");
-            return false;
+            return imageFailure(
+              "worker_failed",
+              "The image downloaded, but the local media worker could not prepare a preview. Check the Python setup.",
+            );
           }
         },
         publish: (job) => {

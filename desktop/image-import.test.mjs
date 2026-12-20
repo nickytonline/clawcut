@@ -75,8 +75,22 @@ it.each([
   expect(result).toEqual({ error: "redirect" });
 });
 
-it("rejects non-image responses, oversized bodies and invalid guest output", async () => {
-  expect((await simulate(new Response("html"))).result).toEqual({ error: "format" });
+it.each([undefined, "application/octet-stream", "text/plain", "image/jpeg"])(
+  "passes the original bytes to the decoder with Content-Type %s",
+  async (mime) => {
+    const bytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const headers = mime ? { "Content-Type": mime } : {};
+    expect((await simulate(new Response(bytes, { headers }))).result).toEqual({
+      data: bytes.toString("base64"),
+    });
+  },
+);
+
+it("rejects empty responses, oversized bodies and invalid guest output", async () => {
+  expect((await simulate(new Response(null))).result).toEqual({ error: "empty" });
   const large = new Response(new Uint8Array(8 * 1024 * 1024 + 1), {
     headers: { "Content-Type": "image/webp" },
   });

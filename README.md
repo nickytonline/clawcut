@@ -39,16 +39,17 @@ manager takes precedence, use `which -a node npm python` to check your path.
 
 ```sh
 python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt
 npm install
 npm start
 ```
 
 ## Develop and test
 
-In a fresh terminal, enable mise and run `source .venv/bin/activate` from the
-repository root before starting the desktop app or tests.
+In a fresh terminal, enable mise. The desktop app and `npm test` use the
+repository's `.venv` automatically. If it is absent, they use `python3`
+from your PATH. If an image downloads but Pillow is missing, run the
+Python setup commands above from the Clawcut repository root.
 
 | Command           | Purpose                                                                   |
 | ----------------- | ------------------------------------------------------------------------- |
@@ -166,7 +167,9 @@ For example, try this with `raw.githubusercontent.com` in **Project Settings**.
 Review the preview and choose **Add to assets** to copy the image into
 `media/`. **Dismiss** leaves the project unchanged. You can undo the asset
 addition and save the project when ready. The import accepts still PNG,
-JPEG and WebP images up to 8 MiB and 16 megapixels.
+JPEG and WebP images up to 8 MiB and 16 megapixels. The local media worker
+detects the format from the downloaded bytes, even when the URL has no
+extension or the server sends the wrong content type.
 
 Remove that domain, save the settings and send the same message again.
 When the agent calls the import tool, look for `download.started` and

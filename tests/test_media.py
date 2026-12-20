@@ -51,5 +51,11 @@ class MediaTest(TestCase):
             with Image.open(BytesIO(b64decode(result["thumbnail"]))) as thumb:
                 self.assertEqual(thumb.size, (180, 180))
         self.assertFalse(list((self.root / "media").iterdir()))
-        with self.assertRaises(OSError):
-            process(self.root, dict(op="inspect-image", data=b64encode(b"<html>").decode("ascii")))
+        invalid = process(self.root, dict(op="inspect-image", data=b64encode(b"<html>").decode("ascii")))
+        self.assertEqual(invalid, {"error": "invalid_image"})
+
+    def test_missing_pillow_is_a_setup_error(self):
+        from unittest.mock import patch
+        with patch.dict("sys.modules", {"PIL": None}):
+            result = process(self.root, dict(op="inspect-image", data="eHl6"))
+        self.assertEqual(result, {"error": "missing_pillow"})

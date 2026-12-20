@@ -112,12 +112,11 @@ async function proposeImage(options, log) {
   if (result.error === "size") {
     return explain("Choose an image no larger than 8 MiB.");
   }
-  if (result.data && (await options.stageImage(url, result.data))) {
-    return explain("Image ready for review from " + url.hostname + ".");
+  if (!result.data) {
+    return explain("The server returned an empty file.");
   }
-  return explain(
-    "Use a direct link to a single still PNG, JPEG or WebP image up to 16 megapixels.",
-  );
+  const staged = await options.stageImage(url, result.data);
+  return explain(staged === true ? "Image ready for review from " + url.hostname + "." : staged);
 }
 
 // Require 300 ms of silence and leave 100 ms to protect speech.

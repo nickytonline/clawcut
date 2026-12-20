@@ -188,7 +188,7 @@ it("keeps downloaded images in memory until a single approval in the original pr
       "png",
       "pipe:1",
     ]);
-    const url = new URL("https://www.example.com/Photo.png?token=private");
+    const url = new URL("https://www.example.com/Photo.jpg?token=private");
     const question = "Import " + url.href;
     const ask = async (request) => {
       shell.ask.mockImplementationOnce(async (_prompt, _remote, _model, options) => {

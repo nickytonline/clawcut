@@ -52,22 +52,21 @@ async function guestDownload(limit) {
   if (response.status !== 200) {
     return { status: response.status };
   }
-  if (!/^image\/(png|jpeg|webp)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
-    return { error: "format" };
-  }
+  // The local decoder identifies the bounded bytes. CDN headers and
+  // filenames can disagree with the image format, or be absent.
   if (Number(response.headers.get("content-length")) > limit) {
     return { error: "size" };
   }
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of response.body) {
+  for await (const chunk of response.body ?? []) {
     bytes += chunk.length;
     if (bytes > limit) {
       return { error: "size" };
     }
     chunks.push(chunk);
   }
-  return { data: Buffer.concat(chunks).toString("base64") };
+  return bytes ? { data: Buffer.concat(chunks).toString("base64") } : { error: "empty" };
 }
 
 export const imageLimit = 8 * 1024 * 1024;
@@ -89,6 +88,6 @@ export const downloadResult = z.union([
           Buffer.from(text, "base64").toString("base64") === text,
       ),
   }),
-  z.strictObject({ error: z.enum(["format", "size", "redirect"]) }),
+  z.strictObject({ error: z.enum(["empty", "size", "redirect"]) }),
   z.strictObject({ status: z.int().min(100).max(599) }),
 ]);
