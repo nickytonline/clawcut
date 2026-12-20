@@ -77,6 +77,14 @@ Keep the other project files together when moving a project.
 
 ## OpenClaw
 
+### Animate a still image
+
+Select a still on the timeline and ask “Animate this image with a slow zoom in
+and pan left over five seconds.” The agent generates a script for an offline
+OpenShell sandbox. Play the preview and choose **Add to assets** to keep a
+separate MP4. The original and timeline stay unchanged. See [animation setup,
+limits and security](docs/animation.md).
+
 ### Agent lifecycle
 
 Opening a saved project or saving a new one starts a private OpenShell
@@ -293,8 +301,9 @@ anywhere through the file picker. The editor copies it into the project's
    `.env.local` if the CLI is outside PATH.
 
 2. Run `npm run setup:openclaw` with the same Docker engine the gateway uses.
-   This builds a local image containing OpenClaw 2026.12.14 and the
-   [bridge](desktop/sandbox/bridge.mjs).
+   This builds the OpenClaw 2026.12.14 image with its
+   [bridge](desktop/sandbox/bridge.mjs) and a separate
+   [offline media image](desktop/media-sandbox/Dockerfile).
    No host OpenClaw install or external project mount is needed.
 3. Start [Ollama](https://ollama.com/) with a local model. For example,
    run `ollama pull qwen2.5:7b`. Start Clawcut with `npm start` and open a

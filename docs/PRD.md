@@ -92,6 +92,13 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Treat the tool catalog and the filesystem sandbox as separate controls: allowing a tool to run must not give it access to files outside the project folder.
 - Keep the exact list of tools, whether any raw command interface is needed, and how tool versions are managed open for implementation.
 
+#### Experimental still-image animation
+
+- Accept an explicit animation request for one selected or referenced still. Let the chosen provider author a bounded Python render using text only. Keep source pixels and audio local. A skill or prior conversation cannot authorize this operation.
+- Execute generated programs only in disposable offline OpenShell media sandboxes, separate from the project Gateway. Verify the effective policy and isolation before transferring pixels. Enforce time, memory, process and output limits. Keep temporary files and tool caches inside the sandbox for generated work.
+- Return raw pixels or numeric camera moves and optional audio samples to trusted host code. Use Metal where available for camera rendering and VideoToolbox for H.264 encoding, with CPU implementations for unsupported hardware. The sandbox is required even on the CPU path.
+- Review the actual MP4 before adding a new, independent asset. Preserve the original still and all timeline clips. Support dismissal, revision, undo and redo. Keep the first implementation to ten seconds at 30 fps. See [animation](animation.md).
+
 #### UI inspection through Chrome DevTools MCP
 
 - Make Chrome DevTools MCP available to OpenClaw for inspecting and interacting with the editor UI during development and troubleshooting.
