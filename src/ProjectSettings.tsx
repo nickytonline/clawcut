@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Globe, Plus, ShieldCheck, X } from "lucide-react";
+import { Tabs } from "@base-ui/react/tabs";
+import { ProjectSkills } from "./ProjectSkills";
+import { Globe, Plus, BookOpen, X } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
 import type { DomainRule } from "./domains";
@@ -11,14 +13,62 @@ const settings = z.strictObject({
   approved: z.boolean(),
 });
 
-export default function ProjectSettings({ id }: { id: string }) {
-  const client = useQueryClient();
-  const key = ["projectSettings", id];
+export default function ProjectSettings({
+  id,
+  initialTab = "network",
+}: {
+  id: string;
+  initialTab?: "skills" | "network";
+}) {
   const current = useQuery({
-    queryKey: key,
+    queryKey: ["projectSettings", id],
     queryFn: async () => settings.parse(await window.desktop.invoke("projectSettings", { id })),
     retry: false,
   });
+  if (!current.data) {
+    return (
+      <p role="status">
+        {current.isError ? "Could not load project settings." : "Loading project settings…"}
+      </p>
+    );
+  }
+  const { folder } = current.data;
+  return (
+    <section className="project-settings">
+      <label>
+        Project folder
+        <input readOnly value={folder} title={folder} />
+      </label>
+      <h3 id="agent-settings-heading" className="mt-5 mb-2 border-t border-zinc-700 pt-4">
+        Agent
+      </h3>
+      <Tabs.Root defaultValue={initialTab} className="flex min-h-0 grow flex-col">
+        <Tabs.List
+          aria-labelledby="agent-settings-heading"
+          className="flex gap-2 border-b border-zinc-700"
+        >
+          <Tabs.Tab value="skills">
+            <BookOpen /> Skills
+          </Tabs.Tab>
+          <Tabs.Tab value="network">
+            <Globe /> Network
+          </Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="skills" keepMounted className="overflow-y-auto px-1 pt-5 pb-1">
+          <ProjectSkills id={id} />
+        </Tabs.Panel>
+        <Tabs.Panel value="network" keepMounted>
+          <NetworkSettings id={id} current={current.data} />
+        </Tabs.Panel>
+      </Tabs.Root>
+    </section>
+  );
+}
+
+function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof settings> }) {
+  const { domains, approved } = current;
+  const client = useQueryClient();
+  const key = ["projectSettings", id];
   const [draft, edit] = useState<Array<DomainRule>>();
   const [host, setHost] = useState("");
   const save = useMutation({
@@ -31,14 +81,6 @@ export default function ProjectSettings({ id }: { id: string }) {
       await client.invalidateQueries({ queryKey: ["agentStatus", id] });
     },
   });
-  if (!current.data) {
-    return (
-      <p role="status">
-        {current.isError ? "Could not load project settings." : "Loading project settings…"}
-      </p>
-    );
-  }
-  const { folder, domains, approved } = current.data;
   const rules = draft ?? domains;
   const parsed = allowedDomains.safeParse(
     host.trim() ? [...rules, { host, includeSubdomains: false }] : rules,
@@ -50,7 +92,7 @@ export default function ProjectSettings({ id }: { id: string }) {
   }
   return (
     <form
-      className="project-settings"
+      className="flex h-full flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         if (host.trim() && parsed.success) {
@@ -59,95 +101,94 @@ export default function ProjectSettings({ id }: { id: string }) {
         }
       }}
     >
-      <label>
-        Project folder
-        <input readOnly value={folder} title={folder} />
-      </label>
-      <h3 className="flex items-center gap-2 border-t border-zinc-700 pt-4 font-semibold">
-        <ShieldCheck size={17} className="text-[var(--accent)]" /> Agent network access
-      </h3>
-      <p className="my-2 text-sm text-zinc-300">
-        OpenShell allows read-only HTTPS access to the domains below. All other external sites are
-        blocked.
-      </p>
-      {!approved && (
-        <p className="mb-3 text-amber-300" role="alert">
-          Access is blocked. Review and save these permissions to approve them on this computer.
+      <div className="min-h-0 flex-1 overflow-y-auto px-1 py-5">
+        <p className="mt-0 text-zinc-300">
+          OpenShell allows read-only HTTPS access to the domains below. All other external sites are
+          blocked.
         </p>
-      )}
-      <fieldset disabled={save.isPending}>
-        <label htmlFor="allowed-domain" className="mt-4">
-          Allowed domains
-        </label>
-        <div className="flex items-center gap-2">
-          <input
-            id="allowed-domain"
-            spellCheck={false}
-            autoCapitalize="none"
-            autoCorrect="off"
-            placeholder="example.com"
-            value={host}
-            aria-invalid={!parsed.success}
-            onChange={(event) => {
-              setHost(event.target.value);
-              save.reset();
-            }}
-          />
-          <button className="soft" type="submit" disabled={!host.trim() || !parsed.success}>
-            <Plus size={16} />
-            Add
-          </button>
-        </div>
-        <ul aria-label="Allowed domains">
-          {rules.map(({ host: domain, includeSubdomains }, index) => (
-            <li key={domain}>
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <strong className="flex items-center gap-2">
-                  <Globe size={14} />
-                  <span className="wrap-anywhere">{domain}</span>
-                </strong>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={includeSubdomains}
-                    aria-label={"Include subdomains of " + domain}
-                    onChange={(event) =>
-                      update(
-                        rules.map((rule, i) =>
-                          i === index ? { ...rule, includeSubdomains: event.target.checked } : rule,
-                        ),
-                      )
-                    }
-                  />
-                  Include subdomains
-                </label>
-              </div>
-              <button
-                type="button"
-                aria-label={"Remove " + domain}
-                title={"Remove " + domain}
-                onClick={() => update(rules.filter((_, i) => i !== index))}
-              >
-                <X size={16} />
-              </button>
-            </li>
-          ))}
-        </ul>
-        {!rules.length && !host.trim() && (
-          <p className="mt-3 text-sm text-zinc-400">
-            No domains allowed. External access is blocked.
+        {!approved && (
+          <p className="mb-3 text-amber-300" role="alert">
+            Access is blocked. Review and save these permissions to approve them on this computer.
           </p>
         )}
-        {!parsed.success && (
-          <p role="alert" className="mt-2 text-amber-300">
-            {parsed.error.issues[0].message}
-          </p>
-        )}
-        <div className="mt-5 flex items-center justify-between gap-2 border-t border-zinc-700 pt-4">
+        <fieldset disabled={save.isPending}>
+          <label htmlFor="allowed-domain" className="mt-4">
+            Allowed domains
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="allowed-domain"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
+              placeholder="example.com"
+              value={host}
+              aria-invalid={!parsed.success}
+              onChange={(event) => {
+                setHost(event.target.value);
+                save.reset();
+              }}
+            />
+            <button className="soft" type="submit" disabled={!host.trim() || !parsed.success}>
+              <Plus size={16} />
+              Add
+            </button>
+          </div>
+          <ul aria-label="Allowed domains">
+            {rules.map(({ host: domain, includeSubdomains }, index) => (
+              <li key={domain}>
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <strong className="flex items-center gap-2">
+                    <Globe size={14} />
+                    <span className="wrap-anywhere">{domain}</span>
+                  </strong>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeSubdomains}
+                      aria-label={"Include subdomains of " + domain}
+                      onChange={(event) =>
+                        update(
+                          rules.map((rule, i) =>
+                            i === index
+                              ? { ...rule, includeSubdomains: event.target.checked }
+                              : rule,
+                          ),
+                        )
+                      }
+                    />
+                    Include subdomains
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  aria-label={"Remove " + domain}
+                  title={"Remove " + domain}
+                  onClick={() => update(rules.filter((_, i) => i !== index))}
+                >
+                  <X size={16} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {!rules.length && !host.trim() && (
+            <p className="mt-3 text-sm text-zinc-400">
+              No domains allowed. External access is blocked.
+            </p>
+          )}
+          {!parsed.success && (
+            <p role="alert" className="mt-2 text-amber-300">
+              {parsed.error.issues[0].message}
+            </p>
+          )}
+        </fieldset>
+      </div>
+      <footer className="shrink-0 border-t border-zinc-700 px-1 pt-4 pb-1">
+        <div className="flex items-center justify-between gap-2">
           <button
             className="soft"
             type="button"
-            disabled={!rules.length && !host}
+            disabled={save.isPending || (!rules.length && !host)}
             onClick={() => {
               update([]);
               setHost("");
@@ -168,18 +209,18 @@ export default function ProjectSettings({ id }: { id: string }) {
             {save.isPending ? "Saving…" : "Save"}
           </button>
         </div>
-      </fieldset>
-      {save.isSuccess && (
-        <p role="status" className="mt-3">
-          Settings saved.
-        </p>
-      )}
-      {save.isError && (
-        <p role="alert" className="mt-3 text-amber-300">
-          Could not save settings. Finish any active request and check that the project folder is
-          writable.
-        </p>
-      )}
+        {save.isSuccess && (
+          <p role="status" className="mt-3">
+            Settings saved.
+          </p>
+        )}
+        {save.isError && (
+          <p role="alert" className="mt-3 text-amber-300">
+            Could not save settings. Finish any active request and check that the project folder is
+            writable.
+          </p>
+        )}
+      </footer>
     </form>
   );
 }

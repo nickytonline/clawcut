@@ -514,10 +514,7 @@ kbd {
 }
 .agent .panel-title {
   border-bottom: 1px solid var(--line);
-  padding: 0 13px 0 8px;
-}
-.agent .provider {
-  margin-left: auto;
+  padding: 0 8px;
 }
 .chat-picker {
   flex: none;
@@ -545,6 +542,7 @@ kbd {
 }
 .provider {
   position: relative;
+  flex: 1;
   font-size: 11px;
   padding: 0;
   gap: 3px;
@@ -555,7 +553,7 @@ kbd {
 .provider select {
   font-size: 11px;
   appearance: none;
-  max-width: 100%;
+  width: 100%;
   padding: 5px 21px 5px 20px;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -623,42 +621,6 @@ textarea {
   field-sizing: content;
   min-height: 40px;
   max-height: 7lh;
-}
-.composer .row {
-  gap: 3px;
-}
-.request-mode {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 3px;
-  margin-bottom: 9px;
-  background: var(--panel);
-  border-radius: 8px;
-  color: var(--dim);
-  font-size: 11px;
-  font-weight: 550;
-}
-.request-mode label {
-  cursor: pointer;
-  text-align: center;
-  border-radius: 5px;
-  padding: 5px 0;
-}
-.request-mode label:has(:checked) {
-  background: #3a3b43;
-  color: white;
-}
-.request-mode label:has(:focus-visible) {
-  outline: 2px solid var(--focus);
-}
-.context-count {
-  display: block;
-  color: var(--dim);
-  margin-bottom: 8px;
-  min-height: 1.4em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .edit-record {
   margin-block: 7px;
@@ -1005,6 +967,7 @@ form label {
   display: block;
   margin-bottom: 15px;
 }
+.project-settings > label input,
 form input:not([type="checkbox"]),
 form select,
 form textarea {
@@ -1288,7 +1251,25 @@ main > .error,
 }
 
 dialog:has(.project-settings) {
-  width: min(480px, 96vw);
+  width: min(520px, 96vw);
+}
+.project-settings {
+  display: flex;
+  flex-direction: column;
+  height: min(510px, 85dvh - 96px);
+}
+.project-settings [role="tab"] {
+  border-radius: 0;
+  color: var(--dim);
+  border-bottom: 2px solid transparent;
+}
+.project-settings [role="tab"][aria-selected="true"] {
+  border-color: var(--focus);
+  color: white;
+}
+.project-settings [role="tabpanel"] {
+  flex: 1;
+  min-height: 0;
 }
 .project-settings fieldset > label {
   margin-bottom: 6px;
@@ -1301,10 +1282,6 @@ dialog:has(.project-settings) {
   min-height: 34px;
   padding: 6px 12px;
   gap: 5px;
-}
-.project-settings ul {
-  max-height: 240px;
-  overflow-y: auto;
 }
 .project-settings li {
   display: flex;

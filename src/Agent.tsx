@@ -10,6 +10,7 @@ import {
   ListVideo,
   MessageSquareText,
   Scissors,
+  Settings,
   TextQuote,
 } from "lucide-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -30,6 +31,8 @@ import type { Project } from "./model";
 import { useStore } from "zustand";
 import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
+import { useProjectSkills } from "./ProjectSkills";
+import { resolveSkill } from "./skills";
 import { ChatPicker } from "./ChatPicker";
 
 const starters = [
@@ -54,6 +57,7 @@ export function useChatGPTModels(id?: string) {
 
 export function Agent({
   sidebarTrigger,
+  openSettings,
   review,
   updatingHistory,
   dismissed,
@@ -66,6 +70,7 @@ export function Agent({
   save,
 }: {
   sidebarTrigger: ReactNode;
+  openSettings: () => void;
   project: Project;
   at: number;
   selected?: string;
@@ -103,10 +108,9 @@ export function Agent({
     queryFn: async () => conversation.parse(await window.desktop.invoke("conversation", { id })),
   });
   const [chosenChat, chooseChat] = useState<string>();
-  const [conversational, setConversational] = useState(false);
   const activeChat = chosenChat ?? prior.data?.at(-1)?.chatId;
   const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
-  const memory = conversational ? chatContext(project, messages ?? []) : undefined;
+  const memory = chatContext(project, messages ?? []);
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
   const chatGPTModels = useChatGPTModels(id);
   const subscription = choice.startsWith("@chatgpt/");
@@ -222,7 +226,6 @@ export function Agent({
           at: requestAt,
           selected: requestSelected,
           prompt: requestPrompt,
-          conversation: !!history,
           remote,
           provider: subscription ? "chatgpt" : undefined,
           model,
@@ -263,7 +266,14 @@ export function Agent({
     chooseChat(chat);
     composer.current?.focus();
   }
-  const prompt = context(project, text.trim(), at, selected, memory);
+  const skills = useProjectSkills(id);
+  const availableSkills = skills.data?.filter((item) => item.approved) ?? [];
+  const {
+    selected: activeSkill,
+    explicit,
+    question,
+  } = resolveSkill(skills.data ?? [], text.trim());
+  const prompt = context(project, question, at, selected, memory, activeSkill);
   const addImage = useMutation({
     mutationFn: async (request: string) =>
       assetSchema.parse(await window.desktop.invoke("addImage", { id, request })),
@@ -278,8 +288,13 @@ export function Agent({
     },
     onError: (e) => setError(e.message),
   });
+  const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
-    addImage.isPending || task.isPending || updatingHistory || (!!id && prior.isPending);
+    unknownSkill ||
+    addImage.isPending ||
+    task.isPending ||
+    updatingHistory ||
+    (!!id && (prior.isPending || skills.isPending));
   function send() {
     if (!id) {
       save();
@@ -311,61 +326,25 @@ export function Agent({
     changeDraft("");
   }
   return (
-    <aside className="agent pane">
+    <aside className="agent pane overflow-y-auto">
       <div className="panel-title row">
         {sidebarTrigger}
-        <div className="shrink-0 leading-tight">
-          <h2>Agent</h2>
-          {id && (
-            <small
-              role="status"
-              className="block text-[11px] text-zinc-400"
-              title="OpenClaw Gateway"
-            >
+        <h2 className="mr-auto">Agent</h2>
+        {id && (
+          <small role="status" className="text-[12px] text-zinc-400" title="OpenClaw Gateway">
+            {
               {
-                {
-                  starting: "Starting…",
-                  ready: "Ready",
-                  thinking: "Thinking…",
-                  unavailable: "Unavailable",
-                }[agent.data ?? (agent.isError ? "unavailable" : "starting")]
-              }
-            </small>
-          )}
-        </div>
-        <div className="provider">
-          <span className={remote ? "remote" : ""} />
-          <select
-            aria-label="Model provider"
-            value={remote ? choice : model}
-            onFocus={() => {
-              if (id) {
-                void models.refetch();
-                void chatGPTModels.refetch();
-              }
-            }}
-            disabled={task.isPending}
-            onChange={(e) => choose(e.target.value)}
-          >
-            {available.map((m) => (
-              <option value={m} key={m}>
-                Ollama · {m}
-              </option>
-            ))}
-            {chatGPTModels.data?.map((name) => (
-              <option key={"chatgpt/" + name} value={"@chatgpt/" + name}>
-                ChatGPT · {name}
-              </option>
-            ))}
-            {subscription && !chatGPTModels.data?.includes(model) && (
-              <option disabled value={choice}>
-                ChatGPT · unavailable
-              </option>
-            )}
-            <option value="@openai">OpenAI API · gpt-4.1-mini</option>
-          </select>
-          <ChevronDown />
-        </div>
+                starting: "Starting…",
+                ready: "Ready",
+                thinking: "Thinking…",
+                unavailable: "Unavailable",
+              }[agent.data ?? (agent.isError ? "unavailable" : "starting")]
+            }
+          </small>
+        )}
+        <Button label="Agent settings" onClick={openSettings}>
+          <Settings />
+        </Button>
       </div>
       {id && (
         <ChatPicker
@@ -376,7 +355,7 @@ export function Agent({
           composer={composer}
         />
       )}
-      <div ref={list} className="grow overflow-auto px-4 pb-3">
+      <div ref={list} className="min-h-16 grow overflow-auto px-4 pb-3">
         {!messages?.length && !task.isPending ? (
           <div className="welcome">
             <h3>How can I help?</h3>
@@ -491,7 +470,9 @@ export function Agent({
                     </small>
                     <small>
                       {e.frames > clip.frames
-                        ? "Restore " + seconds(e.frames - clip.frames) + " at the end"
+                        ? "Restore " +
+                          seconds(e.frames - clip.frames) +
+                          (e.offset < clip.offset ? " at the start" : " at the end")
                         : "Remove " +
                           seconds(e.offset - clip.offset) +
                           " from start · " +
@@ -562,38 +543,22 @@ export function Agent({
         )}
       </div>
       <div className="composer">
-        <fieldset className="request-mode" disabled={task.isPending}>
-          <legend className="sr-only">Agent context</legend>
-          {["Single request", "Conversation"].map((label, i) => (
-            <label key={label}>
-              <input
-                type="radio"
-                className="sr-only"
-                name="agent-mode"
-                checked={conversational === Boolean(i)}
-                onChange={() => setConversational(Boolean(i))}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
-        <small className="context-count">
-          {memory
-            ? memory.conversation.length
-              ? "Includes " +
-                memory.conversation.length +
-                " recent " +
-                (memory.conversation.length === 1 ? "exchange" : "exchanges") +
-                " and edit history"
-              : "This chat will remember up to 3 exchanges."
-            : "Single request excludes earlier exchanges and edit history."}
-        </small>
+        {unknownSkill && <p role="status">Unknown skill. Choose one from Prompts.</p>}
+        {activeSkill && (
+          <div
+            role="status"
+            className="mb-2 truncate text-[12px] text-zinc-300"
+            title={activeSkill.description}
+          >
+            {explicit ? "Using" : "Auto-matched"} /{activeSkill.name}
+          </div>
+        )}
         {remote && (
           <p>
             {subscription ? "ChatGPT (plan)" : "OpenAI (API billing)"} will receive your question,
             clip timings, settings and notes
-            {memory?.conversation.length ? ", including recent dialogue and edit history" : ""}.
-            Review before sending.
+            {memory ? ", including recent chat context and edit outcomes" : ""}.
+            {activeSkill && " Skill instructions are included."} Review before sending.
           </p>
         )}
         {id && !remote && (models.isError || models.data?.length === 0) && (
@@ -632,7 +597,7 @@ export function Agent({
             }
           }}
         />
-        <div className="row">
+        <div className="flex items-center gap-3">
           <button type="button" className="context" onClick={() => setInspect(true)}>
             <ListVideo /> Timeline context
           </button>
@@ -653,6 +618,28 @@ export function Agent({
                   aria-label="Agent prompts"
                   finalFocus={composer}
                 >
+                  {!!availableSkills.length && (
+                    <>
+                      <div className="prompt-heading">Skills</div>
+                      {availableSkills.map((item) => {
+                        const draft =
+                          "/" + item.name + " " + (explicit ? question : text.trimStart());
+                        return (
+                          <Menu.Item
+                            key={item.name}
+                            disabled={draft.length > promptLimit}
+                            onClick={() => {
+                              changeDraft(draft);
+                              composer.current?.focus();
+                            }}
+                          >
+                            <span className="truncate">/{item.name}</span>
+                          </Menu.Item>
+                        );
+                      })}
+                      <Menu.Separator />
+                    </>
+                  )}
                   <div className="prompt-heading">Timeline</div>
                   {starters.map(({ Icon, label }) => (
                     <Menu.Item
@@ -688,6 +675,41 @@ export function Agent({
               </Menu.Positioner>
             </Menu.Portal>
           </Menu.Root>
+        </div>
+        <div className="row mt-2">
+          <div className="provider">
+            <span className={remote ? "remote" : ""} />
+            <select
+              aria-label="Model provider"
+              value={remote ? choice : model}
+              onFocus={() => {
+                if (id) {
+                  void models.refetch();
+                  void chatGPTModels.refetch();
+                }
+              }}
+              disabled={task.isPending}
+              onChange={(e) => choose(e.target.value)}
+            >
+              {available.map((m) => (
+                <option value={m} key={m}>
+                  Ollama · {m}
+                </option>
+              ))}
+              {chatGPTModels.data?.map((name) => (
+                <option key={"chatgpt/" + name} value={"@chatgpt/" + name}>
+                  ChatGPT · {name}
+                </option>
+              ))}
+              {subscription && !chatGPTModels.data?.includes(model) && (
+                <option disabled value={choice}>
+                  ChatGPT · unavailable
+                </option>
+              )}
+              <option value="@openai">OpenAI API · gpt-4.1-mini</option>
+            </select>
+            <ChevronDown />
+          </div>
           <Button
             label={id ? "Send request" : "Choose a project folder to ask the agent"}
             variant="secondary"
@@ -701,10 +723,17 @@ export function Agent({
       </div>
       {inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
+          {selected && clip && (
+            <p>
+              Selected clip · {asset?.name ?? clip.card} · {clip.track} · {clip.id}
+            </p>
+          )}
           <p>
             {remote
               ? "OpenAI receives the text below after you confirm."
-              : "Clawcut handles simple duration trims locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
+              : activeSkill
+                ? "OpenClaw sends the text below, including skill instructions, to Ollama."
+                : "Clawcut handles simple duration trims locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
             Clawcut saves the last 100 exchanges in this project.
           </p>
           {memory ? (
@@ -712,12 +741,12 @@ export function Agent({
               <h3>Previous actions</h3>
               <p>For reference only. Each new proposal starts from the current timeline.</p>
               <pre>{JSON.stringify(memory.previousActions, null, 2)}</pre>
-              <h3>Conversation</h3>
-              <p>Up to three recent exchanges from this chat. Long messages are shortened.</p>
+              <h3>Recent discussion</h3>
+              <p>Up to three turns from this chat. Edit requests appear above as outcomes only.</p>
               <pre>{JSON.stringify(memory.conversation, null, 2)}</pre>
             </>
           ) : (
-            <p>Single requests exclude earlier messages and edit history.</p>
+            <p>This chat has no previous messages.</p>
           )}
           <h3>Current request and timeline</h3>
           <pre>

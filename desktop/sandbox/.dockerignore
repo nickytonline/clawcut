@@ -1,3 +1,6 @@
 *
 !Dockerfile
 !bridge.mjs
+!workspace-skills.mjs
+!skills/.gitkeep
+!skills/*/SKILL.md

@@ -89,11 +89,58 @@ timing and shutdown.
 
 ### Project settings
 
-Open a saved project and choose **File → Project Settings…**. The dialog shows
-the project folder and the sites this project's agent may reach. External
-access starts blocked. Importing media through the editor still works.
+The project folder stays above the **Agent** tabs. The gear in the agent
+panel opens **Skills**. **File → Project Settings…** opens **Network**.
 
-<img src="docs/images/project-settings.png" width="520" alt="Project Settings with subdomains enabled for example.com and exact access for assets.nickyt.co" />
+#### Skills
+
+Choose **Add a skill**. On macOS the same picker accepts a folder containing
+`SKILL.md` or a single Markdown file. On Windows and Linux, select the Markdown
+file itself. The Markdown file can be up to 64 KB (65,536 bytes), including
+the YAML header. Clawcut keeps the full instructions. Adding or removing a
+skill saves immediately. Clawcut stores the project copy in `skills/<name>/`.
+Removing a skill moves that copy to the Trash.
+
+Clawcut syncs approved project instructions to
+[OpenClaw’s workspace skills directory](https://docs.openclaw.ai/tools/skills)
+at `/sandbox/skills/`. The sandbox is temporary. The project stays on your
+computer and is never mounted. No second installation is needed.
+
+Built-in skills ship in the sandbox image. To add one as a developer, put
+`<name>/SKILL.md` in the repository’s `desktop/sandbox/skills/` directory
+and run `npm run setup:openclaw` before opening a new sandbox.
+
+If a cloud-only skill fails to read on macOS, Clawcut asks macOS to download
+the selection and retries once. If it remains unavailable, right-click the
+item in Finder, choose [Download Now](https://support.apple.com/guide/mac-help/mchlc994344b/mac),
+and add it again after the download finishes.
+
+For example, save the following as `pacing.md` and add it to the project.
+
+```markdown
+---
+name: pacing
+description: Review pacing and clip durations
+---
+Report the longest clip and suggest one way to tighten the demo.
+```
+
+Use **Prompts** or type `/pacing` for a read-only review. A plain Markdown
+file also works. Clawcut takes its command name from the filename and its
+description from the first line. **Use automatically** matches words from
+the current request against the skill name and description. The composer
+shows the match before you send. Ties leave the choice to you.
+
+Only the selected skill's name, description and instructions enter the model
+request. Inspect them in **Timeline context**. A folder import keeps regular
+supporting files, skipping hidden entries and links. Scripts never run.
+Review and enable copied or changed skills locally before use. A skill cannot
+authorize an edit, grant network access or change the agent's tools.
+
+#### Network
+
+External access starts blocked. Importing media through the editor still works.
+**Clear list** and **Save** stay visible as you scroll.
 
 1. Enter a hostname such as `example.com` and choose **Add**. Leave
    **Include subdomains** off to allow just that hostname.
@@ -204,13 +251,16 @@ to 23 frames. FFmpeg runs separately for preview and export.
 The hatched area shows the proposed removal. **Preview trim** shows the
 shorter cut in the viewer and timeline. Use **Show original** to compare,
 **Apply edits** to commit one undoable change, or **Dismiss** to discard it.
-In **Conversation**, you can follow a duration trim with “I mean 0,75 seconds”
+You can follow a duration trim with “I mean 0,75 seconds”
 or “Actually, make it seven seconds instead.”
 
 Ambiguous targets, multi-step requests and audio analysis still use OpenClaw.
-For “Trim the dead air at both ends”, select a recording with audio. The
-generated Overview video has no embedded audio. Selecting a remote provider keeps
-the confirmation step for every request, including trims.
+Select a clip on the video, voice or music track and ask “Trim the dead air
+from this clip.” Clawcut uses the selection when you send the message, even
+if the last edit was on a different clip. Check **Timeline context** to see
+the selected filename and track. The analysis checks both ends and preserves
+pauses in the middle. In the demo, select the voiceover because the Overview
+video has no embedded audio. Remote providers still require confirmation.
 
 ### OpenShell setup
 
@@ -315,23 +365,21 @@ choice. Clawcut never switches from your plan to API billing automatically.
 - The **OpenAI API** option requires `OPENAI_API_KEY` in the desktop environment,
   a model selection and native confirmation of each request. Clawcut never
   attaches media, file paths or transcript phrases. Check any text you type
-  into questions and notes, including earlier messages in Conversation mode.
-- **Single request** is the default. Each request includes the live timeline
-  and excludes chat history. Switch to **Conversation** at any point to
-  include up to three recent exchanges in the active chat, even if the first
-  request was a one-off. **Timeline context** shows previous actions and
-  dialogue separately. The latest question is the only new instruction.
-- Try “Keep the first five seconds of Overview.mp4”. Apply the edit, switch
-  to **Conversation**, then ask “Actually, make it seven seconds instead.”
-  On a twelve-second original this proposes restoring two seconds at the end.
-  Each proposal requires approval. You can also revise a pending proposal
-  before accepting it.
+  into questions and notes, including earlier discussion in the active chat.
+- Every request uses the live timeline and up to three recent turns in this
+  chat. **Timeline context** shows discussion separately from edit outcomes.
+  The original commands stay visible in chat. Only the latest message can
+  request an edit. If a request is unclear, name the change and its target.
+- Try “Cut five seconds from the beginning of the selected clip.” Apply the
+  proposal and ask “How long is it now?” On a 20-second clip, the answer
+  should be 15 seconds. “Actually, make that three seconds” proposes restoring
+  two seconds at the start. “Take another two seconds off” requests a new
+  removal from the current start. Review each proposal before applying it.
 - **New chat** clears the panel, draft and pending proposal. Use the history
   menu next to it to reopen a saved chat. Clawcut stores the project's last
   100 completed exchanges across all chats in `.clawcut/conversation.json`.
   Older messages without a chat ID appear together. Press ↑ in an empty
   composer to recall a previous question from any chat in the project.
-  Switching back to **Single request** immediately excludes history.
 - The response contract is `{answer, edits}` with at most ten edits.
   `src/model.ts` defines the strict schemas and operations. Supported
   proposals are trim (source offset and duration in frames), mute, layout,
@@ -381,6 +429,25 @@ preview with an export. Export again and check that both versions remain.
 The browser demo cannot exercise Electron video seeking or OpenShell.
 Use the desktop app for those checks. The default test suite skips the
 ignored OpenClaw runtime under `.clawcut/` and needs no model or Docker.
+
+### Conversation checks
+
+Run `npm run test:conversation` for the deterministic regression suite.
+It exercises chat isolation, corrections, replayed model responses and
+tool calls without model weights. GitHub Actions runs it on pull requests
+and pushes to main.
+
+To run the live evals locally, start Ollama and run `ollama pull qwen3:14b`
+if the model isn't installed. Then run `npm run eval:conversation`.
+The eval sends only synthetic timeline data to local Ollama. It checks the
+model's raw decisions using Clawcut's prompt and parser before the broker
+can reject a replay. It never runs a tool, starts OpenClaw or reads your
+projects.
+
+We'd like to run the live evals in CI once we have a runner with enough
+memory. For now, the [standard GitHub-hosted Linux runner for private repositories](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-private-repositories)
+has 8 GB of RAM. The [`qwen3:14b` model weights](https://ollama.com/library/qwen3:14b)
+alone are 9.3 GB, so we run these evals locally.
 
 ### OpenShell integration tests
 

@@ -10,7 +10,7 @@ The guest bounds the response to 8 MiB. The desktop runs the media worker using 
 
 With Ollama selected, Electron checks the complete request after verifying the timeline context. “Keep the first five seconds of Overview.mp4” calls the local trim broker directly. At 30 fps the retained range is 150 frames starting at the clip’s current source offset. The broker validates the proposal and publishes the same job events as an MCP call. The chat records **Local trim** as the source.
 
-The command must identify one clip by name, selection or playhead. If a filename appears more than once on the timeline, select the intended instance. In Conversation, a correction such as “I mean 0,75 seconds” can refer to the immediately preceding pending or applied duration proposal. The normal source and revision limits still apply.
+The command must identify one clip by name, selection or playhead. If a filename appears more than once on the timeline, select the intended instance. A correction such as “I mean 0,75 seconds” can refer to the most recent pending or applied duration proposal within the last three turns, even after discussion. The normal source and revision limits still apply.
 
 ## Model requests
 
@@ -49,18 +49,23 @@ OpenClaw lists tools before the relay asks Ollama for a JSON decision. For tool 
 
 ## Following up on an edit
 
-Each request starts a fresh session on the same project Gateway. In Conversation mode the request contains two optional history sections, both scoped to the last three turns of the selected chat. The turn number links dialogue to the edit outcome.
+Each request starts a fresh session on the same project Gateway. Each follow-up contains two optional history sections, both scoped to the last three turns of the selected chat. Turn numbers preserve the order across both sections.
 
 - `previousActions` describes changes by clip ID and outcome. The editor records `unapplied`, `dismissed`, `applied` or `undone`. Redo restores `applied`. Earlier exchanges without recorded edits have no action entry.
-- `conversation` contains short user and assistant excerpts. New chat starts empty. Single requests omit both sections.
+- `conversation` contains short user and assistant excerpts only for turns without proposals. New chat omits both sections.
+
+The desktop checks only the current message for a requested operation. It uses a read-only prompt for discussion, rejects mixed replies that include unrequested operations and checks trim and image requests again before any tool work. The check recognizes common English requests. When the action is unclear, the agent can ask for a more explicit request. Every proposal still needs approval.
 
 For “actually, seven seconds instead”, the previous edit can identify a single `followUpClipId`. If a 360-frame clip was trimmed to 150 frames, the editor can grant a `revision` up to 360 frames while the same source, in point and 150-frame duration still match. The broker computes a new 210-frame proposal from the current in point. An unapproved five-second proposal leaves the live clip at 360 frames, so the seven-second proposal trims it directly. No historical operation is executed. The editor drops unchanged settings, repeated identical edits and existing comments at the same frame. It validates source bounds and audio overlap before review.
+
+For a removal from the start, the editor also records the previous in point. With a matching live range, “actually, make that three seconds” measures from the previous in point and preserves the end. “Take another two seconds off” measures from the current in point. Dismissed and undone changes cannot supply a revision.
 
 ## Trim modes
 
 | Mode            | Behavior                                                                                                                                                                     |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `first_seconds` | Round seconds to the nearest frame and keep that many frames from the current in point.                                                                                      |
+| `remove_start`  | Remove the requested number of seconds from the beginning while preserving the source end. |
 | `first_half`    | Keep the first half, rounding down to a whole frame.                                                                                                                         |
 | `edge_silence`  | Measure audio peaks across channels in 1,600-sample windows at 48 kHz. Trim each edge with at least nine consecutive frames below −45 dBFS, leaving three frames of padding. |
 

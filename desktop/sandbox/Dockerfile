@@ -4,6 +4,8 @@ RUN npm install --global --install-strategy=nested --no-audit --no-fund openclaw
     && mkdir -p /sandbox && chown node:node /sandbox \
     && printf 'synthetic test fixture\n' > /clawcut-denied.txt \
     && chmod 0444 /clawcut-denied.txt
+COPY --chown=node:node skills/ /sandbox/skills/
+COPY workspace-skills.mjs /usr/local/lib/workspace-skills.mjs
 COPY bridge.mjs /usr/local/lib/clawcut-bridge.mjs
 WORKDIR /sandbox
 USER node

@@ -50,6 +50,21 @@ it("edits, undoes, adds a note and inspects local context in the sample workspac
     await click(".context");
     expect(el.querySelector("pre")?.textContent).toContain("Tighten this section");
     await click("dialog .btn");
+    for (const [id, name, track] of [
+      ["c2", "Insights.mov", "video"],
+      ["c4", "Voiceover.wav", "voice"],
+    ]) {
+      await act(async () => el.querySelector<HTMLButtonElement>(`[data-clip="${id}"]`)!.click());
+      await act(async () => el.querySelector<HTMLButtonElement>(".composer .context")!.click());
+      expect(el.querySelector("dialog")?.textContent).toContain(name);
+      const prompt = el.querySelector("pre")!.textContent;
+      expect(prompt).not.toContain(name);
+      expect(JSON.parse(prompt)).toMatchObject({
+        selected: id,
+        clips: expect.arrayContaining([expect.objectContaining({ id, track })]),
+      });
+      await act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
+    }
     await click('[aria-label="Play"]');
     expect(el.querySelector('[aria-label="Pause"]')).toBeTruthy();
     await click('[aria-label="Pause"]');
@@ -268,9 +283,21 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
         return sample();
       case "models":
         return ["offline:1b", "other:2b"];
+      case "projectSettings":
+        return { folder: "/demo", domains: [], approved: true };
       case "reports":
-      case "conversation":
+      case "skills":
         return [];
+      case "conversation":
+        return [
+          {
+            chatId: "f82f1b51-639e-4beb-a7f8-dcc2f0dc652c",
+            question: "Different chat",
+            answer: "Other answer",
+            model: "test",
+          },
+          { chatId: "legacy", question: "Recent question", answer: "Recent answer", model: "test" },
+        ];
       case "changed":
         return false;
       case "preview":
@@ -307,6 +334,37 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     await act(async () => dispatch("open"));
     await settle();
     expect(el.textContent).toContain("offline:1b");
+    const gear = el.querySelector<HTMLButtonElement>(
+      '.agent .panel-title [aria-label="Agent settings"]',
+    )!;
+    expect(gear.title).toBe("Agent settings");
+    await act(async () => gear.click());
+    await vi.waitFor(async () => {
+      await settle();
+      expect(el.querySelector("dialog .project-settings")).toBeTruthy();
+    });
+    expect(el.querySelector('dialog[aria-label="Project Settings"]')).toBeTruthy();
+    expect(el.querySelector('dialog [role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
+      "Skills",
+    );
+    await act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
+    expect(el.textContent).not.toContain("Single request");
+    expect(el.querySelector(".composer [type=radio]")).toBeNull();
+    const inspect = () =>
+      act(async () => el.querySelector<HTMLButtonElement>(".composer .context")!.click());
+    const close = () =>
+      act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
+    await inspect();
+    expect(el.querySelector("dialog")?.textContent).toContain("Recent question");
+    expect(el.querySelector("dialog")?.textContent).not.toContain("Different chat");
+    await close();
+    await act(async () =>
+      el.querySelector<HTMLButtonElement>(".chat-picker button:last-child")!.click(),
+    );
+    await inspect();
+    expect(el.querySelector("dialog")?.textContent).toContain("This chat has no previous messages");
+    expect(el.querySelector("dialog")?.textContent).not.toContain("Recent question");
+    await close();
     await act(() => {
       el.querySelector<HTMLButtonElement>(".suggest")!.click();
     });

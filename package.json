@@ -22,6 +22,8 @@
     "format": "vp fmt src desktop",
     "lint": "vp lint -c vite.lint.config.ts src desktop",
     "build:model": "tsc src/model.ts src/domains.ts --ignoreConfig --outDir out --target es2023 --module nodenext --skipLibCheck --strict",
+    "test:conversation": "npm run build:model && vp test run desktop/conversation.test.mjs desktop/project-skills.test.mjs src/ProjectSettings.test.tsx desktop/direct-trim.test.mjs desktop/media-mcp.test.mjs src/Editor.test.tsx && vp test run desktop/main.test.mjs -t \"rejects replayed relative trims|checks the skill preview\"",
+    "eval:conversation": "npm run build:model && node --test tests/conversation.eval.mjs",
     "test:openshell": "npm run build:model && node --test tests/openshell.integration.mjs"
   },
   "dependencies": {
@@ -36,6 +38,7 @@
     "react-dom": "^19.2.0",
     "tldts": "^7.4.16",
     "xstate": "^5.24.0",
+    "yaml": "^2.9.1",
     "zod": "^4.3.0",
     "zustand": "^5.0.0"
   },

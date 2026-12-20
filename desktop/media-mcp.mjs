@@ -10,6 +10,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { imageURL } from "./image-import.mjs";
+import { clarifyEdit, correction, requestedClip, requestedEdit } from "./edit-intent.mjs";
 import { domainName } from "../out/domains.js";
 import { apply, fps, mediaJob, namedClips, reply } from "../out/model.js";
 
@@ -21,7 +22,7 @@ export const trim = z.strictObject({
 const tool = {
   name: "propose_trim",
   description:
-    "Propose a timeline trim for review. first_seconds sets the duration from the current in point (set seconds), first_half keeps the first half, edge_silence measures and removes only quiet edges. Use a timeline clip ID.",
+    "Propose a timeline trim for review. first_seconds sets the duration, remove_start cuts seconds off the beginning, first_half keeps the first half, edge_silence measures and removes only quiet edges. Use a timeline clip ID.",
   inputSchema: z.toJSONSchema(trim, { target: "draft-7" }),
 };
 export const toolName = "media__" + tool.name;
@@ -122,7 +123,7 @@ async function proposeImage(options, log) {
 // Require 300 ms of silence and leave 100 ms to protect speech.
 const remove = (n) => (n >= 9 ? n - 3 : 0);
 
-async function propose(project, args, analyze, revision) {
+async function propose(project, args, analyze, revision, question) {
   const clip = project.clips.find((c) => c.id === args.clipId);
   const asset = project.assets.find((a) => a.id === clip?.asset);
   if (!clip || !asset || asset.kind === "image") {
@@ -131,13 +132,32 @@ async function propose(project, args, analyze, revision) {
   let offset = clip.offset,
     frames;
   let detail = "";
+  let limit = clip.frames;
   if (args.mode === "first_half") {
     frames = Math.floor(clip.frames / 2);
+  } else if (args.mode === "remove_start") {
+    if (!args.seconds) {
+      return explain("How many seconds should I remove from the start?");
+    }
+    const origin =
+      revision?.clipId === clip.id &&
+      correction.test(question.toLowerCase().replace(/^please +/, ""))
+        ? (revision.originalOffset ?? clip.offset)
+        : clip.offset;
+    limit += clip.offset - origin;
+    offset = origin + Math.round(args.seconds * fps);
+    frames = clip.offset + clip.frames - offset;
+    if (frames < 1) {
+      return explain("Leave at least one frame at the end of the clip.");
+    }
   } else if (args.mode === "first_seconds") {
     if (!args.seconds) {
       return explain("How many seconds from the beginning should I keep?");
     }
     frames = Math.round(args.seconds * fps);
+    if (revision?.clipId === clip.id) {
+      limit = Math.min(revision.maxFrames, asset.frames - offset);
+    }
   } else {
     const noAudio =
       "This clip has no usable audio. Select the narration clip to analyze it separately.";
@@ -176,10 +196,6 @@ async function propose(project, args, analyze, revision) {
   if (frames === clip.frames) {
     return explain("The clip already has that duration.");
   }
-  const limit =
-    args.mode === "first_seconds" && revision?.clipId === clip.id
-      ? Math.min(revision.maxFrames, asset.frames - offset)
-      : clip.frames;
   if (frames < 1 || frames > limit) {
     return explain("Choose a duration between one frame and " + limit + " frames for this cut.");
   }
@@ -193,12 +209,12 @@ async function propose(project, args, analyze, revision) {
 }
 
 // Both the desktop command parser and authenticated MCP calls use this broker.
-export async function runTrim({ project, analyze, memory, publish }, input) {
+export async function runTrim({ project, analyze, memory, publish, question = "" }, input) {
   const args = trim.parse(input);
   const job = { job: randomUUID(), clipId: args.clipId, mode: args.mode };
   publish({ ...job, phase: "running" });
   try {
-    const result = reply.parse(await propose(project, args, analyze, memory?.revision));
+    const result = reply.parse(await propose(project, args, analyze, memory?.revision, question));
     publish({ ...job, phase: "succeeded" });
     return result;
   } catch (error) {
@@ -303,6 +319,13 @@ export function mediaServer(options, token = randomUUID(), log) {
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;
+        if (
+          parsed.data.tool !== networkToolName &&
+          !requestedEdit(question, parsed.data.tool === imageToolName ? "image" : "trim")
+        ) {
+          result = clarifyEdit();
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        }
         if (parsed.data.tool === imageToolName) {
           result = await proposeImage(options, log);
           return { content: [{ type: "text", text: JSON.stringify(result) }] };
@@ -342,9 +365,10 @@ export function mediaServer(options, token = randomUUID(), log) {
         if (matches.length > 1 && !target) {
           result = explain("Several clips match. Select the one you want to trim and ask again.");
         } else if (
-          target &&
-          args.clipId !== target &&
-          (matches.length || args.clipId !== memory?.followUpClipId)
+          !requestedClip(options, args.clipId) ||
+          (target &&
+            args.clipId !== target &&
+            (matches.length || args.clipId !== memory?.followUpClipId))
         ) {
           result = explain(
             "The proposed clip doesn't match the target. Select the clip and ask again.",

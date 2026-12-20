@@ -430,9 +430,9 @@ export function Editor() {
       if (busy) {
         return;
       }
-      if (action === "projectSettings") {
+      if (action === "projectSettings" || action === "agentSettings") {
         stop();
-        show(!desktop ? "desktop" : id ? "projectSettings" : "folder");
+        show(!desktop ? "desktop" : id ? action : "folder");
         return;
       }
       const logAction = action === "logs" || action === "openShellLogs";
@@ -816,6 +816,7 @@ export function Editor() {
           />
           <Agent
             sidebarTrigger={agent.open && agentTrigger}
+            openSettings={() => command("agentSettings")}
             review={review}
             updatingHistory={updatingHistory}
             dismissed={(request) => record.mutate({ request, outcome: "dismissed" })}
@@ -922,12 +923,16 @@ export function Editor() {
             </div>
           </>,
         )}
-      {modal === "projectSettings" &&
+      {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(
           "Project Settings",
           <Suspense fallback={<p role="status">Loading project settings…</p>}>
-            <ProjectSettings key={id} id={id} />
+            <ProjectSettings
+              key={id}
+              id={id}
+              initialTab={modal === "agentSettings" ? "skills" : "network"}
+            />
           </Suspense>,
         )}
       {modal === "settings" &&
@@ -948,7 +953,9 @@ export function Editor() {
             {id && (
               <section className="mt-5 border-t border-zinc-700 pt-4">
                 <h3 className="font-semibold">Current project</h3>
-                <p className="my-2 text-zinc-300">Manage agent network access for {p.name}.</p>
+                <p className="my-2 text-zinc-300">
+                  Manage agent skills and network access for {p.name}.
+                </p>
                 <button className="soft" type="button" onClick={() => command("projectSettings")}>
                   <ShieldCheck /> Project settings
                 </button>

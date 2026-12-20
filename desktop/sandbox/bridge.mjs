@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { workspaceSkills } from "./workspace-skills.mjs";
 
 const home = "/sandbox";
 const configPath = home + "/openclaw.json";
@@ -62,7 +63,9 @@ const server = createServer((req, res) => {
 
 const input = createInterface({ input: process.stdin });
 const lines = input[Symbol.asyncIterator]();
-const { config, port } = JSON.parse((await lines.next()).value);
+const { config, port, skills } = JSON.parse((await lines.next()).value);
+const installSkills = await workspaceSkills(home);
+await installSkills(skills);
 const token = randomUUID();
 config.gateway = {
   mode: "local",
@@ -132,8 +135,11 @@ try {
   }
   send({ ready: true });
   for await (const line of lines) {
-    const { turn, id, status, type, body } = JSON.parse(line);
-    if (turn) {
+    const { turn, id, status, type, body, skills: update } = JSON.parse(line);
+    if (update) {
+      // This stream is ordered. Finish the refresh before accepting another turn.
+      await installSkills(update);
+    } else if (turn) {
       if (active) {
         throw Error("Concurrent turns");
       }

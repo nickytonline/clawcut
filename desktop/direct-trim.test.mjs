@@ -10,6 +10,8 @@ it.each([
   ["Keep only the first half of the video clip at the playhead.", "c1"],
   ["Trim Projects to 1 second", "c1", 1],
   ["Cut the selected clip in half", "c4"],
+  ["Cut this clip in half", "c4"],
+  ["Trim this to five seconds", "c4", 5],
   ["Please trim to 0.75s", "c4", 0.75],
 ])("resolves the whole command %s", (question, clipId, seconds) => {
   expect(directTrim(sample(), question, 360, "c4")).toEqual(
@@ -32,7 +34,7 @@ it("respects repeated clips and computes a reviewable trim from the current in p
 
 it.each([
   "Don't trim Dashboard.mov to 5 seconds",
-  "Cut 5 seconds from the beginning of Dashboard.mov",
+  "Cut 5 seconds from the beginning or the end of Dashboard.mov",
   "Trim Dashboard.mov and Projects.mov to 5 seconds",
   "Keep the first 5 seconds of Dashboard.mov and mute it",
   "Trim Dashboard.mov to 5 seconds from the end",

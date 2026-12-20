@@ -9,6 +9,7 @@ import { z } from "zod";
 import {
   chatId,
   chatContext,
+  recentTurns,
   conversation,
   outcome,
   prepareReply,
@@ -25,10 +26,13 @@ import {
 } from "../out/model.js";
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
+import { loadSkills, updateSkills } from "./project-skills.mjs";
+import { resolveSkill } from "../out/skills.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { createProjectAgent, localModels } from "./openclaw.mjs";
+import { clarifyEdit, requestedClip, requestedEdit } from "./edit-intent.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 
@@ -132,10 +136,18 @@ function startAgent(s) {
         : "External network access blocked by default",
   );
   s.agent = createProjectAgent(s.root, s.log, approved ? domains : []);
+  s.agent.setSkills(s.skills);
+}
+
+function syncSkills(s, items) {
+  s.skills = items;
+  s.agent.setSkills(items);
+  return items;
 }
 
 async function activate(next) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
+  next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   retire();
   session = next;
   for (const [kind, window] of logWindows) {
@@ -176,7 +188,7 @@ async function choose(create) {
   }
   const raw = create ? undefined : await read(root, "project.json");
   const p = projectSchema.parse(create ? empty(path.basename(root)) : JSON.parse(raw));
-  for (const dir of ["media", ".clawcut", ".clawcut/tmp", "exports"]) {
+  for (const dir of ["media", ".clawcut", ".clawcut/tmp", "exports", "skills"]) {
     await fs.mkdir(path.join(root, dir), { recursive: true });
     await inside(root, dir);
   }
@@ -336,7 +348,7 @@ async function openStarter() {
     await fs.mkdir(root, { recursive: true });
   }
   const project = await createStarter(root);
-  for (const directory of ["media", ".clawcut", ".clawcut/tmp", "exports"]) {
+  for (const directory of ["media", ".clawcut", ".clawcut/tmp", "exports", "skills"]) {
     await fs.mkdir(path.join(root, directory), { recursive: true });
   }
   const raw = await fs.readFile(path.join(root, "project.json"), "utf8");
@@ -780,6 +792,37 @@ async function request(event, action, data) {
       return showLogs(s, "project");
     case "showOpenShellLogs":
       return showLogs(s, "openshell");
+    case "skills":
+      return syncSkills(s, await loadSkills(s.root, app.getPath("userData")));
+    case "updateSkills": {
+      if (s.savingSkills || s.asking) {
+        throw Error("Wait for the current request to finish.");
+      }
+      s.savingSkills = true;
+      try {
+        let picked;
+        if (data.change?.action === "add") {
+          const result = await dialog.showOpenDialog(win, {
+            title: "Add a skill",
+            buttonLabel: "Add",
+            properties:
+              process.platform === "darwin" ? ["openFile", "openDirectory"] : ["openFile"],
+            filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
+          });
+          if (result.canceled || s !== session) {
+            return null;
+          }
+          picked = result.filePaths[0];
+        }
+        const items = await updateSkills(s.root, app.getPath("userData"), data.change, {
+          picked,
+          trash: (file) => shell.trashItem(file),
+        });
+        return syncSkills(s, items);
+      } finally {
+        s.savingSkills = false;
+      }
+    }
     case "projectSettings":
       return { folder: s.root, ...s.network };
     case "saveProjectSettings": {
@@ -894,14 +937,18 @@ async function request(event, action, data) {
   }
   if (action === "ask") {
     const chat = chatId.parse(data.chatId);
-    const question = z.string().trim().min(1).max(1500).parse(data.question);
+    const message = z.string().trim().min(1).max(1500).parse(data.question);
+    const skills = syncSkills(s, await loadSkills(s.root, app.getPath("userData")));
+    const { question, selected: activeSkill, explicit } = resolveSkill(skills, message);
+    if (explicit && !activeSkill) {
+      throw Error("Unknown skill. Check Agent settings.");
+    }
     await s.historyWrite;
-    const exchanges =
-      data.conversation === true ? (await messages(s)).filter((m) => m.chatId === chat) : undefined;
-    const memory = exchanges && chatContext(p, exchanges);
+    const exchanges = (await messages(s)).filter((m) => m.chatId === chat);
+    const memory = chatContext(p, exchanges);
     const at = z.int().nonnegative().parse(data.at);
     const selected = z.string().max(64).optional().parse(data.selected);
-    const prompt = context(p, question, at, selected, memory);
+    const prompt = context(p, question, at, selected, memory, activeSkill);
     const requestPrompt = z.string().max(100_000).parse(data.prompt);
     if (requestPrompt !== prompt) {
       throw Error("Timeline context changed; send the request again");
@@ -939,14 +986,23 @@ async function request(event, action, data) {
     const log = s.log.request();
     const started = performance.now();
     try {
-      const direct = !remote && directTrim(p, question, at, selected, exchanges?.at(-1)?.review);
+      const direct =
+        !remote &&
+        !activeSkill &&
+        directTrim(
+          p,
+          question,
+          at,
+          selected,
+          recentTurns(exchanges).findLast((m) => m.review)?.review,
+        );
       log.record(
         "Clawcut",
         "request.started",
         direct ? "Local trim requested" : "Agent prompt received",
         {},
         "info",
-        { prompt: question },
+        { prompt: message },
       );
       function imageFailure(reason, message) {
         log.record("Broker", "image.failed", message, { reason }, "warn");
@@ -1034,7 +1090,16 @@ async function request(event, action, data) {
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
       }
-      const { response, changes } = prepareReply(p, result, memory?.revision);
+      const proposal =
+        !direct &&
+        result.edits.some(
+          (edit) =>
+            !requestedEdit(question, edit.op) ||
+            (edit.op !== "note" && edit.op !== "comment" && !requestedClip(options, edit.id)),
+        )
+          ? clarifyEdit()
+          : result;
+      const { response, changes } = prepareReply(p, proposal, memory?.revision);
       if (image) {
         changes.push({ description: "Add image to assets" });
       }
@@ -1043,7 +1108,7 @@ async function request(event, action, data) {
         {
           chatId: chat,
           completedAt: new Date().toISOString(),
-          question,
+          question: message,
           answer: response.answer,
           model: direct ? "Local trim" : remote === "chatgpt" ? "ChatGPT · " + model : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,

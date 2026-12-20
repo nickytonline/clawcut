@@ -31,10 +31,10 @@ const server = await createServer({
           return;
         }
         const name = path.relative(process.cwd(), file).split(path.sep).join("/");
-        if (name === "src/model.ts" || name === "src/domains.ts") {
+        if (name === "src/model.ts" || name === "src/domains.ts" || name === "src/skills.ts") {
           rebuildModel = true;
         } else if (
-          !/^desktop\/(main\.mjs|preview\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell\.mjs|project-log\.mjs|project-network\.mjs|python\.mjs|image-import\.mjs|log-files\.mjs|media-mcp\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
+          !/^desktop\/(main\.mjs|preview\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell\.mjs|project-log\.mjs|project-network\.mjs|project-skills\.mjs|project-files\.mjs|edit-intent\.mjs|python\.mjs|image-import\.mjs|log-files\.mjs|media-mcp\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
             name,
           )
         ) {

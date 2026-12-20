@@ -15,6 +15,16 @@ The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA Ope
 
 A healthy Gateway stays warm across saves, model changes and chat changes. A bounded 24-hour sandbox lifetime limits orphaned processes if Electron exits abruptly. When the runtime expires the next model request starts a replacement.
 
+## Project skills
+
+The agent gear opens **Project Settings → Agent → Skills**. Imports write a project copy to `skills/<name>/SKILL.md`. The desktop checks the current Markdown against a locally approved digest tied to this project. A shared or modified skill stays inactive until the editor reviews it and chooses **Enable on this computer**. Scripts and supporting files are never executed or sent to a model.
+
+Clawcut sets the OpenClaw workspace to `/sandbox`. After verifying isolation and before starting the Gateway, the bridge writes approved instructions to [OpenClaw’s workspace skills directory](https://docs.openclaw.ai/tools/skills) at `/sandbox/skills/<name>/SKILL.md`. The project folder on the Mac stays unmounted. Changes travel over the existing private bridge. The next turn waits for queued writes. Checking settings or sending a request refreshes the list, including removal of changed or revoked skills. A fresh sandbox repopulates it from the project and the app.
+
+The repository’s `desktop/` directory contains Electron and the sandbox image source. Put built-in definitions in `desktop/sandbox/skills/<name>/SKILL.md`. The editor reads this directory for its skill list. Building the image with `npm run setup:openclaw` copies the Markdown into `/sandbox/skills/`, so these skills need no shared host folder. There are currently no bundled definitions. Project settings cannot delete a built-in. An approved project skill with the same name takes precedence until removed, when the bridge restores the built-in. The bridge emits only the name, description, invocation preference and Markdown instructions. The model relay sends only the selected skill to the chosen provider.
+
+The desktop resolves an explicit `/name` or a unique automatic match against the latest message. Automatic matching is off by default and unavailable when the skill declares `disable-model-invocation: true`. The desktop checks the resulting prompt against the preview. Only the user's text after the command can authorize an edit. A bare skill command requests a read-only review.
+
 ## Project network permissions
 
 **File → Project Settings…** shows the resolved project folder and a list of allowed hosts. Each entry is exact unless **Include subdomains** is checked. For `example.com`, that adds the recursive pattern `**.example.com` alongside the exact host. The extra rule includes multiple levels of subdomains. Public suffixes and shared hosting suffixes such as `github.io` cannot receive recursive grants.
@@ -25,8 +35,8 @@ Finish any active turn before choosing **Save**. Clawcut automatically closes th
 
 ## One question
 
-1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim goes directly to the [media broker](media-jobs.md), even during startup.
-2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. **Single request** omits history. **Conversation** adds up to three exchanges from the selected chat. The last 100 completed exchanges live in `.clawcut/conversation.json`.
+1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim without a skill goes directly to the [media broker](media-jobs.md), even during startup.
+2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. Each request includes up to three turns from the selected chat. Discussion uses short excerpts. Turns with proposals contribute only edit outcomes. New chat starts empty. The last 100 completed exchanges live in `.clawcut/conversation.json`.
 3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. Both the optional ChatGPT plan and OpenAI API routes require native confirmation every time. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching trim, network check or image import. The sandbox has no mount of the project or Desktop.
 4. The temporary listener closes. A proposal needs review before it changes the timeline. A failed request is never replayed automatically.
 

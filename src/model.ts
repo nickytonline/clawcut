@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Skill } from "./skills.js";
 
 export const fps = 30;
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
@@ -257,7 +258,7 @@ export const imagePreview = z.strictObject({
 export const editorReply = reply.extend({ image: imagePreview.optional() });
 export type EditorReply = z.infer<typeof editorReply>;
 export type Reply = z.infer<typeof reply>;
-type Revision = { clipId: string; maxFrames: number };
+type Revision = { clipId: string; maxFrames: number; originalOffset?: number };
 export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
   for (const e of z.array(operation).max(10).parse(edits)) {
     if (e.op === "comment") {
@@ -278,7 +279,12 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
         if (e.op === "trim") {
           const limit =
             revision?.clipId === c.id && e.offset === c.offset ? revision.maxFrames : c.frames;
-          if (e.offset < c.offset || e.offset + e.frames > c.offset + limit) {
+          const restoresStart =
+            revision?.clipId === c.id &&
+            revision.originalOffset !== undefined &&
+            e.offset >= revision.originalOffset &&
+            e.offset + e.frames === c.offset + c.frames;
+          if (!restoresStart && (e.offset < c.offset || e.offset + e.frames > c.offset + limit)) {
             throw Error("Trim exceeds the available range for this edit");
           }
         }
@@ -297,7 +303,7 @@ export const mediaJob = z.strictObject({
   request: id,
   job: id,
   clipId: id,
-  mode: z.enum(["first_seconds", "first_half", "edge_silence"]),
+  mode: z.enum(["first_seconds", "first_half", "edge_silence", "remove_start"]),
   phase: z.enum(["running", "succeeded", "failed", "cancelled"]),
 });
 export type MediaJob = z.infer<typeof mediaJob>;
@@ -324,6 +330,7 @@ export function context(
   playhead: number,
   selected?: string,
   memory?: ChatContext,
+  skill?: Skill,
 ) {
   const plan = compile(p);
   return JSON.stringify({
@@ -347,6 +354,11 @@ export function context(
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
+    skill: skill && {
+      name: skill.name,
+      description: skill.description,
+      instructions: skill.instructions,
+    },
     question,
   });
 }
@@ -392,6 +404,7 @@ const change = z.strictObject({
       offset: frame,
       frames: length,
       maxFrames: length,
+      originalOffset: frame.optional(),
     })
     .optional(),
 });
@@ -420,15 +433,27 @@ export type Conversation = z.infer<typeof conversation>;
 const excerpt = (text: string, max: number) =>
   text.length > max ? text.slice(0, max - 1) + "…" : text;
 
+export const recentTurns = (messages: Conversation) => messages.slice(-3);
+
 // Keep history descriptive. No saved tool calls, edit arrays or source paths
 // are accepted as instructions for a new turn.
 export function chatContext(p: Project, messages: Conversation) {
-  const recent = messages.slice(-3);
-  const dialogue = recent.map(({ question, answer }, index) => ({
-    turn: index + 1,
-    user: excerpt(question, 500),
-    assistant: excerpt(answer, 700),
-  }));
+  const recent = recentTurns(messages);
+  if (!recent.length) {
+    return;
+  }
+  // Keep the original command and proposal in the UI, out of the next prompt.
+  const dialogue = recent.flatMap(({ question, answer, review }, index) =>
+    review
+      ? []
+      : [
+          {
+            turn: index + 1,
+            user: excerpt(question, 500),
+            assistant: excerpt(answer, 700),
+          },
+        ],
+  );
   const previousActions = recent.flatMap(({ review }, index) =>
     review
       ? [
@@ -441,11 +466,11 @@ export function chatContext(p: Project, messages: Conversation) {
       : [],
   );
   const reviews = recent.flatMap(({ review }) => (review ? [review] : []));
+  const latest = reviews.at(-1);
   const targets = new Set(
-    reviews
-      .at(-1)
-      ?.changes.map((c) => c.clipId)
-      .filter(Boolean),
+    latest && (latest.outcome === "applied" || latest.outcome === "unapplied")
+      ? latest.changes.map((c) => c.clipId).filter(Boolean)
+      : [],
   );
   const clip = targets.size === 1 ? p.clips.find((c) => targets.has(c.id)) : undefined;
   // An unapplied replacement can refer back to the same applied trim.
@@ -460,7 +485,7 @@ export function chatContext(p: Project, messages: Conversation) {
     duration.offset === clip.offset &&
     duration.frames === clip.frames &&
     duration.maxFrames >= clip.frames
-      ? { clipId: clip.id, maxFrames: duration.maxFrames }
+      ? { clipId: clip.id, maxFrames: duration.maxFrames, originalOffset: duration.originalOffset }
       : undefined;
   return { previousActions, conversation: dialogue, followUpClipId: clip?.id, revision };
 }
@@ -493,7 +518,9 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
       if (clip.frames === e.frames && clip.offset === e.offset) {
         return;
       }
-      const maxFrames = revision?.clipId === clipId ? revision.maxFrames : clip.frames;
+      const prior = revision?.clipId === clipId ? revision : undefined;
+      const sameStart = clip.offset === e.offset;
+      const sameEnd = clip.offset + clip.frames === e.offset + e.frames;
       const seconds = (n: number) => Number((n / fps).toFixed(3)) + "s";
       return {
         clipId,
@@ -507,8 +534,14 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
           "–" +
           (e.offset + e.frames - 1),
         duration:
-          clip.asset && clip.offset === e.offset
-            ? { asset: clip.asset, offset: e.offset, frames: e.frames, maxFrames }
+          clip.asset && (sameStart || sameEnd)
+            ? {
+                asset: clip.asset,
+                offset: e.offset,
+                frames: e.frames,
+                maxFrames: sameStart ? (prior?.maxFrames ?? clip.frames) : e.frames,
+                originalOffset: sameEnd ? (prior?.originalOffset ?? clip.offset) : undefined,
+              }
             : undefined,
       };
     }

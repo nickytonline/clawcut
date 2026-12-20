@@ -2,11 +2,15 @@
 // Only Ollama's two HTTP responses are scripted so CI needs no weights or keys.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createProjectAgent } from "../desktop/openclaw.mjs";
+import { loadSkills, updateSkills } from "../desktop/project-skills.mjs";
+import { createProjectAgent, resolveOpenShell } from "../desktop/openclaw.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
@@ -115,3 +119,85 @@ for (const [title, domains, allowed, blocked] of [
     assert(log.entries.some((e) => e.event === "policy.denied" && e.target?.endsWith(".invalid")));
   });
 }
+
+test(
+  "OpenClaw discovers approved project and built-in skills in its workspace",
+  { timeout: 360_000 },
+  async (t) => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-workspace-")));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const data = path.join(root, "user");
+    await mkdir(path.join(root, ".clawcut"));
+    const folder = path.join(root, "skills", "fixture-project");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      path.join(folder, "SKILL.md"),
+      "---\nname: fixture-project\ndescription: Review pacing\n---\nReport the duration.",
+    );
+    const items = await loadSkills(root, data);
+    const builtins = items
+      .filter((item) => item.builtIn)
+      .map((item) => item.name)
+      .sort();
+    const log = projectLog(randomUUID());
+    const agent = createProjectAgent(root, log);
+    t.after(() => agent.close());
+    agent.setSkills(items);
+    while (agent.status() === "starting") {
+      await delay(100, undefined, { signal: t.signal });
+    }
+    assert.equal(agent.status(), "ready");
+    const sandbox = log.entries.find((entry) => entry.event === "probe.denied").sandbox;
+    const cli = await resolveOpenShell(root);
+    async function discovered() {
+      const { stdout } = await promisify(execFile)(
+        cli,
+        [
+          "--gateway-endpoint",
+          process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670",
+          "sandbox",
+          "exec",
+          "-n",
+          sandbox,
+          "--no-tty",
+          "--no-login-shell",
+          "--timeout",
+          "40",
+          "--",
+          "/usr/bin/env",
+          "HOME=/sandbox",
+          "TMPDIR=/sandbox",
+          "OPENCLAW_HOME=/sandbox",
+          "OPENCLAW_STATE_DIR=/sandbox",
+          "OPENCLAW_CONFIG_PATH=/sandbox/openclaw.json",
+          "/usr/local/bin/openclaw",
+          "skills",
+          "list",
+          "--json",
+        ],
+        { timeout: 45000, signal: t.signal },
+      );
+      const result = JSON.parse(stdout);
+      assert.equal(result.workspaceDir, "/sandbox");
+      return result.skills
+        .filter(
+          (skill) =>
+            (skill.name === "fixture-project" || builtins.includes(skill.name)) &&
+            skill.source === "openclaw-workspace" &&
+            skill.eligible,
+        )
+        .map((skill) => skill.name)
+        .sort();
+    }
+    assert.deepEqual(await discovered(), builtins);
+    const item = items.find((entry) => entry.name === "fixture-project");
+    agent.setSkills(await updateSkills(root, data, { action: "approve", item }));
+    assert.deepEqual(await discovered(), [...builtins, "fixture-project"].sort());
+    await writeFile(
+      path.join(root, "skills", "fixture-project", "SKILL.md"),
+      "Changed instructions",
+    );
+    agent.setSkills(await loadSkills(root, data));
+    assert.deepEqual(await discovered(), builtins);
+  },
+);

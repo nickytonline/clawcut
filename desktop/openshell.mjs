@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { projectSkills } from "../out/skills.js";
 import { allowedDomains } from "../out/domains.js";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -98,6 +99,8 @@ export function startSandbox(cli, config, port, log, domains = []) {
   const ready = Promise.withResolvers();
   let active;
   let child, check;
+  let configured = false;
+  let skills = [];
   const send = (message) => child.stdin.write(JSON.stringify(message) + "\n");
   const stop = (error) => controller.abort(error);
   signal.addEventListener(
@@ -121,7 +124,8 @@ export function startSandbox(cli, config, port, log, domains = []) {
       "Startup check wrote to /sandbox and blocked a read of /clawcut-denied.txt",
       { sandbox: name, operation: "FS:READ", reason: probe.denied },
     );
-    send({ config, port });
+    send({ config, port, skills });
+    configured = true;
     z.strictObject({ ready: z.literal(true) }).parse(await next());
     ready.resolve();
     for await (const line of stream) {
@@ -155,7 +159,7 @@ export function startSandbox(cli, config, port, log, domains = []) {
             "--no-keep",
             "--no-auto-providers",
             "--from",
-            "clawcut-agent:2026.12.14-checks",
+            "clawcut-agent:2026.12.14-skills",
             "--policy",
             file,
             "--",
@@ -222,6 +226,25 @@ export function startSandbox(cli, config, port, log, domains = []) {
   return {
     signal,
     ready: ready.promise.finally(() => clearTimeout(timeout)),
+    setSkills(items) {
+      // Send only the approved Markdown over the isolated bridge, never file
+      // paths, scripts, untrusted YAML metadata or a project directory mount.
+      const next = projectSkills
+        .parse(items)
+        .filter((item) => item.approved && !item.builtIn)
+        .map(({ name, description, instructions, automatic, manualOnly }) => ({
+          name,
+          description,
+          instructions,
+          automatic: automatic && !manualOnly,
+        }));
+      if (JSON.stringify(skills) !== JSON.stringify(next)) {
+        skills = next;
+        if (configured && !signal.aborted) {
+          send({ skills });
+        }
+      }
+    },
     check: (events, domain) => check(events, domain),
     download: (events, image) => check(events, image.hostname, image),
     async run(hostPort, requestSignal) {

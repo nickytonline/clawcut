@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { projectIdentity, replace } from "./project-files.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -9,14 +9,7 @@ const schema = z.strictObject({ allowedDomains });
 // Project settings travel with the project. Approval belongs to this user,
 // directory and exact domain list, so opening a shared project grants nothing.
 async function locations(root, userData) {
-  const dir = path.join(root, ".clawcut");
-  if ((await fs.realpath(dir)) !== dir) {
-    throw Error("Unsafe project settings directory");
-  }
-  const stat = await fs.stat(dir, { bigint: true });
-  const key = createHash("sha256")
-    .update(JSON.stringify([root, String(stat.dev), String(stat.ino)]))
-    .digest("hex");
+  const { dir, key } = await projectIdentity(root);
   return {
     settings: path.join(dir, "network.json"),
     approval: path.join(userData, "project-permissions", key + ".json"),
@@ -39,17 +32,6 @@ export async function projectNetwork(root, userData) {
     return { domains, approved: JSON.stringify(domains) === JSON.stringify(approved) };
   } catch (error) {
     return { domains: [], approved: error.code === "ENOENT" };
-  }
-}
-
-async function replace(file, content) {
-  const tmp = file + "." + randomUUID() + ".tmp";
-  await fs.writeFile(tmp, content, { flag: "wx", mode: 0o600 });
-  try {
-    await fs.rename(tmp, file);
-  } catch (error) {
-    await fs.unlink(tmp).catch(() => {});
-    throw error;
   }
 }
 

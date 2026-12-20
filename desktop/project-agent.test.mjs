@@ -43,7 +43,7 @@ function fixture() {
         return JSON.stringify({ answer: "ready", edits: [] });
       })
       .mockResolvedValue(JSON.stringify({ answer: "answer", edits: [] }));
-    return { ready: gate.promise, run, close, signal: controller.signal };
+    return { ready: gate.promise, run, close, signal: controller.signal, setSkills: vi.fn() };
   });
   return { gate, run, close, provider, controller };
 }

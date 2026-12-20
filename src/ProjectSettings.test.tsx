@@ -10,11 +10,14 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
   const existing = { host: "example.com", includeSubdomains: false };
   const initial = { folder: "/demo", domains: [existing], approved: false };
   client.setQueryData(["projectSettings", "demo"], initial);
+  client.setQueryData(["skills", "demo"], []);
   const invoke = vi.fn((action: string, data: { domains?: typeof initial.domains }) =>
     Promise.resolve(
-      action === "projectSettings"
-        ? initial
-        : { ...initial, approved: true, domains: data.domains },
+      action === "skills"
+        ? []
+        : action === "projectSettings"
+          ? initial
+          : { ...initial, approved: true, domains: data.domains },
     ),
   );
   vi.stubGlobal("desktop", { invoke });
@@ -38,7 +41,17 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
         </QueryClientProvider>,
       ),
     );
-    expect(el.querySelector("input[readonly]")?.getAttribute("value")).toBe("/demo");
+    const folder = el.querySelector("input[readonly]");
+    expect(folder?.getAttribute("value")).toBe("/demo");
+    expect(folder?.closest('[role="tabpanel"]')).toBeNull();
+    expect(folder?.parentElement?.nextElementSibling?.textContent).toBe("Agent");
+    const tablist = el.querySelector('[role="tablist"]');
+    expect(tablist?.getAttribute("aria-labelledby")).toBe(
+      folder?.parentElement?.nextElementSibling?.id,
+    );
+    expect(el.querySelector("form footer button.soft")?.textContent).toBe("Clear list");
+    expect(el.querySelector("form footer button.primary")?.textContent).toBe("Save");
+    expect(el.querySelector("form .overflow-y-auto footer")).toBeNull();
     expect(el.querySelector('[role="alert"]')?.textContent).toContain("Access is blocked");
     const input = el.querySelector<HTMLInputElement>("#allowed-domain");
     if (!input) {
@@ -48,6 +61,13 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
       input.setRangeText("assets.example.org");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    await click('[role="tab"]:first-of-type');
+    expect(el.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
+      "Skills",
+    );
+    expect(folder?.closest("[hidden]")).toBeNull();
+    await click('[role="tab"]:last-of-type');
+    expect(el.querySelector<HTMLInputElement>("#allowed-domain")?.value).toBe("assets.example.org");
     await click('button[type="submit"]');
     const boxes = el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(Array.from(boxes, (box) => box.checked)).toEqual([false, false]);
@@ -68,9 +88,85 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     });
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(el.querySelector('[role="status"]')?.textContent).toBe("Settings saved.");
-    await click('button.soft[type="button"]');
+    await click('form button.soft[type="button"]');
     await click("button.primary");
     expect(invoke).toHaveBeenLastCalledWith("saveProjectSettings", { id: "demo", domains: [] });
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("adds, enables and removes a skill without saving network settings", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(["projectSettings", "demo"], {
+    folder: "/demo",
+    domains: [],
+    approved: true,
+  });
+  client.setQueryData(["skills", "demo"], []);
+  const item = {
+    name: "pacing",
+    description: "Review pacing",
+    instructions: "Check clips",
+    manualOnly: false,
+    automatic: false,
+    approved: true,
+  };
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce([item])
+    .mockResolvedValueOnce([{ ...item, automatic: true }])
+    .mockResolvedValueOnce([]);
+  vi.stubGlobal("desktop", { invoke });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = async (name: string) => {
+    const button = Array.from(
+      el.querySelectorAll<HTMLElement>(
+        'section[aria-label="Project skills"] button, section[aria-label="Project skills"] input',
+      ),
+    ).find((node) => (node.getAttribute("aria-label") ?? node.textContent?.trim()) === name);
+    if (!button) {
+      throw Error("Missing control " + name);
+    }
+    await act(async () => {
+      button.click();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <ProjectSettings id="demo" initialTab="skills" />
+        </QueryClientProvider>,
+      ),
+    );
+    await click("Add a skill");
+    expect(el.querySelector("summary")).toBeNull();
+    await click("Add a skill");
+    expect(el.querySelector("summary")?.textContent).toBe("/pacing");
+    await click("Use /pacing automatically");
+    expect(el.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+    await click("Remove /pacing");
+    expect(el.querySelector("summary")).toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      ["updateSkills", { id: "demo", change: { action: "add" } }],
+      ["updateSkills", { id: "demo", change: { action: "add" } }],
+      [
+        "updateSkills",
+        { id: "demo", change: { action: "automatic", name: "pacing", enabled: true } },
+      ],
+      ["updateSkills", { id: "demo", change: { action: "remove", name: "pacing" } }],
+    ]);
   } finally {
     await act(async () => root.unmount());
     client.clear();

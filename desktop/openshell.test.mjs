@@ -1,7 +1,8 @@
 import { expect, it, vi, afterEach } from "vite-plus/test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { workspaceSkills } from "./sandbox/workspace-skills.mjs";
 import { startSandbox } from "./openshell.mjs";
 
 afterEach(() => {
@@ -37,8 +38,11 @@ if (args.includes("exec")) {
     const msg=JSON.parse(line);
     if(msg.config){
       if(mode==="missing") fs.appendFileSync(log, "leaked");
+      if(mode==="skills" && (msg.skills.length!==1 || msg.skills[0].name!=="pacing" || msg.skills[0].automatic!==false)) process.exit(4);
       secret=msg.config.test;
       send({ready:true});
+    } else if(msg.skills) {
+      if(msg.skills.length===0) secret="cleared";
     } else if(msg.turn) {
       if(mode==="hang") return;
       turn=msg.turn;
@@ -118,4 +122,54 @@ it("rejects concurrent turns and tears down on cancellation", async () => {
     await expect(first).rejects.toThrow("cancelled");
     expect(sandbox.signal.aborted).toBe(true);
   }, "hang");
+});
+
+const pacing = {
+  name: "pacing",
+  description: "Check timing",
+  instructions: "Review clip durations",
+  approved: true,
+  automatic: true,
+  manualOnly: false,
+};
+
+it("sends approved skills after isolation and updates a warm workspace before the next turn", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("!")),
+  );
+  await fixture(async (sandbox) => {
+    sandbox.setSkills([
+      { ...pacing, manualOnly: true },
+      { ...pacing, name: "unapproved", approved: false },
+      { ...pacing, name: "built-in", builtIn: true },
+    ]);
+    await sandbox.ready;
+    sandbox.setSkills([]);
+    expect(await sandbox.run(8111, new AbortController().signal)).toBe("cleared!");
+  }, "skills");
+});
+
+it("restores a bundled skill when the project override is removed", async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), "clawcut-skills-"));
+  try {
+    const root = path.join(workspace, "skills");
+    await mkdir(path.join(root, "builtin"), { recursive: true });
+    const existing = path.join(root, "builtin", "SKILL.md");
+    await writeFile(existing, "bundled");
+    const update = await workspaceSkills(workspace);
+    await update([pacing, { ...pacing, name: "builtin" }]);
+    expect(await readFile(existing, "utf8")).toContain(pacing.instructions);
+    const file = path.join(root, "pacing", "SKILL.md");
+    expect(await readFile(file, "utf8")).toContain("disable-model-invocation: false");
+    await update([{ ...pacing, automatic: false, description: "test\ninstall: no" }]);
+    expect(await readFile(file, "utf8")).toContain("disable-model-invocation: true");
+    expect(await readFile(file, "utf8")).not.toContain("\ninstall:");
+    await expect(update([{ ...pacing, name: "../escape" }])).rejects.toThrow(/Invalid/);
+    await update([]);
+    expect(await readdir(root)).toEqual(["builtin"]);
+    expect(await readFile(existing, "utf8")).toBe("bundled");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });

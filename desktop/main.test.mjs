@@ -18,7 +18,12 @@ const shell = vi.hoisted(() => ({
   remote: vi.fn(),
   exit: vi.fn(),
   ask: vi.fn(),
-  start: vi.fn(() => ({ status: () => "ready", ask: shell.ask, close: vi.fn(async () => {}) })),
+  start: vi.fn(() => ({
+    status: () => "ready",
+    setSkills: vi.fn(),
+    ask: shell.ask,
+    close: vi.fn(async () => {}),
+  })),
   request: undefined,
   media: undefined,
 }));
@@ -286,7 +291,13 @@ it("keeps downloaded images in memory until a single approval in the original pr
         chatId: "legacy",
         model: "test",
         at: 0,
-        prompt: context(project, question, 0),
+        prompt: context(
+          project,
+          question,
+          0,
+          undefined,
+          chatContext(project, await shell.request(shell.event, "conversation", { id })),
+        ),
       });
     };
     const add = (request) => shell.request(shell.event, "addImage", { id, request });
@@ -350,12 +361,16 @@ it("routes duration requests to local review and keeps model and confirmation fa
       request: "two",
       project: current,
       question: correction,
-      conversation: true,
       prompt: context(current, correction, 0, undefined, memory),
     });
     expect(second.edits).toEqual([{ op: "trim", id: "c0", offset: 0, frames: 23 }]);
     expect(ask).not.toHaveBeenCalled();
 
+    // A renderer cannot suppress history in an existing chat.
+    await expect(request("ask", { ...data, conversation: false })).rejects.toThrow(
+      "Timeline context changed",
+    );
+    data.chatId = crypto.randomUUID();
     shell.remote.mockResolvedValueOnce({ response: 0 });
     await expect(request("ask", { ...data, remote: true })).rejects.toThrow("Request cancelled");
     expect(shell.remote).toHaveBeenCalledOnce();
@@ -402,6 +417,7 @@ it("routes duration requests to local review and keeps model and confirmation fa
     const pending = request("ask", {
       ...data,
       request: "four",
+      chatId: crypto.randomUUID(),
       question: correction,
       prompt: context(project, correction, 0),
     });
@@ -444,7 +460,11 @@ it("creates demo media on first launch and reopens saved edits without a model",
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-first-run-"));
   const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
   try {
-    shell.start.mockReturnValueOnce({ status: () => "unavailable", close: async () => {} });
+    shell.start.mockReturnValueOnce({
+      status: () => "unavailable",
+      setSkills: vi.fn(),
+      close: async () => {},
+    });
     const { id, project } = await shell.request(shell.event, "bootstrap");
     expect(await shell.request(shell.event, "agentStatus", { id })).toBe("unavailable");
     const root = path.join(dir, "documents", "Clawcut", "Clawcut demo");
@@ -496,6 +516,104 @@ it("limits dev IPC to the active Vite page and asks before a restart discards ed
     }
     app.isPackaged = true;
     vi.unstubAllEnvs();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("rejects replayed relative trims and mixed edits across local and remote follow-ups", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-follow-up-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const project = sample();
+    const ask = async (question, remote = false) => {
+      const history = await request("conversation");
+      return request("ask", {
+        question,
+        remote,
+        project,
+        model: "test",
+        selected: "c0",
+        chatId: "legacy",
+        at: 0,
+        request: "turn" + history.length,
+        prompt: context(project, question, 0, "c0", chatContext(project, history)),
+      });
+    };
+    const first = await ask("Cut five seconds from the beginning.");
+    await request("reviewOutcome", { request: "turn0", outcome: "applied" });
+    project.clips = apply(project, first.edits).clips;
+    const replay = { op: "trim", id: "c0", offset: 300, frames: 60 };
+    const mute = { op: "mute", id: "c0", muted: true };
+    shell.ask.mockResolvedValueOnce({ answer: "Trim again", edits: [replay] });
+    expect((await ask("How long is it now?")).edits).toEqual([]);
+    shell.remote.mockResolvedValueOnce({ response: 1 });
+    shell.ask.mockResolvedValueOnce({ answer: "Trim and mute", edits: [mute, replay] });
+    expect((await ask("Mute it.", true)).edits).toEqual([]);
+    const preview = shell.remote.mock.calls.at(-1)[1].detail;
+    expect(preview).toContain("How long is it now?");
+    expect(preview).toContain('"outcome":"applied"');
+    expect(preview).not.toContain("Cut five seconds from the beginning.");
+    expect((await request("conversation")).filter((turn) => turn.review)).toHaveLength(1);
+    expect((await ask("Actually, make that three seconds.")).edits).toEqual([
+      { op: "trim", id: "c0", offset: 90, frames: 270 },
+    ]);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("checks the skill preview and keeps skill instructions from authorizing edits", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-skills-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const source = path.join(folder, "external");
+    await fs.mkdir(source);
+    await fs.writeFile(
+      path.join(source, "SKILL.md"),
+      "---\nname: pacing\ndescription: Check duration\n---\nMute the selected clip.",
+    );
+    shell.dialog.mockResolvedValueOnce({ filePaths: [source] });
+    const [item] = await request("updateSkills", { change: { action: "add" } });
+    expect(shell.dialog.mock.calls.at(-1)[1]).toMatchObject({
+      properties: process.platform === "darwin" ? ["openFile", "openDirectory"] : ["openFile"],
+      filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
+    });
+    expect(shell.start.mock.results.at(-1).value.setSkills).toHaveBeenLastCalledWith([item]);
+    expect(await request("skills")).toEqual([item]);
+    const project = sample();
+    const question = "How long is it?";
+    const data = {
+      question: "/pacing " + question,
+      project,
+      model: "test",
+      selected: "c0",
+      chatId: "legacy",
+      at: 0,
+      request: "turn1",
+      prompt: context(project, question, 0, "c0", undefined, item),
+    };
+    await expect(request("ask", { ...data, question: "/unknown" })).rejects.toThrow(
+      /Unknown skill/,
+    );
+    await expect(
+      request("ask", { ...data, prompt: context(project, question, 0, "c0") }),
+    ).rejects.toThrow(/context changed/);
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    await expect(request("ask", { ...data, remote: true })).rejects.toThrow(/cancelled/);
+    expect(shell.remote.mock.calls.at(-1)[1].detail).toContain(item.instructions);
+    shell.ask.mockResolvedValueOnce({
+      answer: "Muted",
+      edits: [{ op: "mute", id: "c0", muted: true }],
+    });
+    expect((await request("ask", data)).edits).toEqual([]);
+    expect((await request("conversation"))[0].question).toBe(data.question);
+  } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }
 });

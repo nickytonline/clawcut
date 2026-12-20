@@ -1,9 +1,13 @@
 import { compile } from "../out/model.js";
 import { trim } from "./media-mcp.mjs";
+import { correction } from "./edit-intent.mjs";
 
 const numbers = "zero one two three four five six seven eight nine ten eleven twelve".split(" ");
 
 function duration(text) {
+  if (!text) {
+    return;
+  }
   const match = /^(\d+(?:[.,]\d+)?|[a-z]+) *(?:s|secs?|seconds?)$/.exec(text);
   if (!match) {
     return;
@@ -16,7 +20,7 @@ function duration(text) {
 }
 
 function targetClip(project, target, at, selected) {
-  if (/^(?:the )?(?:selected )?clip$/.test(target) || target === "") {
+  if (/^(?:(?:the )?(?:selected )?clip|this(?: clip| one)?)$/.test(target) || target === "") {
     return selected;
   }
   if (/^(?:the )?(?:video )?clip at the playhead$/.test(target)) {
@@ -36,19 +40,19 @@ function targetClip(project, target, at, selected) {
   return matches.length === 1 ? matches[0].id : matches.find((c) => c.id === selected)?.id;
 }
 
-// Only an immediately preceding duration proposal can make a correction unambiguous.
+// Discussion can intervene, but a different proposal supersedes this target.
 function previousClip(project, review) {
   if (review?.changes.length !== 1) {
     return;
   }
   const { clipId, duration: prior } = review.changes[0];
   const clip = project.clips.find((c) => c.id === clipId);
-  if (!prior || !clip || clip.asset !== prior.asset || clip.offset !== prior.offset) {
+  if (!prior || !clip || clip.asset !== prior.asset) {
     return;
   }
   if (
-    review.outcome === "unapplied" ||
-    (review.outcome === "applied" && clip.frames === prior.frames)
+    (review.outcome === "unapplied" && clip.offset === (prior.originalOffset ?? prior.offset)) ||
+    (review.outcome === "applied" && clip.offset === prior.offset && clip.frames === prior.frames)
   ) {
     return clip.id;
   }
@@ -60,28 +64,57 @@ export function directTrim(project, question, at, selected, previousReview) {
     .toLowerCase()
     .replace(/^please +/, "")
     .replace(/[.!]$/, "");
+  const revise = correction.exec(text);
+  const more = /^(?:cut|take|trim|remove) another (.+?)(?: off)?$/.exec(text);
+  if (revise || more) {
+    const clipId = previousClip(project, previousReview);
+    const amount = duration((revise ?? more)[1]);
+    if (!clipId || !amount) {
+      return;
+    }
+    const fromStart = previousReview.changes[0].duration.originalOffset !== undefined;
+    if (more && (!fromStart || previousReview.outcome !== "applied")) {
+      return;
+    }
+    return validatedTrim(clipId, amount, fromStart);
+  }
+
   const keep = /^keep (?:only )?(?:the )?first (.+?)(?: of (.+))?$/.exec(text);
   const set = /^(?:trim|cut)(?: (.+?))? to (?:the first )?(.+?)(?: from the beginning)?$/.exec(
     text,
   );
   const halve = /^cut (.+) in half$/.exec(text);
-  const correction = /^(?:actually,? |i mean,? )(?:make it )?(.+?)(?: instead)?$/.exec(text);
-  if ((!keep && !set && !halve && !correction) || (set && halve)) {
+  if (keep || set || halve) {
+    const target = keep?.[2] ?? set?.[1] ?? halve?.[1] ?? "";
+    const amount =
+      halve || keep?.[1] === "half" ? { mode: "first_half" } : duration(keep?.[1] ?? set?.[2]);
+    if (amount && !(set && halve)) {
+      return validatedTrim(targetClip(project, target, at, selected), amount);
+    }
     return;
   }
-  const value = keep?.[1] ?? set?.[2] ?? correction?.[1];
-  const amount = halve || keep?.[1] === "half" ? { mode: "first_half" } : duration(value);
-  if (!amount) {
-    return;
+
+  const by =
+    /^(?:cut|trim|shorten) (.+?) by (.+?) (?:starting )?from (?:the )?(?:beginning|start|front)$/.exec(
+      text,
+    );
+  const leading =
+    /^(?:cut|remove|trim|take) (.+?) (?:off |from )(?:the )?(?:beginning|start|front)(?: of (.+))?$/.exec(
+      text,
+    );
+  const amount = duration(by?.[2] ?? leading?.[1]);
+  if (amount) {
+    const target = by?.[1] ?? leading?.[2] ?? "";
+    return validatedTrim(targetClip(project, target, at, selected), amount, true);
   }
-  const target = keep?.[2] ?? set?.[1] ?? halve?.[1] ?? "";
-  const clipId = correction
-    ? previousClip(project, previousReview)
-    : targetClip(project, target, at, selected);
-  if (!clipId) {
-    return;
-  }
-  const parsed = trim.safeParse({ clipId, ...amount });
+}
+
+function validatedTrim(clipId, amount, fromStart = false) {
+  const parsed = trim.safeParse({
+    clipId,
+    ...amount,
+    mode: fromStart ? "remove_start" : amount.mode,
+  });
   if (parsed.success) {
     return parsed.data;
   }
