@@ -59,3 +59,72 @@ test("offline camera and custom frames yield validated movies with the requested
     assert.notEqual(hashes[0], hashes.at(-1));
   }
 });
+
+test("offline speech moves the mouth, holds the camera and leaves source bytes intact", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(tmpdir(), "clawcut-speech-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const file = path.join(tmp, "face.png");
+  execFileSync(process.execPath, ["desktop/python.mjs", "tests/synthetic_face.py", file]);
+  const source = await fs.readFile(file);
+  const render = (frames) =>
+    makeAnimation(
+      process.env.CLAWCUT_OPENSHELL ?? "openshell",
+      file,
+      false,
+      { mode: "speech", text: "Hello", frames },
+      new AbortController().signal,
+    );
+  const { preview, bytes } = await render(60);
+  t.diagnostic(JSON.stringify(preview));
+  assert.deepEqual(await fs.readFile(file), source);
+  const movie = path.join(tmp, "hello.mp4");
+  await fs.writeFile(movie, bytes);
+  const decode = (...args) =>
+    execFileSync("ffmpeg", ["-v", "error", "-i", movie, ...args, "-"], { maxBuffer: 5_000_000 });
+  const sound = decode("-vn", "-ac", "1", "-ar", "48000", "-f", "s16le");
+  const video = decode("-an", "-vf", "scale=320:180", "-pix_fmt", "gray", "-f", "rawvideo");
+  const size = 320 * 180;
+  assert.equal(video.length, size * 60);
+  assert.ok(sound.length >= 60 * 3200);
+  // Compare the decoded mouth and upper face to frame zero, allowing codec noise.
+  const change = (frame, y) => {
+    let total = 0;
+    for (let row = y; row < y + 32; row++) {
+      for (let x = 132; x < 188; x++) {
+        const i = row * 320 + x;
+        total += Math.abs(video[frame * size + i] - video[i]);
+      }
+    }
+    return total / (32 * 56);
+  };
+  let moving = 0;
+  for (let f = 0; f < 60; f++) {
+    assert.ok(change(f, 48) < 2, "upper face moved");
+    if (change(f, 106) > 3) {
+      moving++;
+      const audio = sound.subarray(Math.max(0, f - 1) * 3200, (f + 2) * 3200);
+      assert.ok(
+        new Int16Array(audio.buffer, audio.byteOffset, audio.length / 2).some(
+          (v) => Math.abs(v) > 300,
+        ),
+        "motion without speech",
+      );
+    }
+  }
+  assert.ok(moving >= 3 && moving < 30, "expected a short spoken line");
+  assert.ok(change(59, 106) < 2, "mouth did not return to rest");
+  await assert.rejects(render(1), /too long/);
+  execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=black:s=640x360",
+    "-frames:v",
+    "1",
+    file,
+  ]);
+  await assert.rejects(render(60), /front-facing/);
+});

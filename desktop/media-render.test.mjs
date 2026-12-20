@@ -40,3 +40,35 @@ it("limits recipes, refuses extra tool arguments and rejects short or long frame
   await expect(read(5)).rejects.toThrow("Excess");
   await expect(read(7)).rejects.toThrow("Incomplete");
 });
+
+it("keeps packaged speech separate from scripts and rejects malformed speech results", async () => {
+  const job = { mode: "speech", frames: 60, text: "Hello" };
+  expect(recipe.parse(job)).toEqual({ ...job, voice: "neutral", speed: 165, audio: true });
+  for (const bad of [
+    { text: " " },
+    { text: "<audio>" },
+    { text: "a".repeat(181) },
+    { speed: 241 },
+    { voice: "clone" },
+    { script: "pass" },
+    { audio: false },
+  ]) {
+    expect(recipe.safeParse({ ...job, ...bad }).success).toBe(false);
+  }
+  expect(Buffer.concat(await readSpeech("V", "123")).toString()).toBe("123");
+  expect(Buffer.concat(await readSpeech("V12", "3")).toString()).toBe("123");
+  await expect(readSpeech("F")).rejects.toThrow("face");
+  await expect(readSpeech("L")).rejects.toThrow("too long");
+  await expect(readSpeech("X123")).rejects.toThrow("Invalid");
+  await expect(readSpeech("V12")).rejects.toThrow("Incomplete");
+  await expect(readSpeech("V1234")).rejects.toThrow("Excess");
+});
+
+const readSpeech = (...chunks) =>
+  Array.fromAsync(
+    exactBytes(
+      chunks.map((chunk) => Buffer.from(chunk)),
+      3,
+      true,
+    ),
+  );

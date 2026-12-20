@@ -36,8 +36,11 @@ else:
 import numpy as np
 from PIL import Image
 
+# Python isolated mode omits the application directory. Only the packaged
+# read-only module is importable here, never code from scratch.
+sys.path.insert(0, "/usr/local/lib")
 if sys.argv[1:] == ["probe"]:
-    import cv2
+    import speech
     print("isolated")
     sys.exit(0)
 
@@ -47,6 +50,11 @@ frames = job["frames"]
 source = Image.frombytes("RGB", (width, height), sys.stdin.buffer.read(width * height * 3))
 output = sys.stdout.buffer
 sys.stdout = sys.stderr
+if job["mode"] == "speech":
+    import speech
+    speech.render(source, job, output)
+    sys.exit(0)
+
 scope = dict(source=source, width=width, height=height, frames=frames,
              fps=30, np=np, Image=Image, math=math)
 exec(compile(job["script"], "<animation>", "exec"), scope)
