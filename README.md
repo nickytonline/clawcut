@@ -3,84 +3,34 @@
 Clawcut is a local desktop editor for narrated software demos. See the
 [product requirements](docs/PRD.md) for the editing and review workflow.
 
-## Prerequisites
-
-- [mise](https://mise.jdx.dev/) manages Node.js 26 and Python 3.15 from
-  [mise.toml](mise.toml). Use the npm that comes with Node.
-- Install FFmpeg with the `libx264` encoder. Both `ffmpeg` and `ffprobe` must
-  be on your shell's `PATH`.
-- The setup below installs Electron, Vite+, and the frontend dependencies
-  locally with npm, and Pillow in a Python virtual environment.
-- OpenClaw, a working project sandbox, and Ollama with a local model are
-  optional for agent-assisted editing. You can edit and export without a model.
-
 ## Set up on macOS
 
-If you use Homebrew and zsh, install the prerequisites and enable mise in
-the current shell. Skip the activation line if mise is already active.
+Install [mise](https://mise.jdx.dev/) and FFmpeg if you need them. With
+Homebrew, run `brew install mise ffmpeg`. From the repository root, run
 
 ```sh
-brew install mise ffmpeg
-eval "$(mise activate zsh)"
+./setup
 ```
 
-Run these commands from the repository root after reviewing `mise.toml`.
+Clawcut opens a saved demo in `~/Documents/Clawcut/Clawcut demo`. Press
+Space to play it, or choose **File → Open Project** to open your own folder.
+To launch again, run `mise exec -- npm start`.
 
-```sh
-mise install
-node --version
-python --version
-ffmpeg -hide_banner -encoders | grep -w libx264
-ffprobe -version
-```
+The [setup script](setup) checks FFmpeg and ffprobe, uses [mise.toml](mise.toml)
+to find or install Node 26 and Python 3.15, installs Pillow in `.venv`, and
+runs `npm ci` before building and opening Electron. Rerunning setup replaces
+`node_modules` and reuses a compatible `.venv`. Use `./setup --no-launch`
+to install and build without opening a window.
 
-Check for Node 26, Python 3.15, and a `libx264` entry. If another runtime
-manager takes precedence, use `which -a node npm python` to check your path.
-
-```sh
-python -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-npm install
-npm start
-```
-
-## Develop and test
-
-In a fresh terminal, enable mise. The desktop app and `npm test` use the
-repository's `.venv` automatically. If it is absent, they use `python3`
-from your PATH. If an image downloads but Pillow is missing, run the
-Python setup commands above from the Clawcut repository root.
-
-| Command           | Purpose                                                                   |
-| ----------------- | ------------------------------------------------------------------------- |
-| `npm run dev`     | Launch Electron with Vite+ hot module replacement and React Fast Refresh. |
-| `npm run dev:web` | Run the browser demo at the URL printed in the terminal.                  |
-| `npm start`       | Build the renderer and launch Electron from the local build.              |
-| `npm run check`   | Run static checks.                                                        |
-| `npm test`        | Run automated tests.                                                      |
-
-Use `npm run dev` for desktop development. CSS and compatible React component
-edits update the open window and preserve editor state. Changes to the main
-process, preload, or OpenClaw integration restart Electron. Editing
-either `src/model.ts` or `src/domains.ts` rebuilds the shared model before restarting. Save your project
-before a restart and reopen it afterward. Python worker edits take effect on
-the next media operation. Quit Electron to stop the dev server.
-
-For a desktop smoke test, create a project in an empty folder, import a short
-screen recording and a voiceover, and add them to the timeline. Trim a clip,
-add a note, and try undo and redo. Save, reopen the folder, and compare the
-preview with an export. Export again and check that both versions remain.
-
-Vite+ is a local development dependency. All npm scripts resolve the local
-binary. The lint script uses [Cloudflare's Oxlint preset](https://github.com/cloudflare/oxlint-config)
-through its Vite+ entry point in `vite.lint.config.ts`. Tests render small
-generated clips using the installed FFmpeg. No model or private media is needed.
+You can edit and export with the Agent panel showing **Unavailable**.
+[Set up the local agent](#openshell-setup) separately when you want it.
+For hot reload, tests and debugging, see [Development](#development).
 
 ## Editing a demo
 
-The initial Orbit tour is an editable, silent sample made of illustrations
-and example waveforms. Its edits last until you open another project or close
-the window. The browser build only runs this sample.
+The desktop demo uses generated video and audio. The browser demo runs
+a silent Orbit tour with illustrations and example waveforms. Browser edits
+last until you close or reload the page.
 
 1. On first launch, Clawcut opens a saved demo project in `Documents/Clawcut`.
    Change the projects folder in Settings. Use **File → New Project** to pick
@@ -259,6 +209,9 @@ the confirmation step for every request, including trims.
 
 ### OpenShell setup
 
+Run the [editor setup](#set-up-on-macos) first. If mise is inactive, prefix
+the npm commands below with `mise exec --`.
+
 OpenClaw plans the edit. NVIDIA OpenShell isolates the process. Electron
 controls which project the agent can use. You can import a recording from
 anywhere through the file picker. The editor copies it into the project's
@@ -283,9 +236,10 @@ anywhere through the file picker. The editor copies it into the project's
    the app environment to your local gateway URL (localhost or 127.0.0.1).
    Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
    `.env.local` if the CLI is outside PATH.
+
 2. Run `npm run setup:openclaw` with the same Docker engine the gateway uses.
    This builds a local image containing OpenClaw 2026.12.14 and the
-   [bridge](desktop/sandbox/bridge.mjs). Rebuild after changing either.
+   [bridge](desktop/sandbox/bridge.mjs).
    No host OpenClaw install or external project mount is needed.
 3. Start [Ollama](https://ollama.com/) with a local model. For example,
    run `ollama pull qwen2.5:7b`. Start Clawcut with `npm start` and open a
@@ -382,6 +336,46 @@ choice. Clawcut never switches from your plan to API billing automatically.
   the [media tools](docs/media-jobs.md) over authenticated loopback HTTP.
   Electron resolves clip IDs and dispatches analysis to the local worker.
   OpenClaw has no shell tool or direct access to the project folder.
+
+## Development
+
+Run `./setup --no-launch` once, then activate mise in your shell
+(`eval "$(mise activate zsh)"` for zsh) or prefix npm commands with
+`mise exec --`. Clawcut and its tests use the repository's `.venv`.
+If Pillow is missing, rerun setup. For FFmpeg, check that `ffprobe` is on
+PATH and `ffmpeg -hide_banner -encoders` lists `libx264`, `libmp3lame`
+and `aac` for the demo, preview and export.
+
+| Command                  | Purpose                                                                  |
+| ------------------------ | ------------------------------------------------------------------------ |
+| `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
+| `npm run dev:web`        | Run the browser demo with synthetic media.                               |
+| `npm start`              | Build and launch the desktop editor.                                     |
+| `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
+| `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
+| `npm run check`          | Check TypeScript, lint and formatting.                                   |
+| `npm run format`         | Format the renderer and desktop sources.                                 |
+| `npm run setup:openclaw` | Rebuild the sandbox image after changing OpenClaw or the bridge.         |
+| `npm run test:openshell` | Run the [live sandbox tests](#openshell-integration-tests).              |
+
+### Desktop workflow
+
+Use `npm run dev` for desktop development. CSS and compatible React component
+edits update the open window and preserve editor state. Changes to the main
+process, preload, or OpenClaw integration restart Electron. Editing
+either `src/model.ts` or `src/domains.ts` rebuilds the shared model before
+restarting. Save your project before a restart and reopen it afterward.
+Python worker edits take effect on the next media operation. Quit Electron
+to stop the dev server.
+
+For a desktop smoke test, create a project in an empty folder, import a short
+screen recording and a voiceover, and add them to the timeline. Trim a clip,
+add a note, and try undo and redo. Save, reopen the folder, and compare the
+preview with an export. Export again and check that both versions remain.
+
+The browser demo cannot exercise Electron video seeking or OpenShell.
+Use the desktop app for those checks. The default test suite skips the
+ignored OpenClaw runtime under `.clawcut/` and needs no model or Docker.
 
 ### OpenShell integration tests
 

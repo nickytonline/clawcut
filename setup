@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+
+fail() {
+  printf 'Clawcut setup: %s\n' "$1" >&2
+  exit 1
+}
+
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--no-launch" ]; }; then
+  fail "Usage: ./setup [--no-launch]"
+fi
+
+for tool in mise ffmpeg ffprobe; do
+  command -v "$tool" >/dev/null || fail "Missing $tool on PATH. On macOS run 'brew install mise ffmpeg', then rerun ./setup."
+done
+ffprobe -version >/dev/null || fail "Check your FFmpeg installation. ffprobe failed to start."
+encoders=$(ffmpeg -hide_banner -encoders) || fail "Could not list FFmpeg encoders."
+for codec in libx264 libmp3lame aac; do
+  printf '%s\n' "$encoders" | awk '{print $2}' | grep -qx "$codec" ||
+    fail "Use an FFmpeg build with the $codec encoder and put it first on PATH."
+done
+
+# Pin the subprocesses even if another runtime manager shadows mise.
+printf '%s\n' 'Checking Node and Python from mise.toml…'
+for tool in node python; do
+  if ! mise which "$tool" >/dev/null 2>&1; then
+    mise install "$tool" || fail "Could not install $tool with mise. Check the error above and rerun ./setup."
+  fi
+done
+node_path=$(mise which node)
+python_path=$(mise which python)
+export PATH="${node_path%/*}:${python_path%/*}:$PATH"
+node -e 'process.exit(process.versions.node.split(".")[0] === "26" ? 0 : 1)' ||
+  fail "Expected Node 26. Check 'mise ls --current'."
+npm --version >/dev/null || fail "Install Node 26 with its bundled npm."
+
+printf '%s\n' 'Preparing the local media worker…'
+if [ ! -e .venv ]; then
+  "$python_path" -m venv .venv || fail "Could not create .venv with mise's Python."
+fi
+.venv/bin/python3 -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info[:2] != (3, 15))' ||
+  fail "Expected a Python 3.15 virtual environment. Move the old .venv aside and rerun ./setup."
+.venv/bin/python3 -m pip install -r requirements.txt || fail "Could not install Pillow in .venv."
+.venv/bin/python3 -c 'from PIL import Image' || fail "Cannot load Pillow from .venv."
+
+printf '%s\n' 'Installing editor dependencies…'
+npm ci --include=dev || fail "npm ci failed. Check the error above and rerun ./setup."
+node_modules/.bin/install-electron || fail "Electron download failed. Check your connection and rerun ./setup."
+npm run build
+if [ "$#" -eq 0 ]; then
+  exec node_modules/.bin/electron .
+fi
+printf '%s\n' 'Clawcut is ready. Launch with mise exec -- npm start.'

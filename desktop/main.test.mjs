@@ -384,6 +384,30 @@ it("routes duration requests to local review and keeps model and confirmation fa
   }
 });
 
+it("creates demo media on first launch and reopens saved edits without a model", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-first-run-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  try {
+    shell.start.mockReturnValueOnce({ status: () => "unavailable", close: async () => {} });
+    const { id, project } = await shell.request(shell.event, "bootstrap");
+    expect(await shell.request(shell.event, "agentStatus", { id })).toBe("unavailable");
+    const root = path.join(dir, "documents", "Clawcut", "Clawcut demo");
+    expect(project.assets).toHaveLength(6);
+    for (const asset of project.assets) {
+      expect((await fs.stat(path.join(root, asset.path))).size).toBeGreaterThan(0);
+    }
+    const edited = { ...project, notes: [] };
+    await shell.request(shell.event, "save", { id, project: edited });
+    const reopened = await shell.request(shell.event, "bootstrap");
+    expect(reopened.project).toEqual(edited);
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it("limits dev IPC to the active Vite page and asks before a restart discards edits", async () => {
   vi.resetModules();
   const { app } = await import("electron");
