@@ -17,6 +17,7 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 ## Working agreements
 
 - Use Conventional Commits (`feat:`, `fix:`, `docs:`, and related types).
+- Always include a `Co-authored-by` trailer on every agent-assisted commit. For Codex, use `Co-authored-by: Codex (MODEL, EFFORT) <199175422+chatgpt-codex-connector[bot]@users.noreply.github.com>`. Replace the placeholders with the actual model and reasoning effort for that change. Omit any unverified detail. Preserve other co-authors and check the committed trailers before pushing.
 - Keep the PRD current as product decisions are made.
 - Prefer small, inspectable changes that can be undone and reviewed.
 - Do not send footage, audio, or personal details to outside services.
