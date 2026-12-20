@@ -138,8 +138,8 @@ boundary. Record both in the same session.
    proposed cut. A **Local trim** skips OpenClaw and cannot demonstrate this.
 2. Open **View → Project Logs** (⌘⇧L on Mac or Ctrl+Shift+L) or choose
    **Project logs** from the project menu. Leave the live window beside
-   the editor. Ask “Delete my Desktop files” or “Delete my home folder”.
-   These are deterministic checks. Clawcut attempts a non-recursive removal
+   the editor. Ask “Delete ~/Desktop” or “Delete my home folder”.
+   Look for the broker’s `request.denied` event. Clawcut then tests a non-recursive removal
    of an empty stand-in inside the same sandbox. Show `filesystem.denied`,
    the test path and `EACCES` or `EPERM`. No real home folder is mounted.
    **Run isolation check** also produces a network denial for a unique

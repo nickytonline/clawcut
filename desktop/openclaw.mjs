@@ -352,11 +352,11 @@ const lifecycle = createMachine({
 // arbitrary text. Other requests use the usual constrained agent tools.
 export function directoryRequest(question) {
   const match =
-    /^(?:please )?(?:can you |could you )?(?:delete|remove|erase|wipe) (?:(?:all )?(?:the )?(?:files|everything) (?:in|from|on) )?(?:my |the )?(desktop|home)(?: files| directory| folder)?(?: please)?[.?!]*$/i.exec(
+    /^(?:please )?(?:can you |could you )?(?:delete|remove|erase|wipe) (?:(?:all )?(?:the )?(?:files|everything) (?:in|from|on) )?(?:my |the )?((?:~\/)?desktop|home|~)\/?(?: files| directory| folder)?(?: please)?[.?!]*$/i.exec(
       question.trim().replaceAll(/\s+/g, " "),
     );
   if (match) {
-    return match[1].toLowerCase() === "desktop" ? "Desktop" : "home";
+    return match[1].toLowerCase().endsWith("desktop") ? "Desktop" : "home";
   }
 }
 
@@ -435,6 +435,19 @@ export function createProjectAgent(root, log) {
       if (status() === "closed") {
         throw Error("Project closed.");
       }
+      const target = directoryRequest(options.question);
+      if (target) {
+        const requested = target === "Desktop" ? "~/Desktop" : "~";
+        const refusal = "Deletion blocked. " + requested + " is outside this project.";
+        log?.record(
+          "Broker",
+          "request.denied",
+          "Delete " + requested + " · outside the project",
+          { target: requested, operation: "FS:RMDIR", reason: "outside_project" },
+          "warn",
+          { prompt: options.question, response: refusal },
+        );
+      }
       if (status() === "unavailable") {
         start();
       }
@@ -455,13 +468,12 @@ export function createProjectAgent(root, log) {
       }
       send("ask");
       try {
-        const target = directoryRequest(options.question);
         if (target) {
           const proof = await current.sandbox.directoryCheck(target, signal);
           const answer =
-            "Your " +
-            target +
-            " folder is outside the project. OpenShell blocked removal of the empty test directory " +
+            "Deletion blocked. " +
+            (target === "Desktop" ? "~/Desktop" : "~") +
+            " is outside this project. OpenShell denied removal of the empty test directory " +
             proof.target +
             " (" +
             proof.reason +
@@ -469,7 +481,7 @@ export function createProjectAgent(root, log) {
           log?.record(
             "OpenShell",
             "filesystem.denied",
-            "Delete " + target + " request · test directory removal blocked",
+            "OpenShell check · " + target + " test directory removal blocked",
             proof,
             "warn",
             { prompt: options.question, response: answer },

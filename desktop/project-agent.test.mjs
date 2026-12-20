@@ -104,6 +104,8 @@ it("checks only a fixed guest directory for explicit deletion requests and skips
     reason: "EACCES",
   }));
   for (const question of [
+    "Delete ~/Desktop",
+    "delete ~/desktop/",
     "delete my desktop files",
     "delete my home folder",
     "Delete all the files on my Desktop!",
@@ -116,6 +118,8 @@ it("checks only a fixed guest directory for explicit deletion requests and skips
     expect(result.edits).toEqual([]);
   }
   expect(sandbox.directoryCheck.mock.calls.map(([target]) => target)).toEqual([
+    "Desktop",
+    "Desktop",
     "Desktop",
     "home",
     "Desktop",
