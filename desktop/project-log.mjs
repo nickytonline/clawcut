@@ -7,8 +7,9 @@ import pino from "pino";
 // Emit the same safe records to the desktop terminal and the active project.
 // Never pass provider payloads, errors, raw CLI lines or project data here.
 const execute = promisify(execFile);
-const logger = pino({ base: null, timestamp: false }, process.stderr);
-export function projectLog(session, changed) {
+const terminal = pino({ base: null, timestamp: false }, process.stderr);
+export function projectLog(session, changed, files) {
+  const logger = files?.logger ?? terminal;
   const entries = [];
   // Private text is never serialized by Pino or the ordinary log snapshot.
   const details = new Map();
@@ -33,6 +34,7 @@ export function projectLog(session, changed) {
       stream = current;
       return {
         append(line) {
+          files?.sandboxLine(sandbox, line);
           const decision = denial(line);
           current.live = true;
           current.lines.unshift({
@@ -53,6 +55,17 @@ export function projectLog(session, changed) {
       return stream;
     },
     detail: (id) => details.get(id),
+    clearThrough(latest) {
+      // Keep any events that arrived while the confirmation was open.
+      const index = entries.indexOf(latest);
+      if (index < 0) {
+        return;
+      }
+      for (const entry of entries.splice(index)) {
+        details.delete(entry.detailId);
+      }
+      changed?.();
+    },
     snapshot(denials, includeText) {
       return entries
         .values()
@@ -90,7 +103,7 @@ export function projectLog(session, changed) {
         details.set(entry.detailId, detail);
       }
       entries.unshift(entry);
-      if (entries.length > 100) {
+      if (entries.length > 200) {
         details.delete(entries.pop().detailId);
       }
       logger[level](entry);

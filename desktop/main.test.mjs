@@ -255,6 +255,22 @@ it("routes duration requests to local review and keeps model and confirmation fa
     const failed = (await shell.request(shell.logs, "projectLogs", { id })).entries[0];
     expect(failed).toMatchObject({ event: "request.failed", requestId: before.requestId });
     expect(failed.detailId).toBeUndefined();
+
+    const history = await request("conversation");
+    const clear = () => shell.request(shell.logs, "clearProjectLogs", { id });
+    await expect(shell.request(shell.nativeLogs, "clearProjectLogs", { id })).rejects.toThrow();
+    await expect(shell.request(shell.logs, "clearProjectLogs", { id: "stale" })).rejects.toThrow();
+    shell.remote.mockResolvedValueOnce({ response: 0 }).mockResolvedValueOnce({ response: 1 });
+    await expect(clear()).resolves.toBe(false);
+    expect((await shell.request(shell.logs, "projectLogs", { id })).entries[0]).toEqual(failed);
+    await expect(clear()).resolves.toBe(true);
+    expect((await shell.request(shell.logs, "projectLogs", { id })).entries).toEqual([]);
+    expect(
+      await shell.request(shell.logs, "logDetail", { id, detailId: before.detailId }),
+    ).toBeUndefined();
+    expect(await request("conversation")).toEqual(history);
+    expect(JSON.parse(await fs.readFile(filePath, "utf8"))).toContainEqual(completed);
+    shell.remote.mockClear();
   } finally {
     ask.mockRestore();
     await fs.rm(folder, { recursive: true, force: true });

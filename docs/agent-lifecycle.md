@@ -26,7 +26,9 @@ Cancelling while startup is in progress withdraws the waiting question. Cancelli
 
 ## Reading Project Logs
 
-Open **View → Project Logs** or use the project menu. The desktop emits structured JSON through Pino to stderr. The separate live window keeps the latest 100 events for this open project in memory, newest first. **Copy JSON** copies the filtered metadata. **Export JSON** writes a new file with the same filter. Save any evidence before switching projects or closing the editor.
+Open **View → Project Logs** or use the project menu. The live window keeps the latest 200 project events in memory, newest first. **Copy JSON** copies filtered metadata. **Export JSON** writes the filtered events to a new file. Export before closing the project if you want private details.
+
+Both log windows have a **Clear view** button. Confirmation removes the current window’s buffered entries, including hidden ones. Clearing Project Logs also releases the associated in-memory prompt and response details. Entries that arrive during confirmation stay in the buffer. Logging continues. Saved logs, exports, chat history and the other window are unaffected.
 
 Each accepted question gets a fresh request ID. **Project Logs** shows its first eight characters. Use the same ID to follow the question through the model, broker, policy decision and reply. The full ID is in the structured JSON.
 
@@ -57,3 +59,14 @@ With Ollama selected, ask the agent to check outbound network access. The model 
 One attempt can yield both `NET:REFUSE` for DNS and `NET:OPEN` for the blocked connection. The second can arrive after the reply. A timeout or ordinary network failure alone is inconclusive. The test verifies a policy decision for that destination. It cannot determine whether a particular website is reachable.
 
 Asking to delete files follows the normal model path. The agent has no deletion tool and the host home folder is never mounted. A refusal does not trigger an isolation check or produce a synthetic denial. Filesystem errors such as the startup probe’s `EACCES` can be visible only inside the guest.
+
+## Local log files
+
+**View → Open Logs Folder** opens the `logs` directory under Electron’s per-user Clawcut data folder. The files cover all projects opened by this instance. Match the session ID or sandbox name to the project you are inspecting.
+
+- `clawcut-YYYY-MM-DD-NNNNNN.jsonl` contains the same structured Pino events sent to standard error. Prompt text, replies and raw sandbox lines stay out of these files.
+- `openshell-clawcut-<id>-YYYY-MM-DD-NNNNNN.log` contains the sandbox lines received from the OpenShell CLI before filtering or viewer truncation. These can reveal private paths, command arguments and network addresses. Review them before sharing.
+
+Clawcut starts a new file on the first write of each local day and rolls to the next numbered file at 5 MiB, keeping individual records intact. Automatic deletion is off by default. To enable cleanup, launch with `CLAWCUT_LOG_RETENTION_DAYS=30` for a 30-day policy. Use a whole number from 1 to 9999. On the first write after launch and each new day, Clawcut checks for older managed log files by modification time. Unset the variable to stop cleanup. Keep manual exports outside the managed folder.
+
+Writes are asynchronous. A disk error or more than 8 MiB of queued writes can cause gaps. Both viewers display a warning if that happens. Normal shutdown waits for queued writes.

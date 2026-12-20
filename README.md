@@ -161,6 +161,16 @@ check. See [how to read the evidence](docs/agent-lifecycle.md#reading-project-lo
 Opt into the North Pole Security award in the submission template and complete
 the [OpenShell feedback survey](https://dev.to/survey/openshell-feedback-survey-9c7dbf60).
 
+### Log storage
+
+**Project Logs** and **OpenShell Logs** each show up to 200 entries.
+**Clear view** resets only that window. Choose **View → Open Logs Folder**
+for the local archive. Clawcut starts new files daily and at 5 MiB.
+It keeps the files by default. Set `CLAWCUT_LOG_RETENTION_DAYS=30` at launch
+to expire managed files after 30 days. Pino files omit chat text. Raw
+OpenShell files can contain private paths and destinations.
+See [local log files](docs/agent-lifecycle.md#local-log-files).
+
 ### Quick trims in the Agent panel
 
 Open a saved project and leave the provider on **Ollama**. Try one of these

@@ -21,6 +21,7 @@ import {
   projectSchema,
   reportSchema,
 } from "../out/model.js";
+import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { createProjectAgent, localModels } from "./openclaw.mjs";
 import { directTrim } from "./direct-trim.mjs";
@@ -37,6 +38,19 @@ let win,
   session,
   dirty = false;
 const logWindows = new Map();
+const logDirectory = path.join(app.getPath("userData"), "logs");
+const files = logFiles(logDirectory);
+async function showLogDirectory() {
+  try {
+    await files.flush();
+    await fs.mkdir(logDirectory, { recursive: true, mode: 0o700 });
+    if (await shell.openPath(logDirectory)) {
+      dialog.showErrorBox("Clawcut", "Could not open the logs folder.");
+    }
+  } catch {
+    dialog.showErrorBox("Clawcut", "Could not access the logs folder.");
+  }
+}
 const defaultProjectsDirectory = () => path.join(app.getPath("documents"), "Clawcut");
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 protocol.registerSchemesAsPrivileged([
@@ -107,11 +121,15 @@ function activate(next) {
   for (const [kind, window] of logWindows) {
     void window.loadURL(logPage(next, kind));
   }
-  session.log = projectLog(session.id, () => {
-    if (session === next) {
-      logWindows.get("project")?.webContents.send("command", "refreshLogs");
-    }
-  });
+  session.log = projectLog(
+    session.id,
+    () => {
+      if (session === next) {
+        logWindows.get("project")?.webContents.send("command", "refreshLogs");
+      }
+    },
+    files,
+  );
   session.log.record("Clawcut", "project.opened", "Project opened");
   session.agent = createProjectAgent(next.root, session.log);
   dirty = false;
@@ -119,6 +137,7 @@ function activate(next) {
 async function shutdown(code) {
   retire();
   await Promise.allSettled(retiring);
+  await files.flush();
   app.exit(code);
 }
 async function choose(create) {
@@ -498,7 +517,35 @@ async function request(event, action, data) {
     if (!s || data?.id !== s.id || event.senderFrame.url.split("#")[0] !== logPage(s, kind)) {
       throw Error("Invalid log session");
     }
-    if (kind === "openshell") {
+    const native = kind === "openshell";
+    if (action === (native ? "clearOpenShellLogs" : "clearProjectLogs")) {
+      const stream = s.log.openShell();
+      const latest = native ? stream?.lines[0] : s.log.entries[0];
+      if (!latest || (native && data.sandbox !== stream.sandbox)) {
+        return false;
+      }
+      const { response } = await dialog.showMessageBox(logsWindow, {
+        message: native ? "Clear the OpenShell log view?" : "Clear the project log view?",
+        detail:
+          "This clears all entries in this window, including filtered entries. Saved logs and chat history stay intact.",
+        buttons: ["Cancel", "Clear view"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1 || session !== s) {
+        return false;
+      }
+      if (native) {
+        const index = stream.lines.indexOf(latest);
+        if (index >= 0 && stream === s.log.openShell()) {
+          stream.lines.splice(index);
+        }
+      } else {
+        s.log.clearThrough(latest);
+      }
+      return true;
+    }
+    if (native) {
       if (action === "exportOpenShellLogs") {
         const stream = s.log.openShell();
         if (!stream || data.sandbox !== stream.sandbox) {
@@ -514,13 +561,13 @@ async function request(event, action, data) {
       if (action !== "openShellLogs") {
         throw Error("Invalid OpenShell log command");
       }
-      return { stream: s.log.openShell(), status: s.agent.status() };
+      return { stream: s.log.openShell(), status: s.agent.status(), archiveFailed: files.failed };
     }
     switch (action) {
       case "checkIsolation":
         return s.agent.check();
       case "projectLogs":
-        return { entries: s.log.entries, status: s.agent.status() };
+        return { entries: s.log.entries, status: s.agent.status(), archiveFailed: files.failed };
       case "logDetail":
         return s.log.detail(z.uuid().parse(data.detailId));
       case "exportLogs":
@@ -917,6 +964,12 @@ app
           submenu: [
             item("Project Logs…", "Shift+L", "logs"),
             item("OpenShell Logs…", "Alt+L", "openShellLogs"),
+            {
+              label: "Open Logs Folder",
+              click: () => {
+                void showLogDirectory();
+              },
+            },
           ],
         },
         { label: "Help", submenu: [item("Keyboard Shortcuts", "/", "shortcuts")] },

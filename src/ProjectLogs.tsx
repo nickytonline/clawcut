@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Copy, Download, ShieldCheck } from "lucide-react";
+import { Copy, Download, Eraser, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 
+const logTime = new Intl.DateTimeFormat(undefined, { timeStyle: "medium", hour12: false });
 const entry = z.strictObject({
   session: z.string(),
   detailId: z.uuid().optional(),
@@ -20,7 +21,8 @@ const entry = z.strictObject({
 });
 const snapshot = z.object({
   status: z.enum(["starting", "ready", "thinking", "unavailable"]),
-  entries: entry.array().max(100),
+  archiveFailed: z.boolean(),
+  entries: entry.array().max(200),
 });
 
 const privateText = z.union([
@@ -120,6 +122,18 @@ export function ProjectLogs({ id }: { id: string }) {
   const copy = useMutation({
     mutationFn: () => navigator.clipboard.writeText(JSON.stringify(entries, null, 2)),
   });
+  const clear = useMutation({
+    mutationFn: async () =>
+      z.boolean().parse(await window.desktop.invoke("clearProjectLogs", { id })),
+    onSuccess: async (cleared) => {
+      if (cleared) {
+        check.reset();
+        save.reset();
+        copy.reset();
+        await refetch();
+      }
+    },
+  });
   return (
     <section className="project-logs">
       <div className="flex items-center justify-between">
@@ -131,7 +145,9 @@ export function ProjectLogs({ id }: { id: string }) {
           {logs.isError ? "Disconnected" : "Live"} · {logs.data?.status ?? "connecting"}
         </span>
       </div>
-      <p className="mt-1">Latest 100 events in this project session. Newest first.</p>
+      <p className="mt-1">
+        Latest 200 events, newest first. Full logs are in View → Open Logs Folder.
+      </p>
       <div className="log-actions">
         <button
           type="button"
@@ -160,6 +176,17 @@ export function ProjectLogs({ id }: { id: string }) {
           <Download />
           Export JSON
         </button>
+        <button
+          type="button"
+          className="soft ml-auto"
+          disabled={
+            !logs.data?.entries.length || clear.isPending || check.isPending || save.isPending
+          }
+          onClick={() => clear.mutate()}
+        >
+          <Eraser />
+          Clear view
+        </button>
       </div>
       <div className="log-filters">
         <label>
@@ -183,7 +210,9 @@ export function ProjectLogs({ id }: { id: string }) {
           Include prompts and responses in export
         </label>
       </div>
+      {logs.data?.archiveFailed && <p role="alert">Some log entries could not be saved to disk.</p>}
       <p role="status">
+        {clear.isError && "Could not clear project logs. "}
         {save.isError
           ? "Could not export. Choose a new filename. "
           : save.data === true
@@ -209,9 +238,7 @@ export function ProjectLogs({ id }: { id: string }) {
       <ol aria-label="Project events" tabIndex={0}>
         {entries.map((item, index) => (
           <li key={item.detailId ?? item.time + "-" + index}>
-            <time dateTime={new Date(item.time).toISOString()}>
-              {new Date(item.time).toLocaleTimeString([], { hour12: false })}
-            </time>
+            <time dateTime={new Date(item.time).toISOString()}>{logTime.format(item.time)}</time>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <strong>{item.source}</strong>
@@ -257,6 +284,7 @@ export function ProjectLogs({ id }: { id: string }) {
 
 const nativeSnapshot = z.object({
   status: snapshot.shape.status,
+  archiveFailed: z.boolean(),
   stream: z
     .object({
       sandbox: z.string(),
@@ -289,6 +317,18 @@ export function OpenShellLogs({ id }: { id: string }) {
         }),
       ),
   });
+  const clear = useMutation({
+    mutationFn: async () =>
+      z
+        .boolean()
+        .parse(await window.desktop.invoke("clearOpenShellLogs", { id, sandbox: stream?.sandbox })),
+    onSuccess: async (cleared) => {
+      if (cleared) {
+        save.reset();
+        await logs.refetch();
+      }
+    },
+  });
   return (
     <section className="project-logs">
       <div className="flex items-center justify-between">
@@ -308,10 +348,10 @@ export function OpenShellLogs({ id }: { id: string }) {
         </code>
       )}
       <p className="mt-2">
-        Latest 200 lines, newest first. Raw logs may contain private paths and network addresses.
-        Review before sharing.
+        Latest 200 lines, newest first. Full logs are saved locally and may contain private paths
+        and addresses. Review before sharing.
       </p>
-      <div className="log-actions justify-between">
+      <div className="log-actions">
         <div className="log-filters">
           <label>
             <input type="checkbox" checked={denials} onChange={(e) => filter(e.target.checked)} />
@@ -320,15 +360,26 @@ export function OpenShellLogs({ id }: { id: string }) {
         </div>
         <button
           type="button"
-          className="soft"
+          className="soft ml-auto"
           disabled={!rows.length || save.isPending}
           onClick={() => save.mutate()}
         >
           <Download />
           Export log
         </button>
+        <button
+          type="button"
+          className="soft"
+          disabled={!stream?.lines.length || clear.isPending || save.isPending}
+          onClick={() => clear.mutate()}
+        >
+          <Eraser />
+          Clear view
+        </button>
       </div>
+      {logs.data?.archiveFailed && <p role="alert">Some log entries could not be saved to disk.</p>}
       <p role="status">
+        {clear.isError && "Could not clear the log view. "}
         {save.isError
           ? "Export failed. Check the sandbox and choose a new filename."
           : save.data

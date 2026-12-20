@@ -34,7 +34,7 @@ const server = await createServer({
         if (name === "src/model.ts") {
           rebuildModel = true;
         } else if (
-          !/^desktop\/(main\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell\.mjs|project-log\.mjs|media-mcp\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
+          !/^desktop\/(main\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell\.mjs|project-log\.mjs|log-files\.mjs|media-mcp\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
             name,
           )
         ) {

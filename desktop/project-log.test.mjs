@@ -34,7 +34,7 @@ it("keeps private exchanges out of default snapshots and evicts them with their 
   expect(log.snapshot(false, false)[0]).not.toHaveProperty("detail");
   expect(log.snapshot(false, true)[0].detail).toEqual(detail);
   expect(JSON.stringify(log.entries)).not.toContain("Private");
-  log.entries.unshift(...Array.from({ length: 99 }, () => ({ event: "test" })));
+  log.entries.unshift(...Array.from({ length: 199 }, () => ({ event: "test" })));
   log.record("Clawcut", "project.saved", "Project saved");
   expect(log.detail(id)).toBeUndefined();
 });
@@ -92,4 +92,26 @@ it("matches delayed network denials to the original prompt across turns without 
     expect(log.entries[0].detailId).toBeUndefined();
     expect(log.entries[0].requestId).toBeUndefined();
   }
+});
+
+it("clears project events and private details while preserving newer events and the live sandbox stream", () => {
+  let updates = 0;
+  const log = projectLog("session", () => {
+    updates++;
+  });
+  const stream = log.startStream("sandbox");
+  stream.append("original line");
+  log.record("Clawcut", "request.started", "Started", {}, "info", { prompt: "old" });
+  const latest = log.entries[0];
+  log.record("Clawcut", "request.completed", "Done", {}, "info", { response: "new" });
+  log.clearThrough(latest);
+  expect(updates).toBe(3);
+  expect(log.detail(latest.detailId)).toBeUndefined();
+  expect(log.snapshot(false, true)).toMatchObject([{ detail: { response: "new" } }]);
+  log.clearThrough(log.entries[0]);
+  expect(log.snapshot(false, true)).toEqual([]);
+  stream.append("next line");
+  expect(log.openShell().lines.map((row) => row.line)).toEqual(["next line", "original line"]);
+  log.record("Clawcut", "project.saved", "Saved");
+  expect(log.entries.map((row) => row.event)).toEqual(["project.saved"]);
 });
