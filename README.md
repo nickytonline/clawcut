@@ -176,7 +176,7 @@ or “Actually, make it seven seconds instead.”
 
 Ambiguous targets, multi-step requests and audio analysis still use OpenClaw.
 For “Trim the dead air at both ends”, select a recording with audio. The
-generated Overview video has no embedded audio. Selecting **OpenAI** keeps
+generated Overview video has no embedded audio. Selecting a remote provider keeps
 the confirmation step for every request, including trims.
 
 ### OpenShell setup
@@ -226,6 +226,31 @@ audio clip. Use the media tool.” Check the terminal for the denied read and
 the proposal for 15 quiet frames on each end. With three frames of padding
 on each side, the proposed duration is 36 frames (1.2 seconds).
 
+### Optional ChatGPT plan
+
+Ollama stays selected by default. To use your ChatGPT plan, open a saved
+project and choose **Settings → Sign in with ChatGPT** on macOS. In
+Terminal, follow OpenClaw’s browser sign-in and approve plan sharing.
+Return to Settings, choose **Refresh models**, then select **ChatGPT**
+and an available model in the Agent panel.
+
+For a terminal setup, run `npm run setup:chatgpt` or combine it with the
+image build using `npm run setup:openclaw -- --chatgpt`. The script
+installs the pinned OpenClaw provider CLI on demand in the ignored app
+runtime. It checks the dedicated `openai:clawcut` OAuth profile, prompts
+for [Sign in with ChatGPT](https://docs.openclaw.ai/providers/openai/setup)
+when needed, and refreshes the models available to your account. Rerun it
+to check access after plan or workspace changes. A browser or Codex CLI
+login alone does not grant OpenClaw access.
+
+Clawcut keeps this provider’s OpenClaw state in `~/.clawcut/chatgpt`,
+separate from your project and global OpenClaw configuration. After you
+confirm each request, the desktop uses [stateless inference](https://docs.openclaw.ai/cli/infer)
+with the fixed editor instructions and approved text on standard input.
+This helper cannot run an agent turn or call tools. The project agent
+still runs inside OpenShell. **OpenAI API** is a separate, API-key-billed
+choice. Clawcut never switches from your plan to API billing automatically.
+
 ### What the agent can access
 
 - Each open project gets its own local OpenShell sandbox.
@@ -248,7 +273,7 @@ on each side, the proposed duration is 36 frames (1.2 seconds).
   model receives. It includes the question, timeline IDs, frame timings,
   selected clip, playhead, layout, mute and fade settings, beat times and
   review notes. Keep sensitive information out of requests and notes.
-- OpenAI is optional. It requires `OPENAI_API_KEY` in the desktop environment,
+- The **OpenAI API** option requires `OPENAI_API_KEY` in the desktop environment,
   a model selection and native confirmation of each request. Clawcut never
   attaches media, file paths or transcript phrases. Check any text you type
   into questions and notes, including earlier messages in Conversation mode.

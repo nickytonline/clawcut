@@ -40,6 +40,16 @@ const notesPrompt =
 const promptLimit = 1500;
 const seconds = (n: number) => Number((n / fps).toFixed(2)) + "s";
 
+export function useChatGPTModels(id?: string) {
+  return useQuery({
+    queryKey: ["chatgptModels", id],
+    enabled: Boolean(id),
+    retry: false,
+    queryFn: async () =>
+      modelName.array().parse(await window.desktop.invoke("chatgptModels", { id })),
+  });
+}
+
 export function Agent({
   review,
   updatingHistory,
@@ -94,8 +104,16 @@ export function Agent({
   const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
   const memory = conversational ? chatContext(project, messages ?? []) : undefined;
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
-  const remote = choice === "@openai";
-  const model = remote ? "gpt-4.1-mini" : available.includes(choice) ? choice : available[0];
+  const chatGPTModels = useChatGPTModels(id);
+  const subscription = choice.startsWith("@chatgpt/");
+  const remote = choice === "@openai" || subscription;
+  const model = subscription
+    ? choice.slice("@chatgpt/".length)
+    : remote
+      ? "gpt-4.1-mini"
+      : available.includes(choice)
+        ? choice
+        : available[0];
   const list = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const historyIndex = useRef<number | undefined>(undefined);
@@ -202,6 +220,7 @@ export function Agent({
           prompt: requestPrompt,
           conversation: !!history,
           remote,
+          provider: subscription ? "chatgpt" : undefined,
           model,
         }),
       );
@@ -295,10 +314,11 @@ export function Agent({
           <span className={remote ? "remote" : ""} />
           <select
             aria-label="Model provider"
-            value={remote ? "@openai" : model}
+            value={remote ? choice : model}
             onFocus={() => {
               if (id) {
                 void models.refetch();
+                void chatGPTModels.refetch();
               }
             }}
             disabled={task.isPending}
@@ -309,7 +329,17 @@ export function Agent({
                 Ollama · {m}
               </option>
             ))}
-            <option value="@openai">OpenAI · gpt-4.1-mini</option>
+            {chatGPTModels.data?.map((name) => (
+              <option key={"chatgpt/" + name} value={"@chatgpt/" + name}>
+                ChatGPT · {name}
+              </option>
+            ))}
+            {subscription && !chatGPTModels.data?.includes(model) && (
+              <option disabled value={choice}>
+                ChatGPT · unavailable
+              </option>
+            )}
+            <option value="@openai">OpenAI API · gpt-4.1-mini</option>
           </select>
           <ChevronDown />
         </div>
@@ -516,7 +546,8 @@ export function Agent({
         </small>
         {remote && (
           <p>
-            OpenAI will receive your question, clip timings, settings and notes
+            {subscription ? "ChatGPT (plan)" : "OpenAI (API billing)"} will receive your question,
+            clip timings, settings and notes
             {memory?.conversation.length ? ", including recent dialogue and edit history" : ""}.
             Review before sending.
           </p>

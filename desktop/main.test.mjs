@@ -178,6 +178,10 @@ it("routes duration requests to local review and keeps model and confirmation fa
     await expect(request("ask", { ...data, remote: true })).rejects.toThrow("Request cancelled");
     expect(shell.remote).toHaveBeenCalledOnce();
     expect(ask).not.toHaveBeenCalled();
+    await expect(
+      request("ask", { ...data, provider: "chatgpt", model: "gpt-not-configured" }),
+    ).rejects.toThrow("Connect ChatGPT");
+    expect(ask).not.toHaveBeenCalled();
     await request("ask", {
       ...data,
       request: "three",

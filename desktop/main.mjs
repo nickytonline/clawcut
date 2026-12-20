@@ -1,3 +1,4 @@
+import { chatgptModels } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -541,6 +542,33 @@ async function request(event, action, data) {
         s.asking.controller.abort();
       }
       return;
+    case "chatgptModels":
+      return chatgptModels(s.root);
+    case "connectChatGPT": {
+      const script = path.join(import.meta.dirname, "connect-chatgpt.command");
+      if (
+        process.platform !== "darwin" ||
+        (await fs.realpath(script)) !== script ||
+        script.startsWith(s.root + path.sep)
+      ) {
+        throw Error("Run npm run setup:chatgpt from a terminal in Clawcut.");
+      }
+      const consent = await dialog.showMessageBox(win, {
+        message: "Connect ChatGPT through OpenClaw?",
+        detail:
+          "This opens Terminal to install the optional OpenClaw provider CLI if needed. Approve plan sharing in your browser. No project text is sent during setup.",
+        buttons: ["Cancel", "Open Terminal"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (consent.response !== 1) {
+        return false;
+      }
+      if (await shell.openPath(script)) {
+        throw Error("Run npm run setup:chatgpt in a terminal.");
+      }
+      return true;
+    }
     case "showLogs":
       return showLogs(s);
     case "agentStatus":
@@ -635,9 +663,21 @@ async function request(event, action, data) {
       throw Error("Timeline context changed; send the request again");
     }
     const check = directoryRequest(question);
-    if (!check && data.remote === true) {
+    const remote = check ? false : data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
+    const model = check
+      ? "OpenShell check"
+      : remote === true
+        ? "gpt-4.1-mini"
+        : modelName.parse(data.model);
+    if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
+      throw Error("Connect ChatGPT in Settings and select an available model.");
+    }
+    if (remote) {
       const result = await dialog.showMessageBox(win, {
-        message: "Send this text to OpenAI?",
+        message:
+          remote === "chatgpt"
+            ? "Send this text to ChatGPT (" + model + ") using your plan?"
+            : "Send this text to OpenAI using API billing?",
         detail: requestPrompt,
         buttons: ["Cancel", "Send once"],
         defaultId: 0,
@@ -647,8 +687,6 @@ async function request(event, action, data) {
         throw Error("Request cancelled");
       }
     }
-    const remote = !check && data.remote === true;
-    const model = check ? "OpenShell check" : remote ? "gpt-4.1-mini" : modelName.parse(data.model);
     if (session !== s) {
       throw Error("Project changed. Ask again.");
     }
@@ -709,7 +747,7 @@ async function request(event, action, data) {
           completedAt: new Date().toISOString(),
           question,
           answer: response.answer,
-          model: direct ? "Local trim" : model,
+          model: direct ? "Local trim" : remote === "chatgpt" ? "ChatGPT · " + model : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);

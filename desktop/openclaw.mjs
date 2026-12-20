@@ -1,3 +1,4 @@
+import { chatgpt } from "./chatgpt.mjs";
 import { createMachine, createActor } from "xstate";
 import { startSandbox } from "./openshell.mjs";
 import fs from "node:fs/promises";
@@ -108,7 +109,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         return completion(res, { content: JSON.stringify({ answer: "ready", edits: [] }) });
       }
       const started = performance.now();
-      const provider = remote ? "OpenAI" : "Ollama";
+      const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
       const system = media ? localInstruction : instruction;
       const report = (response) =>
         log?.record(
@@ -121,6 +122,12 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
           "info",
           { system, prompt, response },
         );
+      if (remote === "chatgpt") {
+        const text = await chatgpt(localModel, system, prompt, signal);
+        report(text);
+        finished = true;
+        return completion(res, { content: text });
+      }
       const upstream = await fetch(
         remote
           ? "https://api.openai.com/v1/chat/completions"
@@ -488,7 +495,7 @@ export function createProjectAgent(root, log) {
           );
           return { answer, edits: [] };
         }
-        if (remote && !process.env.OPENAI_API_KEY) {
+        if (remote === true && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");
         }
         if (!remote && !(await localModels().catch(() => [])).includes(localModel)) {

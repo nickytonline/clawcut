@@ -2,8 +2,20 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-execFileSync(
-  "docker",
-  ["build", "--tag", "clawcut-agent:2026.12.14-checks", path.join(import.meta.dirname, "sandbox")],
-  { stdio: "inherit" },
-);
+if (!process.argv.includes("--chatgpt-only")) {
+  execFileSync(
+    "docker",
+    [
+      "build",
+      "--tag",
+      "clawcut-agent:2026.12.14-checks",
+      path.join(import.meta.dirname, "sandbox"),
+    ],
+    { stdio: "inherit" },
+  );
+}
+
+if (process.argv.includes("--chatgpt-only") || process.argv.includes("--chatgpt")) {
+  const { setupChatGPT } = await import("./setup-chatgpt.mjs");
+  await setupChatGPT();
+}

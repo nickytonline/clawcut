@@ -11,6 +11,7 @@
     "#hooks/*": "./src/hooks/*.ts"
   },
   "scripts": {
+    "setup:chatgpt": "node desktop/install-openclaw.mjs --chatgpt-only",
     "setup:openclaw": "node desktop/install-openclaw.mjs",
     "dev": "npm run build:model && node desktop/dev.mjs",
     "dev:web": "vp dev",

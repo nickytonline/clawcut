@@ -19,7 +19,7 @@ A healthy Gateway stays warm across saves, model changes and chat changes. A bou
 
 1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim goes directly to the [media broker](media-jobs.md), even during startup.
 2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. **Single request** omits history. **Conversation** adds up to three exchanges from the selected chat. The last 100 completed exchanges live in `.clawcut/conversation.json`.
-3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. OpenAI requires native confirmation every time. Only an Ollama decision can authorize a single matching media call. The sandbox has no mount of the project or Desktop.
+3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. Both the optional ChatGPT plan and OpenAI API routes require native confirmation every time. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching media call. The sandbox has no mount of the project or Desktop.
 4. The temporary listener closes. A proposal needs review before it changes the timeline. A failed request is never replayed automatically.
 
 Cancelling while startup is in progress withdraws the waiting question. Cancelling an active Gateway turn aborts the provider request and replaces the interrupted sandbox so late results cannot affect another turn. A cancelled project picker or a declined discard prompt keeps the existing agent.
