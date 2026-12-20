@@ -111,6 +111,10 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       const started = performance.now();
       const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
       const system = media ? localInstruction : instruction;
+      log?.record(provider, "model.started", "Sending model prompt", {}, "info", {
+        system,
+        prompt,
+      });
       const report = (response) =>
         log?.record(
           provider,
@@ -120,7 +124,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
             durationMs: Math.round(performance.now() - started),
           },
           "info",
-          { system, prompt, response },
+          { response },
         );
       if (remote === "chatgpt") {
         const text = await chatgpt(localModel, system, prompt, signal);
@@ -311,8 +315,8 @@ function configuration(token, media) {
   };
 }
 
-async function turn(runtime, media, signal, prompt, remote, localModel) {
-  const { sandbox, token, log } = runtime;
+async function turn(runtime, media, signal, prompt, remote, localModel, log = runtime.log) {
+  const { sandbox, token } = runtime;
   const server = relay(
     prompt,
     remote,
@@ -456,12 +460,13 @@ export function createProjectAgent(root, log) {
         if (!remote && !(await localModels().catch(() => [])).includes(localModel)) {
           throw Error("Start Ollama and pick an installed local model.");
         }
+        const events = options.log ?? log;
         const media = mediaServer(
-          remote ? undefined : { ...options, checkNetwork: current.sandbox.check },
+          remote ? undefined : { ...options, checkNetwork: () => current.sandbox.check(events) },
           current.mediaToken,
-          log,
+          events,
         );
-        return await turn(current, media, signal, prompt, remote, localModel);
+        return await turn(current, media, signal, prompt, remote, localModel, events);
       } finally {
         if (current === runtime && status() === "thinking") {
           send("done");

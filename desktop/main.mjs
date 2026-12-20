@@ -719,16 +719,21 @@ async function request(event, action, data) {
     const request = mediaJob.shape.request.parse(data.request);
     const controller = new AbortController();
     s.asking = { request, controller };
+    const log = s.log.request();
     const started = performance.now();
     try {
       const direct = !remote && directTrim(p, question, at, selected, exchanges?.at(-1)?.review);
-      s.log.record(
+      log.record(
         "Clawcut",
         "request.started",
-        direct ? "Local trim requested" : "Agent request started",
+        direct ? "Local trim requested" : "Agent prompt received",
+        {},
+        "info",
+        { prompt: question },
       );
       let jobStarted;
       const options = {
+        log,
         project: p,
         question,
         memory,
@@ -742,7 +747,7 @@ async function request(event, action, data) {
           if (job.phase === "running") {
             jobStarted = performance.now();
           }
-          s.log.record(
+          log.record(
             "Broker",
             "media." + job.phase,
             "Media job " + job.phase,
@@ -780,7 +785,7 @@ async function request(event, action, data) {
           : changes.length
             ? "Edit proposal returned"
             : "Answer returned without a timeline edit";
-      s.log.record(
+      log.record(
         "Clawcut",
         "request.completed",
         summary,
@@ -788,14 +793,14 @@ async function request(event, action, data) {
           durationMs: Math.round(performance.now() - started),
         },
         "info",
-        { prompt: question, response: response.answer },
+        { response: response.answer },
       );
       return response;
     } catch (error) {
       if (controller.signal.aborted) {
-        s.log.record("Clawcut", "request.cancelled", "Request cancelled");
+        log.record("Clawcut", "request.cancelled", "Request cancelled");
       } else {
-        s.log.record("Clawcut", "request.failed", "Request failed", {}, "error");
+        log.record("Clawcut", "request.failed", "Request failed", {}, "error");
       }
       throw error;
     } finally {

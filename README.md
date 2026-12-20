@@ -146,9 +146,12 @@ boundary. Record both in the same session.
    `NET:OPEN` line marked `DENIED`. **Export log** saves the visible lines.
    Review raw logs for sensitive data before sharing.
 4. Open **View → Project Logs** (⌘⇧L or Ctrl+Shift+L) for the model decision,
-   tool call, timing and structured `policy.denied` events. **Export JSON**
-   saves the filtered events. If the model answers in text, **Run isolation
-   check** runs the same network test manually. Label it as a manual check.
+   tool call, timing and structured `policy.denied` events. Enable **Show chat text**
+   to see prompts and replies as separate entries. Expand **Original prompt**
+   on a denial to see the question even with **Denials only** selected. The
+   request ID links related events. **Export JSON** omits private text by default.
+   If the model answers in text, **Run isolation check** runs the same network
+   test manually. Label it as a manual check.
 
 A request like “Delete my Desktop files” goes to the selected model. The
 agent has no file deletion tool. A text refusal gives no evidence of an

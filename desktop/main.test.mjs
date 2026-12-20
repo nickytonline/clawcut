@@ -221,11 +221,40 @@ it("routes duration requests to local review and keeps model and confirmation fa
       id,
       detailId: logs.entries[0].detailId,
     });
-    expect(last.prompt).toBe(correction);
+    expect(last).toEqual({ response: "Which clip?" });
+    const [completed, started] = logs.entries;
+    expect(completed.event).toBe("request.completed");
+    expect(started.event).toBe("request.started");
+    expect(started.requestId).toBeTruthy();
+    expect(completed.requestId).toBe(started.requestId);
+    expect(
+      await shell.request(shell.logs, "logDetail", { id, detailId: started.detailId }),
+    ).toEqual({ prompt: correction });
+    expect(logs.entries[2].requestId).not.toBe(started.requestId);
+    expect(JSON.stringify(logs)).not.toContain(correction);
     expect(JSON.stringify(logs)).not.toContain(question);
     expect(logs.entries).toContainEqual(
       expect.objectContaining({ event: "media.succeeded", durationMs: expect.any(Number) }),
     );
+    const wait = Promise.withResolvers();
+    ask.mockImplementationOnce(() => wait.promise);
+    const pending = request("ask", {
+      ...data,
+      request: "four",
+      question: correction,
+      prompt: context(project, correction, 0),
+    });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+    const before = (await shell.request(shell.logs, "projectLogs", { id })).entries[0];
+    expect(before.event).toBe("request.started");
+    expect(await shell.request(shell.logs, "logDetail", { id, detailId: before.detailId })).toEqual(
+      { prompt: correction },
+    );
+    wait.reject(Error("model failed"));
+    await expect(pending).rejects.toThrow("model failed");
+    const failed = (await shell.request(shell.logs, "projectLogs", { id })).entries[0];
+    expect(failed).toMatchObject({ event: "request.failed", requestId: before.requestId });
+    expect(failed.detailId).toBeUndefined();
   } finally {
     ask.mockRestore();
     await fs.rm(folder, { recursive: true, force: true });

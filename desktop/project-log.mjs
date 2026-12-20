@@ -16,8 +16,18 @@ export function projectLog(session, changed) {
   // private paths, command arguments and network destinations.
   let stream;
 
-  return {
+  const log = {
     entries,
+    // Use a fresh identifier for logging. Never emit a renderer-supplied
+    // request ID or prompt in the structured fields.
+    request() {
+      const requestId = randomUUID();
+      return {
+        record(source, event, message, fields, level, detail) {
+          log.record(source, event, message, { ...fields, requestId }, level, detail);
+        },
+      };
+    },
     startStream(sandbox) {
       const current = { sandbox, live: false, lines: [] };
       stream = current;
@@ -54,6 +64,27 @@ export function projectLog(session, changed) {
     },
     record(source, event, message, fields = {}, level = "info", detail) {
       const entry = { session, time: Date.now(), source, event, message, ...fields };
+      // DNS and TCP decisions may arrive after the turn ends. Only match a
+      // check by its unique destination and sandbox, never by arrival time.
+      if (event === "policy.denied" && entry.target) {
+        const check = entries.find(
+          (row) =>
+            row.event === "check.started" &&
+            row.sandbox === entry.sandbox &&
+            row.target === entry.target,
+        );
+        if (check?.requestId) {
+          entry.requestId = check.requestId;
+          entry.message =
+            "OpenShell blocked the agent’s network check against a reserved test address.";
+        }
+      }
+      if (entry.requestId && event.endsWith(".denied")) {
+        const start = entries.find(
+          (row) => row.requestId === entry.requestId && row.event === "request.started",
+        );
+        detail = details.get(start?.detailId);
+      }
       if (detail) {
         entry.detailId = randomUUID();
         details.set(entry.detailId, detail);
@@ -66,6 +97,7 @@ export function projectLog(session, changed) {
       changed?.();
     },
   };
+  return log;
 }
 
 // OpenShell 0.1.12 emits OCSF decisions through its text CLI. Keep only the
@@ -106,7 +138,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     log.record(
       "OpenShell",
       "policy.denied",
-      check ? "Isolation check blocked" : "Sandbox access blocked",
+      check ? "Network isolation check blocked" : "Sandbox access blocked",
       { sandbox, ...decision },
       "warn",
     );
@@ -123,7 +155,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     pending?.resolve(false);
   });
   signal.addEventListener("abort", () => monitor.kill(), { once: true });
-  return async () => {
+  return async (events = log) => {
     signal.throwIfAborted();
     if (pending) {
       throw Error("Isolation check already running.");
@@ -132,7 +164,14 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     pending = { target, ...Promise.withResolvers() };
     const timer = setTimeout(() => pending?.resolve(false), 8000);
     try {
-      log.record("Clawcut", "check.started", "Testing network isolation", { sandbox, target });
+      events.record(
+        "Clawcut",
+        "check.started",
+        events === log
+          ? "Manual network isolation check"
+          : "Agent requested a test of outbound network access",
+        { sandbox, target },
+      );
       await execute(
         cli,
         [
@@ -161,7 +200,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       clearTimeout(timer);
       pending = undefined;
     }
-    log.record(
+    events.record(
       "Clawcut",
       "check.unverified",
       "No matching OpenShell denial received",

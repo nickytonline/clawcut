@@ -27,7 +27,7 @@ it("omits arbitrary hosts, file paths, URL queries and unrecognized reasons", ()
 
 it("keeps private exchanges out of default snapshots and evicts them with their event", () => {
   const log = projectLog("session");
-  const detail = { prompt: "Private question", response: "Private response" };
+  const detail = { response: "Private response" };
   log.record("Clawcut", "request.completed", "Answer returned", {}, "warn", detail);
   const id = log.entries[0].detailId;
   expect(log.detail(id)).toEqual(detail);
@@ -59,4 +59,37 @@ it("keeps only the current sandbox's raw output, separate from all structured ex
   expect(log.snapshot(false, true)).toEqual([]);
   active.close();
   expect(stream.live).toBe(false);
+});
+
+it("matches delayed network denials to the original prompt across turns without exposing it", () => {
+  const log = projectLog("session");
+  const first = log.request();
+  const detail = { prompt: "Load https://private.example/photo.jpg" };
+  first.record("Clawcut", "request.started", "Started", {}, "info", detail);
+  const id = log.entries[0].requestId;
+  const check = { sandbox: "alpha", target: "clawcut-check-123456abcdef.invalid" };
+  first.record("Clawcut", "check.started", "Check", check);
+  log.record("OpenShell", "policy.denied", "Denied", { ...check, operation: "NET:REFUSE" });
+  first.record("Clawcut", "request.completed", "Done", {}, "info", { response: "Done" });
+  const next = log.request();
+  next.record("Clawcut", "request.started", "Started", {}, "info", { prompt: "Another question" });
+  log.record("OpenShell", "policy.denied", "Denied", { ...check, operation: "NET:OPEN" });
+  const denials = log.snapshot(true, true);
+  expect(denials).toHaveLength(2);
+  for (const row of denials) {
+    expect(row.requestId).toBe(id);
+    expect(row.detail).toEqual(detail);
+    expect(log.detail(row.detailId)).toEqual(detail);
+  }
+  expect(JSON.stringify(log.snapshot(true, false))).not.toContain("photo.jpg");
+  expect(JSON.stringify(log.entries)).not.toContain("private.example");
+  next.record("Broker", "tool.denied", "Rejected");
+  expect(log.detail(log.entries[0].detailId)).toEqual({ prompt: "Another question" });
+  const manual = { sandbox: "alpha", target: "clawcut-check-aaaaaaaaaaaa.invalid" };
+  log.record("Clawcut", "check.started", "Manual", manual);
+  for (const fields of [manual, { ...check, sandbox: "beta" }, { sandbox: "alpha" }]) {
+    log.record("OpenShell", "policy.denied", "Denied", fields);
+    expect(log.entries[0].detailId).toBeUndefined();
+    expect(log.entries[0].requestId).toBeUndefined();
+  }
 });

@@ -6,6 +6,7 @@ import { z } from "zod";
 const entry = z.strictObject({
   session: z.string(),
   detailId: z.uuid().optional(),
+  requestId: z.uuid().optional(),
   time: z.number(),
   source: z.string(),
   event: z.string(),
@@ -22,36 +23,55 @@ const snapshot = z.object({
   entries: entry.array().max(100),
 });
 
-function Exchange({ id, detailId }: { id: string; detailId: string }) {
-  const [open, setOpen] = useState(false);
+const privateText = z.union([
+  z.strictObject({ prompt: z.string(), system: z.string().optional() }),
+  z.strictObject({ response: z.string() }),
+]);
+
+function LogDetail({
+  id,
+  detailId,
+  event,
+  showChat,
+}: {
+  id: string;
+  detailId: string;
+  event: string;
+  showChat: boolean;
+}) {
+  const model = event.startsWith("model.");
+  const label = event.endsWith(".denied")
+    ? "Original prompt"
+    : event === "model.started"
+      ? "Model prompt and instructions"
+      : event === "model.completed"
+        ? "Model response"
+        : event === "request.started"
+          ? "Prompt"
+          : "Response";
+  const [open, setOpen] = useState(showChat && !model);
   const detail = useQuery({
     queryKey: ["logDetail", id, detailId],
     enabled: open,
     gcTime: 0,
+    staleTime: Infinity,
     retry: false,
     queryFn: async () =>
-      z
-        .object({ system: z.string().optional(), prompt: z.string(), response: z.string() })
-        .parse(await window.desktop.invoke("logDetail", { id, detailId })),
+      privateText.parse(await window.desktop.invoke("logDetail", { id, detailId })),
   });
   return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-zinc-300 hover:text-white">
-        Prompt and response
-      </summary>
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-zinc-300 hover:text-white">{label}</summary>
       {open &&
         (detail.data ? (
           <div className="my-2 select-text rounded bg-black/20 p-3">
-            {detail.data.system && (
+            {"system" in detail.data && detail.data.system && (
               <details>
                 <summary className="cursor-pointer">System instructions</summary>
                 <pre>{detail.data.system}</pre>
               </details>
             )}
-            <strong>Prompt</strong>
-            <pre>{detail.data.prompt}</pre>
-            <strong>Response</strong>
-            <pre>{detail.data.response}</pre>
+            <pre>{"prompt" in detail.data ? detail.data.prompt : detail.data.response}</pre>
           </div>
         ) : detail.isError ? (
           "Details no longer available."
@@ -65,6 +85,7 @@ function Exchange({ id, detailId }: { id: string; detailId: string }) {
 export function ProjectLogs({ id }: { id: string }) {
   const [denials, filter] = useState(false);
   const [includeText, include] = useState(false);
+  const [showChat, setShowChat] = useState(false);
   const save = useMutation({
     mutationFn: async () =>
       z.boolean().parse(await window.desktop.invoke("exportLogs", { id, denials, includeText })),
@@ -148,6 +169,14 @@ export function ProjectLogs({ id }: { id: string }) {
         <label>
           <input
             type="checkbox"
+            checked={showChat}
+            onChange={(e) => setShowChat(e.target.checked)}
+          />
+          Show chat text
+        </label>
+        <label>
+          <input
+            type="checkbox"
             checked={includeText}
             onChange={(e) => include(e.target.checked)}
           />
@@ -191,6 +220,11 @@ export function ProjectLogs({ id }: { id: string }) {
                 >
                   {item.event}
                 </code>
+                {item.requestId && (
+                  <code className="text-zinc-400" title={item.requestId}>
+                    #{item.requestId.slice(0, 8)}
+                  </code>
+                )}
                 {item.durationMs !== undefined && (
                   <span className="ml-auto tabular-nums">
                     {(item.durationMs / 1000).toFixed(2)} s
@@ -203,7 +237,15 @@ export function ProjectLogs({ id }: { id: string }) {
                   .filter(Boolean)
                   .join(" · ")}
               </code>
-              {item.detailId && <Exchange id={id} detailId={item.detailId} />}
+              {item.detailId && (
+                <LogDetail
+                  key={String(showChat)}
+                  id={id}
+                  detailId={item.detailId}
+                  event={item.event}
+                  showChat={showChat}
+                />
+              )}
             </div>
           </li>
         ))}

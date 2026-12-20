@@ -177,7 +177,7 @@ export function startSandbox(cli, config, port, log) {
   return {
     signal,
     ready: ready.promise.finally(() => clearTimeout(timeout)),
-    check: () => check(),
+    check: (events) => check(events),
     async run(hostPort, requestSignal) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();

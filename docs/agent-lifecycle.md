@@ -28,7 +28,14 @@ Cancelling while startup is in progress withdraws the waiting question. Cancelli
 
 Open **View → Project Logs** or use the project menu. The desktop emits structured JSON through Pino to stderr. The separate live window keeps the latest 100 events for this open project in memory, newest first. **Copy JSON** copies the filtered metadata. **Export JSON** writes a new file with the same filter. Save any evidence before switching projects or closing the editor.
 
-Expand **Prompt and response** on a model event to inspect the instructions, submitted context and returned text. The completed request shows the editor question and final answer, including local trims. These details can contain private notes and chat history. They live in memory separately from the structured events and stay out of terminal logs and clipboard copies. File export includes them only if you check the option and confirm. The usual project conversation history is stored separately.
+Each accepted question gets a fresh request ID. **Project Logs** shows its first eight characters. Use the same ID to follow the question through the model, broker, policy decision and reply. The full ID is in the structured JSON.
+
+- Expand **Prompt** on `request.started` as soon as you submit a question. **Response** on `request.completed` shows the final answer. A failed or cancelled turn keeps the prompt and records the outcome.
+- Expand `model.started` for the instructions and timeline context sent to the provider. Expand `model.completed` for its response, which can be a tool decision. Direct trims skip both model events.
+- Enable **Show chat text** to display prompts and replies as they arrive. With **Denials only** selected, expand **Original prompt** on a linked denial to see the question, including any URL you typed. Manual checks and startup probes have no chat prompt.
+- An agent network check tests a reserved address. A URL in a prompt is user input. The destination in the OpenShell event identifies the actual network attempt. Clawcut matches the sandbox and unique test address so a late denial stays linked to the right request.
+
+Private text lives in memory separately from structured events. It stays out of terminal logs, clipboard copies and default JSON exports. File export includes it only if you select **Include prompts and responses in export** and confirm. This also includes linked prompts in a denials-only export. Project conversation history is stored separately.
 
 | Source and event | Evidence |
 | --- | --- |
@@ -37,7 +44,7 @@ Expand **Prompt and response** on a model event to inspect the instructions, sub
 | Broker · `tool.called` | OpenClaw invoked the network check after a matching local model decision. Expand the preceding `model.completed` to see what the model requested. |
 | Broker · `request.denied` or `tool.denied` | The desktop rejected an unexpected relay request or unauthorized tool call. A plain-language refusal from a model is just a chat response. |
 | OpenClaw · `agent.ready` | Time spent starting the sandbox, Gateway and discovery turn. |
-| Ollama or OpenAI · `model.completed` | Provider round trip, including any model loading and generation. |
+| Ollama, ChatGPT or OpenAI · `model.completed` | Provider round trip, including any model loading and generation. |
 | Broker · `media.running` and `media.succeeded` | Duration calculation or local audio analysis. FFmpeg runs for quiet-edge analysis, preview and export. |
 | Clawcut · `request.completed` | End-to-end request time, which includes any remaining startup wait. Separate project events track saves, media imports and exports. |
 
