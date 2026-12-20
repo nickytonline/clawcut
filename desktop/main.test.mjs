@@ -20,6 +20,7 @@ const shell = vi.hoisted(() => ({
   ask: vi.fn(),
   start: vi.fn(() => ({ status: () => "ready", ask: shell.ask, close: vi.fn(async () => {}) })),
   request: undefined,
+  media: undefined,
 }));
 vi.mock("./openclaw.mjs", async (original) => ({
   ...(await original()),
@@ -73,7 +74,14 @@ vi.mock("electron", () => ({
   },
   net: {},
   shell: {},
-  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+  protocol: {
+    registerSchemesAsPrivileged: vi.fn(),
+    handle: (scheme, handler) => {
+      if (scheme === "cut") {
+        shell.media = handler;
+      }
+    },
+  },
 }));
 
 it("creates a folder, imports media, saves, previews and detects conflicting external edits", async () => {
@@ -110,10 +118,31 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const project = addClip({ ...initial, assets }, assets[0], "video");
     await request("save", { id, project });
     const preview = await request("preview", { id, project });
-    expect((await fs.stat(path.join(folder, ".clawcut/tmp", preview))).size).toBeGreaterThan(0);
+    const bytes = await fs.readFile(path.join(folder, ".clawcut/tmp", preview));
+    const url = `cut://${id}/tmp/${preview}`;
+    const range = (value) => shell.media(new Request(url, { headers: { Range: value } }));
+    const initialRange = await range("bytes=0-");
+    expect(initialRange.status).toBe(206);
+    expect(initialRange.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(initialRange.headers.get("Content-Type")).toBe("video/mp4");
+    expect(initialRange.headers.get("Content-Range")).toBe(
+      `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    );
+    expect(Buffer.from(await initialRange.arrayBuffer())).toEqual(bytes);
+    const seek = await range("bytes=32-47");
+    expect(seek.status).toBe(206);
+    expect(seek.headers.get("Content-Range")).toBe(`bytes 32-47/${bytes.length}`);
+    expect(seek.headers.get("Content-Length")).toBe("16");
+    expect(Buffer.from(await seek.arrayBuffer())).toEqual(bytes.subarray(32, 48));
+    const tail = await range("bytes=-16");
+    expect(Buffer.from(await tail.arrayBuffer())).toEqual(bytes.subarray(-16));
+    const outside = await range(`bytes=${bytes.length}-`);
+    expect(outside.status).toBe(416);
+    expect(outside.headers.get("Content-Range")).toBe(`bytes */${bytes.length}`);
     expect(shell.start).toHaveBeenCalledOnce();
     expect(agent.close).not.toHaveBeenCalled();
     const reopened = await request("open");
+    expect((await range("bytes=0-")).status).toBe(403);
     expect(agent.close).toHaveBeenCalledOnce();
     expect(shell.start).toHaveBeenCalledTimes(2);
     expect(reopened.project).toEqual(project);

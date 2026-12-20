@@ -56,7 +56,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 - Provide an Electron desktop app with a native application menu for creating, opening, and saving project folders.
 - Use a familiar editing layout: asset panel on the left, video viewer in the main area, OpenClaw agent panel on the right, and timeline along the bottom.
-- Provide standard playback controls, including play, pause, rewind, and fast-forward, plus a timeline zoom slider.
+- Provide standard playback controls, including play, pause, rewind, and fast-forward, plus a timeline zoom slider. Play and Space start or resume from the playhead and replay from the beginning at the end of the timeline.
 - Make the asset panel, agent panel, and timeline resizable so the workspace can fit different tasks and window sizes.
 - Provide keyboard shortcuts for common playback and timeline actions, and make them discoverable from the application menu or a shortcuts view.
 - Support frame-accurate scrubbing, visible timecode, frame stepping, snapping, and dragging imported assets onto the timeline.

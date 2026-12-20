@@ -24,6 +24,7 @@ import {
   reportSchema,
 } from "../out/model.js";
 import { python } from "./python.mjs";
+import { previewResponse } from "./preview.mjs";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
@@ -1071,6 +1072,9 @@ app
         return new Response(null, { status: 403 });
       }
       const file = await inside(s.root, name.startsWith("exports/") ? name : ".clawcut/" + name);
+      if (name.startsWith("tmp/")) {
+        return previewResponse(file, req);
+      }
       return net.fetch(pathToFileURL(file).href, { headers: req.headers });
     });
     ipcMain.handle("editor", request);
