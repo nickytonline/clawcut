@@ -196,6 +196,60 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
   }
 }, 30_000);
 
+it("exports an MP4 to the native picker destination and preserves project history", async () => {
+  await import("./main.mjs");
+  const root = await fs.mkdtemp(path.join(tmpdir(), "clawcut-export-"));
+  try {
+    const folder = path.join(root, "Demo");
+    await fs.mkdir(folder);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await shell.request(shell.event, "new");
+    const destination = path.join(root, "My video");
+    const ignored = path.join(root, "renderer.mp4");
+    const render = () => shell.request(shell.event, "export", { id, project, filePath: ignored });
+    await expect(render()).rejects.toThrow("before exporting");
+    project.clips.push({
+      id: "title",
+      track: "video",
+      card: "Hello",
+      frames: 6,
+      start: 0,
+      offset: 0,
+      layout: "fit",
+      fade: false,
+      muted: false,
+    });
+    const picker = Promise.withResolvers();
+    shell.saveDialog.mockReturnValueOnce(picker.promise);
+    const pending = render();
+    await expect(render()).rejects.toThrow("Wait for the export");
+    picker.resolve({ canceled: true });
+    expect(await pending).toBeNull();
+    expect(shell.saveDialog).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        defaultPath: "Demo.mp4",
+        filters: [{ name: "MP4 video", extensions: ["mp4"] }],
+      }),
+    );
+    expect(await fs.readdir(path.join(folder, "exports"))).toEqual([]);
+    shell.saveDialog.mockResolvedValueOnce({ filePath: destination });
+    const report = await render();
+    expect(report.version).toBe("v001");
+    const bytes = await fs.readFile(destination + ".mp4");
+    expect(bytes.toString("ascii", 4, 8)).toBe("ftyp");
+    expect(await fs.readFile(path.join(folder, "exports/v001/video.mp4"))).toEqual(bytes);
+    await expect(fs.stat(ignored)).rejects.toMatchObject({ code: "ENOENT" });
+    shell.saveDialog.mockResolvedValueOnce({ filePath: destination + ".mp4" });
+    await expect(render()).rejects.toThrow("already exists");
+    expect(await fs.readFile(destination + ".mp4")).toEqual(bytes);
+    expect(await shell.request(shell.event, "reports", { id })).toEqual([report]);
+    expect(JSON.stringify(report)).not.toContain(destination);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it("keeps downloaded images in memory until a single approval in the original project", async () => {
   await import("./main.mjs");
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-images-"));

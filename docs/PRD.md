@@ -136,10 +136,11 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 #### Review and export
 
+- Open the native Save dialog directly from Export or ⌘/Ctrl+E. Let the person choose a new MP4 anywhere they can write. Only Electron handles that destination. Agent permissions stay unchanged. Cancel before rendering and show progress and completion in the toolbar. Open Export history only on request.
 - Pin notes to a time, clip, or range, and track whether they are open, addressed, or accepted.
 - Track story beats and produce reference frames for review.
 - Compare exported versions and summarize what changed.
-- Never overwrite a prior export; make each export traceable to its project state.
+- Keep a numbered project copy with its snapshot, checks and story-beat frames. Never overwrite an existing file. If saving to the chosen destination fails after rendering, keep the project copy available in Export history.
 - Check duration, dimensions, audio loudness, color metadata, blank frames, flashes, and layout issues before sign-off.
 
 ### Out of scope for V1

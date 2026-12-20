@@ -104,6 +104,96 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
   }
 });
 
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
+  });
+
+it("exports from the toolbar and File menu without opening a dialog in the editor", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const report = {
+    version: "v001",
+    created: new Date().toISOString(),
+    checks: [],
+    beats: [],
+    project,
+  };
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let finish!: (result: typeof report) => void;
+  const pending = new Promise<typeof report>((resolve) => {
+    finish = resolve;
+  });
+  const renderVideo = vi
+    .fn<(data: unknown) => Promise<typeof report | null>>()
+    .mockResolvedValueOnce(null)
+    .mockReturnValueOnce(pending);
+  let dispatch!: (action: string) => void;
+  vi.stubGlobal("desktop", {
+    invoke: async (action: string, data: unknown) => {
+      switch (action) {
+        case "bootstrap":
+          return { id: "demo", project };
+        case "export":
+          return renderVideo(data);
+        case "reports":
+          return renderVideo.mock.calls.length === 2 ? [report] : [];
+        case "preview":
+          return "test.mp4";
+        case "changed":
+          return false;
+        default:
+          return [];
+      }
+    },
+    listen: (fn: typeof dispatch) => {
+      dispatch = fn;
+      return () => {};
+    },
+  });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    const button = el.querySelector<HTMLButtonElement>('[aria-label="Export video"]')!;
+    await act(async () => button.click());
+    await settle();
+    expect(renderVideo).toHaveBeenCalledWith({ id: "demo", project });
+    expect(el.querySelector("dialog, [role=alert]")).toBeNull();
+    expect(button.textContent).toBe("Export");
+    await act(async () => dispatch("export"));
+    await settle();
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe("Exporting…");
+    await act(async () => dispatch("export"));
+    expect(renderVideo).toHaveBeenCalledTimes(2);
+    await act(async () => finish(report));
+    await settle();
+    expect(button.textContent).toBe("Exported");
+    expect(el.querySelector("dialog")).toBeNull();
+    await act(async () =>
+      el.querySelector<HTMLButtonElement>('[aria-label="Export history"]')!.click(),
+    );
+    expect(el.querySelector("dialog")?.textContent).toContain("v001");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows agent proposals for review and makes applied edits undoable", async () => {
   const { sample } = await import("./sample");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -144,10 +234,6 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  const settle = () =>
-    act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
   try {
     await act(async () =>
       root.render(

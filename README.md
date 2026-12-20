@@ -59,11 +59,16 @@ last until you close or reload the page.
 5. Save to update `project.json`. External edits to this file prompt for
    reload. Save refuses to overwrite a changed file. Replace media inside
    the editor so metadata stays current.
-6. Export produces `exports/v001/video.mp4`, a `report.json` with the project
-   snapshot and checks, and a JPEG for each story beat. Later exports use
-   fresh directories. Review duration, dimensions, audio loudness, color,
-   potential crops, dark frames and possible flashes in Export history.
-   These are screening heuristics. Inspect the actual output before sign-off.
+6. Choose **Export** (⌘/Ctrl+E), then pick a new MP4 filename and location
+   in the system dialog. You can save anywhere you have write access.
+   The toolbar shows **Exported** when the file is ready.
+
+Open **Export history** to review checks and story-beat frames. Clawcut
+keeps a numbered copy of each render in the project, starting with
+`exports/v001/video.mp4`, alongside a snapshot and checks in `report.json`
+and a JPEG for each story beat. **Show in folder** reveals the project copy.
+The checks flag potential issues with duration, dimensions, audio loudness,
+color, cropping, dark frames and flashes. Inspect the video before sign-off.
 
 Temporary renders live in `.clawcut/tmp/`. The worker cleans its staging
 directory on completion. The app retains up to two recent previews per

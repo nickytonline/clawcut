@@ -187,14 +187,26 @@ export function Editor() {
     queryFn: async () => z.boolean().parse(await invoke("changed")),
   });
   const render = useMutation({
-    mutationFn: async () => reportSchema.parse(await invoke("export", { project: p })),
-    onSuccess: () => {
+    mutationFn: async () => reportSchema.nullable().parse(await invoke("export", { project: p })),
+    onSettled: (report) => {
+      // Cancellation creates no version. A failed copy can still leave a
+      // completed render in the project's history.
+      if (report === null) {
+        return;
+      }
       void reports.refetch();
       setCompare(0);
-      show((previous) => previous || "history");
     },
     onError: (e) => fail(e.message),
   });
+  const { data: exported, reset: resetExport } = render;
+  useEffect(() => {
+    if (!exported) {
+      return;
+    }
+    const timer = setTimeout(resetExport, 3000);
+    return () => clearTimeout(timer);
+  }, [exported, resetExport]);
   const startFrame = useRef(at);
   function stop() {
     actor.send({ type: "STOP" });
@@ -494,6 +506,12 @@ export function Editor() {
         show(desktop ? "folder" : "desktop");
         return;
       }
+      if (action === "export") {
+        if (!render.isPending && duration) {
+          render.mutate();
+        }
+        return;
+      }
       show(action);
     } catch (error_) {
       fail(displayError(error_));
@@ -542,7 +560,6 @@ export function Editor() {
     };
   });
   const order = p.clips.filter((c) => c.track === "video").findIndex((c) => c === picked);
-  const openNotes = p.notes.filter((n) => n.status === "open").length;
   const problem =
     error || preview.error?.message || external.error?.message || reports.error?.message;
   const errorBox = problem && (
@@ -646,11 +663,13 @@ export function Editor() {
             label="Export video"
             variant="secondary"
             className="ml-3"
-            disabled={render.isPending || !!busy}
+            disabled={render.isPending || !!busy || !duration || reviewing}
             onClick={() => command("export")}
           >
-            <Download />
-            {render.isPending ? "Exporting…" : "Export"}
+            {exported ? <Check /> : <Download />}
+            <span role="status">
+              {render.isPending ? "Exporting…" : exported ? "Exported" : "Export"}
+            </span>
           </Button>
         </div>
       </header>
@@ -1208,29 +1227,6 @@ export function Editor() {
             )}
             <button className="primary">Add</button>
           </form>,
-        )}
-      {modal === "export" &&
-        dialog(
-          "Export video",
-          <>
-            <p>
-              {plan.width} × {plan.height} · 30 fps · H.264 / AAC · {time(duration)}
-            </p>
-            <p>
-              {openNotes} open notes. A new version will include this project snapshot, checks and
-              story-beat frames.
-            </p>
-            <button
-              disabled={!duration || render.isPending}
-              className="primary"
-              onClick={() => {
-                show("");
-                render.mutate();
-              }}
-            >
-              Export MP4
-            </button>
-          </>,
         )}
       {modal === "history" &&
         dialog(

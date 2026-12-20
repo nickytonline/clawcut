@@ -560,6 +560,63 @@ async function exportLogs(s, data, logsWindow) {
   return saveLogFile(s, logsWindow, JSON.stringify(entries, null, 2), "json");
 }
 
+// Only the native picker supplies the destination. The worker still renders
+// the versioned project copy and never receives an external path.
+async function exportVideo(s, project, plan) {
+  if (!plan.duration) {
+    throw Error("Add a video clip or card before exporting.");
+  }
+  const name = project.name.replaceAll(/[\\/:*?"<>|\p{Cc}]/gu, "-").replace(/\.mp4$/i, "");
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    title: "Export video",
+    buttonLabel: "Export",
+    defaultPath: (name || "Clawcut") + ".mp4",
+    filters: [{ name: "MP4 video", extensions: ["mp4"] }],
+    properties: ["createDirectory"],
+  });
+  if (canceled || !filePath || session !== s) {
+    return null;
+  }
+  const destination = /\.mp4$/i.test(filePath) ? filePath : filePath + ".mp4";
+  // Catch name collisions before an expensive render. COPYFILE_EXCL also
+  // protects a file created while the render is running.
+  let existing;
+  try {
+    existing = await fs.lstat(destination);
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  if (existing) {
+    throw Error("That file already exists. Choose a new filename for the export.");
+  }
+  const started = performance.now();
+  s.log.record("Clawcut", "export.started", "Export started");
+  try {
+    const report = reportSchema.parse(await worker(s, { op: "export", plan, project }));
+    const video = await inside(s.root, "exports/" + report.version + "/video.mp4");
+    try {
+      await fs.copyFile(
+        video,
+        destination,
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
+      );
+    } catch (error) {
+      throw Error("Could not save the MP4 there. Find the rendered video in Export history.", {
+        cause: error,
+      });
+    }
+    s.log.record("Clawcut", "export.completed", "Export completed", {
+      durationMs: Math.round(performance.now() - started),
+    });
+    return report;
+  } catch (error) {
+    s.log.record("Clawcut", "export.failed", "Export failed", {}, "error");
+    throw error;
+  }
+}
+
 async function saveLogFile(s, logsWindow, content, extension) {
   const raw = extension === "log";
   const result = await dialog.showSaveDialog(logsWindow, {
@@ -1028,17 +1085,14 @@ async function request(event, action, data) {
   if (action === "export" || action === "preview") {
     const plan = compile(p);
     if (action === "export") {
-      const started = performance.now();
-      s.log.record("Clawcut", "export.started", "Export started");
+      if (s.exporting) {
+        throw Error("Wait for the export to finish.");
+      }
+      s.exporting = true;
       try {
-        const report = reportSchema.parse(await worker(s, { op: action, plan, project: p }));
-        s.log.record("Clawcut", "export.completed", "Export completed", {
-          durationMs: Math.round(performance.now() - started),
-        });
-        return report;
-      } catch (error) {
-        s.log.record("Clawcut", "export.failed", "Export failed", {}, "error");
-        throw error;
+        return await exportVideo(s, p, plan);
+      } finally {
+        s.exporting = false;
       }
     }
     const result = await enqueuePreview(s, { op: action, plan, project: p });
