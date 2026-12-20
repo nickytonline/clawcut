@@ -27,10 +27,14 @@ def canvas(size):
 
 
 def camera_moves(data):
-    moves = list(struct.iter_unpack("<4d", data))
-    for zoom, x, y, angle in moves:
-        if not (0.1 <= zoom <= 10 and -2 <= x <= 2 and -2 <= y <= 2 and -360 <= angle <= 360):
+    # The script controls a normalized camera within the cropped image.
+    # Keep the viewport inside the canvas even for extreme pan requests.
+    moves = []
+    for push, x, y, angle in struct.iter_unpack("<4d", data):
+        if not (0 <= push <= 1 and -1 <= x <= 1 and -1 <= y <= 1 and -360 <= angle <= 360):
             raise ValueError("Invalid camera transform")
+        margin = push * .1
+        moves.append((1 + 2 * margin, -x * margin, -y * margin, angle))
     return moves
 
 

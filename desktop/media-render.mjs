@@ -26,7 +26,7 @@ export const effective = z.object({
 
 export const recipe = z.strictObject({
   mode: z.enum(["camera", "pixels"]),
-  script: z.string().trim().min(1).max(12000),
+  script: z.string().trim().min(1).max(12_000),
   frames: z.int().min(1).max(300),
   audio: z.boolean(),
 });
@@ -34,10 +34,14 @@ export const recipe = z.strictObject({
 export async function* exactBytes(input, size) {
   for await (const chunk of input) {
     size -= chunk.length;
-    if (size < 0) throw Error("Excess render data");
+    if (size < 0) {
+      throw Error("Excess render data");
+    }
     yield chunk;
   }
-  if (size) throw Error("Incomplete render");
+  if (size) {
+    throw Error("Incomplete render");
+  }
 }
 
 // Never mount project paths, share the gateway agent's credentials or allow
@@ -53,15 +57,16 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
     throw Error("Invalid render canvas");
   }
   const endpoint = process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670";
-  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint))
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint)) {
     throw Error("Use a local OpenShell gateway.");
+  }
   const name = "cc-" + randomUUID().replaceAll("-", "").slice(0, 16);
   const args = ["--gateway-endpoint", endpoint];
   const base = {
     cwd: import.meta.dirname,
     env: { HOME: process.env.HOME, PATH: process.env.PATH },
   };
-  const options = { ...base, signal: AbortSignal.any([signal, AbortSignal.timeout(180000)]) };
+  const options = { ...base, signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]) };
   const run = (...params) => execute(cli, [...args, ...params], options);
   const command = [
     "sandbox",
@@ -101,7 +106,9 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
     );
     const { stdout } = await run("policy", "get", name, "--full", "-o", "json");
     effective.parse(JSON.parse(stdout));
-    if ((await run(...command, "probe")).stdout.trim() !== "isolated") throw Error("Invalid probe");
+    if ((await run(...command, "probe")).stdout.trim() !== "isolated") {
+      throw Error("Invalid probe");
+    }
     ready = true;
     log?.record("Broker", "render.ready", "Verified offline media sandbox");
     const child = spawn(cli, [...args, ...command], {
@@ -125,7 +132,9 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
         ),
       ]);
     } finally {
-      if (child.exitCode === null) child.kill();
+      if (child.exitCode === null) {
+        child.kill();
+      }
     }
   } catch {
     signal.throwIfAborted();
@@ -135,7 +144,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
         : "Could not verify the offline media sandbox. Check OpenShell and run npm run setup:openclaw.",
     );
   } finally {
-    await execute(cli, [...args, "sandbox", "delete", name], { ...base, timeout: 15000 }).catch(
+    await execute(cli, [...args, "sandbox", "delete", name], { ...base, timeout: 15_000 }).catch(
       () =>
         log?.record(
           "OpenShell",

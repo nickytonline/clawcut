@@ -1,4 +1,6 @@
 import { chatgpt } from "./chatgpt.mjs";
+import { animationPrompt } from "./animation.mjs";
+import { recipe } from "./media-render.mjs";
 import { createMachine, createActor } from "xstate";
 import { startSandbox } from "./openshell.mjs";
 import { asksForEdit, refersToSelection } from "./edit-intent.mjs";
@@ -10,7 +12,7 @@ import { parseEnv, promisify } from "node:util";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { reply, modelName } from "../out/model.js";
+import { reply, modelName, isAnimation } from "../out/model.js";
 import {
   mediaServer,
   readJson,
@@ -100,7 +102,7 @@ export function modelRequest(prompt, model, remote = false) {
   return {
     model: remote ? "gpt-4.1-mini" : model,
     messages: [
-      { role: "system", content: system },
+      { role: "system", content: isAnimation(question) ? animationPrompt : system },
       { role: "user", content: prompt },
     ],
     stream: false,
@@ -206,6 +208,10 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       report(text);
       if (media) {
         const { question } = JSON.parse(prompt);
+        if (isAnimation(question)) {
+          finished = true;
+          return completion(res, { content: text });
+        }
         const decision = parseLocalDecision(JSON.parse(text), question);
         if ("tool" in decision) {
           const args = media.authorize(decision);
@@ -379,7 +385,11 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
       return media.result;
     }
     try {
-      return reply.parse(JSON.parse(content.replaceAll(/^```(?:json)?\s*|\s*```$/g, "")));
+      const value = JSON.parse(content.replaceAll(/^```(?:json)?\s*|\s*```$/g, ""));
+      if (prompt && isAnimation(JSON.parse(prompt).question)) {
+        return { animation: recipe.parse(value) };
+      }
+      return reply.parse(value);
     } catch (error) {
       throw Error("OpenClaw did not return a valid edit proposal. Retry or choose another model.", {
         cause: error,

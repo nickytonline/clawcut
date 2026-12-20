@@ -250,12 +250,32 @@ export const reply = z.strictObject({
   edits: z.array(operation).max(10),
 });
 // Only the desktop can attach an image proposal. The model reply stays strict.
+// Keep permission tied to a direct request in the current message.
+export function isAnimation(question = "") {
+  return /^(?:(?:can|could|would) you )?(?:please )?animate(?:\s*:\s*\S|\s+(?:this|the selected|the attached|my selected)(?:\s+(?:image|photo|picture|still|clip|asset|one))?\b)/i.test(
+    question.trim(),
+  );
+}
 export const imagePreview = z.strictObject({
   width: z.int().positive().max(16_000_000),
   height: z.int().positive().max(16_000_000),
   thumbnail: z.string().max(200_000).base64(),
 });
-export const editorReply = reply.extend({ image: imagePreview.optional() });
+export const editorReply = reply.extend({
+  image: imagePreview.optional(),
+  animation: z
+    .strictObject({
+      token: z.uuid(),
+      source: id,
+      frames: length.max(300),
+      audio: z.boolean(),
+      width: z.union([z.literal(720), z.literal(1280)]),
+      height: z.union([z.literal(720), z.literal(1280)]),
+      renderer: z.enum(["OpenShell", "Metal", "Pillow"]),
+      codec: z.enum(["libx264", "h264_videotoolbox"]),
+    })
+    .optional(),
+});
 export type EditorReply = z.infer<typeof editorReply>;
 export type Reply = z.infer<typeof reply>;
 type Revision = { clipId: string; maxFrames: number; originalOffset?: number };
@@ -303,7 +323,7 @@ export const mediaJob = z.strictObject({
   request: id,
   job: id,
   clipId: id,
-  mode: z.enum(["first_seconds", "first_half", "edge_silence", "remove_start"]),
+  mode: z.enum(["first_seconds", "first_half", "edge_silence", "remove_start", "animation"]),
   phase: z.enum(["running", "succeeded", "failed", "cancelled"]),
 });
 export type MediaJob = z.infer<typeof mediaJob>;

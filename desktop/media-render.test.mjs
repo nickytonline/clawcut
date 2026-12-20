@@ -15,10 +15,11 @@ it("requires a verified offline sandbox policy before any media transfer", async
     { process: { run_as_user: "0", run_as_group: "0" } },
     { landlock: { compatibility: "best_effort" } },
     { filesystem_policy: { ...policy.filesystem_policy, read_write: ["/"] } },
-  ])
+  ]) {
     expect(effective.safeParse({ ...result, policy: { ...policy, ...change } }).success).toBe(
       false,
     );
+  }
 });
 
 it("limits recipes, refuses extra tool arguments and rejects short or long frame streams", async () => {
@@ -33,7 +34,8 @@ it("limits recipes, refuses extra tool arguments and rejects short or long frame
   ]) {
     expect(recipe.safeParse({ ...job, ...bad }).success).toBe(false);
   }
-  const read = (size) => Array.fromAsync(exactBytes([Buffer.alloc(4), Buffer.alloc(2)], size));
+  const chunks = [Buffer.alloc(4), Buffer.alloc(2)];
+  const read = (size) => Array.fromAsync(exactBytes(chunks, size));
   await expect(read(6)).resolves.toHaveLength(2);
   await expect(read(5)).rejects.toThrow("Excess");
   await expect(read(7)).rejects.toThrow("Incomplete");

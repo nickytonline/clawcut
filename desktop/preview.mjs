@@ -3,7 +3,7 @@ import { openAsBlob } from "node:fs";
 // Chromium needs a partial response even for its initial "bytes=0-" request
 // to treat a cut:// preview as seekable. Keep the MP4 backed by the file.
 export async function previewResponse(file, request) {
-  const video = await openAsBlob(file, { type: "video/mp4" });
+  const video = typeof file === "string" ? await openAsBlob(file, { type: "video/mp4" }) : file;
   const { size } = video;
   const headers = {
     "Content-Type": video.type,

@@ -31,7 +31,8 @@ import { resolveSkill } from "../out/skills.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
-import { createProjectAgent, localModels } from "./openclaw.mjs";
+import { animationTarget, makeAnimation } from "./animation.mjs";
+import { createProjectAgent, localModels, resolveOpenShell } from "./openclaw.mjs";
 import { clarifyEdit, requestedClip, requestedEdit } from "./edit-intent.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
@@ -492,6 +493,44 @@ async function addImage(s, request) {
   return asset;
 }
 
+async function addAnimation(s, data) {
+  const pending = s.pendingAnimation;
+  if (
+    !pending ||
+    pending.request !== data.request ||
+    s.asking ||
+    s.restarting ||
+    JSON.stringify(projectSchema.parse(data.project)) !== pending.base
+  ) {
+    throw Error("Animation expired or timeline changed. Ask again to refresh.");
+  }
+  s.pendingAnimation = undefined;
+  const id = randomUUID();
+  const relative = "media/" + id + ".mp4";
+  const file = path.join(await inside(s.root, "media"), id + ".mp4");
+  if (session !== s) {
+    throw Error("Project changed.");
+  }
+  await fs.writeFile(file, pending.bytes, { flag: "wx" });
+  try {
+    const meta = await worker(s, { op: "prepare", path: relative });
+    if (session !== s) {
+      throw Error("Project changed.");
+    }
+    const asset = assetSchema.parse({
+      ...meta,
+      id,
+      path: relative,
+      name: "Animation " + id.slice(0, 8) + ".mp4",
+    });
+    s.log.record("Clawcut", "import.completed", "Animation added to project media");
+    return asset;
+  } catch (error) {
+    await fs.unlink(file).catch(() => {});
+    throw error;
+  }
+}
+
 async function messages(s) {
   const directory = await inside(s.root, ".clawcut");
   const name = "conversation.json";
@@ -836,6 +875,7 @@ async function request(event, action, data) {
           throw Error("Project changed.");
         }
         s.pendingImage = undefined;
+        s.pendingAnimation = undefined;
         s.network = network;
         s.log.record(
           "Clawcut",
@@ -859,11 +899,16 @@ async function request(event, action, data) {
     case "conversation":
       await s.historyWrite;
       return messages(s);
+    case "addAnimation":
+      return addAnimation(s, data);
     case "addImage":
       return addImage(s, mediaJob.shape.request.parse(data.request));
     case "reviewOutcome": {
       const request = mediaJob.shape.request.parse(data.request);
       const next = outcome.exclude(["unapplied"]).parse(data.outcome);
+      if (next === "dismissed" && s.pendingAnimation?.request === request) {
+        s.pendingAnimation = undefined;
+      }
       if (next === "dismissed" && s.pendingImage?.request === request) {
         s.pendingImage = undefined;
       }
@@ -890,6 +935,7 @@ async function request(event, action, data) {
     case "changed":
       return !s.saving && s.raw !== (await read(s.root, "project.json"));
     case "reload": {
+      s.pendingAnimation = undefined;
       s.pendingImage = undefined;
       const raw = await read(s.root, "project.json");
       const project = projectSchema.parse(JSON.parse(raw));
@@ -955,6 +1001,7 @@ async function request(event, action, data) {
     }
     const remote = data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
     const model = remote === true ? "gpt-4.1-mini" : modelName.parse(data.model);
+    const still = animationTarget(p, requestPrompt);
     if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
       throw Error("Connect ChatGPT in Settings and select an available model.");
     }
@@ -986,7 +1033,9 @@ async function request(event, action, data) {
     const log = s.log.request();
     const started = performance.now();
     try {
+      s.pendingAnimation = undefined;
       const direct =
+        !still &&
         !remote &&
         !activeSkill &&
         directTrim(
@@ -1090,16 +1139,64 @@ async function request(event, action, data) {
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
       }
-      const proposal =
-        !direct &&
-        result.edits.some(
-          (edit) =>
-            !requestedEdit(question, edit.op) ||
-            (edit.op !== "note" && edit.op !== "comment" && !requestedClip(options, edit.id)),
-        )
+      let animation;
+      if (still) {
+        if (!result.animation) {
+          throw Error("The model did not return an animation. Try again.");
+        }
+        const target = p.clips.find((c) => c.id === selected && c.asset === still.id);
+        const job = { job: randomUUID(), clipId: target?.id ?? still.id, mode: "animation" };
+        options.publish({ ...job, phase: "running" });
+        try {
+          const cli = await resolveOpenShell(s.root);
+          const rendered = await makeAnimation(
+            cli,
+            await inside(s.root, still.path),
+            p.portrait,
+            result.animation,
+            controller.signal,
+            log,
+          );
+
+          animation = {
+            request,
+            base: JSON.stringify(p),
+            bytes: rendered.bytes,
+            preview: {
+              ...rendered.preview,
+              token: randomUUID(),
+              source: still.id,
+            },
+          };
+          options.publish({ ...job, phase: "succeeded" });
+        } catch (error) {
+          options.publish({ ...job, phase: controller.signal.aborted ? "cancelled" : "failed" });
+          throw error;
+        }
+        if (s !== session || controller.signal.aborted) {
+          throw Error("Animation cancelled.");
+        }
+      }
+      const proposal = animation
+        ? {
+            answer:
+              "Preview the animation before adding it to Media. The original stays in your project.",
+            edits: [],
+          }
+        : !direct &&
+            result.edits.some(
+              (edit) =>
+                !requestedEdit(question, edit.op) ||
+                (edit.op !== "note" && edit.op !== "comment" && !requestedClip(options, edit.id)),
+            )
           ? clarifyEdit()
           : result;
       const { response, changes } = prepareReply(p, proposal, memory?.revision);
+      if (animation) {
+        changes.push({
+          description: "Create " + animation.preview.frames + "-frame animation from a still image",
+        });
+      }
       if (image) {
         changes.push({ description: "Add image to assets" });
       }
@@ -1130,6 +1227,10 @@ async function request(event, action, data) {
         "info",
         { response: response.answer },
       );
+      if (animation && session === s && !controller.signal.aborted) {
+        s.pendingAnimation = animation;
+        return { ...response, animation: animation.preview };
+      }
       if (image && session === s && !controller.signal.aborted) {
         s.pendingImage = image;
         return { ...response, image: image.preview };
@@ -1183,6 +1284,14 @@ app
       const url = new URL(req.url),
         s = session;
       const name = url.pathname.slice(1);
+      const pending = s?.pendingAnimation;
+      if (
+        pending &&
+        url.hostname === s.id &&
+        name === "animation/" + pending.preview.token + ".mp4"
+      ) {
+        return previewResponse(new Blob([pending.bytes], { type: "video/mp4" }), req);
+      }
       if (
         !s ||
         url.hostname !== s.id ||

@@ -574,3 +574,100 @@ it("targets the clicked clip and frame, and opens the keyboard menu at the playh
     vi.unstubAllGlobals();
   }
 });
+
+it("previews an animation and undoes adding the video without altering its source clip", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const image = {
+    ...project.assets[0],
+    kind: "image" as const,
+    path: "media/a0.png",
+    name: "Photo.png",
+  };
+  project.assets[0] = image;
+  const derived = {
+    ...image,
+    kind: "video" as const,
+    id: "newvideo",
+    name: "Animation.mp4",
+    path: "media/newvideo.mp4",
+    frames: 150,
+  };
+  const animation = {
+    source: image.id,
+    token: crypto.randomUUID(),
+    frames: 150,
+    audio: false,
+    width: 1280,
+    height: 720,
+    renderer: "Pillow",
+    codec: "libx264",
+  };
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "agentStatus":
+        return "ready";
+      case "models":
+        return ["test:local"];
+      case "conversation":
+      case "reports":
+      case "skills":
+      case "chatgptModels":
+        return [];
+      case "ask":
+        return { answer: "Preview", edits: [], animation };
+      case "addAnimation":
+        return derived;
+      case "settings":
+        return {};
+      default:
+        return null;
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: () => () => {} });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (query: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(query)!.click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    await click('[data-clip="c0"]');
+    const draft = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      draft.setRangeText("Animate this image");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(el.textContent).toContain("offline OpenShell");
+    await click(".composer .send");
+    await settle();
+    expect(el.querySelector(".proposal video")?.getAttribute("src")).toContain(animation.token);
+    expect(el.textContent).not.toContain("Animation.mp4");
+    await click(".proposal .primary");
+    await settle();
+    expect(el.textContent).toContain("Animation.mp4");
+    expect(el.querySelector('[data-clip="c0"]')?.textContent).toContain("Photo.png");
+    await click('[aria-label^="Undo"]');
+    expect(el.textContent).not.toContain("Animation.mp4");
+    expect(el.textContent).toContain("Photo.png");
+    await click('[aria-label^="Redo"]');
+    expect(el.textContent).toContain("Animation.mp4");
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

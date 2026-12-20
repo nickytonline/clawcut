@@ -255,6 +255,114 @@ it("exports an MP4 to the native picker destination and preserves project histor
   }
 }, 30_000);
 
+it("reviews an animation as a separate asset and keeps the selected still intact", async () => {
+  await import("./main.mjs");
+  const animation = await import("./animation.mjs");
+  const root = await fs.mkdtemp(path.join(tmpdir(), "clawcut-animation-"));
+  const folder = path.join(root, "project");
+  const request = shell.request.bind(null, shell.event);
+  const render = vi.spyOn(animation, "makeAnimation");
+  vi.stubEnv("CLAWCUT_OPENSHELL", process.execPath);
+  try {
+    await fs.mkdir(folder);
+    const source = path.join(root, "original.png");
+    const movie = path.join(root, "result.mp4");
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=green:s=320x180",
+      "-frames:v",
+      "1",
+      source,
+    ]);
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=1280x720:r=30:d=0.2",
+      movie,
+    ]);
+    const bytes = await fs.readFile(movie);
+    shell.dialog
+      .mockResolvedValueOnce({ filePaths: [folder] })
+      .mockResolvedValueOnce({ filePaths: [source] });
+    const { id, project: empty } = await request("new");
+    const [image] = await request("import", { id });
+    const project = addClip({ ...empty, assets: [image] }, image, "video");
+    const selected = project.clips[0].id;
+    const before = structuredClone(project);
+    const question = "Animate this image with a slow zoom";
+    const ask = async (key) => {
+      render.mockResolvedValueOnce({
+        bytes,
+        preview: {
+          frames: 6,
+          audio: false,
+          width: 1280,
+          height: 720,
+          renderer: "Metal",
+          codec: "libx264",
+        },
+      });
+      shell.ask.mockResolvedValueOnce({
+        animation: {
+          mode: "camera",
+          script: "def camera(t): return (t,0,0,0)",
+          frames: 6,
+          audio: false,
+        },
+      });
+      return request("ask", {
+        id,
+        project,
+        question,
+        at: 0,
+        selected,
+        request: key,
+        model: "test",
+        chatId: "legacy",
+        prompt: context(
+          project,
+          question,
+          0,
+          selected,
+          chatContext(project, await request("conversation", { id })),
+        ),
+      });
+    };
+    const add = (key, p = project) => request("addAnimation", { id, project: p, request: key });
+    const { animation: preview, edits } = await ask("first");
+    expect(edits).toEqual([]);
+    expect(preview.source).toBe(image.id);
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
+    const url = "cut://" + id + "/animation/" + preview.token + ".mp4";
+    const response = await shell.media(new Request(url, { headers: { Range: "bytes=0-19" } }));
+    expect(response.status).toBe(206);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes.subarray(0, 20));
+    await request("reviewOutcome", { id, request: "first", outcome: "dismissed" });
+    expect((await shell.media(new Request(url))).status).toBe(403);
+    await expect(add("first")).rejects.toThrow("expired");
+    await ask("second");
+    await expect(add("second", { ...project, name: "stale" })).rejects.toThrow("changed");
+    const asset = await add("second");
+    await expect(add("second")).rejects.toThrow("expired");
+    expect(asset.kind).toBe("video");
+    expect(asset.id).not.toBe(image.id);
+    expect(await fs.readFile(path.join(folder, asset.path))).toEqual(bytes);
+    expect(await fs.readFile(path.join(folder, image.path))).toEqual(await fs.readFile(source));
+    expect(project).toEqual(before);
+  } finally {
+    render.mockRestore();
+    vi.unstubAllEnvs();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it("keeps downloaded images in memory until a single approval in the original project", async () => {
   await import("./main.mjs");
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-images-"));

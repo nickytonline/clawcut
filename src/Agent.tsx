@@ -21,6 +21,7 @@ import {
   apply,
   context,
   editorReply,
+  isAnimation,
   assetSchema,
   compile,
   fps,
@@ -231,9 +232,10 @@ export function Agent({
           model,
         }),
       );
-      return response.edits.length || response.image
+      return response.edits.length || response.image || response.animation
         ? {
             image: response.image,
+            animation: response.animation,
             request,
             p: base,
             edits: response.edits,
@@ -257,7 +259,7 @@ export function Agent({
     }
   }, [prior.data, activeChat, task.isPending, proposal, error]);
   function switchChat(chat: string) {
-    if (task.isPending || addImage.isPending || chat === activeChat) {
+    if (task.isPending || addMedia.isPending || chat === activeChat) {
       return;
     }
     dismiss();
@@ -274,9 +276,13 @@ export function Agent({
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
   const prompt = context(project, question, at, selected, memory, activeSkill);
-  const addImage = useMutation({
+  const addMedia = useMutation({
     mutationFn: async (request: string) =>
-      assetSchema.parse(await window.desktop.invoke("addImage", { id, request })),
+      assetSchema.parse(
+        proposal?.animation
+          ? await window.desktop.invoke("addAnimation", { id, request, project })
+          : await window.desktop.invoke("addImage", { id, request }),
+      ),
     onSuccess: (asset, request) => {
       if (review.getState().proposal?.request !== request || proposal?.p !== project) {
         setError("Project changed. Ask again to refresh.");
@@ -291,7 +297,7 @@ export function Agent({
   const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
     unknownSkill ||
-    addImage.isPending ||
+    addMedia.isPending ||
     task.isPending ||
     updatingHistory ||
     (!!id && (prior.isPending || skills.isPending));
@@ -350,7 +356,7 @@ export function Agent({
         <ChatPicker
           history={prior.data}
           active={activeChat}
-          disabled={task.isPending || addImage.isPending}
+          disabled={task.isPending || addMedia.isPending}
           onSelect={switchChat}
           composer={composer}
         />
@@ -411,9 +417,11 @@ export function Agent({
             <strong>{task.variables.question}</strong>
             <p role="status">
               {job?.phase === "running"
-                ? job.mode === "edge_silence"
-                  ? "Analyzing audio…"
-                  : "Calculating trim…"
+                ? job.mode === "animation"
+                  ? "Rendering animation locally…"
+                  : job.mode === "edge_silence"
+                    ? "Analyzing audio…"
+                    : "Calculating trim…"
                 : job?.phase === "succeeded"
                   ? "Preparing proposal…"
                   : agent.data === "starting"
@@ -441,7 +449,50 @@ export function Agent({
         )}
         {proposal && (
           <div className="proposal">
-            <h3>{proposal.image ? "Image preview" : "Proposed changes"}</h3>
+            <h3>
+              {proposal.animation
+                ? "Animation preview"
+                : proposal.image
+                  ? "Image preview"
+                  : "Proposed changes"}
+            </h3>
+            {proposal.animation && (
+              <>
+                <video
+                  className="max-h-52 w-full bg-black"
+                  controls
+                  playsInline
+                  preload="metadata"
+                  aria-label="Animation preview"
+                  src={`cut://${id}/animation/${proposal.animation.token}.mp4`}
+                />
+                <p className="break-all">
+                  {project.assets.find((item) => item.id === proposal.animation?.source)?.name}
+                </p>
+                <small>
+                  {seconds(proposal.animation.frames)} · {proposal.animation.width} ×{" "}
+                  {proposal.animation.height} · {proposal.animation.audio ? "With audio" : "Silent"}{" "}
+                  · {proposal.animation.renderer} ·{" "}
+                  {proposal.animation.codec === "libx264" ? "CPU encoding" : "VideoToolbox"}
+                </small>
+                <p>Creates a new MP4. Your still and timeline stay unchanged.</p>
+                {selected &&
+                  asset?.id === proposal.animation.source &&
+                  task.variables?.request === proposal.request && (
+                    <button
+                      type="button"
+                      className="soft"
+                      disabled={addMedia.isPending || Boolean(text.trim())}
+                      onClick={() => {
+                        changeDraft(task.variables?.question ?? "");
+                        composer.current?.focus();
+                      }}
+                    >
+                      Revise prompt
+                    </button>
+                  )}
+              </>
+            )}
             {proposal.image && (
               <>
                 <img
@@ -509,14 +560,14 @@ export function Agent({
             )}
             {proposal.p !== project ? (
               <p>Timeline changed. Ask again to refresh.</p>
-            ) : proposal.image ? (
+            ) : proposal.image || proposal.animation ? (
               <button
                 className="primary"
                 type="button"
-                disabled={addImage.isPending}
-                onClick={() => addImage.mutate(proposal.request)}
+                disabled={addMedia.isPending}
+                onClick={() => addMedia.mutate(proposal.request)}
               >
-                {addImage.isPending ? "Adding…" : "Add to assets"}
+                {addMedia.isPending ? "Adding…" : "Add to assets"}
               </button>
             ) : (
               <button
@@ -536,7 +587,7 @@ export function Agent({
                 Apply edits
               </button>
             )}
-            <button type="button" disabled={addImage.isPending} onClick={dismiss}>
+            <button type="button" disabled={addMedia.isPending} onClick={dismiss}>
               Dismiss
             </button>
           </div>
@@ -565,6 +616,12 @@ export function Agent({
           <button type="button" className="context" onClick={() => void models.refetch()}>
             Ollama unavailable · Retry
           </button>
+        )}
+        {isAnimation(question) && (
+          <p role="status" className="mb-2 text-xs text-zinc-300">
+            Runs generated Python on a copy of one image in an offline OpenShell sandbox. Review
+            before adding to Media. Up to 10 seconds.
+          </p>
         )}
         <textarea
           ref={composer}
@@ -640,6 +697,17 @@ export function Agent({
                       <Menu.Separator />
                     </>
                   )}
+                  <Menu.Item
+                    onClick={() =>
+                      insertPrompt(
+                        "Animate this image with a slow zoom in and pan left over five seconds.",
+                      )
+                    }
+                    disabled={remaining < 70 || Boolean(text.trim())}
+                  >
+                    <ListVideo /> Animate image
+                  </Menu.Item>
+                  <Menu.Separator />
                   <div className="prompt-heading">Timeline</div>
                   {starters.map(({ Icon, label }) => (
                     <Menu.Item

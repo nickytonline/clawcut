@@ -27,7 +27,7 @@ test("offline camera and custom frames yield validated movies with the requested
       frames: 150,
       audio: true,
       script:
-        "def camera(t): return (1+0.12*t,0.06*t,0,0)\ndef sound(seconds): return 0.1*np.sin(440*seconds)",
+        "def camera(t): return (0.15+0.6*t,-t,0,0)\ndef sound(seconds): return 0.1*np.sin(440*seconds)",
     },
     {
       mode: "pixels",

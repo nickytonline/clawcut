@@ -8,6 +8,7 @@ type Proposal = {
   next: Project;
   edits: Reply["edits"];
   image?: EditorReply["image"];
+  animation?: EditorReply["animation"];
 };
 type Review = {
   request?: string;
