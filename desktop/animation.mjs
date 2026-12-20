@@ -83,7 +83,7 @@ export async function makeAnimation(cli, file, portrait, value, signal, log) {
     const { stdout } = await run(
       "finish",
       String(spec.frames),
-      spec.mode === "speech" ? "pixels" : spec.mode,
+      spec.mode,
       spec.audio ? "sound" : "silent",
     ).catch(() => {
       throw Error("The animation failed validation or encoding. Try a simpler effect.");

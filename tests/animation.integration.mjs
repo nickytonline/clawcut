@@ -71,7 +71,17 @@ test("offline speech moves the mouth, holds the camera and leaves source bytes i
       process.env.CLAWCUT_OPENSHELL ?? "openshell",
       file,
       false,
-      { mode: "speech", text: "Hello", frames },
+      {
+        mode: "pixels",
+        frames,
+        audio: true,
+        script: [
+          'samples, poses = synthesize("Hello")',
+          "draw = mouth_motion(source, poses)",
+          "def frame(t): return draw(t)",
+          "def sound(seconds): return samples",
+        ].join("\n"),
+      },
       new AbortController().signal,
     );
   const { preview, bytes } = await render(60);
@@ -113,7 +123,7 @@ test("offline speech moves the mouth, holds the camera and leaves source bytes i
   }
   assert.ok(moving >= 3 && moving < 30, "expected a short spoken line");
   assert.ok(change(59, 106) < 2, "mouth did not return to rest");
-  await assert.rejects(render(1), /too long/);
+  await assert.rejects(render(1), /complete animation/);
   execFileSync("ffmpeg", [
     "-v",
     "error",
@@ -126,5 +136,5 @@ test("offline speech moves the mouth, holds the camera and leaves source bytes i
     "1",
     file,
   ]);
-  await assert.rejects(render(60), /front-facing/);
+  await assert.rejects(render(60), /complete animation/);
 });

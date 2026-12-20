@@ -5,7 +5,7 @@ import path from "node:path";
 if (!process.argv.includes("--chatgpt-only")) {
   execFileSync(
     "docker",
-    ["build", "--tag", "clawcut-media:2", path.join(import.meta.dirname, "media-sandbox")],
+    ["build", "--tag", "clawcut-media:3", path.join(import.meta.dirname, "media-sandbox")],
     { stdio: "inherit" },
   );
   execFileSync(

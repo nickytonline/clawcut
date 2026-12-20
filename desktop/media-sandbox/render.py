@@ -39,8 +39,11 @@ from PIL import Image
 # Python isolated mode omits the application directory. Only the packaged
 # read-only module is importable here, never code from scratch.
 sys.path.insert(0, "/usr/local/lib")
+import speech
+
+import cv2
+cv2.setNumThreads(1)
 if sys.argv[1:] == ["probe"]:
-    import speech
     print("isolated")
     sys.exit(0)
 
@@ -50,13 +53,14 @@ frames = job["frames"]
 source = Image.frombytes("RGB", (width, height), sys.stdin.buffer.read(width * height * 3))
 output = sys.stdout.buffer
 sys.stdout = sys.stderr
-if job["mode"] == "speech":
-    import speech
-    speech.render(source, job, output)
-    sys.exit(0)
+
+def synthesize(text, voice="neutral", speed=165):
+    return speech.synthesize(text, frames, voice, speed)
+
 
 scope = dict(source=source, width=width, height=height, frames=frames,
-             fps=30, np=np, Image=Image, math=math)
+             fps=30, np=np, Image=Image, math=math, cv2=cv2,
+             synthesize=synthesize, mouth_motion=speech.mouth_motion)
 exec(compile(job["script"], "<animation>", "exec"), scope)
 for i in range(frames):
     t = i / max(frames - 1, 1)

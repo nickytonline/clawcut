@@ -24,59 +24,22 @@ export const effective = z.object({
   }),
 });
 
-const scripted = z.strictObject({
+export const recipe = z.strictObject({
   mode: z.enum(["camera", "pixels"]),
   script: z.string().trim().min(1).max(12_000),
   frames: z.int().min(1).max(300),
   audio: z.boolean(),
 });
 
-// Speech uses a packaged renderer. A model cannot mix a script into that job.
-export const speech = z.strictObject({
-  mode: z.literal("speech"),
-  text: z
-    .string()
-    .trim()
-    .min(1)
-    .max(180)
-    .regex(/^[^<>\p{Cc}]+$/u),
-  frames: z.int().min(1).max(300),
-  audio: z.literal(true).default(true),
-  voice: z.enum(["neutral", "high", "low"]).default("neutral"),
-  speed: z.int().min(100).max(240).default(165),
-});
-export const recipe = z.discriminatedUnion("mode", [scripted, speech]);
-
-const noFace = Error("Choose a clear, front-facing photo with one large, visible face.");
-const tooLong = Error(
-  "The line is too long. Shorten the text or request a longer animation (up to 10 seconds).",
-);
-
-export async function* exactBytes(input, size, header = false) {
-  for await (const data of input) {
-    let chunk = data;
-    if (header && data.length) {
-      // Packaged speech reports a one-byte status before pixels and PCM.
-      const status = data.toString("latin1", 0, 1);
-      if (status === "F") {
-        throw noFace;
-      }
-      if (status === "L") {
-        throw tooLong;
-      }
-      if (status !== "V") {
-        throw Error("Invalid speech result");
-      }
-      header = false;
-      chunk = data.subarray(1);
-    }
+export async function* exactBytes(input, size) {
+  for await (const chunk of input) {
     size -= chunk.length;
     if (size < 0) {
       throw Error("Excess render data");
     }
     yield chunk;
   }
-  if (size || header) {
+  if (size) {
     throw Error("Incomplete render");
   }
 }
@@ -85,7 +48,7 @@ export async function* exactBytes(input, size, header = false) {
 // project domains here. A disposable sandbox receives only raw RGB and code.
 export async function renderOffline(cli, directory, pixels, job, signal, log) {
   const { width, height, ...spec } = job;
-  job = { ...recipe.parse(spec), width, height };
+  recipe.parse(spec);
   if (
     ![720, 1280].includes(width) ||
     width * height !== 720 * 1280 ||
@@ -134,7 +97,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
       "--memory",
       "2Gi",
       "--from",
-      "clawcut-media:2",
+      "clawcut-media:3",
       "--policy",
       policy,
       "--",
@@ -164,7 +127,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
         pipeline([Buffer.from(JSON.stringify(job) + "\n"), pixels], child.stdin),
         pipeline(
           child.stdout,
-          (input) => exactBytes(input, expected, job.mode === "speech"),
+          (input) => exactBytes(input, expected),
           createWriteStream(path.join(directory, "frames.raw"), { flags: "wx", mode: 0o600 }),
         ),
       ]);
@@ -173,13 +136,8 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
         child.kill();
       }
     }
-  } catch (error) {
+  } catch {
     signal.throwIfAborted();
-    if (error === noFace || error === tooLong) {
-      throw error;
-    }
-    // Discard untrusted process diagnostics, including any source data.
-    // oxlint-disable-next-line preserve-caught-error
     throw Error(
       ready
         ? "The sandbox did not produce a complete animation. Try simplifying the request."

@@ -3,6 +3,7 @@
 import ctypes as C
 import cv2
 import numpy as np
+from PIL import Image
 
 MODEL = "/usr/local/share/yunet.onnx"
 
@@ -138,21 +139,29 @@ def lip_frames(rgb, corners, poses):
         yield out
 
 
-def render(source, job, output):
+def synthesize(text, frames, voice="neutral", speed=165):
+    """Return normalized mono PCM and a per-frame array of lip poses."""
+    if not 0 < len(text.strip()) <= 180 or not 100 <= speed <= 240:
+        raise ValueError("Invalid speech settings")
+    if not text.isprintable() or "<" in text or ">" in text:
+        raise ValueError("Expected plain text")
+    motion = articulation(*speak(text, speed, voice), frames)
+    if motion is None:
+        raise ValueError("Speech exceeds the requested duration")
+    samples, poses = motion
+    return samples.astype(float) / 32768, poses
+
+
+def mouth_motion(image, poses):
+    """Prepare a sequential frame function. Poses may also be authored by hand."""
     cv2.setNumThreads(1)
-    rgb = np.array(source)
+    rgb = np.array(image.convert("RGB"))
     corners = mouth(rgb)
     if corners is None:
-        output.write(b"F")
-        return
-    motion = articulation(
-        *speak(job["text"], job["speed"], job["voice"]), job["frames"]
-    )
-    if motion is None:
-        output.write(b"L")
-        return
-    track, poses = motion
-    output.write(b"V")
-    for frame in lip_frames(rgb, corners, poses):
-        output.write(frame.tobytes())
-    output.write(track.tobytes())
+        raise ValueError("Expected one clear front-facing subject")
+    images = lip_frames(rgb, corners, poses)
+
+    def draw(t):
+        return Image.fromarray(next(images))
+
+    return draw
