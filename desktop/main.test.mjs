@@ -827,23 +827,30 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
   }
 });
 
-it("persists and revokes direct MCP access independently of the projects directory", async () => {
+it("remembers explicit provider choices independently of the project and projects directory", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-model-"));
   const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
   const request = shell.request.bind(null, shell.event);
   try {
+    expect((await request("settings")).modelChoice).toBeUndefined();
     shell.dialog.mockResolvedValueOnce({ filePaths: [path.join(dir, "project")] });
     await fs.mkdir(path.join(dir, "project"));
     const { id } = await request("new");
     await expect(request("setMcpAlways", { id, allow: "true" })).rejects.toThrow();
     await expect(request("setMcpAlways", { id: "other", allow: true })).rejects.toThrow();
     expect(await request("setMcpAlways", { id, allow: true })).toBe(true);
+    for (const choice of ["qwen3:14b", "@openai", "@chatgpt/gpt-5.5"]) {
+      await expect(request("chooseModel", { id, choice })).resolves.toBe(choice);
+      expect((await request("settings")).modelChoice).toBe(choice);
+    }
+    await expect(request("chooseModel", { id, choice: "@subscription" })).rejects.toThrow();
     shell.dialog.mockResolvedValueOnce({ filePaths: [dir] });
     await request("chooseProjectsDirectory");
     expect(await request("settings")).toEqual({
       projectsDirectory: await fs.realpath(dir),
+      modelChoice: "@chatgpt/gpt-5.5",
       mcpAlways: true,
     });
     expect(await request("setMcpAlways", { id, allow: false })).toBe(false);

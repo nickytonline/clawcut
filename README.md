@@ -379,6 +379,9 @@ choice. Clawcut never switches from your plan to API billing automatically.
   model receives. It includes the question, timeline IDs, frame timings,
   selected clip, playhead, layout, mute and fade settings, beat times and
   review notes. Keep sensitive information out of requests and notes.
+- Clawcut remembers the last model you explicitly picked on this device
+  across projects and restarts. An unavailable choice stays visible until
+  you reconnect or select another model.
 - Drag one item from **Media** into **Agent** or choose **Add asset** next
   to **Prompts**. Remove the reference with × or pick another to replace it.
   For model requests, the reference adds only the asset ID, type, frame

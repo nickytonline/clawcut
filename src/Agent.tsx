@@ -13,7 +13,7 @@ import {
   Settings,
   TextQuote,
 } from "lucide-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   modelName,
   conversation,
@@ -91,8 +91,27 @@ export function Agent({
   pausePlayback: () => void;
   save: () => void;
 }) {
-  const [choice, choose] = useState(""),
-    [text, setText] = useState(""),
+  const client = useQueryClient();
+  const preference = useQuery({
+    queryKey: ["preferredModel"],
+    enabled: Boolean(id),
+    retry: false,
+    queryFn: async () => {
+      const settings = z
+        .object({ modelChoice: z.string().optional() })
+        .parse(await window.desktop.invoke("settings"));
+      return settings.modelChoice ?? "";
+    },
+  });
+  const saveChoice = useMutation({
+    scope: { id: "preferredModel" },
+    mutationFn: async (choice: string) =>
+      z.literal(choice).parse(await window.desktop.invoke("chooseModel", { id, choice })),
+    onSuccess: (choice) => client.setQueryData(["preferredModel"], choice),
+  });
+  const [selection, choose] = useState<string>();
+  const choice = selection ?? preference.data ?? "";
+  const [text, setText] = useState(""),
     [inspect, setInspect] = useState(false);
   const agent = useQuery({
     queryKey: ["agentStatus", id],
@@ -128,9 +147,9 @@ export function Agent({
     ? choice.slice("@chatgpt/".length)
     : remote
       ? "gpt-4.1-mini"
-      : available.includes(choice)
-        ? choice
-        : available[0];
+      : choice || available[0];
+  const missingLocal = !remote && !!choice && !models.data?.includes(choice);
+  const unavailable = missingLocal || (subscription && !chatGPTModels.data?.includes(model));
   const list = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [referenceId, setReferenceId] = useState<string>();
@@ -143,6 +162,13 @@ export function Agent({
   const historyIndex = useRef<number | undefined>(undefined);
   const prefix = text.trim() ? text + "\n" : "";
   const remaining = promptLimit - prefix.length;
+  function selectModel(value: string) {
+    setInspect(false);
+    choose(value);
+    if (id) {
+      saveChoice.mutate(value);
+    }
+  }
   function changeDraft(value: string) {
     historyIndex.current = undefined;
     setText(value);
@@ -341,11 +367,12 @@ export function Agent({
   const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
     (!!referenceId && !reference) ||
+    unavailable ||
     unknownSkill ||
     addMedia.isPending ||
     task.isPending ||
     updatingHistory ||
-    (!!id && (prior.isPending || skills.isPending));
+    (!!id && (preference.isPending || prior.isPending || skills.isPending));
   function send() {
     if (!id) {
       save();
@@ -765,6 +792,9 @@ export function Agent({
             {explicit ? "Using" : "Auto-matched"} /{activeSkill.name}
           </div>
         )}
+        {saveChoice.isError && (
+          <p role="alert">Couldn’t save the model preference on this device.</p>
+        )}
         {remote && (
           <p>
             {subscription ? "ChatGPT (plan)" : "OpenAI (API billing)"} will receive your question,
@@ -773,9 +803,9 @@ export function Agent({
             {activeSkill && " Skill instructions are included."} Review before sending.
           </p>
         )}
-        {id && !remote && (models.isError || models.data?.length === 0) && (
+        {id && !remote && (missingLocal || models.isError || models.data?.length === 0) && (
           <button type="button" className="context" onClick={() => void models.refetch()}>
-            Ollama unavailable · Retry
+            {missingLocal ? "Model unavailable" : "Ollama unavailable"} · Retry
           </button>
         )}
         {id && referenceId && (
@@ -934,10 +964,10 @@ export function Agent({
                   void chatGPTModels.refetch();
                 }
               }}
-              disabled={task.isPending}
-              onChange={(e) => choose(e.target.value)}
+              disabled={task.isPending || (!!id && preference.isPending)}
+              onChange={(e) => selectModel(e.target.value)}
             >
-              {available.map((m) => (
+              {(missingLocal ? (models.data ?? []) : available).map((m) => (
                 <option value={m} key={m}>
                   Ollama · {m}
                 </option>
@@ -947,9 +977,9 @@ export function Agent({
                   ChatGPT · {name}
                 </option>
               ))}
-              {subscription && !chatGPTModels.data?.includes(model) && (
+              {unavailable && (
                 <option disabled value={choice}>
-                  ChatGPT · unavailable
+                  {subscription ? "ChatGPT" : "Ollama"} · {model} (unavailable)
                 </option>
               )}
               <option value="@openai">OpenAI API · gpt-4.1-mini</option>

@@ -213,12 +213,18 @@ async function choose(create) {
   await activate(next);
   return { project: p, id: next.id };
 }
+const preferredModel = z.union([
+  modelName,
+  z.literal("@openai"),
+  z.string().regex(/^@chatgpt\/gpt-[a-z0-9.-]{1,80}$/),
+]);
 async function readSettings() {
   try {
     const settings = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
     return {
       projectsDirectory: path.resolve(settings.projectsDirectory),
       mcpAlways: settings.mcpAlways === true,
+      modelChoice: preferredModel.safeParse(settings.modelChoice).data,
     };
   } catch {
     return { projectsDirectory: defaultProjectsDirectory() };
@@ -951,6 +957,11 @@ async function request(event, action, data) {
     }
     case "agentStatus":
       return s.restarting ? "starting" : s.agent.status();
+    case "chooseModel": {
+      const modelChoice = preferredModel.parse(data.choice);
+      await updateSettings({ modelChoice });
+      return modelChoice;
+    }
     case "models":
       return localModels();
     case "conversation":
