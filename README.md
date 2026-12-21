@@ -96,6 +96,54 @@ Keep the other project files together when moving a project.
 
 ## OpenClaw
 
+### Working in the Agent panel
+
+Agent opens at full height on the right. Choose **Agent panel layout** next
+to the gear to move it to the left or place it **Above timeline**. In either
+full-height layout, the timeline ends at the Agent divider and Media and
+Notes sit on the opposite side. **Above timeline** gives the timeline the
+full window width. Clawcut remembers the layout on this device.
+
+Drag a divider or focus it and use the arrow keys to resize. Collapse a
+panel from its heading and reopen it from Preview. Moving or collapsing
+Agent preserves the draft, conversation and pending review.
+
+- Start with either suggestion in an empty chat or open **Prompts** at any
+  time. Choosing a prompt puts it in the draft so you can edit it first.
+- The prompt starts with four lines and grows in taller panels. Use
+  Shift+Enter for a new line and Enter to send or review your request.
+- Drag a project asset onto Agent or choose **Add asset**. A second asset
+  replaces the reference. Use × to remove it. Try “Add this at the beginning
+  for 2 seconds.” Dropping an asset leaves the timeline unchanged.
+- **You** marks your messages. Each **Agent** reply identifies the model or
+  local operation that handled it. The picker below the prompt sets the
+  model for your next request. Scroll up to read earlier replies and choose
+  **Latest** to return to the bottom.
+- **Chat history** reopens conversations in this project. Switching chats
+  or choosing **New chat** clears the draft and dismisses pending edits.
+  Press ↑ in an empty prompt to recall previous questions from this project.
+  Press ↓ to go forward again.
+
+### Sharing Media names
+
+Local Ollama can use project asset names to find clips. Clawcut filters out
+Ollama Cloud models. For ChatGPT or the OpenAI API, click the cloud row
+above the prompt to open **Sharing & send options**. **Timeline context**
+still lets you inspect the request text in the panel.
+
+| Share Media names | What the remote model can see |
+| --- | --- |
+| **Off** (default) | The Media tool returns IDs and technical metadata without asset names. |
+| **This request only** | The tool can include project asset names for the next request. The option resets after sending or switching chats or models. |
+| **Always for this project** | Both remote providers can receive names for current and future assets in this project on this device. Select **Off** to revoke the permission. |
+
+Review the list in the dialog before sending. **Media names included**
+appears above the prompt when sharing is on. The choice covers all project
+assets, including those outside the timeline. Clawcut saves the permission
+on this device. Copying the project to another folder does not copy the
+permission. Files, paths and Global asset names stay local. Names you type
+in a message or note are part of its text regardless of the setting.
+
 ### Repair a clipped opening
 
 Select a video clip and use **Agent → Prompts → Fix clipped opening**. You can also ask “Hold frame 3 at the start of the first clip.” Clawcut shows the opening side by side, paused at frame zero. Step through the frames or loop at quarter, half or normal speed.
@@ -114,7 +162,7 @@ For English text recognition, install Tesseract with `brew install tesseract` an
 
 Select a timeline image or video up to ten seconds long. Choose **Agent → Prompts → Custom visual edit** or type “Edit: Blur the address in the top right corner for the first second.” Clawcut automatically inspects the clip first. Try “Remove my name from the clip.” The model can use prominent lettering that matches words in the filename. It may ask for clarification if several areas fit or if detection fails.
 
-The selected provider receives numeric text bounds, sample indices, word-match flags, approximate colors and brightness changes in addition to the usual timeline context. The analysis keeps images, audio, filenames and recognized text on your device. Words you type yourself are part of your message.
+The selected provider receives numeric text bounds, sample indices, word-match flags, approximate colors and brightness changes in addition to the usual timeline context. The analysis keeps images, audio and recognized text on your device. [Media name sharing](#sharing-media-names) controls whether the model can also read asset names. Words you type yourself are part of your message.
 
 Clawcut runs the proposed Python function in a disposable offline OpenShell sandbox. Compare synchronized frames and move through the clip one second at a time. **Keep editing** brings the brief back for revision. **Apply change** adds a 720p MP4 to Media and replaces just this timeline instance. The original asset stays available and Undo restores the prior cut. Existing layout, fades and opening holds are baked into the new picture. Longer shots need to be split first.
 
@@ -475,10 +523,10 @@ choice. Clawcut never switches from your plan to API billing automatically.
   review notes. Keep sensitive information out of requests and notes.
 - Choosing a ChatGPT plan model or **OpenAI API** opts into that provider.
   Send or Enter submits your message and timeline text directly. Expand
-  **Timeline context** in the composer to inspect the text. Uncheck **Send
-  without asking** to see **Send once** and **Cancel** in the composer before
-  each remote request. Clawcut remembers this preference on this device
-  across projects and both remote providers.
+  **Timeline context** in the composer to inspect the text. In **Sharing &
+  send options**, uncheck **Send without asking** to see **Send once** and
+  **Cancel** before each remote request. This preference applies across
+  projects and both remote providers on this device.
 - Clawcut remembers the last model you explicitly picked on this device
   across projects and restarts. An unavailable choice stays visible until
   you reconnect or select another model.
@@ -486,11 +534,9 @@ choice. Clawcut never switches from your plan to API billing automatically.
   of Send, or press Escape in the prompt box. Your message and asset
   reference return to the composer for editing. Stopped requests stay out
   of chat history.
-- Drag one item from **Media** into **Agent** or choose **Add asset** next
-  to **Prompts**. Remove the reference with × or pick another to replace it.
-  For model requests, the reference adds only the asset ID, type, frame
-  count, dimensions, audio flag and IDs of clips using it. Media, filenames
-  and paths stay local unless you type identifying details into shared text.
+- An asset reference adds the asset ID, type, frame count, dimensions,
+  audio flag and IDs of clips using it. [Sharing Media names](#sharing-media-names)
+  is a separate choice.
 - Try “Add this at the beginning for 2 seconds” with a headshot attached.
   **Local asset** proposes placing an image or video at the start or end
   without contacting a model. **Preview insertion** shows the result before
@@ -506,18 +552,16 @@ choice. Clawcut never switches from your plan to API billing automatically.
   chat, plus up to twelve earlier applied change descriptions. **Timeline context** shows discussion separately from edit outcomes.
   The original commands stay visible in chat. Only the latest message can
   request an edit. If a request is unclear, name the change and its target.
-- Try “Build a showcase from Media with chapter cards and a separate music track. Preview it first.” The agent can read your Media inventory, inspect clips and assemble a reviewable cut. **Agent tools · sharing details** lets you include asset names in one remote request. By default IDs and technical metadata are available without names. The [editor loop](docs/agent-lifecycle.md#how-the-agent-works-through-an-edit) explains the tool limits.
+- Try “Build a showcase from Media with chapter cards and a separate music track. Preview it first.” The agent can read your Media inventory, inspect clips and assemble a reviewable cut. The [editor loop](docs/agent-lifecycle.md#how-the-agent-works-through-an-edit) explains the tool limits.
 - Select a short clip and ask “Find Projects in this clip and change it to Tutorials.” Check the before and after comparison, especially the fades. Local OCR samples a few frames and can miss lettering.
 - Try “Cut five seconds from the beginning of the selected clip.” Apply the
   proposal and ask “How long is it now?” On a 20-second clip, the answer
   should be 15 seconds. “Actually, make that three seconds” proposes restoring
   two seconds at the start. “Take another two seconds off” requests a new
   removal from the current start. Review each proposal before applying it.
-- **New chat** clears the panel, draft and pending proposal. Use the history
-  menu next to it to reopen a saved chat. Clawcut stores the project's last
-  100 completed exchanges across all chats in `.clawcut/conversation.json`.
-  Older messages without a chat ID appear together. Press ↑ in an empty
-  composer to recall a previous question from any chat in the project.
+- Clawcut stores the project's last 100 completed exchanges across all
+  chats in `.clawcut/conversation.json`. Older messages without a chat ID
+  appear together.
 - The response contract is `{answer, edits}` with at most ten edits.
   `src/model.ts` defines the strict schemas and operations. Supported
   proposals are trim (source offset and duration in frames), mute, layout,
