@@ -32,6 +32,7 @@ export const allowedDomains = domainRule
 // The desktop repeats this classification on the current user message. No URL
 // in a note, skill, provider response or prior turn authorizes a request.
 export const searchHost = "html.duckduckgo.com";
+const mediaFile = /\.(?:png|jpe?g|webp|mov|mp4|wav|mp3|webm|m4a|avi|mkv|gif)$/i;
 export function webIntent(question: string) {
   const search =
     /^(?:(?:can|could|would) you )?(?:please )?(?:web[_ ]search|search (?:the )?(?:web|internet|online))(?:\s+for)?[:\s]+(.+)$/i.exec(
@@ -45,9 +46,7 @@ export function webIntent(question: string) {
       /(?<![\w@/:=.-])(?:https?:\/\/[^\s<>"']+|(?:[a-z0-9-]+\.)+[a-z]{2,63}\b(?:[/?#][^\s<>"']*)?)/gi,
     ) ?? [];
   const urls = links.filter(
-    (link) =>
-      link.includes("://") ||
-      !/\.(?:png|jpe?g|webp|mov|mp4|wav|mp3|webm|m4a|avi|mkv|gif)$/i.test(link),
+    (link) => link.includes("://") || link.includes("/") || !mediaFile.test(link),
   );
   if (urls.length !== 1) {
     return;
@@ -62,29 +61,28 @@ export function webIntent(question: string) {
   ) {
     return;
   }
-  if (
-    /^(?:(?:can|could|would) you )?(?:please )?(?:import_web_asset|download|import|bring in|add(?: this| the| a)? (?:image|asset|photo|audio|music|video|media|file|picture|clip))\b/i.test(
-      instruction,
-    )
-  ) {
+  // Literal commands (including drafts from WebSources) need no model.
+  // A URL in prose identifies a possible target, never the operation.
+  if (/^(?:import_web_asset|import web asset|import|download)$/i.test(instruction)) {
     return { name: "import_web_asset", arguments: { url } } as const;
   }
-  if (
-    /\b(?:discover_web_assets|(?:discover|list|show|find|look for)\b.*\b(?:assets?|media|images?|pictures?|photos?|videos?|audio|links?))\b/i.test(
-      instruction,
-    )
-  ) {
+  if (/^discover_web_assets$/i.test(instruction)) {
     return { name: "discover_web_assets", arguments: { url } } as const;
   }
-  if (
-    /\b(?:fetch(?:_webpage)?|visit|browse|read|summari[sz]e|research|look at|based (?:on|off)|from (?:my |the )?(?:website|site)|use (?:my |the )?(?:website|site))\b/i.test(
-      instruction,
-    ) ||
-    (/\b(?:create|make|build|generate|render|produce|preview|use)\b/i.test(instruction) &&
-      (target.includes("://") || /\b(?:site|website|webpage|from|using)\b/i.test(instruction)))
-  ) {
+  if (/^(?:fetch_webpage|read)$/i.test(instruction)) {
     return { name: "fetch_webpage", arguments: { url } } as const;
   }
+  const address = URL.parse(url);
+  const media = address && mediaFile.test(address.pathname);
+  return {
+    name: "choose_web_tool",
+    target,
+    arguments: { url },
+    prompt: JSON.stringify({
+      webChoice: true,
+      question: question.replace(urls[0], media ? "[media URL]" : "[URL]"),
+    }),
+  } as const;
 }
 
 const entry = z.strictObject({

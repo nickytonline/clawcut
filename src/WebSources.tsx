@@ -52,8 +52,8 @@ export function WebSources({
                         </button>
                       ) : (
                         <p className="text-xs">
-                          Allow {new URL(row.url).hostname} in Project Settings → Network to use
-                          this link.
+                          Allow {new URL(row.url).hostname} in Agent Settings → Network to use this
+                          link.
                         </p>
                       )}
                     </li>

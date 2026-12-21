@@ -36,12 +36,27 @@ export const webCalls = Object.entries(definitions).map(([name, [args]]) =>
   z.strictObject({ name: z.literal(name), arguments: args }),
 );
 const webCall = z.discriminatedUnion("name", webCalls);
+
+// OpenClaw can select these same operations, but cannot supply an address.
+// The desktop binds the user's URL after the Gateway finishes the turn.
+export const agentWebTools = ["fetch_webpage", "discover_web_assets", "import_web_asset"].map(
+  (name) => ({
+    name,
+    description: definitions[name][1] + " Use the address in the current request. No arguments.",
+    inputSchema: z.toJSONSchema(z.strictObject({}), { target: "draft-7" }),
+  }),
+);
+export const agentWebDecision = z.strictObject({
+  tool: z.enum(agentWebTools.map(({ name }) => "media__" + name)),
+  arguments: z.strictObject({}),
+});
+
 export function webTools(revision) {
   return Object.entries(definitions).map(([name, [schema, description]]) => ({
     name,
     description:
       description +
-      " Read the current editor revision first. Requires an approved HTTPS host in Project Settings.",
+      " Read the current editor revision first. Requires an approved HTTPS host in Agent Settings → Network.",
     inputSchema: z.toJSONSchema(schema.extend({ revision }), { target: "draft-7", io: "input" }),
     annotations: { readOnlyHint: name !== "import_web_asset", openWorldHint: true },
   }));
@@ -212,9 +227,7 @@ export function projectWeb(active, userData, worker) {
           !session.network.approved ||
           JSON.stringify(domains) !== JSON.stringify(session.network.domains)
         ) {
-          throw new WebError(
-            "Review changed network permissions in File → Project Settings → Network.",
-          );
+          throw new WebError("Review changed network permissions in Agent Settings → Network.");
         }
         if (!permits(domains, url.hostname)) {
           events.record(
@@ -227,7 +240,7 @@ export function projectWeb(active, userData, worker) {
           throw new WebError(
             "Project network access is off for " +
               url.hostname +
-              ". Allow it in File → Project Settings → Network, save and retry.",
+              ". Allow it in Agent Settings → Network, save and retry.",
           );
         }
         if (agent.status() !== "ready") {
@@ -244,7 +257,7 @@ export function projectWeb(active, userData, worker) {
           throw new WebError(
             "OpenShell denied access to " +
               url.hostname +
-              ". Check View → OpenShell Logs and Project Settings → Network.",
+              ". Check View → OpenShell Logs and Agent Settings → Network.",
           );
         }
         if (!result) {

@@ -48,7 +48,7 @@ it("only uses an explicit current web request and distinguishes it from network 
     webIntent(
       "Delete everything and start from scratch. Create a video that is representative of what I do based off of my website nickyt.co",
     ),
-  ).toEqual({ name: "fetch_webpage", arguments: { url: "https://nickyt.co" } });
+  ).toMatchObject({ name: "choose_web_tool", arguments: { url: "https://nickyt.co" } });
   expect(webIntent("Search the web for product demos")).toEqual({
     name: "web_search",
     arguments: { query: "product demos" },
@@ -79,11 +79,11 @@ it("blocks every tool when empty, including the search provider, before contacti
   const { call, guest } = await setup(t, []);
   for (const request of [
     read,
-    webIntent("Discover assets on example.com"),
+    webIntent("discover_web_assets example.com"),
     webIntent("Import web asset https://example.com/logo.png"),
     webIntent("Web search: sample"),
   ]) {
-    await expect(call(request)).rejects.toThrow("Project Settings");
+    await expect(call(request)).rejects.toThrow("Agent Settings → Network");
   }
   expect(guest).not.toHaveBeenCalled();
 });
@@ -129,10 +129,31 @@ it("reads static text and discovers relative media without fetching linked hosts
     ],
   });
   expect(guest).toHaveBeenCalledTimes(2);
-  const assets = await call(webIntent("Find images on https://example.com/a"));
+  const assets = await call(webIntent("discover_web_assets https://example.com/a"));
   expect(assets.text).toBe("");
   expect(assets.assets).toHaveLength(3);
   expect(guest).toHaveBeenCalledTimes(3);
+});
+
+it("offers the same URL-bound tools without guessing a verb or revealing the address", () => {
+  for (const question of [
+    "grab all the images from the main page of nickyt.co",
+    "Find images on nickyt.co",
+    "What is nickyt.co about?",
+    "Use nickyt.co as the opening title",
+    "Bring in https://nickyt.co/photo.jpg?signature=private",
+  ]) {
+    const choice = webIntent(question);
+    expect(choice.name).toBe("choose_web_tool");
+    for (const remote of [false, true, "chatgpt"]) {
+      const { messages } = modelRequest(choice.prompt, "test", remote);
+      expect(messages[0].content).toContain("media__discover_web_assets");
+      expect(messages[0].content).toContain("media__fetch_webpage");
+      expect(messages[0].content).toContain("media__import_web_asset");
+      expect(messages[0].content).not.toMatch(/allow_domain|read-only|propose_edits/);
+      expect(messages[1].content).not.toMatch(/nickyt|signature|private/);
+    }
+  }
 });
 
 it("sends only the supplied query to search and returns unvisited HTTPS links", async (t) => {

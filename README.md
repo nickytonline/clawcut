@@ -203,14 +203,17 @@ before the agent can use it. See [how project permissions work](docs/agent-lifec
 
 ### Read a website or search from the Agent
 
-Start with **File → Project Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with either Ollama or a ChatGPT plan.
+Start with **Agent Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with either Ollama or a ChatGPT plan.
 
 - “Read https://example.com/”
 - “Find images on example.com”
+- “Grab all the images from the main page of example.com”
 - “Create a video brief based on my website example.com”
 - “Search the web for video editing techniques”
 
-Page reads extract static text. Clawcut does not run scripts or sign in to websites. Expand **Media** or **Links** to draft a follow-up request. Search requires separate approval for `html.duckduckgo.com` and sends just the query to DuckDuckGo. Results can include unapproved hosts. Reading one requires its own permission.
+When a message includes one address, the selected model can choose to read the page, discover media, prepare a single file for review or continue with an ordinary editor request. For this choice, Clawcut hides the address and sends only the current message. Literal commands such as `Read https://example.com/` and explicit web searches skip tool selection.
+
+Page reads extract static text. Clawcut does not run scripts or sign in to websites. Expand **Media** to see up to 40 candidates. Choose **Draft import** to review one file at a time. Expand **Links** to draft a page request. Search requires separate approval for `html.duckduckgo.com` and sends just the query to DuckDuckGo. Results can include unapproved hosts. Reading one requires its own permission.
 
 For a website-based video, the Agent uses up to 4,000 characters of the page to write a brief. With a remote provider, review the excerpt and question first. **Create video** also lets the same provider use the brief and canvas settings to write a video program. **Keep local** stops at the source list. Ask for a storyboard to get a plan only. Use public URLs and queries because the request and answer are saved in local chat history.
 
@@ -520,7 +523,7 @@ File → New Project still uses the macOS folder picker.
 The latter persists across projects and restarts. Return to **Review** to
 revoke direct access. Direct clients can add read-only HTTPS domains to the
 current project with `allow_domain`. Exact hosts are the default. Revoke
-these separately in **Project Settings → Network**. OpenClaw proposals
+these separately in **Agent Settings → Network**. OpenClaw proposals
 still require approval.
 
 Use `import_media` for video and audio or `import_image` for

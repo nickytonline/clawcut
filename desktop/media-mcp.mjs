@@ -30,6 +30,7 @@ import {
 } from "../out/model.js";
 import { editorTools } from "../out/editor-tools.js";
 import { catalog } from "./editor-mcp.mjs";
+import { agentWebDecision, agentWebTools } from "./web.mjs";
 
 export const trim = z.strictObject({
   clipId: mediaJob.shape.clipId,
@@ -86,7 +87,7 @@ export const toolDecision = z.discriminatedUnion("tool", [
   z.strictObject({ tool: z.literal(networkToolName), arguments: networkArguments }),
 ]);
 
-const tools = [tool, network, imageTool, ...catalog()];
+const tools = [tool, network, imageTool, ...catalog(), ...agentWebTools];
 export const allowedTools = tools.map(({ name }) => "media__" + name);
 
 // The one-shot Gateway receives only the timeline fields already approved for
@@ -329,14 +330,15 @@ export async function readJson(req, limit) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-// Discovery works in every turn. Only local model requests get project
-// context and can authorize a matching tool call.
+// Discovery works in every turn. A web choice has no project context or
+// access to editor commands, even if the provider emits a valid editor call.
 // No GET event stream, server-initiated requests, resources or write tools.
 export function mediaServer(options, token = randomUUID(), log) {
   const { project, question, selected, memory } = options ?? {};
+  const decisionSchema = options?.webChoice ? agentWebDecision : toolDecision;
   const matches = options?.reference
     ? project.clips.filter((clip) => clip.asset === options.reference.id).map((clip) => clip.id)
-    : options
+    : project
       ? namedClips(project, question)
       : [];
   const target =
@@ -367,7 +369,10 @@ export function mediaServer(options, token = randomUUID(), log) {
       return discovered;
     },
     authorize(decision) {
-      expected = toolDecision.parse(decision);
+      if (options?.webDeclined && [imageToolName, networkToolName].includes(decision.tool)) {
+        throw Error("This turn declined web access.");
+      }
+      expected = decisionSchema.parse(decision);
       return expected.arguments;
     },
     async handle(req, res) {
@@ -397,7 +402,7 @@ export function mediaServer(options, token = randomUUID(), log) {
         return { tools };
       });
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-        const parsed = toolDecision.safeParse({
+        const parsed = decisionSchema.safeParse({
           tool: "media__" + params.name,
           arguments: params.arguments ?? {},
         });
@@ -414,6 +419,13 @@ export function mediaServer(options, token = randomUUID(), log) {
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;
+        if (options.webChoice) {
+          result = { webTool: params.name };
+          log?.record("Broker", "tool.called", "OpenClaw selected a web tool", {
+            operation: parsed.data.tool,
+          });
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        }
         if ([stateToolName, editsToolName, actionToolName].includes(parsed.data.tool)) {
           const { reply, output } = editorResult(options, parsed.data);
           result = reply;

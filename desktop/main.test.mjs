@@ -1322,6 +1322,67 @@ it("inspects a selected clip locally even with a disconnected remote provider an
   }
 });
 
+it.each([false, "chatgpt"])(
+  "discovers images from a natural request through the selected provider (%s)",
+  async (remote) => {
+    await import("./main.mjs");
+    const folder = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-discover-")));
+    try {
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id, project } = await shell.request(shell.event, "new");
+      const question = "grab all the images from the main page of nickyt.co";
+      const model = remote ? "gpt-5.5" : "test";
+      if (remote) {
+        chatgptModels.mockResolvedValueOnce([model]);
+      }
+      await shell.request(shell.event, "saveProjectSettings", {
+        id,
+        domains: [{ host: "nickyt.co", includeSubdomains: true }],
+      });
+      shell.ask.mockReset().mockResolvedValueOnce({ webTool: "discover_web_assets" });
+      shell.web
+        .mockReset()
+        .mockResolvedValueOnce({ location: "https://www.nickyt.co/" })
+        .mockResolvedValueOnce({
+          type: "text/html",
+          data: Buffer.from('Private copy<img src="/test.jpg">').toString("base64"),
+        });
+      const result = await shell.request(shell.event, "ask", {
+        id,
+        project,
+        question,
+        chatId: "legacy",
+        at: 0,
+        model,
+        request: crypto.randomUUID(),
+        remote: !!remote,
+        provider: remote || undefined,
+        prompt: context(project, question, 0),
+      });
+      expect(shell.ask).toHaveBeenCalledTimes(1);
+      expect(shell.ask.mock.calls[0].slice(0, 3)).toEqual([
+        JSON.stringify({
+          webChoice: true,
+          question: "grab all the images from the main page of [URL]",
+        }),
+        remote,
+        model,
+      ]);
+      expect(shell.web.mock.calls.map(([, url, asset]) => [url.href, asset])).toEqual([
+        ["https://nickyt.co/", false],
+        ["https://www.nickyt.co/", false],
+      ]);
+      expect(result.web.text).toBe("");
+      expect(result.web.assets).toMatchObject([
+        { url: "https://www.nickyt.co/test.jpg", allowed: true },
+      ]);
+      expect(await fs.readdir(path.join(folder, "media"))).toEqual([]);
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  },
+);
+
 it("denies unapproved web access locally and sends only reviewed web text on ChatGPT turns", async () => {
   await import("./main.mjs");
   const folder = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-web-")));
@@ -1357,10 +1418,17 @@ it("denies unapproved web access locally and sends only reviewed web text on Cha
       ).toString("base64"),
     });
     shell.remote.mockReset();
-    shell.ask.mockReset();
-    await expect(ask()).rejects.toThrow("Project Settings");
+    chatgptModels.mockResolvedValue([model]);
+    shell.ask
+      .mockReset()
+      .mockResolvedValueOnce({ webTool: "fetch_webpage" })
+      .mockResolvedValueOnce({ webTool: "fetch_webpage" })
+      .mockResolvedValueOnce({ webTool: "fetch_webpage" });
+    await expect(ask()).rejects.toThrow(
+      "Project network access is off for example.com. Allow it in Agent Settings → Network, save and retry.",
+    );
     expect(shell.web).not.toHaveBeenCalled();
-    expect(shell.ask).not.toHaveBeenCalled();
+    expect(shell.ask).toHaveBeenCalledTimes(1);
     await request("saveProjectSettings", {
       domains: [{ host: "example.com", includeSubdomains: false }],
     });
@@ -1368,17 +1436,18 @@ it("denies unapproved web access locally and sends only reviewed web text on Cha
     const local = await ask();
     expect(local.web.text).toBe("Page copy");
     expect(local.web.assets).toHaveLength(1);
-    expect(shell.ask).not.toHaveBeenCalled();
+    expect(shell.ask).toHaveBeenCalledTimes(2);
+    expect(shell.ask.mock.calls.every(([input]) => JSON.parse(input).webChoice)).toBe(true);
     expect(shell.remote.mock.calls[0][1].detail).toContain("Page copy");
-    chatgptModels.mockResolvedValueOnce([model]);
     shell.ask.mockResolvedValueOnce({ answer: "Start with the demo.", edits: [] });
     expect(await ask()).toMatchObject({ answer: "Start with the demo.", edits: [] });
-    expect(JSON.parse(shell.ask.mock.calls[0][0])).toEqual({
+    expect(JSON.parse(shell.ask.mock.calls[3][0])).toEqual({
       question,
       webSource: { host: "example.com", title: "Demo", text: "Page copy" },
     });
     expect(JSON.stringify(await request("conversation"))).not.toContain("signature");
   } finally {
+    chatgptModels.mockReset();
     await fs.rm(folder, { recursive: true, force: true });
   }
 });
@@ -1430,6 +1499,7 @@ it.each([false, true])(
             "base64",
           ),
         });
+        shell.ask.mockResolvedValueOnce({ webTool: "fetch_webpage" });
         shell.ask.mockResolvedValueOnce({ answer: "Blue then green.", edits: [] });
       }
       shell.ask.mockResolvedValueOnce({ composition: program });
@@ -1461,9 +1531,10 @@ it.each([false, true])(
       expect(result.composition.scenes).toEqual(program.scenes);
       if (fromWeb) {
         expect(result.web.text).toContain("private source text");
-        expect(shell.ask).toHaveBeenCalledTimes(2);
-        expect(JSON.parse(shell.ask.mock.calls[0][0]).webSource.host).toBe("example.com");
-        expect(JSON.parse(shell.ask.mock.calls[1][0])).toEqual({
+        expect(shell.ask).toHaveBeenCalledTimes(3);
+        expect(JSON.parse(shell.ask.mock.calls[0][0]).webChoice).toBe(true);
+        expect(JSON.parse(shell.ask.mock.calls[1][0]).webSource.host).toBe("example.com");
+        expect(JSON.parse(shell.ask.mock.calls[2][0])).toEqual({
           question,
           composition: { request: question, proposal: "Blue then green." },
           fps: 30,

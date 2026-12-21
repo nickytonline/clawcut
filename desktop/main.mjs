@@ -35,7 +35,7 @@ import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
 import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
-import { projectWeb } from "./web.mjs";
+import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
@@ -574,7 +574,7 @@ async function renderPicture(s, p, request, video, still, program, signal, log) 
 // Keep raw results out of conversation history and out of later model turns.
 async function webTurn(
   s,
-  call,
+  intent,
   { request, chat, question, model, remote, controller, log, project, canvas },
 ) {
   const { signal } = controller;
@@ -584,12 +584,30 @@ async function webTurn(
       throw Error("Project changed.");
     }
   };
+  log.record("Clawcut", "request.started", "Checking web request", {}, "info", {
+    prompt: question,
+  });
+  let call = intent;
+  if (intent.name === "choose_web_tool") {
+    if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
+      throw Error("Connect ChatGPT and choose an available model.");
+    }
+    current();
+    const { webTool } = await s.agent.ask(intent.prompt, remote, model, { signal, log });
+    current();
+    if (webTool === "none") {
+      return;
+    }
+    if (!agentWebTools.some(({ name }) => name === webTool)) {
+      throw Error("Invalid web tool selection.");
+    }
+    // A nested web request cannot run until the Gateway has released this turn.
+    call = { name: webTool, arguments: intent.arguments };
+  }
+  current();
   s.asking.label = "OpenShell web request";
   s.pendingImage = undefined;
   s.pendingAnimation = undefined;
-  log.record("Clawcut", "request.started", "Web request received", {}, "info", {
-    prompt: question,
-  });
   const result = await web(s, call, signal, log);
   current();
   let upload, answer;
@@ -631,17 +649,11 @@ async function webTurn(
     if (call.name === "fetch_webpage" && !result.text) {
       answer += " No readable static text was found. Clawcut does not run page scripts.";
     }
-    if (
-      result.text &&
-      (canvas ||
-        /\b(?:create|build|make|plan|write|summari[sz]e|describe|based (?:on|off)|storyboard|suggest|draft|research)\b/i.test(
-          question,
-        ))
-    ) {
+    if (result.text && intent.name === "choose_web_tool") {
       const source = { host, title: result.title, text: result.text.slice(0, 4000) };
       // The full destination URL (which may carry a signed query string),
       // discovered asset links and project metadata are not sent as context.
-      const briefQuestion = question.replaceAll(/https?:\/\/[^\s<>"']+/giu, host);
+      const briefQuestion = question.replace(intent.target, host);
       const prompt = JSON.stringify({ question: briefQuestion, webSource: source });
       const provider =
         remote === "chatgpt" ? "ChatGPT · " + model : remote ? "OpenAI API · " + model : model;
@@ -1496,17 +1508,14 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
-      const webCall = !explicit && !activeSkill?.recipe && webIntent(question);
+      const inspecting = !explicit && inspectClipIntent(question);
+      const webCall = !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
       const canvas = JSON.parse(requestPrompt);
       const composing = !!canvas.composition;
       let research;
       if (webCall) {
-        controller.signal.throwIfAborted();
-        if (session !== s) {
-          throw Error("Project changed.");
-        }
         research = await webTurn(s, webCall, {
-          canvas: composing && webCall.name === "fetch_webpage" ? canvas : undefined,
+          canvas: composing ? canvas : undefined,
           request,
           chat,
           question,
@@ -1516,12 +1525,11 @@ async function request(event, action, data) {
           log,
           project: p,
         });
-        if (!research.authorPrompt) {
+        if (research && !research.authorPrompt) {
           return research;
         }
       }
       const drafting = !composing && requestsSkill(question);
-      const inspecting = !explicit && inspectClipIntent(question);
       const repair =
         !composing &&
         !inspecting &&
@@ -1609,6 +1617,7 @@ async function request(event, action, data) {
       let jobStarted, image;
       const options = {
         log,
+        webDeclined: webCall?.name === "choose_web_tool" && !research,
         project: p,
         editorRevision: z.uuid().optional().parse(data.revision),
         question,

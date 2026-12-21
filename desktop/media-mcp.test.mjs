@@ -165,6 +165,36 @@ async function withMediaServer(media, checkCalls) {
   }
 }
 
+it("accepts only a matching, address-free web tool once and isolates editor access", async () => {
+  const media = mediaServer({ webChoice: true });
+  const decision = { tool: "media__discover_web_assets", arguments: {} };
+  expect(() => media.authorize({ tool: stateToolName, arguments: {} })).toThrow();
+  expect(() =>
+    media.authorize({ ...decision, arguments: { url: "https://example.com" } }),
+  ).toThrow();
+  expect(() => mediaServer({ project: sample(), question: "Hi" }).authorize(decision)).toThrow();
+  const editor = mediaServer({
+    project: sample(),
+    question: "Use example.com as a title",
+    webDeclined: true,
+  });
+  expect(() => editor.authorize({ tool: networkToolName, arguments: {} })).toThrow();
+  await withMediaServer(media, async (call) => {
+    const request = (name = "discover_web_assets", args = {}) =>
+      call("tools/call", { name, arguments: args });
+    expect(await request()).toHaveProperty("error");
+    media.authorize(decision);
+    expect(await request("fetch_webpage")).toHaveProperty("error");
+    expect(await request("discover_web_assets", { url: "https://example.org/" })).toHaveProperty(
+      "error",
+    );
+    expect(media.result).toBeUndefined();
+    expect(await request()).toHaveProperty("result");
+    expect(media.result).toEqual({ webTool: "discover_web_assets" });
+    expect(await request()).toHaveProperty("error");
+  });
+});
+
 it("shares only the requested turn's approved editor fields with the Gateway", async () => {
   const project = sample();
   const question = "Inspect editor state";

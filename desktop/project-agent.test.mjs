@@ -3,6 +3,7 @@ import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
 import { createProjectAgent } from "./openclaw.mjs";
 import { startSandbox } from "./openshell.mjs";
 import { empty } from "../out/model.js";
+import { webIntent } from "../out/domains.js";
 vi.mock("./chatgpt.mjs", () => ({ hasChatGPTProfile: vi.fn(), chatgpt: vi.fn() }));
 vi.mock("./openshell.mjs", () => ({ startSandbox: vi.fn() }));
 afterEach(() => {
@@ -42,6 +43,9 @@ function fixture() {
               { name: "get_editor_state" },
               { name: "propose_edits" },
               { name: "request_action" },
+              { name: "fetch_webpage" },
+              { name: "discover_web_assets" },
+              { name: "import_web_asset" },
             ],
           },
         });
@@ -170,6 +174,72 @@ it("requires a current plan login and sends only the confirmed prompt to the sel
   );
   expect(provider).not.toHaveBeenCalled();
   await agent.close();
+});
+
+it("routes a ChatGPT selection through authenticated MCP and rejects invented arguments", async () => {
+  // Simulate the gateway around the real relay and MCP listener.
+  const fetchLocal = globalThis.fetch;
+  const { gate, run } = fixture();
+  const agent = createProjectAgent("/project");
+  gate.resolve();
+  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  hasChatGPTProfile.mockResolvedValue(true);
+  const config = startSandbox.mock.calls[0][1];
+  run.mockImplementation(async (port) => {
+    const base = "http://127.0.0.1:" + port;
+    const rpc = async (method, params) => {
+      const response = await fetchLocal(base + "/mcp", {
+        method: "POST",
+        headers: {
+          ...config.mcp.servers.media.headers,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      return (await response.json()).result;
+    };
+    const { tools } = await rpc("tools/list", {});
+    const response = await fetchLocal(base + "/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + config.models.providers.clawcut.apiKey },
+      body: JSON.stringify({
+        tools: tools.map(({ name }) => ({ function: { name: "media__" + name } })),
+      }),
+    });
+    if (!response.ok) {
+      throw Error("Gateway failed");
+    }
+    const { content, tool_calls: calls } = JSON.parse(
+      (await response.text()).split("\n")[0].slice(6),
+    ).choices[0].delta;
+    if (!calls) {
+      return content;
+    }
+    const fn = calls[0].function;
+    return (
+      await rpc("tools/call", {
+        name: fn.name.slice("media__".length),
+        arguments: JSON.parse(fn.arguments),
+      })
+    ).content[0].text;
+  });
+  try {
+    const { prompt } = webIntent("grab all the images from the main page of nickyt.co");
+    const ask = () =>
+      agent.ask(prompt, "chatgpt", "gpt-test", { signal: AbortSignal.timeout(3000) });
+    const tool = "media__discover_web_assets";
+    chatgpt
+      .mockResolvedValueOnce(JSON.stringify({ tool, arguments: {} }))
+      .mockResolvedValueOnce(
+        JSON.stringify({ tool, arguments: { url: "https://elsewhere.example" } }),
+      );
+    await expect(ask()).resolves.toEqual({ webTool: "discover_web_assets" });
+    expect(chatgpt.mock.calls[0][2]).toBe(prompt);
+    await expect(ask()).rejects.toThrow("invalid web tool choice");
+  } finally {
+    await agent.close();
+  }
 });
 
 it("surfaces a provider timeout after a generic sandbox failure and returns to ready", async () => {

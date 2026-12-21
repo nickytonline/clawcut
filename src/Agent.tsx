@@ -443,8 +443,9 @@ export function Agent({
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
   const inspecting = !explicit && inspectClipIntent(question);
-  const web = !explicit && !activeSkill?.recipe && webIntent(question);
-  const localOnly = !!web || inspecting || !!activeSkill?.recipe;
+  const web = !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
+  const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
+  const localOnly = (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
   const customEdit = !web && videoEditIntent(question);
 
   const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
@@ -995,7 +996,12 @@ export function Agent({
         {remote && !localOnly && !unavailable && (
           <div className="mb-2 border-b border-zinc-700 pb-2 text-[12px] text-zinc-300">
             <strong className="text-zinc-100">{destination}</strong>{" "}
-            {composing ? (
+            {webChoice ? (
+              <>
+                receives your message with the URL hidden to choose a web tool. If no web tool is
+                needed, the usual editor context may follow.
+              </>
+            ) : composing ? (
               <>
                 receives your message, canvas settings
                 {memory?.brief?.proposal && " and the full prior brief and proposal"}. Media stays
@@ -1045,14 +1051,14 @@ export function Agent({
         )}
         {web && (
           <p className="mb-2 text-xs text-zinc-300">
-            {web.name === "web_search"
-              ? "OpenShell will send only your search query to " + searchHost + "."
-              : web.name === "import_web_asset"
-                ? "OpenShell will download one asset for review."
-                : "OpenShell will read the page without running scripts. " +
-                  (web.name === "fetch_webpage" && remote
-                    ? "You’ll review any excerpt before it goes to " + destination + "."
-                    : "")}
+            {webChoice
+              ? "OpenShell can read the page, list its media or prepare one file for review. " +
+                (remote ? "You’ll review any page excerpt before sharing it." : "")
+              : web.name === "web_search"
+                ? "OpenShell will send only your search query to " + searchHost + "."
+                : web.name === "import_web_asset"
+                  ? "OpenShell will download one asset for review."
+                  : "OpenShell will read the page without running scripts."}
           </p>
         )}
         {inspecting && (
@@ -1236,6 +1242,15 @@ export function Agent({
         </div>
         {remote && inspect && !localOnly && (
           <>
+            {webChoice && (
+              <>
+                <h3>Web tool selection</h3>
+                <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {JSON.stringify(JSON.parse(webChoice), null, 2)}
+                </pre>
+                <h3>Editor context if no web tool is needed</h3>
+              </>
+            )}
             {selected && clip && (
               <div className="my-1 truncate text-[11px] text-zinc-300">
                 Selected locally · {asset?.name ?? clip.card} · {clip.track}
@@ -1420,6 +1435,13 @@ export function Agent({
         )}
       {!remote && inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
+          {webChoice && (
+            <>
+              <h3>Web tool selection</h3>
+              <pre>{JSON.stringify(JSON.parse(webChoice), null, 2)}</pre>
+              <h3>Editor context if no web tool is needed</h3>
+            </>
+          )}
           {selected && clip && (
             <p>
               Selected clip · {asset?.name ?? clip.card} · {clip.track} · {clip.id}

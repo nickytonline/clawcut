@@ -91,6 +91,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 #### Web research and imports
 
+- For a natural-language request containing one address, let the selected model choose page reading, media discovery, a single-file import or no web action. Hide the address during selection and omit project data and history. Bind any tool call to the original address locally. Keep literal tool commands and explicit search queries available without inference.
 - Let the Agent and local MCP clients read static webpages, discover links and media, import a single asset, and search public webpages. Every web GET runs in the active project’s OpenShell sandbox. Never retry from Electron. Start with zero external network rules and require separate approval for the search provider, redirect targets and asset hosts.
 - Use only a URL or query explicitly supplied in the current request. Keep returned text inert and label untrusted results. Show which links require permission. Distinguish a missing project permission from a verified OpenShell denial, an HTTP response and an unconfirmed network failure.
 - Use the same web tools with Ollama and ChatGPT. A request for a storyboard stops at the brief. A direct video request continues from the read-only brief to offline production in the same user turn. Review the question and excerpt before sending them to a remote model. Do not send media or let website content initiate actions. Reuse normal preview, approval and undo for imports.

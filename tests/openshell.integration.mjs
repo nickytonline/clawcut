@@ -14,10 +14,40 @@ import { createProjectAgent, resolveOpenShell } from "../desktop/openclaw.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
+import { webIntent } from "../out/domains.js";
 
 const exact = { host: "example.com", includeSubdomains: false };
 const imageHost = "raw.githubusercontent.com";
 const project = empty("Integration");
+test("web selection through OpenClaw MCP", { timeout: 240_000 }, async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "clawcut-web-selection-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const log = projectLog(randomUUID());
+  const agent = createProjectAgent(root, log);
+  t.after(() => agent.close());
+  const original = globalThis.fetch;
+  const model = "integration:local";
+  let tool = "media__discover_web_assets";
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (url === "http://127.0.0.1:11434/api/tags") {
+      return Response.json({ models: [{ name: model }] });
+    }
+    if (url === "http://127.0.0.1:11434/v1/chat/completions") {
+      assert(!options.body.includes("nickyt.co"));
+      const content = JSON.stringify({ tool, arguments: {} });
+      return Response.json({ choices: [{ message: { content } }] });
+    }
+    assert.match(String(url), /^http:\/\/127\.0\.0\.1:\d+\/(mcp|v1\/chat\/completions)$/);
+    return original(url, options);
+  });
+  const { prompt } = webIntent("grab all the images from the main page of nickyt.co");
+  const ask = () => agent.ask(prompt, false, model, { signal: t.signal });
+  assert.deepEqual(await ask(), { webTool: "discover_web_assets" });
+  assert(log.entries.some((e) => e.event === "tool.called" && e.operation === tool));
+  tool = "none";
+  assert.deepEqual(await ask(), { webTool: "none" });
+});
+
 for (const [title, domains, allowed, blocked] of [
   ["default deny", [], [], ["example.com"]],
   ["exact host", [exact], ["example.com"], ["www.example.com"]],
