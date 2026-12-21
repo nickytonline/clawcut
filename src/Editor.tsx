@@ -82,7 +82,7 @@ function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings>
   const current = save.data ?? initial;
   return (
     <section className="mt-5 border-t border-zinc-700 pt-4">
-      <label className="font-semibold">
+      <label className="row font-semibold">
         Log level
         <select
           aria-describedby="log-level-description"
@@ -97,7 +97,7 @@ function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings>
           ))}
         </select>
       </label>
-      <p id="log-level-description" className="text-zinc-300">
+      <p id="log-level-description" className="mt-2 text-zinc-300">
         {current.overridden
           ? "CLAWCUT_LOG_LEVEL sets the level for this session."
           : "Applies to new Clawcut events across all projects. Debug and Trace include ChatGPT sign-in diagnostics."}
@@ -837,6 +837,7 @@ export function Editor() {
         [Save, "Save project", "save"],
         [Upload, "Add media", "import"],
         [FileText, "Import transcript", "transcript"],
+        [Settings, "Global settings", "settings"],
         [Settings, "Project settings", "projectSettings"],
         [Logs, "Project logs", "logs"],
         [ShieldCheck, "OpenShell logs", "openShellLogs"],
@@ -866,7 +867,7 @@ export function Editor() {
             {p.name}
             <ChevronDown />
           </button>
-          <Button label="Settings" onClick={() => command("settings")}>
+          <Button label="Global settings" onClick={() => command("settings")}>
             <Settings />
           </Button>
           <button
@@ -1316,8 +1317,11 @@ export function Editor() {
         )}
       {modal === "settings" &&
         dialog(
-          "Settings",
+          "Global settings",
           <>
+            <p className="mb-4 text-zinc-300">
+              These settings apply to every project on this device.
+            </p>
             {[
               {
                 label: "Projects folder",
@@ -1376,17 +1380,6 @@ export function Editor() {
               {autosave.error && <p role="alert">{autosave.error}</p>}
             </section>
             {logging && <LogLevelSetting initial={logging} />}
-            {id && (
-              <section className="mt-5 border-t border-zinc-700 pt-4">
-                <h3 className="font-semibold">Current project</h3>
-                <p className="my-2 text-zinc-300">
-                  Manage agent skills, network access and models for {p.name}.
-                </p>
-                <button className="soft" type="button" onClick={() => command("projectSettings")}>
-                  <ShieldCheck /> Project settings
-                </button>
-              </section>
-            )}
           </>,
         )}
       {modal === "desktop" &&

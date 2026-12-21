@@ -2260,6 +2260,7 @@ app
             item("New Project…", "N", "new"),
             item("Open Project…", "O", "open"),
             item("Save Project", "S", "save"),
+            item("Global settings…", ",", "settings"),
             { label: "Project Settings…", click: () => command("projectSettings") },
             item("Add Media…", "I", "import"),
             item("Export…", "E", "export"),

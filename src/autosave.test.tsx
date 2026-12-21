@@ -120,6 +120,10 @@ it("debounces committed edits without saving or postponing for playhead changes"
 it("shows and switches the global library in device settings without editing the cut", async () => {
   const { el, save, click, command } = await workspace();
   await command("settings");
+  const modal = el.querySelector('dialog[aria-label="Global settings"]')!;
+  expect(modal.textContent).toContain("every project on this device");
+  expect(modal.textContent).not.toContain("Current project");
+  expect(modal.textContent).not.toContain("Project settings");
   const folder = el.querySelector<HTMLTextAreaElement>('[aria-label="Global assets folder"]')!;
   expect(el.querySelectorAll(".folder-setting textarea[readonly]")).toHaveLength(2);
   expect(el.querySelector<HTMLTextAreaElement>('[aria-label="Projects folder"]')?.value).toBe(
@@ -136,7 +140,7 @@ it("cancels a pending save when disabled and resumes with the current edit when 
   const { el, save, preference, click, command, edit } = await workspace();
   await edit();
   await command("settings");
-  const selector = 'dialog[aria-label="Settings"] input[type="checkbox"]';
+  const selector = 'dialog[aria-label="Global settings"] input[type="checkbox"]';
   expect(el.querySelector<HTMLInputElement>(selector)?.checked).toBe(true);
   await click(selector);
   await advance(3000);

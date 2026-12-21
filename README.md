@@ -36,7 +36,7 @@ last until you close or reload the page.
 
 1. On first launch, Clawcut opens a saved demo project in `Documents/Clawcut`.
    Later launches reopen your last project, falling back to the demo if needed.
-   Change the projects folder in Settings. Use **File → New Project** to pick
+   Change the projects folder in **Global settings**. Use **File → New Project** to pick
    another folder, or **Open Project** for an existing project.
 2. Import recordings, images, voiceover and music. Clawcut copies originals
    into `media/` and prepares thumbnails and waveforms. Click a thumbnail
@@ -51,7 +51,7 @@ last until you close or reload the page.
    project to use it. Moving it back saves the project before deleting the
    global copy. Other projects keep their own copies.
 
-   **Settings → Global assets folder** defaults to `Documents/Clawcut/global-assets`.
+   **Global settings → Global assets folder** defaults to `Documents/Clawcut/global-assets`.
    Choose an empty folder or an existing library to switch all projects on this
    device. The previous library stays in place. Choose it again to switch back.
 
@@ -74,7 +74,7 @@ last until you close or reload the page.
    a text file or pasted lines such as `4.5 Open the dashboard`, in seconds.
 5. Clawcut saves `project.json` two seconds after your last edit. Undo, redo
    and applied agent edits count. Playback and selection changes don't.
-   Turn off **Settings → Autosave** for all projects on this device, or
+   Turn off **Global settings → Autosave** for all projects on this device, or
    press ⌘/Ctrl+S to save immediately. If the file changes outside Clawcut,
    the editor offers to reload it and refuses to overwrite it. Replace
    media inside the editor so metadata stays current.
@@ -294,7 +294,7 @@ the [OpenShell feedback survey](https://dev.to/survey/openshell-feedback-survey-
 
 ### Log storage
 
-Choose **Settings → Log level** to change the Pino threshold for new
+Choose **Global settings → Log level** to change the Pino threshold for new
 Clawcut events in the live view, terminal and archive. The default is
 **Info**. Clawcut remembers your choice across projects. To override it
 for one session, run `CLAWCUT_LOG_LEVEL=debug mise exec -- npm start`.
@@ -427,7 +427,7 @@ when needed, and refreshes the models available to your account. Rerun it
 to check access after plan or workspace changes. A browser or Codex CLI
 login alone does not grant OpenClaw access.
 
-For sign-in diagnostics, choose **Debug** or **Trace** in Settings before
+For sign-in diagnostics, choose **Debug** or **Trace** in Global settings before
 starting sign-in. For one attempt from the command line on macOS, run
 `./desktop/connect-chatgpt-debug.command` instead.
 Debug mode prints the Node and OpenSSL versions, trusted certificate count, issuer when
