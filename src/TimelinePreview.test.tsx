@@ -78,6 +78,30 @@ it("cues trimmed clips, holds only the opening picture and follows narration thr
     };
     await advance(3);
     expect(running.has(video)).toBe(true);
+    // A silent picture can run ahead while the voice decoder starts. Seeking
+    // it back to the voice must not restart that decoder on every frame.
+    video.currentTime = 0.8;
+    music.currentTime = 7 / 30;
+    const seeking = vi
+      .spyOn(video, "seeking", "get")
+      .mockImplementation(() => video.currentTime < 0.8);
+    await advance(4);
+    expect(video.currentTime).toBeCloseTo(14 / 30);
+    expect(running.has(voice)).toBe(true);
+    // The already playing music should converge without an audible seek.
+    expect(music.currentTime).toBeCloseTo(7 / 30);
+    expect(music.playbackRate).toBeLessThan(1);
+    music.currentTime = 5 / 30;
+    await advance(5);
+    expect(running.has(music)).toBe(true);
+    expect(music.playbackRate).toBe(1);
+    seeking.mockRestore();
+    running.delete(video);
+    video.currentTime = video.duration;
+    const ended = vi.spyOn(video, "ended", "get").mockReturnValue(true);
+    await advance(19);
+    expect(video.currentTime).toBe(video.duration);
+    ended.mockRestore();
     await advance(20);
     expect(el.querySelector('[data-active="true"] img')).toBeTruthy();
     expect(running).toEqual(new Set([voice, music]));

@@ -140,6 +140,19 @@ function playbackPosition(root: HTMLElement, fallback: number) {
   return position;
 }
 
+// When a new voice takes over the clock, a continuous music bed can be a
+// few frames ahead. Ease it back into sync without replaying a beat. Keep
+// a one-frame deadband so rounding the clock doesn't toggle the rate.
+function syncMusic(element: HTMLMediaElement, drift: number, running: boolean) {
+  const limit = element.playbackRate === 1 ? 2 / fps : 1 / fps;
+  const adjust = running && Math.abs(drift) > limit && Math.abs(drift) < 0.25;
+  const rate = adjust ? 1 - Math.sign(drift) * 0.03 : 1;
+  if (element.playbackRate !== rate) {
+    element.playbackRate = rate;
+  }
+  return adjust;
+}
+
 // Seek exactly when paused or cueing a source. Leave running decoders alone
 // unless they drift more than two frames from the clock.
 function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void) {
@@ -164,6 +177,11 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
     const elapsed = at - Number(start);
     const held = Number(hold ?? 0);
     const run = playing && elapsed >= held;
+    // A follower can finish just before the clock reaches the cut. Don't
+    // seek back and replay its last frame while the other tracks finish.
+    if (run && element.ended) {
+      continue;
+    }
     if (!run) {
       pause(element);
     }
@@ -173,20 +191,25 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
     if (element.readyState > 0) {
       const target = (Number(offset) + Math.max(held, elapsed)) / fps;
       const tolerance = run && (!element.paused || extracted) ? 2 / fps : 0.001;
+      const drift = element.currentTime - target;
+      const adjusting =
+        element.dataset.track === "music" && syncMusic(element, drift, run && !element.paused);
       if (
+        !adjusting &&
         (!run || !element.seeking) &&
         target < element.duration &&
-        Math.abs(element.currentTime - target) > tolerance
+        Math.abs(drift) > tolerance
       ) {
         element.currentTime = target;
       }
     }
-    // A follower can correct drift without pausing and restarting every
-    // other decoder. Still wait for its initial load and surface failures.
+    // Wait for each source to start, but let running decoders correct drift
+    // independently. Pausing narration while the picture seeks restarts the
+    // audio output latency and can put the picture ahead again indefinitely.
     if (
       elapsed >= 0 &&
       !element.ended &&
-      !(extracted && run && !element.paused) &&
+      !(run && !element.paused) &&
       (element.seeking || element.readyState < 2)
     ) {
       ready = false;
