@@ -382,6 +382,10 @@ choice. Clawcut never switches from your plan to API billing automatically.
 - Clawcut remembers the last model you explicitly picked on this device
   across projects and restarts. An unavailable choice stays visible until
   you reconnect or select another model.
+- While a request runs, click the square **Stop request** button in place
+  of Send, or press Escape in the prompt box. Your message and asset
+  reference return to the composer for editing. Stopped requests stay out
+  of chat history.
 - Drag one item from **Media** into **Agent** or choose **Add asset** next
   to **Prompts**. Remove the reference with × or pick another to replace it.
   For model requests, the reference adds only the asset ID, type, frame

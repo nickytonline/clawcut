@@ -956,7 +956,10 @@ async function request(event, action, data) {
       }
     }
     case "agentStatus":
-      return s.restarting ? "starting" : s.agent.status();
+      if (s.asking) {
+        return { request: s.asking.request, label: s.asking.label };
+      }
+      return s.restarting ? "restarting" : s.agent.status();
     case "chooseModel": {
       const modelChoice = preferredModel.parse(data.choice);
       await updateSettings({ modelChoice });
@@ -1073,60 +1076,68 @@ async function request(event, action, data) {
   if (action === "ask") {
     const chat = chatId.parse(data.chatId);
     const message = z.string().trim().min(1).max(1500).parse(data.question);
-    const skills = syncSkills(s, await loadSkills(s.root, app.getPath("userData")));
-    const { question, selected: activeSkill, explicit } = resolveSkill(skills, message);
-    if (explicit && !activeSkill) {
-      throw Error("Unknown skill. Check Agent settings.");
-    }
-    await s.historyWrite;
-    const exchanges = (await messages(s)).filter((m) => m.chatId === chat);
-    const memory = chatContext(p, exchanges);
-    const at = z.int().nonnegative().parse(data.at);
-    const selected = z.string().max(64).optional().parse(data.selected);
-    const referenceId = assetSchema.shape.id.optional().parse(data.referenceId);
-    const reference = p.assets.find((asset) => asset.id === referenceId);
-    const prompt = context(p, question, at, selected, memory, activeSkill, referenceId);
-    const requestPrompt = z.string().max(100_000).parse(data.prompt);
-    if (requestPrompt !== prompt) {
-      throw Error("Timeline context changed; send the request again");
-    }
     const remote = data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
     const model = remote === true ? "gpt-4.1-mini" : modelName.parse(data.model);
-    const drafting = requestsSkill(question);
-    const still = animationTarget(p, requestPrompt);
-    const repair = !drafting && !activeSkill && openingRepair(p, question, selected, at, reference);
-    if (!repair && remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
-      throw Error("Connect ChatGPT in Settings and select an available model.");
+    if (s.asking) {
+      throw Error(s.asking.label + " is still working. Wait or cancel the active request.");
     }
-    const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
-    if (remote && !repair && !placement) {
-      const result = await dialog.showMessageBox(win, {
-        message:
-          remote === "chatgpt"
-            ? "Send this text to ChatGPT (" + model + ") using your plan?"
-            : "Send this text to OpenAI using API billing?",
-        detail: requestPrompt,
-        buttons: ["Cancel", "Send once"],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (result.response !== 1) {
-        throw Error("Request cancelled");
-      }
-    }
-    if (session !== s) {
-      throw Error("Project changed. Ask again.");
-    }
-    if (s.asking || s.restarting) {
-      throw Error("Wait for the current request");
+    if (s.restarting) {
+      throw Error("The agent is restarting. Try again when it’s ready.");
     }
     const request = mediaJob.shape.request.parse(data.request);
     const controller = new AbortController();
-    s.pendingImage = undefined;
-    s.asking = { request, controller };
+    const providerLabel = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI API" : "Ollama";
+    // Register before the first await so Stop also covers request preparation.
+    s.asking = { request, controller, label: providerLabel + " · " + model };
     const log = s.log.request();
     const started = performance.now();
     try {
+      const skills = syncSkills(s, await loadSkills(s.root, app.getPath("userData")));
+      const { question, selected: activeSkill, explicit } = resolveSkill(skills, message);
+      if (explicit && !activeSkill) {
+        throw Error("Unknown skill. Check Agent settings.");
+      }
+      await s.historyWrite;
+      const exchanges = (await messages(s)).filter((m) => m.chatId === chat);
+      const memory = chatContext(p, exchanges);
+      const at = z.int().nonnegative().parse(data.at);
+      const selected = z.string().max(64).optional().parse(data.selected);
+      const referenceId = assetSchema.shape.id.optional().parse(data.referenceId);
+      const reference = p.assets.find((asset) => asset.id === referenceId);
+      const prompt = context(p, question, at, selected, memory, activeSkill, referenceId);
+      const requestPrompt = z.string().max(100_000).parse(data.prompt);
+      if (requestPrompt !== prompt) {
+        throw Error("Timeline context changed; send the request again");
+      }
+      const drafting = requestsSkill(question);
+      const still = animationTarget(p, requestPrompt);
+      const repair =
+        !drafting && !activeSkill && openingRepair(p, question, selected, at, reference);
+      if (!repair && remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
+        throw Error("Connect ChatGPT in Settings and select an available model.");
+      }
+      controller.signal.throwIfAborted();
+      const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
+      if (remote && !repair && !placement) {
+        const result = await dialog.showMessageBox(win, {
+          message:
+            remote === "chatgpt"
+              ? "Send this text to ChatGPT (" + model + ") using your plan?"
+              : "Send this text to OpenAI using API billing?",
+          detail: requestPrompt,
+          buttons: ["Cancel", "Send once"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (result.response !== 1) {
+          throw Error("Request cancelled");
+        }
+      }
+      if (session !== s) {
+        throw Error("Project changed. Ask again.");
+      }
+      controller.signal.throwIfAborted();
+      s.pendingImage = undefined;
       s.pendingAnimation = undefined;
       const direct =
         !drafting &&
@@ -1142,6 +1153,13 @@ async function request(event, action, data) {
           selected,
           recentTurns(exchanges).findLast((m) => m.review)?.review,
         );
+      if (repair) {
+        s.asking.label = "Local opening repair";
+      } else if (placement) {
+        s.asking.label = "Local asset";
+      } else if (direct) {
+        s.asking.label = "Local trim";
+      }
       log.record(
         "Clawcut",
         "request.started",
@@ -1370,9 +1388,9 @@ async function request(event, action, data) {
     } catch (error) {
       if (controller.signal.aborted) {
         log.record("Clawcut", "request.cancelled", "Request cancelled");
-      } else {
-        log.record("Clawcut", "request.failed", "Request failed", {}, "error");
+        return { cancelled: true };
       }
+      log.record("Clawcut", "request.failed", "Request failed", {}, "error");
       throw error;
     } finally {
       controller.abort();

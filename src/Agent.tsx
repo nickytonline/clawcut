@@ -10,6 +10,7 @@ import {
   ListVideo,
   MessageSquareText,
   Scissors,
+  Square,
   Settings,
   TextQuote,
 } from "lucide-react";
@@ -23,6 +24,7 @@ import {
   editorReply,
   animationIntent,
   assetSchema,
+  mediaJob,
   compile,
   fps,
   time,
@@ -118,12 +120,24 @@ export function Agent({
     enabled: Boolean(id),
     retry: false,
     refetchInterval: (query) =>
-      query.state.data === "starting" || query.state.data === "thinking" ? 400 : 2000,
+      query.state.data === "ready" || query.state.data === "unavailable" ? 2000 : 400,
     queryFn: async () =>
       z
-        .enum(["starting", "ready", "thinking", "unavailable"])
+        .union([
+          z.enum(["starting", "ready", "thinking", "unavailable", "restarting"]),
+          z.object({ request: mediaJob.shape.request, label: z.string().max(180) }),
+        ])
         .parse(await window.desktop.invoke("agentStatus", { id })),
   });
+  const activeRequest = typeof agent.data === "object" ? agent.data : undefined;
+  const status =
+    typeof agent.data === "string"
+      ? agent.data
+      : activeRequest
+        ? "thinking"
+        : agent.isError
+          ? "unavailable"
+          : "starting";
   const models = useQuery({
     queryKey: ["models", id],
     enabled: Boolean(id),
@@ -244,6 +258,7 @@ export function Agent({
     review.reset();
   }
   const [error, setError] = useState("");
+  const sending = useRef(false);
   const [comparison, compare] = useState<string>();
   const opening =
     proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening"
@@ -276,7 +291,7 @@ export function Agent({
       if (!id) {
         throw Error("Choose a saved project first");
       }
-      const response = editorReply.parse(
+      const response = editorReply.or(z.strictObject({ cancelled: z.literal(true) })).parse(
         await window.desktop.invoke("ask", {
           request,
           chatId,
@@ -293,6 +308,9 @@ export function Agent({
           model,
         }),
       );
+      if ("cancelled" in response) {
+        return null;
+      }
       return response.edits.length || response.image || response.animation || response.command
         ? {
             revision: requestRevision,
@@ -307,6 +325,12 @@ export function Agent({
         : undefined;
     },
     onSuccess: async (proposal, v) => {
+      if (proposal === null) {
+        review.finish(v.request);
+        changeDraft(v.question);
+        composer.current?.focus();
+        return;
+      }
       await prior.refetch();
       setReferenceId(undefined);
       review.finish(v.request, proposal);
@@ -320,14 +344,43 @@ export function Agent({
       setError(e.message.replace(/^Error invoking remote method 'editor': (?:Error: )?/, ""));
       changeDraft(v.question);
     },
+    onSettled: async () => {
+      await agent.refetch();
+      sending.current = false;
+    },
   });
+  const inProgress = task.isPending || status === "thinking";
+  const requestId = task.isPending ? task.variables.request : activeRequest?.request;
+  const stop = useMutation({
+    mutationFn: (request: string) => window.desktop.invoke("cancelAsk", { id, request }),
+    onSuccess: async () => {
+      await agent.refetch();
+    },
+    onError: (e) => setError(e.message),
+  });
+  const stopping = !!requestId && stop.variables === requestId && !stop.isError;
+  function stopRequest() {
+    if (requestId && !stopping) {
+      setError("");
+      stop.mutate(requestId);
+    }
+  }
+  const { refetch: refreshHistory } = prior;
+  const detached = !task.isPending && activeRequest?.request;
+  const previousRequest = useRef(detached);
+  useEffect(() => {
+    if (previousRequest.current && !detached) {
+      void refreshHistory();
+    }
+    previousRequest.current = detached;
+  }, [detached, refreshHistory]);
   useEffect(() => {
     if (list.current) {
       list.current.scrollTop = list.current.scrollHeight;
     }
-  }, [prior.data, activeChat, task.isPending, proposal, error]);
+  }, [prior.data, activeChat, inProgress, proposal, error]);
   function switchChat(chat: string) {
-    if (task.isPending || addMedia.isPending || chat === activeChat) {
+    if (inProgress || addMedia.isPending || chat === activeChat) {
       return;
     }
     dismiss();
@@ -370,15 +423,16 @@ export function Agent({
     unavailable ||
     unknownSkill ||
     addMedia.isPending ||
-    task.isPending ||
+    inProgress ||
+    status === "restarting" ||
     updatingHistory ||
-    (!!id && (preference.isPending || prior.isPending || skills.isPending));
+    (!!id && (agent.isPending || preference.isPending || prior.isPending || skills.isPending));
   function send() {
     if (!id) {
       save();
       return;
     }
-    if (!text.trim() || waiting) {
+    if (!text.trim() || waiting || sending.current) {
       return;
     }
     setError("");
@@ -391,6 +445,7 @@ export function Agent({
     const chatId = activeChat ?? uid();
     chooseChat(chatId);
     review.reset(request);
+    sending.current = true;
     task.mutate({
       request,
       chatId,
@@ -450,11 +505,12 @@ export function Agent({
           <small role="status" className="text-[12px] text-zinc-400" title="OpenClaw Gateway">
             {
               {
+                restarting: "Restarting…",
                 starting: "Starting…",
                 ready: "Ready",
                 thinking: "Thinking…",
                 unavailable: "Unavailable",
-              }[agent.data ?? (agent.isError ? "unavailable" : "starting")]
+              }[inProgress ? "thinking" : status]
             }
           </small>
         )}
@@ -466,13 +522,13 @@ export function Agent({
         <ChatPicker
           history={prior.data}
           active={activeChat}
-          disabled={task.isPending || addMedia.isPending}
+          disabled={inProgress || addMedia.isPending}
           onSelect={switchChat}
           composer={composer}
         />
       )}
       <div ref={list} className="min-h-16 grow overflow-auto px-4 pb-3">
-        {!messages?.length && !task.isPending ? (
+        {!messages?.length && !inProgress ? (
           <div className="welcome">
             <h3>How can I help?</h3>
             <p>Ask about your timeline, suggest edits, or work through review notes.</p>
@@ -523,33 +579,26 @@ export function Agent({
             </div>
           ))
         )}
-        {task.isPending && (
+        {requestId && (
           <div className="message">
-            <strong>{task.variables.question}</strong>
+            {task.isPending && <strong>{task.variables.question}</strong>}
             <p role="status">
-              {job?.phase === "running"
-                ? job.mode === "animation"
-                  ? "Rendering animation locally…"
-                  : job.mode === "edge_silence"
-                    ? "Analyzing audio…"
-                    : "Calculating trim…"
-                : job?.phase === "succeeded"
-                  ? "Preparing proposal…"
-                  : agent.data === "starting"
-                    ? "Starting OpenClaw…"
-                    : "Reviewing timeline…"}
+              {stopping
+                ? "Stopping…"
+                : job?.phase === "running"
+                  ? job.mode === "animation"
+                    ? "Rendering animation locally…"
+                    : job.mode === "edge_silence"
+                      ? "Analyzing audio…"
+                      : "Calculating trim…"
+                  : job?.phase === "succeeded"
+                    ? "Preparing proposal…"
+                    : activeRequest
+                      ? activeRequest.label + " is working…"
+                      : status === "starting"
+                        ? "Starting OpenClaw…"
+                        : "Reviewing timeline…"}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                review.reset();
-                void window.desktop
-                  .invoke("cancelAsk", { id, request: task.variables.request })
-                  .catch((error_: unknown) => setError(String(error_)));
-              }}
-            >
-              Cancel
-            </button>
           </div>
         )}
         {prior.error && <p>Could not load project conversation.</p>}
@@ -826,12 +875,23 @@ export function Agent({
           ref={composer}
           readOnly={task.isPending}
           aria-label="Ask the agent"
-          aria-keyshortcuts="ArrowUp ArrowDown"
-          placeholder={prior.data?.length ? "Ask the agent…  ↑ for history" : "Ask the agent…"}
+          aria-keyshortcuts={requestId ? "Escape" : "ArrowUp ArrowDown"}
+          placeholder={
+            reference && reference.kind !== "audio"
+              ? "Try “Add this at the start for 2 seconds”"
+              : prior.data?.length
+                ? "Ask the agent…  ↑ for history"
+                : "Ask the agent…"
+          }
           value={text}
           maxLength={promptLimit}
           onChange={(e) => changeDraft(e.target.value)}
           onKeyDown={(e) => {
+            if (e.key === "Escape" && requestId && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              stopRequest();
+              return;
+            }
             if (task.isPending || e.nativeEvent.isComposing) {
               return;
             }
@@ -986,15 +1046,27 @@ export function Agent({
             </select>
             <ChevronDown />
           </div>
-          <Button
-            label={id ? "Send request" : "Choose a project folder to ask the agent"}
-            variant="secondary"
-            className="send"
-            disabled={!text.trim() || waiting}
-            onClick={send}
-          >
-            <ArrowUp />
-          </Button>
+          {requestId ? (
+            <Button
+              label={stopping ? "Stopping request" : "Stop request"}
+              title="Stop request (Esc)"
+              className="stop-request"
+              disabled={stopping}
+              onClick={stopRequest}
+            >
+              <Square fill="currentColor" aria-hidden="true" />
+            </Button>
+          ) : (
+            <Button
+              label={id ? "Send request" : "Choose a project folder to ask the agent"}
+              variant="secondary"
+              className="send"
+              disabled={!text.trim() || waiting}
+              onClick={send}
+            >
+              <ArrowUp />
+            </Button>
+          )}
         </div>
       </div>
       {id &&

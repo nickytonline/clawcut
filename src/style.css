@@ -653,6 +653,22 @@ textarea {
   padding: 6px;
   border-radius: 50%;
 }
+.btn.stop-request {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--panel);
+  background: #ededf1;
+}
+.btn.stop-request svg {
+  width: 14px;
+  height: 14px;
+}
+.btn.stop-request:hover:not(:disabled) {
+  color: var(--panel);
+  background: white;
+}
 .btn.send:disabled {
   opacity: 0.75;
 }

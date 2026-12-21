@@ -575,6 +575,159 @@ it("targets the clicked clip and frame, and opens the keyboard menu at the playh
   }
 });
 
+it("restores the chosen model, recovers a busy request and reviews an asset from the picker or drop", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  project.assets.push({
+    ...project.assets[0],
+    name: "Headshot.JPEG",
+    id: "still",
+    path: "media/still.jpeg",
+    frames: 150,
+    kind: "image",
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  let active = true;
+  let finishStop!: () => void;
+  const interrupted = new Promise<{ cancelled: true }>((resolve) => {
+    finishStop = () => resolve({ cancelled: true });
+  });
+  let nextRequest = 0;
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "open":
+        return { id: "saved", project };
+      case "settings":
+        return { modelChoice: "@chatgpt/gpt-5.5" };
+      case "models":
+        return ["test:local"];
+      case "chatgptModels":
+        return ["gpt-5.5"];
+      case "agentStatus":
+        return active ? { request: "pending", label: "Ollama · test:local" } : "ready";
+      case "cancelAsk":
+        active = false;
+        return true;
+      case "skills":
+      case "reports":
+      case "conversation":
+        return [];
+      case "ask":
+        if (++nextRequest === 1) {
+          return interrupted;
+        }
+        return {
+          answer: "New intro",
+          edits: [{ op: "insert", asset: "still", id: "new-clip", frames: 60, position: "start" }],
+        };
+      default:
+        return null;
+    }
+  });
+  let dispatch: (action: string) => void = vi.fn();
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (fn: typeof dispatch) => {
+      dispatch = fn;
+      return () => {};
+    },
+  });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => dispatch("open"));
+    await settle();
+    const picker = el.querySelector<HTMLSelectElement>('[aria-label="Model provider"]')!;
+    expect(picker.value).toBe("@chatgpt/gpt-5.5");
+    expect(el.textContent).toContain("Ollama · test:local is working");
+    const draft = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      draft.setRangeText("Add this at the beginning for 2 seconds");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(el.querySelector(".composer .send")).toBeNull();
+    await click('.composer [aria-label="Stop request"]');
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("cancelAsk", { id: "saved", request: "pending" });
+    expect(el.querySelector<HTMLButtonElement>(".send")!.disabled).toBe(false);
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", {
+      value: { types: ["asset"], getData: () => "still" },
+    });
+    await act(async () => {
+      draft.dispatchEvent(drop);
+    });
+    const composer = el.querySelector(".composer")!;
+    expect(composer.textContent).toContain("Headshot.JPEG");
+    await click('[aria-label="Remove asset reference"]');
+    expect(composer.textContent).not.toContain("Headshot.JPEG");
+    const add = Array.from(composer.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Add asset"),
+    )!;
+    await act(async () => add.click());
+    await settle();
+    const item = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+    expect(item.textContent).toContain("Headshot.JPEG");
+    await act(async () => item.click());
+    await settle();
+    expect(composer.textContent).toContain("Headshot.JPEG");
+    await click(".composer .context");
+    const prompt = el.querySelector("dialog pre")!.textContent;
+    await click('dialog [aria-label="Close"]');
+    expect(prompt).not.toContain("Headshot.JPEG");
+    expect(JSON.parse(prompt).reference.id).toBe("still");
+    await click(".send");
+    await settle();
+    expect(composer.querySelector('[aria-label="Stop request"]')).toBeTruthy();
+    await act(async () => {
+      draft.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await settle();
+    expect(
+      composer.querySelector<HTMLButtonElement>('[aria-label="Stopping request"]')?.disabled,
+    ).toBe(true);
+    expect(invoke.mock.calls.filter(([action]) => action === "cancelAsk")).toHaveLength(2);
+    await act(async () => finishStop());
+    await settle();
+    expect(draft.value).toBe("Add this at the beginning for 2 seconds");
+    expect(document.activeElement).toBe(draft);
+    expect(composer.textContent).toContain("Headshot.JPEG");
+    expect(el.querySelector(".agent [role=alert],.proposal")).toBeNull();
+    await click(".send");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith(
+      "ask",
+      expect.objectContaining({ referenceId: "still", provider: "chatgpt", model: "gpt-5.5" }),
+    );
+    expect(el.querySelector(".proposal")?.textContent).toContain("Preview insertion");
+    expect(composer.textContent).not.toContain("Headshot.JPEG");
+    await click(".proposal .soft");
+    expect(el.querySelector(".proposal")?.textContent).toContain("Show original");
+    await click(".proposal .primary");
+    expect(el.querySelectorAll(".clip")).toHaveLength(7);
+    await act(async () => dispatch("undo"));
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("previews an animation and undoes adding the video without altering its source clip", async () => {
   const { sample } = await import("./sample");
   const project = sample();

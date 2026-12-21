@@ -177,7 +177,9 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
   const media = remote ? undefined : broker;
   let used = false;
   let finished = false;
-  return createServer(async (req, res) => {
+  const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
+  let failure;
+  const server = createServer(async (req, res) => {
     if (req.url === "/mcp") {
       try {
         await broker.handle(req, res);
@@ -196,6 +198,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       res.writeHead(403).end();
       return;
     }
+    let providerStarted;
     try {
       if (used) {
         req.resume();
@@ -224,7 +227,6 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         return completion(res, { content: JSON.stringify({ answer: "ready", edits: [] }) });
       }
       const started = performance.now();
-      const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
       const body = modelRequest(prompt, localModel, remote);
       const system = body.messages[0].content;
       log?.record(provider, "model.started", "Sending model prompt", {}, "info", {
@@ -242,6 +244,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
           "info",
           { response },
         );
+      providerStarted = started;
       if (remote === "chatgpt") {
         const text = await chatgpt(localModel, system, prompt, signal);
         report(text);
@@ -269,6 +272,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       const response = await upstream.json();
       const text = z.string().max(1_048_576).parse(response.choices[0].message.content);
       report(text);
+      providerStarted = undefined;
       if (media) {
         const input = JSON.parse(prompt);
         const { question } = input;
@@ -338,6 +342,16 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
           }),
         });
       }
+      if (providerStarted !== undefined && !signal.aborted) {
+        const durationMs = Math.round(performance.now() - providerStarted);
+        const timedOut = error?.name === "TimeoutError" || durationMs >= 90_000;
+        const message = timedOut
+          ? provider + " did not respond within 90 seconds. Retry or choose another model."
+          : provider +
+            " could not complete the request. Check the connection or choose another model.";
+        failure = Error(message);
+        log?.record(provider, "model.failed", message, { durationMs }, "error");
+      }
       if (res.headersSent) {
         res.destroy();
       } else {
@@ -345,12 +359,20 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       }
     }
   });
+  return {
+    server,
+    get failure() {
+      return failure;
+    },
+  };
 }
 
-export async function localModels() {
+export async function localModels(signal) {
   const response = await fetch("http://127.0.0.1:11434/api/tags", {
     redirect: "error",
-    signal: AbortSignal.timeout(3000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(3000)])
+      : AbortSignal.timeout(3000),
   });
   if (!response.ok) {
     throw Error("Ollama is unavailable");
@@ -443,7 +465,7 @@ function configuration(token, media) {
 
 async function turn(runtime, media, signal, prompt, remote, localModel, log = runtime.log) {
   const { sandbox, token } = runtime;
-  const server = relay(
+  const listener = relay(
     prompt,
     remote,
     token,
@@ -452,6 +474,7 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
     AbortSignal.any([signal, sandbox.signal]),
     log,
   );
+  const { server } = listener;
   try {
     await new Promise((resolve, reject) => {
       server.once("error", reject).listen(0, "127.0.0.1", resolve);
@@ -477,6 +500,9 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
         cause: error,
       });
     }
+  } catch (error) {
+    // The guest only reports a generic failure. Keep provider diagnostics on the host.
+    throw signal.aborted ? error : (listener.failure ?? error);
   } finally {
     server.close();
     server.closeAllConnections();
@@ -599,7 +625,7 @@ export function createProjectAgent(root, log, domains = []) {
         if (remote === true && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");
         }
-        if (!remote && !(await localModels().catch(() => [])).includes(localModel)) {
+        if (!remote && !(await localModels(signal).catch(() => [])).includes(localModel)) {
           throw Error("Start Ollama and pick an installed local model.");
         }
         const events = options.log ?? log;

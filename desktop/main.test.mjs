@@ -631,6 +631,10 @@ it("routes duration requests to local review and keeps model and confirmation fa
       prompt: context(project, correction, 0),
     });
     await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+    await expect(request("agentStatus")).resolves.toEqual({
+      request: "four",
+      label: "Ollama · qwen3:14b",
+    });
     const before = (await shell.request(shell.logs, "projectLogs", { id })).entries[0];
     expect(before.event).toBe("request.started");
     expect(await shell.request(shell.logs, "logDetail", { id, detailId: before.detailId })).toEqual(
@@ -638,6 +642,7 @@ it("routes duration requests to local review and keeps model and confirmation fa
     );
     wait.reject(Error("model failed"));
     await expect(pending).rejects.toThrow("model failed");
+    await expect(request("agentStatus")).resolves.toBe("ready");
     const failed = (await shell.request(shell.logs, "projectLogs", { id })).entries[0];
     expect(failed).toMatchObject({ event: "request.failed", requestId: before.requestId });
     expect(failed.detailId).toBeUndefined();
@@ -920,6 +925,54 @@ it("reviews a referenced stinger locally without sharing its filename or replaci
     expect(await shell.request(shell.event, "conversation", { id })).toMatchObject([
       { model: "Local asset", review: { outcome: "unapplied" } },
     ]);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("stops only the requested turn, including during setup, without adding it to chat", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-stop-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const question = "Summarize this cut";
+    const ask = (request) =>
+      shell.request(shell.event, "ask", {
+        id,
+        request,
+        project,
+        chatId: "legacy",
+        at: 0,
+        model: "test",
+        question,
+        prompt: context(project, question, 0),
+      });
+    const stop = (request) => shell.request(shell.event, "cancelAsk", { id, request });
+    shell.ask.mockClear();
+    const starting = ask("starting");
+    await stop("starting");
+    await expect(starting).resolves.toEqual({ cancelled: true });
+    expect(shell.ask).not.toHaveBeenCalled();
+
+    const pending = Promise.withResolvers();
+    shell.ask.mockImplementationOnce((_prompt, _remote, _model, { signal }) => {
+      signal.addEventListener("abort", () => pending.reject(Error("Agent request cancelled.")), {
+        once: true,
+      });
+      return pending.promise;
+    });
+    const active = ask("active");
+    await vi.waitFor(() => expect(shell.ask).toHaveBeenCalledOnce());
+    await stop("starting");
+    expect(shell.ask.mock.calls[0][3].signal.aborted).toBe(false);
+    await stop("active");
+    await expect(active).resolves.toEqual({ cancelled: true });
+    expect(await shell.request(shell.event, "conversation", { id })).toEqual([]);
+    expect(await shell.request(shell.event, "agentStatus", { id })).toBe("ready");
+    shell.ask.mockResolvedValueOnce({ answer: "Done", edits: [] });
+    await expect(ask("retry")).resolves.toEqual({ answer: "Done", edits: [] });
   } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }

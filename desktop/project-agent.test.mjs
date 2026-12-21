@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { chatgpt } from "./chatgpt.mjs";
 import { createProjectAgent } from "./openclaw.mjs";
 import { startSandbox } from "./openshell.mjs";
 import { empty } from "../out/model.js";
+vi.mock("./chatgpt.mjs", () => ({ chatgpt: vi.fn() }));
 vi.mock("./openshell.mjs", () => ({ startSandbox: vi.fn() }));
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -126,4 +128,83 @@ it("passes file requests through the normal model turn without triggering diagno
   expect(run).toHaveBeenCalledTimes(1 + questions.length);
   expect(check).not.toHaveBeenCalled();
   await agent.close();
+});
+
+it("surfaces a provider timeout after a generic sandbox failure and returns to ready", async () => {
+  const fetchLocal = globalThis.fetch;
+  const { gate, run, provider } = fixture();
+  const agent = createProjectAgent("/project");
+  gate.resolve();
+  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  vi.stubEnv("OPENAI_API_KEY", "fake");
+  provider.mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
+  const token = startSandbox.mock.calls[0][1].models.providers.clawcut.apiKey;
+  run.mockImplementationOnce(async (port) => {
+    const response = await fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token },
+      body: "{}",
+    });
+    expect(response.status).toBe(502);
+    throw Error("OpenClaw request failed");
+  });
+  const question = "Summarize this";
+  try {
+    await expect(
+      agent.ask(JSON.stringify({ question }), true, "gpt-4.1-mini", {
+        question,
+        project: empty("test"),
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow("OpenAI did not respond within 90 seconds");
+    expect(agent.status()).toBe("ready");
+  } finally {
+    await agent.close();
+  }
+});
+
+it("aborts an active ChatGPT relay and uses a fresh gateway for the next turn", async () => {
+  const fetchLocal = globalThis.fetch;
+  const first = fixture();
+  const agent = createProjectAgent("/project");
+  first.gate.resolve();
+  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  vi.unstubAllGlobals();
+  const next = fixture();
+  const token = startSandbox.mock.calls[0][1].models.providers.clawcut.apiKey;
+  const started = Promise.withResolvers();
+  const stop = new AbortController();
+  chatgpt.mockImplementationOnce((_model, _system, _prompt, signal) => {
+    started.resolve(signal);
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  first.run.mockImplementationOnce(async (port, signal) => {
+    signal.addEventListener("abort", () => first.controller.abort(), { once: true });
+    return fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token },
+      body: "{}",
+      signal,
+    });
+  });
+  try {
+    const question = "Summarize this";
+    const pending = agent.ask(JSON.stringify({ question }), "chatgpt", "gpt-5.5", {
+      question,
+      project: empty("test"),
+      signal: stop.signal,
+    });
+    const providerSignal = await started.promise;
+    stop.abort();
+    await expect(pending).rejects.toThrow();
+    expect(providerSignal.aborted).toBe(true);
+    expect(first.close).toHaveBeenCalledOnce();
+    next.gate.resolve();
+    await expect(ask(agent)).resolves.toMatchObject({ answer: "answer" });
+    expect(chatgpt).toHaveBeenCalledOnce();
+  } finally {
+    await agent.close();
+  }
 });

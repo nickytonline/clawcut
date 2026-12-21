@@ -9,7 +9,7 @@ The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA Ope
 | No folder | Asks for a project folder before agent use. Cancelling the picker leaves the current project alone. |
 | Starting | After creating or opening a saved project, including the starter demo, Electron starts a sandbox in the background. The editor stays usable. A model question waits on this startup. |
 | Ready | The bridge has verified filesystem isolation and started the loopback Gateway. A synthetic turn has discovered the media tool and received a fixed local answer. This does not load a model or send timeline data. |
-| Thinking | One request is in progress. Electron checks the selected provider, opens a temporary relay, and accepts only messages with this turn’s ID. The panel shows media work separately. |
+| Thinking | One request is in progress. Electron checks the selected provider, opens a temporary relay, and accepts only messages with this turn’s ID. The panel shows media work separately. Electron reports the active request ID and label so a reloaded panel can show progress and cancel the same request. |
 | Unavailable | Setup, isolation or runtime failed. The next model question retries startup. Check the local OpenShell service and rebuild the image with `npm run setup:openclaw` after changing the bridge. Editing, export and direct duration trims remain available. |
 | Closed | Switching projects or quitting cancels active work and requests sandbox deletion. Development restarts are skipped while a request is active. A new project gets a new sandbox, credentials and log buffer. |
 
@@ -46,7 +46,7 @@ Finish any active turn before choosing **Save**. Clawcut automatically closes th
 3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. Both the optional ChatGPT plan and OpenAI API routes require native confirmation every time. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching trim, network check or image import. The sandbox has no mount of the project or Desktop.
 4. The temporary listener closes. A proposal needs review before it changes the timeline. A failed request is never replayed automatically.
 
-Cancelling while startup is in progress withdraws the waiting question. Cancelling an active Gateway turn aborts the provider request and replaces the interrupted sandbox so late results cannot affect another turn. A cancelled project picker or a declined discard prompt keeps the existing agent.
+The square **Stop request** button replaces Send until the request finishes. Escape also stops the request when the composer has focus. Electron registers the request ID before loading skills and history. Stopping during preparation or startup withdraws the waiting question. The composer restores that turn’s draft and reference if the panel is still open. Cancelling an active Gateway turn aborts the provider request and replaces the interrupted sandbox so late results cannot affect another turn. A cancelled project picker or a declined discard prompt keeps the existing agent.
 
 ## Reading Project Logs
 
@@ -57,7 +57,7 @@ Both log windows have a **Clear view** button. Confirmation removes the current 
 Each accepted question gets a fresh request ID. **Project Logs** shows its first eight characters. Use the same ID to follow the question through the model, broker, policy decision and reply. The full ID is in the structured JSON.
 
 - Expand **Prompt** on `request.started` as soon as you submit a question. **Response** on `request.completed` shows the final answer. A failed or cancelled turn keeps the prompt and records the outcome.
-- Expand `model.started` for the instructions and timeline context sent to the provider. Expand `model.completed` for its response, which can be a tool decision. Direct trims skip both model events.
+- Expand `model.started` for the instructions and timeline context sent to the provider. Expand `model.completed` for its response, which can be a tool decision. Direct trims and local placements skip both model events. A provider failure produces a sanitized `model.failed` event including the elapsed time.
 - Enable **Show chat text** to display prompts and replies as they arrive. With **Denials only** selected, expand **Original prompt** on a linked denial to see the question, including any URL you typed. Manual checks and startup probes have no chat prompt.
 - A general check uses a unique reserved address. A named check matches the host, sandbox and decision time within ten seconds of starting the check. Image imports use the same matching rules with a sixteen-second window. The raw OpenShell event contains the destination. Named hosts stay out of structured metadata.
 
