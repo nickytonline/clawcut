@@ -100,8 +100,10 @@ export function logFiles(
     logger: pino(
       { base: null, timestamp: false },
       pino.multistream([
-        { stream: process.stderr },
+        // The logger owns the threshold, including live changes in Settings.
+        { level: "trace", stream: process.stderr },
         {
+          level: "trace",
           stream: {
             write(line) {
               enqueue(line);

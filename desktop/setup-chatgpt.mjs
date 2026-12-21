@@ -9,6 +9,7 @@ import {
   inventory,
   profile,
   runtime,
+  setupFailure,
   hasChatGPTProfile,
   version,
 } from "./chatgpt.mjs";
@@ -19,9 +20,12 @@ const login = async () => {
     throw Error("Use an interactive terminal for ChatGPT sign-in.");
   }
   notice("Sign in with ChatGPT and approve plan sharing for OpenClaw in your browser.");
+  const level = process.env.CLAWCUT_LOG_LEVEL?.trim().toLowerCase();
   execFileSync(
-    "node",
+    process.execPath,
     [
+      "--import",
+      new URL("./chatgpt-auth-diagnostics.mjs", import.meta.url).href,
       cli,
       "models",
       "auth",
@@ -33,7 +37,14 @@ const login = async () => {
       "--profile-id",
       profile,
     ],
-    { cwd: home, env, stdio: "inherit" },
+    {
+      cwd: home,
+      env: {
+        ...env,
+        CLAWCUT_LOG_LEVEL: level === "debug" || level === "trace" ? level : "info",
+      },
+      stdio: "inherit",
+    },
   );
   if (!(await hasChatGPTProfile())) {
     throw Error("ChatGPT sign-in did not complete.");
@@ -42,6 +53,23 @@ const login = async () => {
 const discover = async () =>
   catalog(await command(["models", "list", "--all", "--refresh", "--provider", "openai"]));
 export async function setupChatGPT() {
+  await fs.mkdir(home, { recursive: true, mode: 0o700 });
+  await fs.rm(setupFailure, { force: true });
+  try {
+    await connect();
+    await fs.rm(setupFailure, { force: true });
+  } catch (error) {
+    // Preserve a more specific failure reported by the login process.
+    await fs.writeFile(setupFailure, "failed", { flag: "wx", mode: 0o600 }).catch(() => {});
+    const failure = await fs.readFile(setupFailure, "utf8").catch(() => "");
+    if (failure !== "certificate") {
+      throw error;
+    }
+    process.exitCode = 1;
+    notice("Sign-in stopped because OpenClaw couldn’t verify the certificate for auth.openai.com.");
+  }
+}
+async function connect() {
   if (!(await fs.stat(cli).catch(() => null))) {
     notice("Installing the OpenClaw provider CLI for ChatGPT…");
     execFileSync(
@@ -59,7 +87,6 @@ export async function setupChatGPT() {
       { stdio: "inherit" },
     );
   }
-  await fs.mkdir(home, { recursive: true, mode: 0o700 });
   const config = {
     plugins: { allow: ["openai"] },
     auth: { order: { openai: [profile] } },

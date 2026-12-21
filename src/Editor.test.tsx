@@ -277,10 +277,11 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let catalog: Array<string> = [];
+  let certificateFailure = false;
   const connect = vi
     .fn<() => Promise<boolean>>()
     .mockResolvedValueOnce(false)
-    .mockResolvedValueOnce(true);
+    .mockResolvedValue(true);
   const invoke = vi.fn(async (action: string, data?: { choice?: string }) => {
     switch (action) {
       case "settings":
@@ -293,6 +294,8 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
         return ["test:local"];
       case "chatgptModels":
         return catalog;
+      case "chatgptSetupError":
+        return certificateFailure ? "certificate" : null;
       case "connectChatGPT":
         return connect();
       case "agentStatus":
@@ -354,6 +357,18 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
     await click("Sign in with ChatGPT");
     await settle();
     expect(invoke).toHaveBeenCalledWith("connectChatGPT", { id: "saved" });
+    expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
+    certificateFailure = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await settle();
+    expect(el.querySelector("dialog [role=alert]")?.textContent).toContain("auth.openai.com");
+    expect(el.querySelector("dialog")?.textContent).not.toContain("Finish sign-in");
+    expect(picker.value).toBe("test:local");
+    certificateFailure = false;
+    await click("Sign in with ChatGPT");
+    await settle();
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
     catalog = ["gpt-5.5", "gpt-5.6"];
     await act(async () => {

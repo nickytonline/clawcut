@@ -45,6 +45,7 @@ artifacts/
 # Local agent runtime and temporary media work
 .clawcut/tmp/
 .clawcut/runtime/
+.clawcut/chatgpt-signin.log
 
 # Editors and operating system swap files
 *.swp

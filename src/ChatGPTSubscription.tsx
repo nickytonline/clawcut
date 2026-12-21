@@ -26,7 +26,20 @@ export function ChatGPTSubscription({
     mutationFn: async () =>
       z.boolean().parse(await window.desktop.invoke("connectChatGPT", { id })),
   });
-  const models = useChatGPTModels(id, connect.data);
+  const failure = useQuery({
+    queryKey: ["chatgptSetupError", id, connect.submittedAt],
+    enabled: connect.data === true,
+    retry: false,
+    refetchInterval: (query) => (query.state.data ? false : 1500),
+    queryFn: async () =>
+      z
+        .enum(["certificate", "failed"])
+        .nullable()
+        .parse(
+          await window.desktop.invoke("chatgptSetupError", { id, since: connect.submittedAt }),
+        ),
+  });
+  const models = useChatGPTModels(id, connect.data && !failure.data);
   const available = models.data ?? [];
   return (
     <>
@@ -55,17 +68,25 @@ export function ChatGPTSubscription({
           then refresh models.
         </p>
       )}
-      <p role="status" className="mt-3 mb-0">
-        {models.isError
-          ? "Couldn’t read the model list. Try refreshing."
-          : available.length
-            ? onChoose
-              ? "Choose a model for the Agent panel."
-              : "ChatGPT models are available in the Agent panel."
-            : connect.data
-              ? "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically."
-              : "Signing in won’t change your selected model."}
-      </p>
+      {failure.data ? (
+        <p role="alert" className="mt-3 mb-0">
+          {failure.data === "certificate"
+            ? "Sign-in stopped because OpenClaw couldn’t verify the certificate for auth.openai.com. Check your network’s certificate settings before retrying."
+            : "ChatGPT sign-in didn’t finish. Check Terminal for details and try again."}
+        </p>
+      ) : (
+        <p role="status" className="mt-3 mb-0">
+          {models.isError
+            ? "Couldn’t read the model list. Try refreshing."
+            : available.length
+              ? onChoose
+                ? "Choose a model for the Agent panel."
+                : "ChatGPT models are available in the Agent panel."
+              : connect.data
+                ? "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically."
+                : "Signing in won’t change your selected model."}
+        </p>
+      )}
       {onChoose && available.length > 0 && (
         <div className="mt-2 grid max-h-56 gap-1 overflow-y-auto p-1">
           {available.map((name) => (

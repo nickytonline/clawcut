@@ -270,6 +270,13 @@ the [OpenShell feedback survey](https://dev.to/survey/openshell-feedback-survey-
 
 ### Log storage
 
+Choose **Settings → Log level** to change the Pino threshold for new
+Clawcut events in the live view, terminal and archive. The default is
+**Info**. Clawcut remembers your choice across projects. To override it
+for one session, run `CLAWCUT_LOG_LEVEL=debug mise exec -- npm start`.
+Valid levels are `trace`, `debug`, `info`, `warn`, `error`, `fatal` and
+`silent`. The raw OpenShell stream is separate.
+
 **Project Logs** and **OpenShell Logs** each show up to 200 entries.
 **Clear view** resets only that window. Choose **View → Open Logs Folder**
 for the local archive. Clawcut starts new files daily and at 5 MiB.
@@ -386,6 +393,15 @@ for [Sign in with ChatGPT](https://docs.openclaw.ai/providers/openai/setup)
 when needed, and refreshes the models available to your account. Rerun it
 to check access after plan or workspace changes. A browser or Codex CLI
 login alone does not grant OpenClaw access.
+
+For sign-in diagnostics, choose **Debug** or **Trace** in Settings before
+starting sign-in. For one attempt from the command line, run
+`CLAWCUT_LOG_LEVEL=debug mise exec -- npm run setup:chatgpt` instead.
+Debug mode prints the Node version, trusted certificate count, issuer when
+available, request stages and transport error codes in Terminal and appends
+them to `~/.clawcut/chatgpt/chatgpt-signin.log`. Return to **Info** to
+stop logging sign-in details. Existing entries stay on disk. Share only the diagnostic
+lines, since OpenClaw’s interactive prompts can include sign-in URLs.
 
 Clawcut keeps this provider’s OpenClaw state in `~/.clawcut/chatgpt`,
 separate from your project and global OpenClaw configuration. When you

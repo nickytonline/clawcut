@@ -5,6 +5,7 @@ import { requestsSkill, skillDraft, skillRecipe, visualStep } from "./skills.js"
 import type { Skill } from "./skills.js";
 
 export const fps = 30;
+export const logLevel = z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]);
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const frame = z
   .int()

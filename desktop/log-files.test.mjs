@@ -60,6 +60,25 @@ it("keeps full, separate archives when views roll over or clear and omits privat
   });
 });
 
+it("applies Pino level changes to the open project and its archive", async () => {
+  await directory(async (root) => {
+    const files = logFiles(root);
+    const log = projectLog("session", undefined, files);
+    log.record("Clawcut", "hidden", "Default threshold", {}, "debug");
+    files.logger.level = "debug";
+    log.record("Clawcut", "visible", "Debug enabled", {}, "debug");
+    files.logger.level = "silent";
+    log.record("Clawcut", "muted", "Muted", {}, "error");
+    await files.flush();
+    expect(log.entries.map((row) => row.event)).toEqual(["visible"]);
+    const [name] = await fs.readdir(root);
+    expect(JSON.parse(await fs.readFile(path.join(root, name), "utf8"))).toMatchObject({
+      level: 20,
+      event: "visible",
+    });
+  });
+});
+
 it("appends across launches, rolls on size and local midnight, and keeps old files by default", async () => {
   await directory(async (root) => {
     let date = new Date(2026, 11, 19, 23, 59);

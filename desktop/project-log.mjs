@@ -86,6 +86,9 @@ export function projectLog(session, changed, files) {
         .toArray();
     },
     record(source, event, message, fields = {}, level = "info", detail) {
+      if (!logger.isLevelEnabled(level)) {
+        return;
+      }
       const entry = { session, time: Date.now(), source, event, message, ...fields };
       // DNS and TCP decisions may arrive after the turn ends. Only match a
       // check by its unique destination and sandbox, never by arrival time.

@@ -909,6 +909,11 @@ it("remembers explicit provider choices independently of the project and project
   const request = shell.request.bind(null, shell.event);
   try {
     expect((await request("settings")).modelChoice).toBeUndefined();
+    await expect(request("setLogLevel", { level: "invalid" })).rejects.toThrow();
+    expect(await request("setLogLevel", { level: "debug" })).toEqual({
+      level: "debug",
+      overridden: false,
+    });
     shell.dialog.mockResolvedValueOnce({ filePaths: [path.join(dir, "project")] });
     await fs.mkdir(path.join(dir, "project"));
     const { id } = await request("new");
@@ -926,7 +931,10 @@ it("remembers explicit provider choices independently of the project and project
       projectsDirectory: await fs.realpath(dir),
       modelChoice: "@chatgpt/gpt-5.5",
       mcpAlways: true,
+      logLevel: "debug",
+      logging: { level: "debug", overridden: false },
     });
+    await request("setLogLevel", { level: "info" });
     expect(await request("setMcpAlways", { id, allow: false })).toBe(false);
     expect((await request("settings")).mcpAlways).toBe(false);
   } finally {

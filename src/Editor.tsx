@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import {
   projectSchema,
+  logLevel,
   assetSchema,
   reportSchema,
   addClip,
@@ -66,6 +67,40 @@ import { createProjectStore } from "./project-store";
 import { createMediaStore } from "./media-store";
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
+const loggingSettings = z.object({ level: logLevel, overridden: z.boolean() });
+
+function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings> }) {
+  const save = useMutation({
+    mutationFn: async (level: string) =>
+      loggingSettings.parse(await window.desktop.invoke("setLogLevel", { level })),
+  });
+  const current = save.data ?? initial;
+  return (
+    <section className="mt-5 border-t border-zinc-700 pt-4">
+      <label className="font-semibold">
+        Log level
+        <select
+          aria-describedby="log-level-description"
+          value={current.level}
+          disabled={current.overridden || save.isPending}
+          onChange={(event) => save.mutate(event.target.value)}
+        >
+          {logLevel.options.map((level) => (
+            <option key={level} value={level}>
+              {level === "info" ? "Info (default)" : level[0].toUpperCase() + level.slice(1)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p id="log-level-description" className="text-zinc-300">
+        {current.overridden
+          ? "CLAWCUT_LOG_LEVEL sets the level for this session."
+          : "Applies to new Clawcut events across all projects. Debug and Trace include ChatGPT sign-in diagnostics."}
+      </p>
+      {save.isError && <p role="alert">Couldn’t save the log level. Try again.</p>}
+    </section>
+  );
+}
 
 const keys: Record<string, string> = {
   s: "split",
@@ -104,6 +139,7 @@ export function Editor() {
     [busy, status] = useState("");
   const [tab, changeTab] = useState("Media");
   const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
+  const [logging, setLogging] = useState<z.infer<typeof loggingSettings>>();
   const library = useSidebar(272);
   const agent = useSidebar(312);
   const [bottom, B] = useState(298);
@@ -373,9 +409,10 @@ export function Editor() {
     }
     if (action === "settings") {
       const settings = z
-        .object({ projectsDirectory: z.string() })
+        .object({ projectsDirectory: z.string(), logging: loggingSettings })
         .parse(await desktop.invoke("settings"));
       setProjectsDirectory(settings.projectsDirectory);
+      setLogging(settings.logging);
       show("settings");
       return;
     }
@@ -1044,6 +1081,7 @@ export function Editor() {
             >
               Choose folder…
             </button>
+            {logging && <LogLevelSetting initial={logging} />}
             {id && (
               <section className="mt-5 border-t border-zinc-700 pt-4">
                 <h3 className="font-semibold">Current project</h3>

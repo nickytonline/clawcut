@@ -12,6 +12,22 @@ export const cli = path.join(runtime, "node_modules/openclaw/openclaw.mjs");
 export const home = path.join(homedir(), ".clawcut", "chatgpt");
 export const profile = "openai:clawcut";
 export const inventory = path.join(home, "clawcut-models.json");
+export const setupFailure = path.join(home, "clawcut-signin-error");
+export async function chatgptSetupError(root, since) {
+  try {
+    const real = await fs.realpath(setupFailure);
+    if (real !== setupFailure || real === root || real.startsWith(root + path.sep)) {
+      return null;
+    }
+    const stat = await fs.stat(real);
+    if (!stat.isFile() || stat.size > 32 || stat.mtimeMs < since) {
+      return null;
+    }
+    return z.enum(["certificate", "failed"]).parse(await fs.readFile(real, "utf8"));
+  } catch {
+    return null;
+  }
+}
 export const env = {
   HOME: home,
   PATH: process.env.PATH,

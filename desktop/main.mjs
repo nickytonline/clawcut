@@ -1,4 +1,4 @@
-import { chatgptModels } from "./chatgpt.mjs";
+import { chatgptModels, chatgptSetupError } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -17,6 +17,7 @@ import {
   prepareReply,
   mediaJob,
   modelName,
+  logLevel,
   assetSchema,
   compile,
   context,
@@ -77,6 +78,12 @@ let stopMcp;
 const logWindows = new Map();
 const logDirectory = path.join(app.getPath("userData"), "logs");
 const files = logFiles(logDirectory);
+const environmentLevel = logLevel.safeParse(
+  process.env.CLAWCUT_LOG_LEVEL?.trim().toLowerCase(),
+).data;
+function loggingSettings() {
+  return { level: files.logger.level, overridden: environmentLevel !== undefined };
+}
 async function showLogDirectory() {
   try {
     await files.flush();
@@ -257,6 +264,7 @@ async function readSettings() {
       projectsDirectory: path.resolve(settings.projectsDirectory),
       mcpAlways: settings.mcpAlways === true,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
+      logLevel: logLevel.safeParse(settings.logLevel).data,
     };
   } catch {
     return { projectsDirectory: defaultProjectsDirectory() };
@@ -1004,7 +1012,16 @@ async function request(event, action, data) {
     throw Error("Invalid sender");
   }
   if (action === "settings") {
-    return readSettings();
+    return { ...(await readSettings()), logging: loggingSettings() };
+  }
+  if (action === "setLogLevel") {
+    const level = logLevel.parse(data?.level);
+    if (environmentLevel) {
+      throw Error("CLAWCUT_LOG_LEVEL controls logging for this session.");
+    }
+    await updateSettings({ logLevel: level });
+    files.logger.level = level;
+    return loggingSettings();
   }
   if (action === "chooseProjectsDirectory") {
     const current = await readSettings();
@@ -1075,8 +1092,16 @@ async function request(event, action, data) {
       return;
     case "chatgptModels":
       return chatgptModels(s.root);
+    case "chatgptSetupError":
+      return chatgptSetupError(s.root, z.number().int().nonnegative().parse(data.since));
     case "connectChatGPT": {
-      const script = path.join(import.meta.dirname, "connect-chatgpt.command");
+      // Launch Services opens a separate shell which does not inherit Electron's environment.
+      const script = path.join(
+        import.meta.dirname,
+        files.logger.isLevelEnabled("debug")
+          ? "connect-chatgpt-debug.command"
+          : "connect-chatgpt.command",
+      );
       if (
         process.platform !== "darwin" ||
         (await fs.realpath(script)) !== script ||
@@ -1882,6 +1907,7 @@ async function request(event, action, data) {
 function command(name) {
   win.webContents.send("command", name);
 }
+files.logger.level = environmentLevel ?? (await readSettings()).logLevel ?? files.logger.level;
 app
   .whenReady()
   .then(() => {
