@@ -1,3 +1,4 @@
+import { composition } from "./composition.js";
 import { z } from "zod";
 import { domainRule } from "./domains.js";
 import { reply, editorAction } from "./model.js";
@@ -60,6 +61,10 @@ export const allowDomain = z.strictObject({
 // Local clients author a single transformation. It must be reviewed in the
 // editor, even if the client has direct access to ordinary timeline commands.
 export const videoProgram = z.strictObject({ script: z.string().trim().min(1).max(10_500) });
+export const proposeComposition = z.strictObject({
+  name: z.literal("propose_composition"),
+  arguments: composition,
+});
 export const proposeClipEdit = z.strictObject({
   name: z.literal("propose_clip_edit"),
   arguments: videoProgram.extend({

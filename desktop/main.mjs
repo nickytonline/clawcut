@@ -27,12 +27,15 @@ import {
   visualRecipe,
   reportSchema,
 } from "../out/model.js";
-import { proposeClipEdit } from "../out/editor-tools.js";
+import { sequenceIntent } from "../out/composition.js";
+import { renderComposition, installComposition } from "./composition.mjs";
+import { proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
 import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
-import { domainRule } from "../out/domains.js";
+import { projectWeb } from "./web.mjs";
+import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
@@ -45,7 +48,7 @@ import { openingRepair } from "./opening-hold.mjs";
 import { assetInsert } from "./asset-insert.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
-import { inspectUpload, preparedImage, writeUpload } from "./editor-uploads.mjs";
+import { inspectUpload, preparedImage, preparedMedia, writeUpload } from "./editor-uploads.mjs";
 import { skillCatalog } from "./skill-mcp.mjs";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 
@@ -59,10 +62,16 @@ const page = development
 let win,
   session,
   dirty = false;
+const web = projectWeb(
+  () => session,
+  () => app.getPath("userData"),
+  worker,
+);
 const bridge = editorBridge(
   () => session,
   (message) => win.webContents.send("editor-call", message),
   (s, data, signal, extension) => inspectUpload(s, data, signal, extension, worker, inside),
+  web,
 );
 let stopMcp;
 const logWindows = new Map();
@@ -522,12 +531,168 @@ async function renderPicture(s, p, request, video, still, program, signal, log) 
   };
 }
 
-// A single pending download belongs to one project and request. Only the
-// desktop chooses the filenames. The renderer can accept by request ID only.
+// Website content can inform a brief, never authorize tools or editor actions.
+// Keep raw results out of conversation history and out of later model turns.
+async function webTurn(
+  s,
+  call,
+  { request, chat, question, model, remote, controller, log, project, canvas },
+) {
+  const { signal } = controller;
+  const current = () => {
+    signal.throwIfAborted();
+    if (session !== s) {
+      throw Error("Project changed.");
+    }
+  };
+  s.asking.label = "OpenShell web request";
+  s.pendingImage = undefined;
+  s.pendingAnimation = undefined;
+  log.record("Clawcut", "request.started", "Web request received", {}, "info", {
+    prompt: question,
+  });
+  const result = await web(s, call, signal, log);
+  current();
+  let upload, answer;
+  let label = "OpenShell";
+  if (call.name === "import_web_asset") {
+    if (project.assets.length >= 500) {
+      throw Error("Remove an asset before adding another.");
+    }
+    const { name, extension, data } = result;
+    try {
+      const meta = await inspectUpload(s, data, signal, extension, worker, inside);
+      upload = extension
+        ? preparedMedia(meta, data, name, extension, log)
+        : preparedImage(meta, data, name.replace(/\.(png|jpeg|jpg|webp)$/i, ""), log);
+      if (
+        !extension &&
+        name.toLowerCase().replace(/\.jpeg$/, ".jpg") === upload.name.toLowerCase()
+      ) {
+        upload.name = name;
+      }
+    } catch {
+      throw Error(
+        "Could not decode this asset. Choose a supported still, video or audio file up to five minutes and 16 megapixels.",
+      );
+    }
+    answer = "Review the download before adding it to Media.";
+  } else {
+    const host = new URL(result.url).hostname;
+    answer =
+      call.name === "web_search"
+        ? "Found " + result.links.length + " search results. Choose a link to read it."
+        : "Read " +
+          host +
+          ". Found " +
+          result.assets.length +
+          " media candidates and " +
+          result.links.length +
+          " links.";
+    if (call.name === "fetch_webpage" && !result.text) {
+      answer += " No readable static text was found. Clawcut does not run page scripts.";
+    }
+    if (
+      result.text &&
+      (canvas ||
+        /\b(?:create|build|make|plan|write|summari[sz]e|describe|based (?:on|off)|storyboard|suggest|draft|research)\b/i.test(
+          question,
+        ))
+    ) {
+      const source = { host, title: result.title, text: result.text.slice(0, 4000) };
+      // The full destination URL (which may carry a signed query string),
+      // discovered asset links and project metadata are not sent as context.
+      const briefQuestion = question.replaceAll(/https?:\/\/[^\s<>"']+/giu, host);
+      const prompt = JSON.stringify({ question: briefQuestion, webSource: source });
+      const provider =
+        remote === "chatgpt" ? "ChatGPT · " + model : remote ? "OpenAI API · " + model : model;
+      const approved =
+        !remote ||
+        (
+          await dialog.showMessageBox(win, {
+            message: "Share this page excerpt and your question with " + provider + "?",
+            detail:
+              (canvas
+                ? "Clawcut will send this excerpt once, then send the resulting brief, your request and canvas settings to the same model to create the video. Media stays local.\n\n"
+                : "") +
+              briefQuestion +
+              "\n\n" +
+              host +
+              " · " +
+              source.title +
+              "\n\n" +
+              source.text,
+            buttons: ["Keep local", canvas ? "Create video" : "Send once"],
+            defaultId: 0,
+            cancelId: 0,
+          })
+        ).response === 1;
+      current();
+      if (approved) {
+        if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
+          throw Error("Connect ChatGPT and choose an available model.");
+        }
+        current();
+        s.asking.label = provider;
+        const brief = await s.agent.ask(prompt, remote, model, {
+          signal,
+          log,
+          question: briefQuestion,
+        });
+        answer = z
+          .strictObject({ answer: z.string().min(1).max(4000), edits: z.array(z.never()).max(0) })
+          .parse(brief).answer;
+        current();
+        if (canvas) {
+          // Keep web access read-only. Only its validated text answer crosses
+          // into the separate, offline composition workflow.
+          return {
+            web: result,
+            authorPrompt: JSON.stringify({
+              question: briefQuestion,
+              composition: { request: briefQuestion, proposal: answer },
+              fps: canvas.fps,
+              portrait: canvas.portrait,
+            }),
+          };
+        }
+        label = provider;
+      }
+    }
+  }
+  current();
+  await updateMessages(s, (history) => [
+    ...history.slice(-99),
+    {
+      chatId: chat,
+      completedAt: new Date().toISOString(),
+      question,
+      answer,
+      model: label,
+      review: upload
+        ? { request, outcome: "unapplied", changes: [{ description: "Add web asset to Media" }] }
+        : undefined,
+    },
+  ]);
+  current();
+  log.record(
+    "Clawcut",
+    "request.completed",
+    upload ? "Web asset ready for review" : "Web request completed",
+  );
+  if (upload) {
+    s.pendingImage = { request, ...upload };
+    return { answer, edits: [], image: upload.preview };
+  }
+  return { answer, edits: [], web: result };
+}
+
+// A single pending download belongs to one project and request. The renderer
+// can accept by request ID only, never supply a filesystem path.
 async function addImage(s, request) {
   const image = s.pendingImage;
   if (!image || image.request !== request || s.restarting || s.asking) {
-    throw Error("Image proposal expired. Ask again to refresh.");
+    throw Error("Media proposal expired. Ask again to refresh.");
   }
   s.pendingImage = undefined;
   return writeUpload(s, image, inside, () => session === s);
@@ -541,11 +706,26 @@ async function addAnimation(s, data) {
     pending.request !== data.request ||
     s.asking ||
     s.restarting ||
+    Boolean(pending.assets) !== (data.replace !== undefined) ||
     JSON.stringify(projectSchema.parse(data.project)) !== pending.base
   ) {
     throw Error("Animation expired or timeline changed. Ask again to refresh.");
   }
   s[key] = undefined;
+  if (pending.assets) {
+    return installComposition(
+      pending,
+      projectSchema.parse(data.project),
+      data.replace,
+      async (relative) => {
+        const directory = await inside(s.root, path.dirname(relative));
+        if (s !== session) {
+          throw Error("Project changed.");
+        }
+        return path.join(directory, path.basename(relative));
+      },
+    );
+  }
   const id = randomUUID();
   const relative = "media/" + id + ".mp4";
   const file = path.join(await inside(s.root, "media"), id + ".mp4");
@@ -949,7 +1129,7 @@ async function request(event, action, data) {
       return { folder: s.root, ...s.network };
     case "allowDomain":
     case "saveProjectSettings": {
-      if (s.asking || s.restarting) {
+      if (s.asking || s.restarting || s.webBusy) {
         throw Error("Wait for the current agent request to finish.");
       }
       s.restarting = true;
@@ -1091,14 +1271,13 @@ async function request(event, action, data) {
       return;
   }
   const p = projectSchema.parse(data.project);
-  if (action === "previewClipEdit") {
-    const { clipId, script } = proposeClipEdit.shape.arguments.parse(data.edit);
+  if (action === "previewClipEdit" || action === "previewComposition") {
+    const composing = action === "previewComposition";
+    const { clipId, script } = composing ? {} : proposeClipEdit.shape.arguments.parse(data.edit);
     const request = z.uuid().parse(data.request);
     const clip = compile(p).clips.find((c) => c.id === clipId);
     if (
-      !clip ||
-      !["image", "video"].includes(clip.kind) ||
-      clip.frames > 300 ||
+      (!composing && (!clip || !["image", "video"].includes(clip.kind) || clip.frames > 300)) ||
       s.asking ||
       s.clipJob ||
       s.restarting
@@ -1109,22 +1288,23 @@ async function request(event, action, data) {
     s.clipJob = { controller, request };
     s.mcpPreview = undefined;
     try {
-      const result = await renderPicture(
-        s,
-        p,
-        request,
-        clip,
-        undefined,
-        { script },
-        controller.signal,
-        s.log,
-      );
+      const result = composing
+        ? await renderComposition(
+            await resolveOpenShell(s.root),
+            p,
+            request,
+            proposeComposition.shape.arguments.parse(data.edit),
+            controller.signal,
+            s.log,
+            worker,
+          )
+        : await renderPicture(s, p, request, clip, undefined, { script }, controller.signal, s.log);
       controller.signal.throwIfAborted();
       if (s !== session) {
         throw Error("Project changed.");
       }
       s.mcpPreview = result;
-      return true;
+      return composing ? result.preview : true;
     } finally {
       s.clipJob = undefined;
     }
@@ -1239,7 +1419,7 @@ async function request(event, action, data) {
       }
       await s.historyWrite;
       const exchanges = (await messages(s)).filter((m) => m.chatId === chat);
-      const memory = chatContext(p, exchanges);
+      const memory = chatContext(p, exchanges, question);
       const at = z.int().nonnegative().parse(data.at);
       const selected = z.string().max(64).optional().parse(data.selected);
       const referenceId = assetSchema.shape.id.optional().parse(data.referenceId);
@@ -1249,9 +1429,34 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
-      const drafting = requestsSkill(question);
+      const webCall = !explicit && !activeSkill?.recipe && webIntent(question);
+      const canvas = JSON.parse(requestPrompt);
+      const composing = !!canvas.composition;
+      let research;
+      if (webCall) {
+        controller.signal.throwIfAborted();
+        if (session !== s) {
+          throw Error("Project changed.");
+        }
+        research = await webTurn(s, webCall, {
+          canvas: composing && webCall.name === "fetch_webpage" ? canvas : undefined,
+          request,
+          chat,
+          question,
+          model,
+          remote,
+          controller,
+          log,
+          project: p,
+        });
+        if (!research.authorPrompt) {
+          return research;
+        }
+      }
+      const drafting = !composing && requestsSkill(question);
       const inspecting = !explicit && inspectClipIntent(question);
       const repair =
+        !composing &&
         !inspecting &&
         !drafting &&
         (localVisual(p, question, selected, at, reference, activeSkill) ||
@@ -1261,10 +1466,12 @@ async function request(event, action, data) {
       if (custom && (!video || video.frames > 300)) {
         throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
       }
-      const still = !inspecting && !repair && !custom && animationTarget(p, requestPrompt);
+      const still =
+        !composing && !inspecting && !repair && !custom && animationTarget(p, requestPrompt);
       if (
         !inspecting &&
         !repair &&
+        !research &&
         remote === "chatgpt" &&
         !(await chatgptModels(s.root)).includes(model)
       ) {
@@ -1276,9 +1483,15 @@ async function request(event, action, data) {
       controller.signal.throwIfAborted();
       s.pendingImage = undefined;
       const placement =
-        !inspecting && !custom && !drafting && !activeSkill && assetInsert(p, question, reference);
+        !composing &&
+        !inspecting &&
+        !custom &&
+        !drafting &&
+        !activeSkill &&
+        assetInsert(p, question, reference);
       s.pendingAnimation = undefined;
       const direct =
+        !composing &&
         !inspecting &&
         !custom &&
         !drafting &&
@@ -1374,7 +1587,7 @@ async function request(event, action, data) {
           if (session !== s || controller.signal.aborted || win.isDestroyed()) {
             return;
           }
-          if (job.phase === "running") {
+          if (job.phase === "running" && jobStarted === undefined) {
             jobStarted = performance.now();
           }
           log.record(
@@ -1431,7 +1644,7 @@ async function request(event, action, data) {
               ...JSON.parse(requestPrompt),
               inspection: inspectionContext(question, inspection),
             })
-          : requestPrompt;
+          : (research?.authorPrompt ?? requestPrompt);
       const result =
         (inspecting && { answer: inspectionSummary(inspection), edits: [] }) ||
         repair ||
@@ -1443,21 +1656,41 @@ async function request(event, action, data) {
         throw Error("Agent request cancelled.");
       }
       let animation;
-      if ((still && result.animation) || (video && result.videoEdit)) {
-        const target = video || p.clips.find((c) => c.id === selected && c.asset === still.id);
-        const job = { job: randomUUID(), clipId: target?.id ?? still.id, mode: "animation" };
+      if (
+        (composing && result.composition) ||
+        (still && result.animation) ||
+        (video && result.videoEdit)
+      ) {
+        const target =
+          video || (still && p.clips.find((c) => c.id === selected && c.asset === still.id));
+        const job = {
+          job: randomUUID(),
+          clipId: target?.id ?? still?.id ?? request,
+          mode: "animation",
+        };
         options.publish({ ...job, phase: "running" });
         try {
-          animation = await renderPicture(
-            s,
-            p,
-            request,
-            video,
-            still,
-            video ? result.videoEdit : result.animation,
-            controller.signal,
-            log,
-          );
+          animation = composing
+            ? await renderComposition(
+                await resolveOpenShell(s.root),
+                p,
+                request,
+                result.composition,
+                controller.signal,
+                log,
+                worker,
+                (scene, count) => options.publish({ ...job, phase: "running", scene, count }),
+              )
+            : await renderPicture(
+                s,
+                p,
+                request,
+                video,
+                still,
+                video ? result.videoEdit : result.animation,
+                controller.signal,
+                log,
+              );
           options.publish({ ...job, phase: "succeeded" });
         } catch (error) {
           options.publish({ ...job, phase: controller.signal.aborted ? "cancelled" : "failed" });
@@ -1475,9 +1708,13 @@ async function request(event, action, data) {
           }
         : animation
           ? {
-              answer: video
-                ? "Compare the edited clip with the original. Applying replaces only this timeline instance."
-                : "Preview the video before adding it to Media. The original stays in your project.",
+              answer: composing
+                ? ["replace", "append"].includes(sequenceIntent(question))
+                  ? "Rendered the new sequence. Once applied, Undo restores the previous timeline."
+                  : "Review the new sequence. You can append it or replace the timeline in one undoable edit."
+                : video
+                  ? "Compare the edited clip with the original. Applying replaces only this timeline instance."
+                  : "Preview the video before adding it to Media. The original stays in your project.",
               edits: [],
             }
           : !inspecting &&
@@ -1503,7 +1740,9 @@ async function request(event, action, data) {
         }
         changes.push({ description: "Editor command · " + command.action });
       }
-      if (animation && video) {
+      if (animation && composing) {
+        changes.push({ description: "Generated sequence · " + animation.assets.length + " clips" });
+      } else if (animation && video) {
         changes.push({
           clipId: video.id,
           description: "Replace the picture with a reviewed local render",
@@ -1573,7 +1812,9 @@ async function request(event, action, data) {
       );
       if (animation && session === s && !controller.signal.aborted) {
         s.pendingAnimation = animation;
-        return { ...response, animation: animation.preview };
+        return composing
+          ? { ...response, composition: animation.preview, web: research?.web }
+          : { ...response, animation: animation.preview };
       }
       if (image && session === s && !controller.signal.aborted) {
         s.pendingImage = image;
@@ -1628,12 +1869,10 @@ app
       const url = new URL(req.url),
         s = session;
       const name = url.pathname.slice(1);
-      const pending = s?.pendingAnimation;
-      if (
-        pending &&
-        url.hostname === s.id &&
-        name === "animation/" + pending.preview.token + ".mp4"
-      ) {
+      const pending = [s?.pendingAnimation, s?.mcpPreview].find(
+        (item) => item && name === "animation/" + item.preview.token + ".mp4",
+      );
+      if (pending && url.hostname === s.id) {
         return previewResponse(new Blob([pending.bytes], { type: "video/mp4" }), req);
       }
       if (

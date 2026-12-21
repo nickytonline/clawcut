@@ -28,6 +28,7 @@ import {
   context,
   editorReply,
   animationIntent,
+  projectSchema,
   assetSchema,
   mediaJob,
   compile,
@@ -35,7 +36,11 @@ import {
   time,
   uid,
 } from "./model";
-import type { Asset, Project, EditorAction } from "./model";
+import { webIntent, searchHost } from "./domains";
+import { sequenceIntent } from "./composition";
+import { CompositionReview } from "./CompositionReview";
+import { WebSources } from "./WebSources";
+import type { Asset, Project, EditorAction, EditorReply } from "./model";
 import { useStore } from "zustand";
 import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
@@ -68,6 +73,7 @@ export function Agent({
   pausePlayback,
   project,
   revision,
+  isCurrent,
   run,
   at,
   selected,
@@ -79,6 +85,7 @@ export function Agent({
   openSettings: () => void;
   project: Project;
   revision: string;
+  isCurrent: (expected: string) => boolean;
   run: (action: EditorAction, request: string) => boolean;
   at: number;
   selected?: string;
@@ -159,7 +166,7 @@ export function Agent({
   const [chosenChat, chooseChat] = useState<string>();
   const activeChat = chosenChat ?? prior.data?.at(-1)?.chatId;
   const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
-  const memory = chatContext(project, messages ?? []);
+  const memory = chatContext(project, messages ?? [], text.trim());
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
   const [showSubscription, setShowSubscription] = useState(false);
   const chatGPTModels = useChatGPTModels(id);
@@ -239,6 +246,7 @@ export function Agent({
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
+    { Icon: ListVideo, label: "New video sequence", prompt: "Compose: " },
     ...(asset && asset.kind !== "audio"
       ? [
           { Icon: ScanSearch, label: "Inspect clip", prompt: "Inspect this clip." },
@@ -284,6 +292,7 @@ export function Agent({
     }
     review.reset();
   }
+  const [sources, setSources] = useState<EditorReply["web"]>();
   const [error, setError] = useState("");
   const sending = useRef(false);
   const [comparisonReady, setComparisonReady] = useState(false);
@@ -344,12 +353,18 @@ export function Agent({
       if ("cancelled" in response) {
         return null;
       }
-      return response.edits.length || response.image || response.animation || response.command
+      setSources(response.web);
+      return response.edits.length ||
+        response.image ||
+        response.animation ||
+        response.composition ||
+        response.command
         ? {
             revision: requestRevision,
             command: response.command,
             image: response.image,
             animation: response.animation,
+            composition: response.composition,
             request,
             p: base,
             edits: response.edits,
@@ -366,11 +381,25 @@ export function Agent({
       }
       await prior.refetch();
       setReferenceId(undefined);
+      const placement = proposal?.composition && sequenceIntent(v.question);
+      if (placement === "append" || placement === "replace") {
+        const current = () => review.getState().request === v.request && isCurrent(v.revision);
+        if (!current()) {
+          throw Error("The project changed during rendering. Ask again to refresh.");
+        }
+        const next = await installSequence(v.base, v.request, placement === "replace");
+        if (!current() || !edit(next, v.request)) {
+          throw Error("The sequence was not applied. Check the current project and try again.");
+        }
+        review.finish(v.request);
+        return;
+      }
       review.finish(v.request, proposal);
       const picture = proposal && visualRecipe(proposal.edits);
       if (
         proposal &&
-        (proposal.animation?.replaceClip ||
+        (proposal.composition ||
+          proposal.animation?.replaceClip ||
           (picture && proposal.p.clips.some((c) => c.id === picture.id && c.asset)))
       ) {
         pausePlayback();
@@ -426,6 +455,7 @@ export function Agent({
     setReferenceId(undefined);
     changeDraft("");
     setError("");
+    setSources(undefined);
     chooseChat(chat);
     composer.current?.focus();
   }
@@ -437,25 +467,41 @@ export function Agent({
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
   const inspecting = !explicit && inspectClipIntent(question);
-  const localOnly = inspecting || !!activeSkill?.recipe;
-  const customEdit = videoEditIntent(question);
-  const animationMode = !customEdit && animationIntent(question, memory);
+  const web = !explicit && !activeSkill?.recipe && webIntent(question);
+  const localOnly = !!web || inspecting || !!activeSkill?.recipe;
+  const customEdit = !web && videoEditIntent(question);
+
   const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
+  const composing = z.object({ composition: z.object({}) }).safeParse(JSON.parse(prompt)).success;
+  const animationMode = !web && !composing && !customEdit && animationIntent(question, memory);
+  const placement = composing && sequenceIntent(question);
+  async function installSequence(base: Project, request: string, replace: boolean) {
+    return projectSchema.parse(
+      await window.desktop.invoke("addAnimation", { id, project: base, request, replace }),
+    );
+  }
   const addMedia = useMutation({
-    mutationFn: async (request: string) =>
-      assetSchema.parse(
+    mutationFn: async (input: string | { request: string; replace: boolean }) => {
+      if (typeof input !== "string") {
+        return installSequence(project, input.request, input.replace);
+      }
+      const request = input;
+      const asset = assetSchema.parse(
         proposal?.animation
           ? await window.desktop.invoke("addAnimation", { id, request, project })
           : await window.desktop.invoke("addImage", { id, request }),
-      ),
-    onSuccess: (asset, request) => {
+      );
+      return proposal?.animation?.replaceClip
+        ? applyRenderedClip(project, proposal.animation.replaceClip, asset)
+        : { ...project, assets: [...project.assets, asset] };
+    },
+    onSuccess: (next, input) => {
+      const request = typeof input === "string" ? input : input.request;
       if (review.getState().proposal?.request !== request || proposal?.revision !== revision) {
         setError("Project changed. Ask again to refresh.");
         return;
       }
-      const next = proposal.animation?.replaceClip
-        ? applyRenderedClip(project, proposal.animation.replaceClip, asset)
-        : { ...project, assets: [...project.assets, asset] };
+
       if (edit(next, request)) {
         compare(undefined);
         review.reset();
@@ -496,6 +542,7 @@ export function Agent({
     const chatId = activeChat ?? uid();
     chooseChat(chatId);
     review.reset(request);
+    setSources(undefined);
     sending.current = true;
     task.mutate({
       request,
@@ -630,6 +677,16 @@ export function Agent({
             </div>
           ))
         )}
+        {sources && (
+          <WebSources
+            data={sources}
+            disabled={!!text.trim() || inProgress}
+            draft={(value) => {
+              changeDraft(value);
+              composer.current?.focus();
+            }}
+          />
+        )}
         {requestId && (
           <div className="message">
             {task.isPending && <strong>{task.variables.question}</strong>}
@@ -638,7 +695,9 @@ export function Agent({
                 ? "Stopping…"
                 : job?.phase === "running"
                   ? job.mode === "animation"
-                    ? "Rendering animation locally…"
+                    ? job.scene
+                      ? "Rendering scene " + job.scene + " of " + job.count + " offline…"
+                      : "Rendering animation locally…"
                     : job.mode === "edge_silence"
                       ? "Analyzing audio…"
                       : "Calculating trim…"
@@ -661,13 +720,17 @@ export function Agent({
         {proposal && (
           <div className="proposal">
             <h3>
-              {proposal.animation?.replaceClip
-                ? "Custom edit"
-                : proposal.animation
-                  ? "Animation preview"
-                  : proposal.image
-                    ? "Image preview"
-                    : "Proposed changes"}
+              {proposal.composition
+                ? "Sequence preview"
+                : proposal.animation?.replaceClip
+                  ? "Custom edit"
+                  : proposal.animation
+                    ? "Animation preview"
+                    : proposal.image
+                      ? "kind" in proposal.image
+                        ? "Media preview"
+                        : "Image preview"
+                      : "Proposed changes"}
             </h3>
             {proposal.animation && !proposal.animation.replaceClip && (
               <>
@@ -708,14 +771,23 @@ export function Agent({
             )}
             {proposal.image && (
               <>
-                <img
-                  className="max-h-44 max-w-full"
-                  alt="Image to add to assets"
-                  src={"data:image/jpeg;base64," + proposal.image.thumbnail}
-                />
-                <p>
-                  {proposal.image.width} × {proposal.image.height}
-                </p>
+                {"thumbnail" in proposal.image && (
+                  <>
+                    <img
+                      className="max-h-44 max-w-full"
+                      alt="Media to add to assets"
+                      src={"data:image/jpeg;base64," + proposal.image.thumbnail}
+                    />
+                    <p>
+                      {proposal.image.width} × {proposal.image.height}
+                    </p>
+                  </>
+                )}
+                {"kind" in proposal.image && (
+                  <p>
+                    {proposal.image.kind} · {seconds(proposal.image.frames)}
+                  </p>
+                )}
               </>
             )}
             {proposal.command && (
@@ -827,6 +899,17 @@ export function Agent({
               )}
             {proposal.revision !== revision ? (
               <p>Timeline changed. Ask again to refresh.</p>
+            ) : proposal.composition ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  pausePlayback();
+                  compare(proposal.request);
+                }}
+              >
+                Review sequence
+              </button>
             ) : comparisonId ? (
               <button
                 type="button"
@@ -883,6 +966,36 @@ export function Agent({
           </div>
         )}
       </div>
+      {proposal?.composition && comparison === proposal.request && id && (
+        <Modal
+          title="Review sequence"
+          close={() => {
+            if (!addMedia.isPending) {
+              compare(undefined);
+            }
+          }}
+        >
+          <CompositionReview
+            session={id}
+            project={project}
+            preview={proposal.composition}
+            disabled={proposal.revision !== revision || addMedia.isPending}
+            apply={(replace) => addMedia.mutate({ request: proposal.request, replace })}
+          />
+          {proposal.revision !== revision && (
+            <p role="alert">Timeline changed. Ask again to refresh.</p>
+          )}
+          {error && <p role="alert">{error}</p>}
+          <button
+            type="button"
+            className="soft mt-2"
+            disabled={addMedia.isPending}
+            onClick={() => compare(undefined)}
+          >
+            Keep editing
+          </button>
+        </Modal>
+      )}
       <div className="composer">
         {unknownSkill && <p role="status">Unknown skill. Choose one from Prompts.</p>}
         {activeSkill && (
@@ -905,10 +1018,21 @@ export function Agent({
         )}
         {remote && !localOnly && !unavailable && (
           <div className="mb-2 border-b border-zinc-700 pb-2 text-[12px] text-zinc-300">
-            <strong className="text-zinc-100">{destination}</strong> requests include your message,
-            clip timings, settings and notes{memory && ", recent chat and edit outcomes"}
-            {activeSkill && ", plus skill instructions"}
-            {reference && ", and asset metadata"}. Media stays local.
+            <strong className="text-zinc-100">{destination}</strong>{" "}
+            {composing ? (
+              <>
+                receives your message, canvas settings
+                {memory?.brief?.proposal && " and the full prior brief and proposal"}. Media stays
+                local.
+              </>
+            ) : (
+              <>
+                requests include your message, clip timings, settings and notes
+                {memory && ", recent chat and edit outcomes"}
+                {activeSkill && ", plus skill instructions"}
+                {reference && ", and asset metadata"}. Media stays local.
+              </>
+            )}
             <label className="mt-1.5 flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
@@ -943,6 +1067,18 @@ export function Agent({
             disabled={task.isPending}
           />
         )}
+        {web && (
+          <p className="mb-2 text-xs text-zinc-300">
+            {web.name === "web_search"
+              ? "OpenShell will send only your search query to " + searchHost + "."
+              : web.name === "import_web_asset"
+                ? "OpenShell will download one asset for review."
+                : "OpenShell will read the page without running scripts. " +
+                  (web.name === "fetch_webpage" && remote
+                    ? "You’ll review any excerpt before it goes to " + destination + "."
+                    : "")}
+          </p>
+        )}
         {inspecting && (
           <p role="status" className="mb-2 text-xs text-zinc-300">
             Inspect locally · Samples the selected clip for text and changes in brightness. No model
@@ -954,6 +1090,17 @@ export function Agent({
             Custom edit · Up to 10 seconds. Clawcut checks frames locally and sends the model text
             positions, match flags, colors and motion estimates. Images and recognized words stay
             local. OpenShell renders a 720p preview offline.
+          </p>
+        )}
+        {composing && (
+          <p role="status" className="mb-2 text-xs text-zinc-300">
+            The agent writes a custom video program for a blank canvas. OpenShell renders up to 60
+            seconds offline.{" "}
+            {placement === "replace"
+              ? "This replaces the entire timeline when ready. You can undo it."
+              : placement === "append"
+                ? "This adds the video to the end of your timeline. You can undo it."
+                : "Review before changing your timeline."}
           </p>
         )}
         {animationMode && (
@@ -1329,7 +1476,7 @@ export function Agent({
                 : "Clawcut handles simple duration trims and asset placements locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
             Clawcut saves the last 100 exchanges in this project.
           </p>
-          {memory ? (
+          {memory && !composing ? (
             <>
               <h3>Previous actions</h3>
               <p>For reference only. Each new proposal starts from the current timeline.</p>
@@ -1339,7 +1486,7 @@ export function Agent({
               <pre>{JSON.stringify(memory.conversation, null, 2)}</pre>
             </>
           ) : (
-            <p>This chat has no previous messages.</p>
+            !composing && <p>This chat has no previous messages.</p>
           )}
           {customEdit && (
             <p>
@@ -1347,7 +1494,7 @@ export function Agent({
               motion to this request.
             </p>
           )}
-          <h3>Current request and timeline</h3>
+          <h3>{composing ? "Video brief" : "Current request and timeline"}</h3>
           <pre>
             {JSON.stringify(
               JSON.parse(prompt),

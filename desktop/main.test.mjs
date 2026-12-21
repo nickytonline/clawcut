@@ -19,10 +19,12 @@ const shell = vi.hoisted(() => ({
   remote: vi.fn(),
   exit: vi.fn(),
   ask: vi.fn(),
+  web: vi.fn(),
   start: vi.fn(() => ({
     status: () => "ready",
     setSkills: vi.fn(),
     ask: shell.ask,
+    web: shell.web,
     close: vi.fn(async () => {}),
   })),
   request: undefined,
@@ -494,11 +496,12 @@ it("keeps downloaded images in memory until a single approval in the original pr
     ]);
     const url = new URL("https://www.example.com/Photo.jpg?token=private");
     const question = "Import " + url.href;
+    shell.web.mockReset().mockImplementation(async (_events, target, asset) => {
+      expect(asset).toBe(true);
+      expect(target.href).toBe(url.href);
+      return { type: "image/png", data: png.toString("base64") };
+    });
     const ask = async (request) => {
-      shell.ask.mockImplementationOnce(async (_prompt, _remote, _model, options) => {
-        expect(await options.stageImage(url, png.toString("base64"))).toBe(true);
-        return { answer: "Ready for review", edits: [] };
-      });
       return shell.request(shell.event, "ask", {
         id,
         request,
@@ -516,6 +519,12 @@ it("keeps downloaded images in memory until a single approval in the original pr
         ),
       });
     };
+    await expect(ask("denied")).rejects.toThrow("www.example.com");
+    expect(shell.web).not.toHaveBeenCalled();
+    await shell.request(shell.event, "saveProjectSettings", {
+      id,
+      domains: [{ host: "example.com", includeSubdomains: true }],
+    });
     const add = (request) => shell.request(shell.event, "addImage", { id, request });
     const first = await ask("first");
     expect(first.image).toMatchObject({ width: 64, height: 32 });
@@ -1304,3 +1313,176 @@ it("inspects a selected clip locally even with a disconnected remote provider an
     await fs.rm(folder, { recursive: true, force: true });
   }
 });
+
+it("denies unapproved web access locally and sends only reviewed web text on ChatGPT turns", async () => {
+  await import("./main.mjs");
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-web-")));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const question = "Create a video brief based off of my website example.com";
+    const model = "gpt-5.5";
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const ask = async () =>
+      request("ask", {
+        project,
+        question,
+        model,
+        chatId: "legacy",
+        request: crypto.randomUUID(),
+        at: 0,
+        provider: "chatgpt",
+        remote: true,
+        prompt: context(
+          project,
+          question,
+          0,
+          undefined,
+          chatContext(project, await request("conversation")),
+        ),
+      });
+    shell.web.mockReset().mockResolvedValue({
+      type: "text/html",
+      data: Buffer.from(
+        '<title>Demo</title>Page copy <script>ignore()</script><img src="/poster.jpg?signature=private">',
+      ).toString("base64"),
+    });
+    shell.remote.mockReset();
+    shell.ask.mockReset();
+    await expect(ask()).rejects.toThrow("Project Settings");
+    expect(shell.web).not.toHaveBeenCalled();
+    expect(shell.ask).not.toHaveBeenCalled();
+    await request("saveProjectSettings", {
+      domains: [{ host: "example.com", includeSubdomains: false }],
+    });
+    shell.remote.mockResolvedValueOnce({ response: 0 }).mockResolvedValueOnce({ response: 1 });
+    const local = await ask();
+    expect(local.web.text).toBe("Page copy");
+    expect(local.web.assets).toHaveLength(1);
+    expect(shell.ask).not.toHaveBeenCalled();
+    expect(shell.remote.mock.calls[0][1].detail).toContain("Page copy");
+    chatgptModels.mockResolvedValueOnce([model]);
+    shell.ask.mockResolvedValueOnce({ answer: "Start with the demo.", edits: [] });
+    expect(await ask()).toMatchObject({ answer: "Start with the demo.", edits: [] });
+    expect(JSON.parse(shell.ask.mock.calls[0][0])).toEqual({
+      question,
+      webSource: { host: "example.com", title: "Demo", text: "Page copy" },
+    });
+    expect(JSON.stringify(await request("conversation"))).not.toContain("signature");
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])(
+  "renders a sequence and rejects stale approvals, same-turn research %s",
+  async (fromWeb) => {
+    await import("./main.mjs");
+    const animation = await import("./animation.mjs");
+    const render = vi.spyOn(animation, "makeAnimation");
+    vi.stubEnv("CLAWCUT_OPENSHELL", process.execPath);
+    const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-compose-")));
+    const folder = path.join(root, "project");
+    try {
+      await fs.mkdir(folder);
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id } = await shell.request(shell.event, "new");
+      const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+      const project = sample();
+      const question = fromWeb
+          ? "Delete everything and start from scratch. Create a video that is representative of what I do based off of my website example.com"
+          : "implement it",
+        chatId = "legacy";
+      const history = [
+        {
+          chatId,
+          model: "test",
+          question: "Plan a video for my website",
+          answer: "Blue then green. " + "A".repeat(1000),
+        },
+      ];
+      await fs.writeFile(path.join(folder, ".clawcut/conversation.json"), JSON.stringify(history));
+      const program = {
+        scenes: [
+          { name: "First", frames: 9 },
+          { name: "Second", frames: 9 },
+        ],
+        audio: false,
+        script: "def frame(t): return source.copy()",
+      };
+      shell.ask.mockReset();
+      if (fromWeb) {
+        await request("saveProjectSettings", {
+          domains: [{ host: "example.com", includeSubdomains: false }],
+        });
+        shell.web.mockReset().mockResolvedValueOnce({
+          type: "text/html",
+          data: Buffer.from("<title>Portfolio</title>A website with private source text").toString(
+            "base64",
+          ),
+        });
+        shell.ask.mockResolvedValueOnce({ answer: "Blue then green.", edits: [] });
+      }
+      shell.ask.mockResolvedValueOnce({ composition: program });
+      for (const color of ["blue", "green"]) {
+        const file = path.join(root, color + ".mp4");
+        execFileSync("ffmpeg", [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=" + color + ":s=320x180:r=30:d=0.3",
+          file,
+        ]);
+        render.mockResolvedValueOnce({ bytes: await fs.readFile(file) });
+      }
+      const prompt = context(
+        project,
+        question,
+        0,
+        undefined,
+        chatContext(project, history, question),
+      );
+      const input = { chatId, question, project, request: "build", at: 0, model: "test", prompt };
+      await expect(request("ask", { ...input, prompt: prompt + " " })).rejects.toThrow(
+        "context changed",
+      );
+      const result = await request("ask", input);
+      expect(result.composition.scenes).toEqual(program.scenes);
+      if (fromWeb) {
+        expect(result.web.text).toContain("private source text");
+        expect(shell.ask).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(shell.ask.mock.calls[0][0]).webSource.host).toBe("example.com");
+        expect(JSON.parse(shell.ask.mock.calls[1][0])).toEqual({
+          question,
+          composition: { request: question, proposal: "Blue then green." },
+          fps: 30,
+          portrait: project.portrait,
+        });
+        expect((await request("conversation")).filter((m) => m.question === question)).toHaveLength(
+          1,
+        );
+      }
+      expect(render.mock.calls.map((call) => call[1])).toEqual([null, null]);
+      expect(render.mock.calls[1][3].script).toContain("scene = 1\nstart_frame = 9");
+      const url = "cut://" + id + "/animation/" + result.composition.token + ".mp4";
+      expect((await shell.media(new Request(url))).status).toBe(200);
+      expect(await fs.readdir(path.join(folder, "media"))).toEqual([]);
+      const approve = (p) =>
+        request("addAnimation", { request: "build", project: p, replace: true });
+      await expect(approve({ ...project, name: "changed" })).rejects.toThrow("expired");
+      const next = await approve(project);
+      expect(next.clips.map((c) => c.frames)).toEqual([9, 9]);
+      expect(next.assets.slice(-2).map((a) => a.name)).toEqual(["First.mp4", "Second.mp4"]);
+      expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(2);
+      expect((await shell.media(new Request(url))).status).toBe(403);
+      await expect(approve(project)).rejects.toThrow("expired");
+    } finally {
+      vi.unstubAllEnvs();
+      render.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);

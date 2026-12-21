@@ -87,6 +87,17 @@ for (const [title, domains, allowed, blocked] of [
       }
       assert(!JSON.stringify(log.snapshot(false, false)).includes(domain));
     }
+    // Exercise the guest GET directly, independently of the broker's early
+    // rejection. The host fetch stub above permits only loopback traffic.
+    for (const host of [...allowed, ...blocked]) {
+      const target = new URL("https://" + host);
+      const result = await agent.web(log.request(), target, false, t.signal);
+      if (allowed.includes(host)) {
+        assert(result.data || result.location, "Expected an HTTPS response from " + host);
+      } else {
+        assert.equal(result, host, "Expected a matching OpenShell denial for " + host);
+      }
+    }
     // Exercise the same image URL in different real sandboxes. No desktop
     // fetch is permitted by the loopback assertion in the provider stub.
     const href = "https://" + imageHost + "/github/explore/main/topics/nodejs/nodejs.png";

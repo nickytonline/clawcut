@@ -116,6 +116,8 @@ export async function makeAnimation(cli, file, portrait, value, signal, log, cli
     let pixels = null;
     if (clip) {
       await run("clip", file, JSON.stringify(clip));
+    } else if (file === null && spec.mode === "pixels") {
+      pixels = Buffer.alloc(width * height * 3);
     } else {
       const handle = await fs.open(
         file,

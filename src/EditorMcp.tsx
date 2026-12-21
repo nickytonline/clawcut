@@ -7,9 +7,11 @@ import {
   clearAnnotations,
   createProject,
   editorCall,
+  proposeComposition,
   proposeClipEdit,
 } from "./editor-tools";
 import {
+  projectSchema,
   applyRenderedClip,
   compile,
   assetSchema,
@@ -21,6 +23,9 @@ import {
 } from "./model";
 import type { Project, EditorAction } from "./model";
 import { OpeningComparison } from "./OpeningComparison";
+import { CompositionReview } from "./CompositionReview";
+import { compositionPreview } from "./composition";
+import type { CompositionPreview } from "./composition";
 import { Modal } from "./ui";
 
 const packet = z.strictObject({
@@ -29,6 +34,7 @@ const packet = z.strictObject({
   revision: z.uuid().optional(),
   call: z.union([
     editorCall,
+    proposeComposition,
     proposeClipEdit,
     clearAnnotations,
     allowDomain,
@@ -105,6 +111,7 @@ export function EditorMcp({
   const [error, setError] = useState("");
   const [pending, setPending] = useState<Review>();
   const [rendering, setRendering] = useState(false);
+  const [sequence, setSequence] = useState<CompositionPreview>();
   const [rendered, setRendered] = useState(false);
   const [ready, setReady] = useState(false);
   const previewRequest = useRef<string | undefined>(undefined);
@@ -151,7 +158,11 @@ export function EditorMcp({
     if (working) {
       return;
     }
-    if (pending?.call.name === "propose_clip_edit") {
+    if (
+      pending?.call.name === "propose_clip_edit" ||
+      pending?.call.name === "propose_composition"
+    ) {
+      setSequence(undefined);
       previewRequest.current = undefined;
       setRendering(false);
       setRendered(false);
@@ -194,22 +205,31 @@ export function EditorMcp({
   }
 
   async function renderClip(item: Review) {
-    if (item.call.name !== "propose_clip_edit" || previewRequest.current) {
+    if (
+      (item.call.name !== "propose_clip_edit" && item.call.name !== "propose_composition") ||
+      previewRequest.current
+    ) {
       return;
     }
     previewRequest.current = item.request;
     setRendering(true);
     try {
-      z.literal(true).parse(
-        await window.desktop.invoke("previewClipEdit", {
+      const composing = item.call.name === "propose_composition";
+      const value = await window.desktop.invoke(
+        composing ? "previewComposition" : "previewClipEdit",
+        {
           id: session,
           project,
           request: item.request,
           edit: item.call.arguments,
-        }),
+        },
       );
       if (previewRequest.current === item.request) {
-        setRendered(true);
+        if (composing) {
+          setSequence(compositionPreview.parse(value));
+        } else {
+          setRendered(z.literal(true).parse(value));
+        }
       }
     } catch {
       if (previewRequest.current === item.request) {
@@ -223,7 +243,7 @@ export function EditorMcp({
       }
     }
   }
-  async function apply(item: Review) {
+  async function apply(item: Review, replace?: boolean) {
     if (item.call.name === "allow_domain") {
       const status = z
         .enum(["already_allowed", "applied"])
@@ -235,6 +255,16 @@ export function EditorMcp({
       return { status };
     }
     let next = item.next;
+    if (item.call.name === "propose_composition") {
+      next = projectSchema.parse(
+        await window.desktop.invoke("addAnimation", {
+          id: session,
+          project,
+          request: item.request,
+          replace,
+        }),
+      );
+    }
     if (item.call.name === "propose_clip_edit") {
       const asset = assetSchema.parse(
         await window.desktop.invoke("addAnimation", {
@@ -298,7 +328,12 @@ export function EditorMcp({
       }
       try {
         let next: Project | undefined;
-        if (call.name === "propose_clip_edit") {
+        if (call.name === "propose_composition") {
+          if (project.assets.length + call.arguments.scenes.length > 500) {
+            respond({ error: true });
+            return;
+          }
+        } else if (call.name === "propose_clip_edit") {
           const clip = compile(project).clips.find((c) => c.id === call.arguments.clipId);
           if (
             !clip ||
@@ -354,7 +389,7 @@ export function EditorMcp({
         }
         const item = { call, next, revision, request };
         occupied.current = true;
-        if (direct && call.name !== "propose_clip_edit") {
+        if (direct && call.name !== "propose_clip_edit" && call.name !== "propose_composition") {
           void apply(item)
             .then(respond, () =>
               respond({ error: call.name === "allow_domain" ? "network" : true }),
@@ -453,13 +488,14 @@ export function EditorMcp({
     );
   }
   const disabled = stale || working || !!error;
-  async function approve(next: Access) {
+  async function approve(next: Access, replace?: boolean) {
     if (!pending || disabled) {
       return;
     }
     setWorking(true);
     try {
-      await apply(pending);
+      await apply(pending, replace);
+      setSequence(undefined);
       previewRequest.current = undefined;
       setRendered(false);
       setReady(false);
@@ -472,32 +508,52 @@ export function EditorMcp({
       setWorking(false);
     }
   }
-  if (call.name === "propose_clip_edit") {
-    const { description, clipId, script } = call.arguments;
+  if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
+    const composing = call.name === "propose_composition";
+    const { script } = call.arguments;
+    const clipId = composing ? undefined : call.arguments.clipId;
     const target = project.clips.find((c) => c.id === clipId);
     const asset = project.assets.find((a) => a.id === target?.asset);
     return (
       <>
         {toggle}
-        <Modal title="Review custom clip edit" close={dismiss}>
-          <p className="my-2 break-words">{description}</p>
-          <p className="text-sm text-zinc-300">
-            A local MCP client provided a Python edit for {asset?.name}. Preview runs offline in
-            OpenShell. Applying creates a 720p copy and replaces this clip only.
-          </p>
+        <Modal title={composing ? "Review sequence" : "Review custom clip edit"} close={dismiss}>
+          {composing ? (
+            <p>
+              A local MCP client proposes {call.arguments.scenes.length} new clips. Clawcut runs the
+              supplied Python offline in OpenShell.
+            </p>
+          ) : (
+            <>
+              <p className="my-2 break-words">{call.arguments.description}</p>
+              <p className="text-sm text-zinc-300">
+                A local MCP client provided a Python edit for {asset?.name}. Preview runs offline in
+                OpenShell. Applying creates a 720p copy and replaces this clip only.
+              </p>
+            </>
+          )}
           <details className="my-2">
             <summary>Inspect proposed code</summary>
             <pre tabIndex={0} className="max-h-40 overflow-auto text-xs">
               {script}
             </pre>
           </details>
-          {rendered && !stale && (
+          {rendered && clipId && !stale && (
             <OpeningComparison
               session={session}
               project={project}
               clipId={clipId}
               request={pending.request}
               onReady={setReady}
+            />
+          )}
+          {sequence && !stale && (
+            <CompositionReview
+              session={session}
+              preview={sequence}
+              project={project}
+              disabled={disabled}
+              apply={(replace) => void approve(mode, replace)}
             />
           )}
           {rendering && <p role="status">Rendering offline…</p>}
@@ -507,7 +563,7 @@ export function EditorMcp({
             <button type="button" className="soft" disabled={working} onClick={dismiss}>
               {rendering ? "Cancel render" : "Dismiss"}
             </button>
-            {rendered ? (
+            {sequence ? null : rendered ? (
               <button
                 type="button"
                 className="primary"

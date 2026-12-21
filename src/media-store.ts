@@ -9,6 +9,7 @@ type Proposal = {
   p: Project;
   next: Project;
   edits: Reply["edits"];
+  composition?: EditorReply["composition"];
   image?: EditorReply["image"];
   animation?: EditorReply["animation"];
 };

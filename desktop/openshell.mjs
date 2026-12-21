@@ -247,6 +247,12 @@ export function startSandbox(cli, config, port, log, domains = []) {
     },
     check: (events, domain) => check(events, domain),
     download: (events, image) => check(events, image.hostname, image),
+    web(events, url, asset, requestSignal) {
+      if (!check) {
+        throw Error("OpenShell network monitor unavailable.");
+      }
+      return check(events, url.hostname, url, { asset, signal: requestSignal });
+    },
     async run(hostPort, requestSignal, timeout = 135_000) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();

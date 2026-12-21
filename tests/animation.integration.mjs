@@ -189,3 +189,48 @@ test("custom clip edit streams successive pictures through offline OpenShell and
   assert.notDeepEqual(data.subarray(0, size), data.subarray(size, size * 2));
   for (let i = 0; i < 8; i++) assert.ok(data[i * size + 12] > 230 && data[i * size + 13] < 20);
 });
+
+test("a disposable multi-scene program renders a continuous review without existing media", async (t) => {
+  const { renderComposition } = await import("../desktop/composition.mjs");
+  const { empty } = await import("../out/model.js");
+  const { python } = await import("../desktop/python.mjs");
+  const worker = ({ root }, job) =>
+    JSON.parse(
+      execFileSync(python, ["-B", "backend/media.py", root], { input: JSON.stringify(job) }),
+    );
+  const program = {
+    scenes: [
+      { name: "First", frames: 15 },
+      { name: "Next", frames: 30, caption: "It's on", narration: "Let's go!" },
+    ],
+    audio: true,
+    script: `assert start_frame == scene * 15
+assert caption == ["First","It's on"][scene]
+def frame(t):
+    return Image.new("RGB", source.size, (int(255*t), scene*255, 0))
+def sound(seconds):
+    return .05*np.sin(440*2*np.pi*(seconds+start_frame/fps))`,
+  };
+  const draft = await renderComposition(
+    process.env.CLAWCUT_OPENSHELL ?? "openshell",
+    empty("Test"),
+    "test",
+    program,
+    t.signal,
+    undefined,
+    worker,
+  );
+  assert.deepEqual(
+    draft.assets.map((a) => a.frames),
+    [15, 30],
+  );
+  const tmp = await fs.mkdtemp(path.join(tmpdir(), "clawcut-test-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const file = path.join(tmp, "preview.mp4");
+  await fs.writeFile(file, draft.bytes);
+  const info = JSON.parse(
+    execFileSync("ffprobe", ["-v", "error", "-show_streams", "-of", "json", file]),
+  );
+  assert.equal(info.streams.find((s) => s.codec_type === "video").nb_frames, "45");
+  assert.equal(info.streams.find((s) => s.codec_type === "audio").sample_rate, "48000");
+});

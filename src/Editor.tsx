@@ -901,6 +901,7 @@ export function Editor() {
             selected={selected}
             at={at}
             id={id}
+            isCurrent={(expected) => projectStore.getState().revision === expected}
             edit={(next, request) => {
               if (projectStore.getState().revision !== revision || !edit(next)) {
                 return false;

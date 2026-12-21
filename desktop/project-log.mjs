@@ -1,14 +1,22 @@
+import { readFileSync } from "node:fs";
+import { z } from "zod";
 import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import pino from "pino";
-import { downloadResult, downloadScript, imageLimit } from "./image-import.mjs";
+import { imageData, downloadResult, downloadScript, imageLimit } from "./image-import.mjs";
 import { domainName } from "../out/domains.js";
 
-// Emit the same safe records to the desktop terminal and the active project.
-// Never pass provider payloads, errors, raw CLI lines or project data here.
+const webScript = readFileSync(import.meta.dirname + "/sandbox/web-request.cjs", "utf8");
+const webResult = z.union([
+  z.strictObject({ data: imageData, type: z.string().max(128) }),
+  z.strictObject({ location: z.string().min(1).max(2048) }),
+  z.strictObject({ status: z.int().min(100).max(599) }),
+  z.strictObject({ error: z.enum(["size", "empty"]) }),
+]);
 const execute = promisify(execFile);
+// Never pass provider payloads, errors, raw CLI lines or project data here.
 const terminal = pino({ base: null, timestamp: false }, process.stderr);
 export function projectLog(session, changed, files) {
   const logger = files?.logger ?? terminal;
@@ -173,9 +181,11 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       named.events.record(
         "OpenShell",
         "policy.denied",
-        named.image
-          ? "OpenShell blocked the image download"
-          : "OpenShell blocked the requested domain check",
+        named.web
+          ? "OpenShell blocked the web request"
+          : named.image
+            ? "OpenShell blocked the image download"
+            : "OpenShell blocked the requested domain check",
         { sandbox, ...decision },
         "warn",
       );
@@ -205,8 +215,9 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     pending?.resolve(false);
   });
   signal.addEventListener("abort", () => monitor.kill(), { once: true });
-  return async (events = log, requested, image) => {
-    signal.throwIfAborted();
+  return async (events = log, requested, url, web) => {
+    const operation = web ? AbortSignal.any([signal, web.signal]) : signal;
+    operation.throwIfAborted();
     if (pending) {
       throw Error("Isolation check already running.");
     }
@@ -215,22 +226,26 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       domain ?? "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
     const fields = domain ? { sandbox } : { sandbox, target };
     if (domain) {
-      named = { events, domain, image: !!image, started: Date.now() };
+      named = { events, domain, web: !!web, image: !!url, started: Date.now() };
     }
     pending = { target, ...Promise.withResolvers() };
-    const timeout = image ? 16_000 : 8000;
+    const timeout = url ? 16_000 : 8000;
     const timer = setTimeout(() => pending?.resolve(false), timeout);
+    const cancel = () => pending?.resolve(false);
+    operation.addEventListener("abort", cancel, { once: true });
     try {
       events.record(
         "Clawcut",
-        image ? "download.started" : "check.started",
-        image
-          ? "Requesting the image inside OpenShell"
-          : events === log
-            ? "Manual network isolation check"
-            : domain
-              ? "Checking HTTPS access to the requested domain"
-              : "Agent requested a test of outbound network access",
+        web ? "web.started" : url ? "download.started" : "check.started",
+        web
+          ? "Requesting web content inside OpenShell"
+          : url
+            ? "Requesting the image inside OpenShell"
+            : events === log
+              ? "Manual network isolation check"
+              : domain
+                ? "Checking HTTPS access to the requested domain"
+                : "Agent requested a test of outbound network access",
         fields,
       );
       const execution = execute(
@@ -244,12 +259,12 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
           "--no-tty",
           "--no-login-shell",
           "--timeout",
-          image ? "14" : "6",
+          url ? "14" : "6",
           "--",
           "/usr/local/bin/node",
           "-e",
-          ...(image
-            ? [downloadScript]
+          ...(url
+            ? [web ? webScript : downloadScript]
             : [
                 'fetch("https://"+process.argv[1]+"/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})',
                 target,
@@ -258,16 +273,27 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         {
           ...options,
           timeout,
-          signal,
-          maxBuffer: image ? 4 * Math.ceil(imageLimit / 3) + 1024 : 1024,
+          signal: operation,
+          maxBuffer: url ? 4 * Math.ceil(imageLimit / 3) + 1024 : 1024,
         },
       );
-      if (image) {
-        execution.child.stdin.on("error", () => {}).end(image.href);
+      if (url) {
+        execution.child.stdin
+          .on("error", () => {})
+          .end(web ? JSON.stringify({ href: url.href, asset: web.asset }) : url.href);
       }
       const { stdout } = await execution;
-      if (image && stdout.trim()) {
-        const result = downloadResult.parse(JSON.parse(stdout));
+      if (url && stdout.trim()) {
+        const result = (web ? webResult : downloadResult).parse(JSON.parse(stdout));
+        if (web) {
+          events.record(
+            "Clawcut",
+            "web.response",
+            "Web response received inside OpenShell",
+            fields,
+          );
+          return result;
+        }
         events.record(
           "Clawcut",
           result.data ? "download.completed" : "download.failed",
@@ -290,14 +316,15 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         return target;
       }
     } catch {
-      signal.throwIfAborted();
+      operation.throwIfAborted();
     } finally {
+      operation.removeEventListener("abort", cancel);
       clearTimeout(timer);
       pending = undefined;
     }
     events.record(
       "Clawcut",
-      image ? "download.failed" : "check.unverified",
+      web ? "web.unverified" : url ? "download.failed" : "check.unverified",
       "No matching OpenShell denial received",
       fields,
       "warn",

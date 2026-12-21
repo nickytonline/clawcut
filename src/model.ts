@@ -1,3 +1,5 @@
+import { compositionBrief, compositionPreview } from "./composition.js";
+import { webSources } from "./domains.js";
 import { z } from "zod";
 import { requestsSkill, skillDraft, skillRecipe, visualStep } from "./skills.js";
 import type { Skill } from "./skills.js";
@@ -465,7 +467,20 @@ export function validAction(p: Project, command: EditorAction) {
 }
 export const editorReply = proposalReply.extend({
   command: editorAction.optional(),
-  image: imagePreview.optional(),
+  web: webSources.optional(),
+  composition: compositionPreview.optional(),
+  image: z
+    .union([
+      imagePreview,
+      imagePreview.extend({ kind: z.literal("video"), frames: length }),
+      z.strictObject({
+        kind: z.literal("audio"),
+        frames: length,
+        width: z.literal(0),
+        height: z.literal(0),
+      }),
+    ])
+    .optional(),
   animation: z
     .strictObject({
       token: z.uuid(),
@@ -638,6 +653,8 @@ export const mediaJob = z.strictObject({
   request: id,
   job: id,
   clipId: id,
+  scene: z.int().min(1).max(10).optional(),
+  count: z.int().min(1).max(10).optional(),
   mode: z.enum(["first_seconds", "first_half", "edge_silence", "remove_start", "animation"]),
   phase: z.enum(["running", "succeeded", "failed", "cancelled"]),
 });
@@ -671,6 +688,13 @@ export function context(
   skill?: Skill,
   referenceId?: string,
 ) {
+  const brief =
+    !skill && !referenceId && !videoEditIntent(question) && !inspectClipIntent(question)
+      ? (memory?.brief ?? compositionBrief(question, []))
+      : undefined;
+  if (brief) {
+    return JSON.stringify({ question, composition: brief, fps, portrait: p.portrait });
+  }
   const followUp =
     animationIntent(question, memory) &&
     (!animationIntent(question) || /^(?:make (?:it|that)|give it)\b/i.test(question));
@@ -712,6 +736,7 @@ export function context(
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
+    brief: undefined,
     animationContext: followUp || requestsSkill(question) ? memory?.animationContext : undefined,
     animationSource: followUp ? memory?.animationSource : undefined,
     skill: skill && {
@@ -801,7 +826,7 @@ export const recentTurns = (messages: Conversation) => messages.slice(-3);
 
 // Keep history descriptive. No saved tool calls, edit arrays or source paths
 // are accepted as instructions for a new turn.
-export function chatContext(p: Project, messages: Conversation) {
+export function chatContext(p: Project, messages: Conversation, question = "") {
   const recent = recentTurns(messages);
   if (!recent.length) {
     return;
@@ -863,6 +888,7 @@ export function chatContext(p: Project, messages: Conversation) {
   return {
     previousActions,
     conversation: dialogue,
+    brief: compositionBrief(question, recent),
     followUpClipId: clip?.id,
     revision,
     animationContext,

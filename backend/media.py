@@ -358,6 +358,12 @@ def inspect(path, plan):
 
 
 def process(root, job):
+    if job["op"] == "web-document":
+        if __package__:
+            from .web_document import extract_document
+        else:
+            from web_document import extract_document
+        return extract_document(job)
     root = root.resolve(strict=True)
     for name in [".clawcut", ".clawcut/tmp", "exports"]:
         directory = root/name

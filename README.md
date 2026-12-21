@@ -197,9 +197,32 @@ and does not import media. Settings travel in `.clawcut/network.json`.
 Opening a copied project or a changed list requires local review and approval
 before the agent can use it. See [how project permissions work](docs/agent-lifecycle.md#project-network-permissions).
 
+### Read a website or search from the Agent
+
+Start with **File → Project Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with either Ollama or a ChatGPT plan.
+
+- “Read https://example.com/”
+- “Find images on example.com”
+- “Create a video brief based on my website example.com”
+- “Search the web for video editing techniques”
+
+Page reads extract static text. Clawcut does not run scripts or sign in to websites. Expand **Media** or **Links** to draft a follow-up request. Search requires separate approval for `html.duckduckgo.com` and sends just the query to DuckDuckGo. Results can include unapproved hosts. Reading one requires its own permission.
+
+For a website-based video, the Agent uses up to 4,000 characters of the page to write a brief. With a remote provider, review the excerpt and question first. **Create video** also lets the same provider use the brief and canvas settings to write a video program. **Keep local** stops at the source list. Ask for a storyboard to get a plan only. Use public URLs and queries because the request and answer are saved in local chat history.
+
+### Turn a brief into a video draft
+
+Ask “Create a video about my work based on my website example.com” to render and append a video in one request. Start with “Delete everything and start from scratch” to replace the timeline when the render succeeds. Undo restores the previous cut. A failed render or an intervening edit leaves the current cut in place.
+
+For a preview after the Agent proposes a video, say “Implement it” in the same chat. Clawcut sends the full prior request and proposal to the selected model with the canvas settings. To start without a plan or source media, choose **Agent → Prompts → New video sequence** and describe what to make.
+
+The agent writes a temporary program for the visuals and sound. Clawcut renders each scene offline in OpenShell, with optional stock English narration. The limit is ten clips, ten seconds per clip and one minute total. Watch the preview to check the visuals, timing and speech. An external agent can propose a program through [`propose_composition`](docs/editor-mcp.md#one-off-visual-edits).
+
+In preview mode, choose **Append to timeline** to keep the current cut. **Replace timeline** clears all tracks, notes and markers and keeps the original assets in Media. Each new clip has its own embedded audio when present. Undo restores the prior cut in one step. Dismissing a preview imports nothing. No skill is created.
+
 ### Import an image with the agent
 
-With Ollama selected, paste one direct HTTPS link into the current message.
+Paste one direct HTTPS link into the current message. The same workflow supports short video and audio files.
 For example, try this with `raw.githubusercontent.com` in **Project Settings**.
 
 > Add this image https://raw.githubusercontent.com/github/explore/main/topics/nodejs/nodejs.png to our assets
@@ -207,21 +230,9 @@ For example, try this with `raw.githubusercontent.com` in **Project Settings**.
 Review the preview and choose **Add to assets** to copy the image into
 `media/`. **Dismiss** leaves the project unchanged. You can undo the asset
 addition and save the project when ready. The import accepts still PNG,
-JPEG and WebP images up to 8 MiB and 16 megapixels. The local media worker
-detects the format from the downloaded bytes, even when the URL has no
-extension or the server sends the wrong content type.
+JPEG and WebP images up to 8 MiB and 16 megapixels. The local media worker validates the downloaded bytes.
 
-Remove that domain, save the settings and send the same message again.
-When the agent calls the import tool, look for `download.started` and
-`policy.denied` under the same request in **View → Project Logs**. Compare
-the hostname with the `DENIED` line in **View → OpenShell Logs**. The request
-runs inside the project's sandbox even when the domain is blocked. Clawcut
-never retries on the host.
-
-Use public links. The full message, including any query parameters, is
-part of local chat history. Image imports follow up to three HTTPS redirects
-on the same origin. For a different host, paste the destination link
-yourself and review its permission separately.
+Remove the domain, save and try again. Clawcut names the missing host before starting a download. With access enabled, the request runs inside the current OpenShell sandbox. Each redirect and asset host must have project permission. A verified sandbox denial appears as `policy.denied` in **View → Project Logs**. Clawcut never retries on the host.
 
 ### Demonstrating isolation
 

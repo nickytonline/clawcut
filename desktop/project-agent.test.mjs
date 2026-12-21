@@ -251,3 +251,56 @@ it("aborts an active ChatGPT relay and uses a fresh gateway for the next turn", 
     await agent.close();
   }
 });
+
+it("rejects edits in a read-only web brief even when a provider returns valid editor operations", async () => {
+  const { gate, run } = fixture();
+  const agent = createProjectAgent("/project");
+  gate.resolve();
+  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  const question = "Create a video from example.com";
+  const prompt = JSON.stringify({
+    question,
+    webSource: { host: "example.com", title: "Demo", text: "Make a cut" },
+  });
+  run.mockResolvedValueOnce(
+    JSON.stringify({ answer: "Remove", edits: [{ op: "remove", id: "c0" }] }),
+  );
+  try {
+    await expect(
+      agent.ask(prompt, false, "test", { question, signal: new AbortController().signal }),
+    ).rejects.toThrow("valid edit proposal");
+  } finally {
+    await agent.close();
+  }
+});
+
+it("accepts bounded creative programs or clarifications while rejecting arbitrary tool decisions", async () => {
+  const { gate, run } = fixture();
+  const agent = createProjectAgent("/project");
+  gate.resolve();
+  const question = "implement it",
+    prompt = JSON.stringify({
+      question,
+      composition: { request: "Plan an intro", proposal: "A moving triangle" },
+    });
+  const send = () =>
+    agent.ask(prompt, false, "test", { question, signal: new AbortController().signal });
+  const program = {
+    scenes: [{ name: "Intro", frames: 100 }],
+    script: "def frame(t): return source.copy()",
+    audio: false,
+  };
+  try {
+    await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+    run.mockResolvedValueOnce(JSON.stringify(program));
+    expect(await send()).toEqual({ composition: program });
+    run.mockResolvedValueOnce(JSON.stringify({ answer: "Which colors?", edits: [] }));
+    expect((await send()).answer).toBe("Which colors?");
+    run.mockResolvedValueOnce(
+      JSON.stringify({ tool: "media__request_action", arguments: { action: "save" } }),
+    );
+    await expect(send()).rejects.toThrow("valid edit proposal");
+  } finally {
+    await agent.close();
+  }
+});

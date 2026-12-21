@@ -54,6 +54,7 @@ it(
     const beforeNew = vi.fn();
     const save = vi.fn();
     const newFolder = vi.fn();
+    const web = vi.fn();
     const bridge = editorBridge(
       () => session,
       (packet) => receive(packet),
@@ -72,6 +73,7 @@ it(
             ),
           path.join,
         ),
+      web,
     );
     const stop = await listenEditor((...args) => bridge.call(...args), home);
     const client = new Client({ name: "test", version: "1" });
@@ -149,6 +151,8 @@ it(
             return [model];
           case "agentStatus":
             return agent?.status() ?? "ready";
+          case "previewComposition":
+            return { token: randomUUID(), scenes: data.edit.scenes, audio: false };
           case "previewClipEdit":
             expect(data.edit.clipId).toBe("c1");
             return true;
@@ -213,11 +217,16 @@ it(
         "request_action",
         "propose_skill",
         "propose_clip_edit",
+        "propose_composition",
         "import_image",
         "import_media",
         "clear_annotations",
         "create_project",
         "allow_domain",
+        "fetch_webpage",
+        "discover_web_assets",
+        "import_web_asset",
+        "web_search",
       ]);
       expect(tools[1].inputSchema.required).toContain("revision");
       expect((await call("get_editor_state")).content[0].text).toContain("Open a project");
@@ -406,6 +415,20 @@ it(
         "png",
         "pipe:1",
       ]);
+      const url = "https://example.com/demo.png";
+      for (const name of ["web_search", "fetch_webpage", "discover_web_assets"]) {
+        const args =
+          name === "web_search" ? { query: "video demos" } : { url: "https://example.com/" };
+        web.mockResolvedValueOnce({ untrusted: true, links: [], assets: [] });
+        const result = await call(name, { revision: (await read()).revision, ...args });
+        expect(JSON.parse(result.content[0].text)).toMatchObject({ untrusted: true });
+        expect(web.mock.calls.at(-1)[1]).toEqual({ name, arguments: args });
+      }
+      web.mockResolvedValueOnce({ name: "poster.png", data: png.toString("base64") });
+      pending(await call("import_web_asset", { revision: (await read()).revision, url }));
+      expect(document.querySelector("dialog figcaption").textContent).toContain("poster.png");
+      expect(await fs.readdir(path.join(home, "media"))).toEqual([]);
+      await click("dialog .soft");
       const upload = async (data = png.toString("base64"), name = "Demo.jpg") =>
         call("import_image", { revision: (await read()).revision, name, data });
       for (const [data, name] of [
@@ -507,6 +530,25 @@ it(
       await click("dialog .soft.w-full");
       expect((await read()).direct).toBe(true);
       // Even direct clients cannot execute a program or replace the source without review.
+      const sequenceRevision = (await read()).revision;
+      pending(
+        await call("propose_composition", {
+          revision: sequenceRevision,
+          script: "def frame(t): return source",
+          audio: false,
+          scenes: [{ name: "Opening", frames: 120 }],
+        }),
+      );
+      expect(document.querySelector("dialog .primary").textContent).toBe("Render preview");
+      expect(document.querySelector("dialog video")).toBeNull();
+      await click("dialog .primary");
+      await vi.waitFor(async () => {
+        await settle();
+        expect(document.querySelector("dialog video")?.src).toContain("/animation/");
+      });
+      expect(document.querySelector("dialog").textContent).toContain("Replace timeline");
+      await click("dialog .row button.soft");
+      expect((await read()).revision).toBe(sequenceRevision);
       const custom = async (clipId) =>
         call("propose_clip_edit", {
           revision: (await read()).revision,

@@ -2,6 +2,14 @@
 
 The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA OpenShell sandbox. The local OpenShell service, the Ollama server and the editor have separate lifetimes. Closing a project removes its sandbox and leaves those services alone.
 
+## Creating a sequence
+
+A direct request such as “Make a video about my work” renders and appends a sequence. “Start over and make a video about my work” replaces the timeline after a successful render. The current message controls placement. An intervening edit prevents automatic insertion.
+
+For a preview, use **Prompts → New video sequence** or type `Compose:` followed by a creative brief. After a video proposal in the same chat, an explicit follow-up such as “implement it” gives the selected model the full creative request and answer, up to 1,500 and 4,000 characters respectively, plus the canvas settings. The authoring turn has no network or editing tools. The agent provides a temporary program or asks for clarification. Clawcut runs each scene separately in verified offline OpenShell. Stop cancels the work. A failed or dismissed draft leaves the timeline and Media unchanged.
+
+The preview uses the project compiler. Choose **Append to timeline** to keep existing clips, or **Replace timeline** to clear video, voice, music, notes and markers. Each scene becomes an editable clip with embedded sound. Original files stay available. Undo restores the previous cut.
+
 ## Opening a project
 
 | State | What the editor does |
@@ -39,12 +47,16 @@ The desktop validates `.clawcut/network.json` independently of timeline saves an
 
 Finish any active turn before choosing **Save**. Clawcut automatically closes the old sandbox, creates a new one with the approved network rules and repeats the startup checks. The OpenShell service, timeline, chat and project log stay open. The raw log viewer switches to the new sandbox. Clearing the list and saving restores default denial. The desktop uses the bundled filesystem policy for every sandbox. Only sandbox Node receives the read-only HTTPS grants on port 443.
 
+The four [web tools](editor-mcp.md#web-requests) share a desktop dispatcher. It checks the current session and locally approved project policy before each hop. It passes the URL over stdin to a fixed Node program through `openshell sandbox exec` in that project’s running sandbox. Only the guest requests the URL. A local worker parses returned HTML without executing it. Missing approval logs `tool.denied` immediately. Only a matching network policy event is reported as an OpenShell denial. An unavailable sandbox stops the request.
+
+The Agent resolves explicit web requests before provider routing. Reading, discovery, search and downloading a file require no model turn. For a creative brief the provider receives a question and a text excerpt in a separate read-only turn. Remote excerpts require explicit review. When the user asks to create a video, one approval covers the excerpt and a second call to the same provider with the resulting brief, request and canvas settings. Only the brief crosses from research into authoring. Keep local stops before either call. The tool dispatcher rejects edits and tool calls from that turn. Results appear in the current panel and only the question and answer enter history.
+
 ## One question
 
 1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim without a skill goes directly to the [media broker](media-jobs.md), even during startup. An explicit image or video placement at the start or end also runs locally without a skill. Electron resolves the asset from the project and builds the proposed insertion. Models cannot issue insert operations.
 2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. Each request includes up to three turns from the selected chat. Discussion uses short excerpts. Turns with proposals contribute only edit outcomes. New chat starts empty. The last 100 completed exchanges live in `.clawcut/conversation.json`.
 3. OpenClaw can refresh its tool list. Electron owns the provider credentials and verifies the submitted timeline text against the rebuilt context. Selecting a ChatGPT plan or OpenAI API model opts into that route. Desktop settings restore the last explicit choice across restarts. If unavailable, it stays selected with sending paused. The composer sends directly by default and offers optional inline review. This preference does not affect OpenShell permissions. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching trim, network check or image import. The sandbox has no mount of the project or Desktop.
-4. The temporary listener closes. A proposal needs review before it changes the timeline. A failed request is never replayed automatically.
+4. The temporary listener closes. Proposals need review. Direct sequence creation uses the placement shown in the composer and records one undoable edit. A failed request is never replayed automatically.
 
 The square **Stop request** button replaces Send until the request finishes. Escape also stops the request when the composer has focus. Electron registers the request ID before loading skills and history. Stopping during preparation or startup withdraws the waiting question. The composer restores that turn’s draft and reference if the panel is still open. Cancelling an active Gateway turn aborts the provider request and replaces the interrupted sandbox so late results cannot affect another turn. A cancelled project picker or a declined discard prompt keeps the existing agent.
 
@@ -83,7 +95,7 @@ With Ollama selected, ask the agent to check network access. The model can reque
 - Without a domain, the broker chooses a fresh reserved `.invalid` address. **Run isolation check** in Project Logs always uses this mode. Match the address in `check.started`, `policy.denied` and the original OpenShell line.
 - With a domain, the broker requires that exact hostname in the current question, either alone or in an HTTPS URL. A host supplied only by notes or previous messages is rejected by the broker. Sandbox Node sends a single `HEAD` request to the HTTPS root without following redirects. A response produces `check.completed` with the HTTP status. A matched OpenShell denial produces `policy.denied`. Try the [project settings example](../README.md#project-settings).
 
-An [image import](../README.md#import-an-image-with-the-agent) uses `media__import_image`. It requests the full HTTPS image URL in the active sandbox. Follow the request ID from `download.started` to `download.completed` and `image.validated`, or to a matching OpenShell `policy.denied`. Only **Add to assets** writes project media and emits `import.completed`. A different-origin redirect stops at the downloader. It does not count as an OpenShell denial.
+A direct [web import](../README.md#import-an-image-with-the-agent) records `web.started` and `web.response` on success. The existing Ollama tool `media__import_image` still uses the single-origin downloader for model-directed image requests. Both paths require approval before storing the asset.
 
 One attempt can yield both `NET:REFUSE` for DNS and `NET:OPEN` for the blocked connection. The second can arrive after the reply. A timeout or ordinary network failure alone is inconclusive. The test verifies a policy decision for that destination. A successful root check says nothing about the availability of a particular image or path.
 

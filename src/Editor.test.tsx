@@ -983,3 +983,122 @@ it("previews an animation and undoes adding the video without altering its sourc
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  ["implement it", true, true],
+  [
+    "Delete everything and start from scratch. Create a video about the ocean based on my website example.com",
+    false,
+    true,
+  ],
+  ["Create a video about the ocean", false, false],
+] as const)("supports undo and redo after %s", async (message, review, replaceTimeline) => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const token = crypto.randomUUID();
+  const history = [
+    {
+      chatId: "legacy",
+      model: "test",
+      question: "Plan a video about the ocean",
+      answer: "Open underwater. " + "waves ".repeat(145) + "Close at sunset.",
+    },
+  ];
+  const invoke = vi.fn(async (action: string, data?: { prompt?: string; replace?: boolean }) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "agentStatus":
+        return "ready";
+      case "models":
+        return ["test:local"];
+      case "settings":
+        return {};
+      case "conversation":
+        return history;
+      case "ask":
+        if (review) {
+          expect(data?.prompt).toContain("Close at sunset.");
+        }
+        return {
+          answer: "Review",
+          edits: [],
+          composition: { token, audio: true, scenes: [{ name: "Waves", frames: 60 }] },
+        };
+      case "addAnimation":
+        expect(data?.replace).toBe(replaceTimeline);
+        return {
+          ...project,
+          notes: [],
+          markers: [],
+          assets: [
+            ...project.assets,
+            {
+              ...project.assets[0],
+              id: "waves",
+              frames: 60,
+              audio: true,
+              name: "Waves.mp4",
+              path: "media/waves.mp4",
+            },
+          ],
+          clips: [
+            ...(replaceTimeline ? [] : project.clips),
+            { ...project.clips[0], id: "fresh", frames: 60, asset: "waves" },
+          ],
+        };
+      default:
+        return [];
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: () => () => {} });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (query: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(query)!.click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+
+    const draft = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      draft.setRangeText(message);
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(el.textContent).toContain("blank canvas");
+    await click(".composer .send");
+    await settle();
+    const dialog = document.querySelector("dialog[open]")!;
+    if (review) {
+      expect(dialog.querySelector("video")?.src).toContain(token);
+      expect(el.querySelectorAll(".clip")).toHaveLength(6);
+      const replace = Array.from(dialog.querySelectorAll("button")).find(
+        (b) => b.textContent === "Replace timeline",
+      )!;
+      await act(async () => replace.click());
+      await settle();
+    } else {
+      expect(dialog).toBeNull();
+    }
+    expect(el.querySelectorAll(".clip")).toHaveLength(replaceTimeline ? 1 : 7);
+    expect(el.querySelector('[data-clip="fresh"]')?.textContent).toContain("Waves.mp4");
+    await click('[aria-label^="Undo"]');
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    await click('[aria-label^="Redo"]');
+    expect(el.querySelectorAll(".clip")).toHaveLength(replaceTimeline ? 1 : 7);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

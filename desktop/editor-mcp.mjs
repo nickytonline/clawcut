@@ -26,10 +26,13 @@ import {
   editorCall,
   editorTools,
   proposeClipEdit,
+  proposeComposition,
 } from "../out/editor-tools.js";
+import { programGuide } from "./composition.mjs";
 import { compile, projectSchema } from "../out/model.js";
 import { imageData, imageLimit } from "./image-import.mjs";
 import { preparedImage, preparedMedia } from "./editor-uploads.mjs";
+import { webCalls, webTools, WebError } from "./web.mjs";
 import { connectSocket, socketPath } from "./mcp-socket.mjs";
 
 const revision = z.uuid();
@@ -49,12 +52,14 @@ const localImage = z.strictObject({ name: z.literal("import_image"), arguments: 
 const localCall = z.discriminatedUnion("name", [
   editorCall,
   proposeClipEdit,
+  proposeComposition,
   replay,
   localImage,
   z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
   clearAnnotations,
   createProject,
   allowDomain,
+  ...webCalls,
 ]);
 export function catalog(local = false) {
   const tools = Object.entries(editorTools).map(([name, { description, input }]) => {
@@ -88,6 +93,17 @@ export function catalog(local = false) {
         description:
           "Propose a one-off edit on one timeline image or video (max 300 frames). Read the current revision. Provide a plain-language description and offline Python defining edit(image, i). Return a same-size RGB Pillow image for each zero-based frame i. Globals: Image, np, cv2, math, width, height, fps=30, frames. Canvas 1280x720 or 720x1280. No file, network, shell or audio access. Ask for location if unclear. The person previews and accepts in Clawcut even in direct mode. Returns pending_review. No media or script output is returned.",
         inputSchema: z.toJSONSchema(proposeClipEdit.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false },
+      },
+      {
+        name: "propose_composition",
+        description:
+          "Propose a new sequence from scratch. Read the current revision first. Supply one name and duration in frames per scene. Canvas 1280x720 or portrait 720x1280. " +
+          programGuide +
+          " Returns pending_review. Even in direct mode, the person chooses whether to render offline in OpenShell, then append or replace the cut.",
+        inputSchema: z.toJSONSchema(proposeComposition.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
         annotations: { readOnlyHint: false, openWorldHint: false },
@@ -134,6 +150,7 @@ export function catalog(local = false) {
         }),
         annotations: { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
       },
+      ...webTools(revision),
     );
   }
   return tools;
@@ -185,7 +202,7 @@ class EditorError extends Error {}
 
 // One short-lived request to the active renderer. Never read project.json,
 // route to a previous window, or let a caller choose a project or file.
-export function editorBridge(active, send, inspect) {
+export function editorBridge(active, send, inspect, web) {
   const pending = new Map();
   // One decode or review at a time across all local clients. Chat has a
   // different slot and cannot consume this request.
@@ -197,7 +214,7 @@ export function editorBridge(active, send, inspect) {
       staged = undefined;
     }
   }
-  return {
+  const bridge = {
     clearUpload,
     takeUpload(session, request, version) {
       if (
@@ -222,8 +239,23 @@ export function editorBridge(active, send, inspect) {
       if (pending.size >= 8) {
         throw new EditorError("Editor busy. Try again.");
       }
+      const fromWeb = webCalls.some((schema) => schema.shape.name.value === call.name);
+      if (fromWeb) {
+        // Check the live renderer before touching the network, even on reads.
+        const state = await bridge.call(
+          { name: "get_editor_state", arguments: {} },
+          undefined,
+          signal,
+        );
+        if (session !== active() || state.revision !== version) {
+          throw new EditorError("Stale revision. Read the current editor state and retry.");
+        }
+        if (call.name !== "import_web_asset") {
+          return web(session, call, signal ?? AbortSignal.timeout(45_000));
+        }
+      }
       const request = randomUUID();
-      if (call.name === "import_image" || call.name === "import_media") {
+      if (fromWeb || call.name === "import_image" || call.name === "import_media") {
         if (staged) {
           throw new EditorError("Finish the current media import first.");
         }
@@ -232,13 +264,19 @@ export function editorBridge(active, send, inspect) {
         staged = slot;
         const stop = AbortSignal.any([
           controller.signal,
-          AbortSignal.timeout(15_000),
+          AbortSignal.timeout(fromWeb ? 45_000 : 15_000),
           ...(signal ? [signal] : []),
         ]);
         try {
-          const { name, data } = call.arguments;
-          const extension =
-            call.name === "import_media" ? name.split(".").at(-1).toLowerCase() : undefined;
+          const { name, data, extension } = fromWeb
+            ? await web(session, call, stop)
+            : {
+                ...call.arguments,
+                extension:
+                  call.name === "import_media"
+                    ? call.arguments.name.split(".").at(-1).toLowerCase()
+                    : undefined,
+              };
           const meta = await inspect(session, data, stop, extension);
           stop.throwIfAborted();
           if (active() !== session || staged !== slot) {
@@ -266,8 +304,13 @@ export function editorBridge(active, send, inspect) {
           };
         } catch (error) {
           clearUpload(session, request);
-          if (error instanceof EditorError) {
+          if (error instanceof EditorError || error instanceof WebError) {
             throw error;
+          }
+          if (fromWeb) {
+            throw new EditorError(
+              "Could not decode the web asset. Check the format, duration and dimensions.",
+            );
           }
           if (call.name === "import_media") {
             throw new EditorError(
@@ -311,7 +354,7 @@ export function editorBridge(active, send, inspect) {
         if (call.name === "get_editor_state") {
           return publicState(response);
         }
-        if (call.name === "propose_clip_edit") {
+        if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
           return z.strictObject({ status: z.literal("pending_review") }).parse(response);
         }
         if (call.name === "allow_domain") {
@@ -355,6 +398,7 @@ export function editorBridge(active, send, inspect) {
       }
     },
   };
+  return bridge;
 }
 
 // Keep the installed SDK's legacy initialize handshake. The newer stdio
@@ -429,7 +473,7 @@ function serve(socket, dispatch, list) {
           {
             type: "text",
             text:
-              error instanceof EditorError
+              error instanceof EditorError || error instanceof WebError
                 ? error.message
                 : "Editor unavailable. Read the current editor state and retry.",
           },
