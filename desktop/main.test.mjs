@@ -13,6 +13,7 @@ const shell = vi.hoisted(() => ({
   nativeLogs: { senderFrame: { url: "" } },
   logs: { senderFrame: { url: "" } },
   saveDialog: vi.fn(),
+  fetch: vi.fn(),
   dialog: vi.fn(),
   confirm: vi.fn(),
   send: vi.fn(),
@@ -84,7 +85,7 @@ vi.mock("electron", () => ({
       shell.request = callback;
     },
   },
-  net: {},
+  net: { fetch: shell.fetch },
   shell: {},
   protocol: {
     registerSchemesAsPrivileged: vi.fn(),
@@ -713,6 +714,94 @@ it("creates demo media on first launch and reopens saved edits without a model",
     await fs.rm(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("keeps independent global assets across projects and restricts access to managed files", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-globals-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    const first = path.join(dir, "First");
+    const second = path.join(dir, "Second");
+    const file = path.join(dir, "Image.PNG");
+    await fs.mkdir(first);
+    await fs.mkdir(second);
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=teal:s=80x60",
+      "-frames:v",
+      "1",
+      file,
+    ]);
+    shell.dialog
+      .mockResolvedValueOnce({ filePaths: [first] })
+      .mockResolvedValueOnce({ filePaths: [file] })
+      .mockResolvedValueOnce({ filePaths: [second] });
+    const { id } = await request("new");
+    const [source] = await request("import", { id });
+    const asset = { ...source, name: "Logo", originalName: source.name };
+    expect(await request("globalAssets", { id })).toEqual([]);
+    await expect(
+      request("promoteAsset", { id, asset: { ...asset, path: "../Image.PNG" } }),
+    ).rejects.toThrow();
+    await fs.symlink(file, path.join(first, "media/link.png"));
+    await expect(
+      request("promoteAsset", { id, asset: { ...asset, id: "link", path: "media/link.png" } }),
+    ).rejects.toThrow("Unsafe project path");
+    const global = await request("promoteAsset", { id, asset });
+    expect(global.id).not.toBe(asset.id);
+    expect(global).toMatchObject({
+      kind: "image",
+      name: "Logo",
+      originalName: "Image.PNG",
+      width: 80,
+      height: 60,
+    });
+    expect(await fs.readFile(path.join(first, source.path))).toEqual(await fs.readFile(file));
+    const next = await request("new");
+    await fs.rename(first, first + "-offline");
+    expect(next.project.assets).toEqual([]);
+    await expect(request("globalAssets", { id })).rejects.toThrow();
+    expect(await request("globalAssets", { id: next.id })).toEqual([global]);
+    const target = { id: next.id, assetId: global.id };
+    const library = path.join(dir, "userData", "global-assets");
+    const thumb = path.join(library, ".clawcut", global.id + ".jpg");
+    await shell.media({ url: "cut://" + next.id + "/global/" + global.id + ".jpg" });
+    expect(shell.fetch).toHaveBeenLastCalledWith(
+      expect.stringContaining(global.id + ".jpg"),
+      expect.anything(),
+    );
+    expect((await fs.stat(thumb)).size).toBeGreaterThan(0);
+    await expect(request("renameGlobalAsset", { ...target, name: "  " })).rejects.toThrow();
+    await request("renameGlobalAsset", { ...target, name: "Brand mark" });
+    await expect(
+      request("deleteGlobalAsset", { ...target, assetId: "../Image.PNG" }),
+    ).rejects.toThrow();
+    const copy = await request("importGlobalAsset", target);
+    expect(copy).toMatchObject({ name: "Brand mark", originalName: "Image.PNG", kind: "image" });
+    expect(copy.id).not.toBe(global.id);
+    await request("save", { id: next.id, project: { ...next.project, assets: [copy] } });
+    await request("deleteGlobalAsset", target);
+    expect(await request("globalAssets", { id: next.id })).toEqual([]);
+    await expect(fs.stat(path.join(library, global.path))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(fs.stat(thumb)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(second, copy.path))).toEqual(await fs.readFile(file));
+    expect((await request("reload", { id: next.id })).assets).toEqual([copy]);
+    expect((await fs.stat(path.join(second, ".clawcut", copy.id + ".jpg"))).size).toBeGreaterThan(
+      0,
+    );
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 it("resumes the last successful project and falls back to the demo while it is unavailable", async () => {
   const { app } = await import("electron");

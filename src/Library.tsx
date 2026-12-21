@@ -1,7 +1,8 @@
 import { Activity, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
+  BookPlus,
   Check,
   Funnel,
   X,
@@ -262,6 +263,9 @@ export function Library({
   noteModified,
   command,
   thumb,
+  globalAssets,
+  globalStatus,
+  promote,
   add,
   remove,
   rename,
@@ -280,6 +284,9 @@ export function Library({
   noteModified: () => void;
   command: (action: string) => void;
   thumb: (a: Asset) => string;
+  globalAssets?: Array<Asset>;
+  globalStatus?: ReactNode;
+  promote?: (a: Asset) => void;
   add: (a: Asset, t?: Clip["track"]) => void;
   remove: (a: Asset) => void;
   rename: (a: Asset) => void;
@@ -288,15 +295,7 @@ export function Library({
   left: number;
   resize: (width: number) => void;
 }) {
-  const [search, setSearch] = useState("");
-  const [type, setType] = useState<MediaType>("all");
-  const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
-  const query = search.trim().toLowerCase();
-  const assets = p.assets.filter(
-    (a) =>
-      (type === "all" || a.kind === type) &&
-      (a.name.toLowerCase().includes(query) || a.originalName?.toLowerCase().includes(query)),
-  );
+  const global = tab === "Global";
   const openNotes = p.notes.filter((n) => n.status === "open").length;
   const updateNote = (next: Note, modified: boolean) => {
     const updated = edit({
@@ -314,153 +313,34 @@ export function Library({
     <aside className="pane library">
       <div className="tabs">
         <button type="button" aria-pressed={tab === "Media"} onClick={() => changeTab("Media")}>
-          <LayoutGrid />
-          Media
+          Assets
+        </button>
+        <button type="button" aria-pressed={global} onClick={() => changeTab("Global")}>
+          Global assets
         </button>
         <button type="button" aria-pressed={tab === "Notes"} onClick={() => changeTab("Notes")}>
           <MessageSquareText />
-          Notes{openNotes > 0 && <b>{openNotes}</b>}
+          <span>Notes</span>
+          {openNotes > 0 && <b>{openNotes}</b>}
         </button>
         {sidebarTrigger}
       </div>
-      {tab === "Media" && (
-        <>
-          <div className="row p-3 gap-2">
-            <label className="search">
-              <Search />
-              <input
-                type="search"
-                aria-label="Search media"
-                value={search}
-                placeholder="Search"
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </label>
-            <MediaFilter value={type} onChange={setType} />
-            <Button className="soft" label="Add media" onClick={() => command("import")}>
-              <Plus />
-              Add
-            </Button>
-          </div>
-          {type !== "all" && (
-            <div className="row px-3 pb-3 text-[12px] text-(--dim)">
-              <Button
-                className="filter-chip"
-                label={`Clear ${typeLabel} filter`}
-                onClick={() => setType("all")}
-              >
-                {typeLabel}
-                <X />
-              </Button>
-              <span role="status">
-                {assets.length} of {p.assets.length}
-              </span>
-            </div>
-          )}
-          <div className="grow overflow-auto px-3">
-            <div className="assets">
-              {assets.map((a) => (
-                <div
-                  className="asset relative"
-                  key={a.id}
-                  onKeyDown={(event) => {
-                    if (event.key === "F2") {
-                      event.preventDefault();
-                      rename(a);
-                    }
-                    if (event.key === "Delete" || event.key === "Backspace") {
-                      event.preventDefault();
-                      remove(a);
-                    }
-                  }}
-                >
-                  <button
-                    type="button"
-                    className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
-                    draggable
-                    onDragStart={(e) => e.dataTransfer.setData("asset", a.id)}
-                    title={"Add " + a.name + " to timeline"}
-                    aria-label={"Add " + a.name + " to timeline"}
-                    onClick={() => add(a)}
-                  >
-                    {a.kind === "audio" ? (
-                      <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
-                    ) : (
-                      <img alt="" src={thumb(a)} />
-                    )}
-                    <span>{time(a.frames).slice(3, 8)}</span>
-                  </button>
-                  <Button
-                    className="remove-asset"
-                    label={"Remove " + a.name + " from project"}
-                    onClick={() => remove(a)}
-                  >
-                    <Trash2 />
-                  </Button>
-                  <div className="filename">
-                    {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
-                    <button
-                      type="button"
-                      className="asset-name"
-                      aria-label={"Rename " + a.name}
-                      title={"Rename " + a.name + " (F2)"}
-                      onClick={() => rename(a)}
-                    >
-                      <span>{a.name}</span>
-                      <Pencil />
-                    </button>
-                    {a.kind === "audio" && (
-                      <Button label={"Add " + a.name + " as music"} onClick={() => add(a, "music")}>
-                        <Plus />
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-            {p.assets.length > 0 && !assets.length && (
-              <div className="grid justify-items-center gap-2 py-6 text-(--dim)">
-                <p role="status">No matching media</p>
-                <button
-                  type="button"
-                  className="soft"
-                  onClick={() => {
-                    setSearch("");
-                    setType("all");
-                  }}
-                >
-                  Show all media
-                </button>
-              </div>
-            )}
-            {!p.assets.length && (
-              <button type="button" className="empty" onClick={() => command("import")}>
-                <Upload />
-                Add recordings, audio or images
-              </button>
-            )}
-          </div>
-          <div className="library-foot">
-            <button type="button" onClick={() => command("card")}>
-              <Type />
-              Add card
-            </button>
-            <button type="button" onClick={() => command("transcript")}>
-              <FileText />
-              Transcript
-            </button>
-            <Button
-              className="col-span-2"
-              label="Delete all assets"
-              disabled={!p.assets.length}
-              onClick={() => command("removeAllAssets")}
-            >
-              <Trash2 />
-              Delete all assets
-            </Button>
-          </div>
-        </>
-      )}
+      {tab !== "Notes" &&
+        (global && globalStatus ? (
+          globalStatus
+        ) : (
+          <AssetGrid
+            key={global ? "global" : "project"}
+            global={global}
+            items={global ? (globalAssets ?? []) : p.assets}
+            command={command}
+            thumb={thumb}
+            add={add}
+            remove={remove}
+            rename={rename}
+            promote={promote}
+          />
+        ))}
       <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
         <div className="grow overflow-auto p-3">
           <div className="row mb-3">
@@ -507,5 +387,195 @@ export function Library({
         change={resize}
       />
     </aside>
+  );
+}
+
+function AssetGrid({
+  items,
+  global,
+  command,
+  thumb,
+  add,
+  remove,
+  rename,
+  promote,
+}: Pick<
+  ComponentProps<typeof Library>,
+  "command" | "thumb" | "add" | "remove" | "rename" | "promote"
+> & {
+  global: boolean;
+  items: Array<Asset>;
+}) {
+  const [search, setSearch] = useState("");
+  const [type, setType] = useState<MediaType>("all");
+  const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
+  const query = search.trim().toLowerCase();
+  const assets = items.filter(
+    (a) =>
+      (type === "all" || a.kind === type) &&
+      (a.name.toLowerCase().includes(query) || a.originalName?.toLowerCase().includes(query)),
+  );
+  return (
+    <>
+      <div className="row p-3 gap-2">
+        <label className="search">
+          <Search />
+          <input
+            type="search"
+            aria-label="Search media"
+            value={search}
+            placeholder="Search"
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <MediaFilter value={type} onChange={setType} />
+        {!global && (
+          <Button className="soft" label="Add media" onClick={() => command("import")}>
+            <Plus />
+            Add
+          </Button>
+        )}
+      </div>
+      {type !== "all" && (
+        <div className="row px-3 pb-3 text-[12px] text-(--dim)">
+          <Button
+            className="filter-chip"
+            label={`Clear ${typeLabel} filter`}
+            onClick={() => setType("all")}
+          >
+            {typeLabel}
+            <X />
+          </Button>
+          <span role="status">
+            {assets.length} of {items.length}
+          </span>
+        </div>
+      )}
+      <div className="grow overflow-auto px-3">
+        <div className="assets">
+          {assets.map((a) => (
+            <div
+              className="asset relative"
+              key={a.id}
+              onKeyDown={(event) => {
+                if (event.key === "F2") {
+                  event.preventDefault();
+                  rename(a);
+                }
+                if (event.key === "Delete" || event.key === "Backspace") {
+                  event.preventDefault();
+                  remove(a);
+                }
+              }}
+            >
+              <button
+                type="button"
+                className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
+                draggable={!global}
+                onDragStart={
+                  global ? (e) => e.preventDefault() : (e) => e.dataTransfer.setData("asset", a.id)
+                }
+                title={"Add " + a.name + (global ? " to project" : " to timeline")}
+                aria-label={"Add " + a.name + (global ? " to project" : " to timeline")}
+                onClick={() => add(a)}
+              >
+                {a.kind === "audio" ? (
+                  <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
+                ) : (
+                  <img alt="" src={thumb(a)} />
+                )}
+                <span>{time(a.frames).slice(3, 8)}</span>
+              </button>
+              {!global && promote && (
+                <Button
+                  className="promote-asset"
+                  label={"Promote " + a.name + " to Global assets"}
+                  onClick={() => promote(a)}
+                >
+                  <BookPlus />
+                </Button>
+              )}
+              <Button
+                className="remove-asset"
+                label={
+                  global
+                    ? "Delete " + a.name + " from Global assets"
+                    : "Remove " + a.name + " from project"
+                }
+                onClick={() => remove(a)}
+              >
+                <Trash2 />
+              </Button>
+              <div className="filename">
+                {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
+                <button
+                  type="button"
+                  className="asset-name"
+                  aria-label={"Rename " + a.name}
+                  title={"Rename " + a.name + " (F2)"}
+                  onClick={() => rename(a)}
+                >
+                  <span>{a.name}</span>
+                  <Pencil />
+                </button>
+                {!global && a.kind === "audio" && (
+                  <Button label={"Add " + a.name + " as music"} onClick={() => add(a, "music")}>
+                    <Plus />
+                  </Button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        {items.length > 0 && !assets.length && (
+          <div className="grid justify-items-center gap-2 py-6 text-(--dim)">
+            <p role="status">No matching media</p>
+            <button
+              type="button"
+              className="soft"
+              onClick={() => {
+                setSearch("");
+                setType("all");
+              }}
+            >
+              Show all media
+            </button>
+          </div>
+        )}
+        {!items.length && !global && (
+          <button type="button" className="empty" onClick={() => command("import")}>
+            <Upload />
+            Add recordings, audio or images
+          </button>
+        )}
+      </div>
+      {global ? (
+        <p className="p-3 text-(--dim) text-[12px] border-t border-(--line)">
+          {items.length
+            ? "Click a thumbnail to copy it into this project."
+            : "Promote an item from Assets to reuse it in any project on this device."}
+        </p>
+      ) : (
+        <div className="library-foot">
+          <button type="button" onClick={() => command("card")}>
+            <Type />
+            Add card
+          </button>
+          <button type="button" onClick={() => command("transcript")}>
+            <FileText />
+            Transcript
+          </button>
+          <Button
+            className="col-span-2"
+            label="Delete all assets"
+            disabled={!items.length}
+            onClick={() => command("removeAllAssets")}
+          >
+            <Trash2 />
+            Delete all assets
+          </Button>
+        </div>
+      )}
+    </>
   );
 }

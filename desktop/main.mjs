@@ -48,6 +48,7 @@ import { clarifyEdit, requestedEdits, requestedAction } from "./edit-intent.mjs"
 import { visualTarget, localVisual } from "./visual-edit.mjs";
 import { inspectClip, inspectionSummary, inspectionContext } from "./clip-inspection.mjs";
 import { openingRepair } from "./opening-hold.mjs";
+import { globalAssets, removeCopy } from "./global-assets.mjs";
 import { assetInsert } from "./asset-insert.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
@@ -523,6 +524,23 @@ function worker(s, job, signal) {
     child.stdin.end(JSON.stringify(job));
   });
 }
+const globals = globalAssets(() => app.getPath("userData"), inside, prepareCopy);
+
+async function prepareCopy(root, file, name, originalName) {
+  const id = randomUUID();
+  const relative = "media/" + id + path.extname(file).toLowerCase();
+  await inside(root, "media");
+  await inside(root, ".clawcut");
+  await fs.copyFile(file, path.join(root, relative), fs.constants.COPYFILE_EXCL);
+  try {
+    const meta = await worker({ root }, { op: "prepare", path: relative });
+    return assetSchema.parse({ ...meta, id, path: relative, name, originalName });
+  } catch (error) {
+    await removeCopy(root, { path: relative, id });
+    throw error;
+  }
+}
+
 async function importMedia(s, one) {
   const result = await dialog.showOpenDialog(win, {
     properties: one ? ["openFile"] : ["openFile", "multiSelections"],
@@ -552,12 +570,7 @@ async function importMedia(s, one) {
   });
   const assets = [];
   for (const file of result.filePaths) {
-    const id = randomUUID();
-    const relative = "media/" + id + path.extname(file).toLowerCase();
-    await inside(s.root, "media");
-    await fs.copyFile(file, path.join(s.root, relative), fs.constants.COPYFILE_EXCL);
-    const meta = await worker(s, { op: "prepare", path: relative });
-    assets.push(assetSchema.parse({ ...meta, id, path: relative, name: path.basename(file) }));
+    assets.push(await prepareCopy(s.root, file, path.basename(file)));
   }
   return assets;
 }
@@ -1363,6 +1376,16 @@ async function request(event, action, data) {
       s.raw = raw;
       return project;
     }
+    case "globalAssets":
+      return globals.list();
+    case "promoteAsset":
+      return globals.promote(s.root, data.asset);
+    case "importGlobalAsset":
+      return globals.import(s.root, data.assetId);
+    case "renameGlobalAsset":
+      return globals.rename(data.assetId, data.name);
+    case "deleteGlobalAsset":
+      return globals.delete(data.assetId);
     case "import": {
       const assets = await importMedia(s, data.one === true);
       if (assets.length) {
@@ -2089,6 +2112,11 @@ app
       const url = new URL(req.url),
         s = session;
       const name = url.pathname.slice(1);
+      const globalThumb = /^global\/([a-f0-9-]{36})\.jpg$/.exec(name);
+      if (s && url.hostname === s.id && globalThumb && z.uuid().safeParse(globalThumb[1]).success) {
+        const file = await globals.thumbnail(globalThumb[1]);
+        return net.fetch(pathToFileURL(file).href, { headers: req.headers });
+      }
       const pending = [s?.pendingAnimation, s?.mcpPreview].find(
         (item) => item && name === "animation/" + item.preview.token + ".mp4",
       );

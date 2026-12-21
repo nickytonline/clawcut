@@ -185,16 +185,29 @@ i {
   padding: 0 16px;
 }
 .tabs {
-  gap: 14px;
-  padding-right: 8px;
+  gap: 10px;
+  padding: 0 6px 0 12px;
   border-bottom: 1px solid var(--line);
 }
 .tabs [data-slot="sidebar-trigger"] {
   margin-left: auto;
   align-self: center;
 }
-@container (width < 260px) {
+@container (width < 320px) {
+  .tabs button[aria-pressed] {
+    gap: 4px;
+    font-size: 12px;
+  }
   .tabs button[aria-pressed] svg {
+    display: none;
+  }
+}
+@container (width < 265px) {
+  .tabs {
+    gap: 7px;
+    padding-left: 8px;
+  }
+  .tabs b {
     display: none;
   }
 }
@@ -316,19 +329,31 @@ textarea::placeholder {
 .thumbnail:hover {
   outline: 1px solid var(--focus);
 }
+.thumbnail[draggable="false"] {
+  cursor: pointer;
+}
+.asset .promote-asset,
 .asset .remove-asset {
   position: absolute;
   top: 4px;
-  right: 4px;
   padding: 5px;
   color: white;
   background: #08090ccf;
 }
+.asset .remove-asset {
+  right: 4px;
+}
+.asset .promote-asset {
+  left: 4px;
+}
+.asset .promote-asset:hover,
+.asset .promote-asset:focus-visible,
 .asset .remove-asset:hover,
 .asset .remove-asset:focus-visible {
   background: #e8e8ed;
   color: #18181b;
 }
+.promote-asset svg,
 .remove-asset svg {
   width: 15px;
   height: 15px;

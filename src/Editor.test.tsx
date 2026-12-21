@@ -284,6 +284,107 @@ const settle = () =>
     });
   });
 
+it("promotes, renames, copies and deletes a global asset independently of the cut", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const source = project.assets[0];
+  const promoted = { ...source, id: "global", path: "media/global.mov" };
+  const renamed = { ...promoted, name: "Intro" };
+  const copy = { ...renamed, id: "copy", path: "media/copy.mov" };
+  let catalog: typeof project.assets = [];
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "preview":
+        return "test.mp4";
+      case "changed":
+        return false;
+      case "globalAssets":
+        return catalog;
+      case "promoteAsset":
+        catalog = [promoted];
+        return promoted;
+      case "renameGlobalAsset":
+        catalog = [renamed];
+        return renamed;
+      case "deleteGlobalAsset":
+        catalog = [];
+        return undefined;
+      case "importGlobalAsset":
+        return copy;
+      default:
+        return [];
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = async (selector: string) => {
+    await act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+    await settle();
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    expect(invoke).not.toHaveBeenCalledWith("globalAssets", expect.anything());
+    await click('[aria-label="Promote Dashboard.mov to Global assets"]');
+    expect(invoke).toHaveBeenCalledWith("promoteAsset", { id: "demo", asset: source });
+    expect(el.querySelector(".tabs [aria-pressed=true]")?.textContent).toBe("Global assets");
+    expect(el.querySelector(".thumbnail img")?.getAttribute("src")).toBe(
+      "cut://demo/global/global.jpg",
+    );
+    expect(el.querySelector('[aria-label="Delete all assets"]')).toBeNull();
+    await click('[aria-label="Rename Dashboard.mov"]');
+    const input = el.querySelector<HTMLInputElement>("dialog input")!;
+    await act(async () => {
+      input.setRangeText("Intro", 0, input.value.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("dialog .primary");
+    expect(invoke).toHaveBeenCalledWith("renameGlobalAsset", {
+      id: "demo",
+      assetId: "global",
+      name: "Intro",
+    });
+    expect(el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')?.disabled).toBe(true);
+    await click('[aria-label="Add Intro to project"]');
+    expect(invoke).toHaveBeenCalledWith("importGlobalAsset", { id: "demo", assetId: "global" });
+    expect(el.querySelectorAll(".asset")).toHaveLength(7);
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    await click(".tabs button:nth-child(2)");
+    await click('[aria-label="Delete Intro from Global assets"]');
+    expect(el.querySelector("dialog")?.textContent).toContain(
+      "Copies in projects will stay intact",
+    );
+    await click("dialog .soft");
+    expect(invoke).not.toHaveBeenCalledWith("deleteGlobalAsset", expect.anything());
+    await click('[aria-label="Delete Intro from Global assets"]');
+    await click("dialog .primary");
+    expect(invoke).toHaveBeenCalledWith("deleteGlobalAsset", { id: "demo", assetId: "global" });
+    expect(el.querySelectorAll(".asset")).toHaveLength(0);
+    await click(".tabs button:first-child");
+    expect(el.querySelector('[aria-label="Add Dashboard.mov to timeline"]')).toBeTruthy();
+    expect(el.querySelector('[aria-label="Add Intro to timeline"]')).toBeTruthy();
+    await click('[aria-label^="Undo"]');
+    expect(el.querySelectorAll(".asset")).toHaveLength(6);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("exports from the toolbar and File menu without opening a dialog in the editor", async () => {
   const { sample } = await import("./sample");
   const project = sample();
@@ -778,7 +879,7 @@ it("shares inline note selection with timeline flags and saves text and status i
     const tabs = el.querySelectorAll<HTMLButtonElement>(".tabs button");
     await act(async () => tabs[0].click());
     expect(flag()).toBe(flags[1]);
-    await act(async () => tabs[1].click());
+    await act(async () => tabs[2].click());
     expect(cards[1].querySelector("textarea")?.value).toBe("Aligned with narration.");
     await act(async () => cards[0].querySelector("button")!.click());
     expect(el.querySelector(".tc")?.textContent).toBe("00:00:08:00");

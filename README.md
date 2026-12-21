@@ -40,9 +40,16 @@ last until you close or reload the page.
 2. Import recordings, images, voiceover and music. Clawcut copies originals
    into `media/` and prepares thumbnails and waveforms. Click to append,
    or drag an asset to its track. Audio defaults to Voice. The plus next to
-   an audio filename adds it as Music.
-   Deleting a timeline clip keeps the asset in Media. To remove the asset,
-   click its trash icon in Media. Clawcut shows how many timeline clips will
+   an audio filename adds it as Music. In **Assets**, click a name or press
+   F2 to rename it. You can still search for the original filename.
+
+   To reuse an asset, click the book-plus icon on its thumbnail. **Global assets**
+   keeps a separate copy on this device. Click its thumbnail there to copy it
+   into the current project, then use it as usual from **Assets**. Renaming or
+   deleting a global asset leaves all project copies intact.
+
+   Deleting a timeline clip keeps the asset in **Assets**. To remove the asset,
+   click its trash icon there. Clawcut shows how many timeline clips will
    also be removed before you confirm. Undo restores them together. Both
    the original file and the copy in `media/` stay on disk.
 3. Drag to reorder video, drag a selected edge to trim, or double-click a
