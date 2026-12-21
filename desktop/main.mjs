@@ -1363,6 +1363,7 @@ async function request(event, action, data) {
             controller.signal,
             s.log,
             worker,
+            { resolveAsset: (asset) => inside(s.root, asset.path) },
           )
         : await renderPicture(s, p, request, clip, undefined, { script }, controller.signal, s.log);
       controller.signal.throwIfAborted();
@@ -1747,7 +1748,10 @@ async function request(event, action, data) {
                 controller.signal,
                 log,
                 worker,
-                (scene, count) => options.publish({ ...job, phase: "running", scene, count }),
+                {
+                  progress: (scene, count) =>
+                    options.publish({ ...job, phase: "running", scene, count }),
+                },
               )
             : await renderPicture(
                 s,

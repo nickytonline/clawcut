@@ -1,40 +1,69 @@
 import { z } from "zod";
 
-const scenes = z
-  .array(
-    z.strictObject({
-      name: z
-        .string()
-        .trim()
-        .min(1)
-        .max(80)
-        .regex(/^[^/\\\p{Cc}\p{Cf}]+$/u),
-      caption: z
-        .string()
-        .trim()
-        .max(120)
-        .refine((value) => !/[\p{Cc}]/u.test(value.replaceAll("\n", "")))
-        .optional(),
-      narration: z
-        .string()
-        .trim()
-        .max(180)
-        .regex(/^[^<>\p{Cc}]*$/u)
-        .optional(),
-      frames: z.int().min(1).max(300),
-    }),
-  )
-  .min(1)
-  .max(10)
-  .refine((list) => list.reduce((n, scene) => n + scene.frames, 0) <= 1800);
+const scene = z.strictObject({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^[^/\\\p{Cc}\p{Cf}]+$/u),
+  caption: z
+    .string()
+    .trim()
+    .max(120)
+    .refine((value) => !/[\p{Cc}]/u.test(value.replaceAll("\n", "")))
+    .optional(),
+  narration: z
+    .string()
+    .trim()
+    .max(180)
+    .regex(/^[^<>\p{Cc}]*$/u)
+    .optional(),
+  frames: z.int().min(1).max(300),
+});
+
+// Only a reviewed local MCP proposal can select existing Media. Keep the
+// model-authored composition schema separate, including for automatic appends.
+const mediaScene = scene
+  .extend({
+    assetId: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+      .optional(),
+    offset: z.int().nonnegative().optional(),
+  })
+  .refine((item) => item.offset === undefined || item.assetId !== undefined);
+
+const scenes = <T extends typeof scene | typeof mediaScene>(item: T) =>
+  z
+    .array(item)
+    .min(1)
+    .max(10)
+    .refine((list) => list.reduce((n, scene) => n + scene.frames, 0) <= 1800);
 
 export const composition = z.strictObject({
-  scenes,
+  scenes: scenes(scene),
   audio: z.boolean(),
   script: z.string().trim().min(1).max(10_500),
 });
-export const compositionPreview = composition.omit({ script: true }).extend({ token: z.uuid() });
+export const mediaComposition = composition.extend({ scenes: scenes(mediaScene) });
+export const compositionPreview = mediaComposition
+  .omit({ script: true })
+  .extend({ token: z.uuid() });
 export type CompositionPreview = z.infer<typeof compositionPreview>;
+
+export function validSceneSources(
+  scenes: CompositionPreview["scenes"],
+  assets: ReadonlyArray<{ id: string; kind: string; frames: number }>,
+) {
+  return scenes.every(({ assetId, offset, frames }) => {
+    if (!assetId) return offset === undefined;
+    const asset = assets.find((a) => a.id === assetId);
+    return asset?.kind === "image"
+      ? offset === undefined
+      : asset?.kind === "video" && (offset ?? 0) + frames <= asset.frames;
+  });
+}
 
 type Turn = { question: string; answer: string; review?: unknown; skillDraft?: unknown };
 function command(text: string) {

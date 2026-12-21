@@ -1,4 +1,4 @@
-import { composition } from "./composition.js";
+import { mediaComposition } from "./composition.js";
 import { z } from "zod";
 import { domainRule } from "./domains.js";
 import { reply, editorAction } from "./model.js";
@@ -73,7 +73,7 @@ export const allowDomain = z.strictObject({
 export const videoProgram = z.strictObject({ script: z.string().trim().min(1).max(10_500) });
 export const proposeComposition = z.strictObject({
   name: z.literal("propose_composition"),
-  arguments: composition,
+  arguments: mediaComposition,
 });
 export const proposeClipEdit = z.strictObject({
   name: z.literal("propose_clip_edit"),

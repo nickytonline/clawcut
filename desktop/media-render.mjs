@@ -46,6 +46,34 @@ export async function* exactBytes(input, size) {
   }
 }
 
+// The guest receives only the selected RGB range, never the container or its
+// audio. Expose the first frame during setup and advance once per frame(t).
+function withVideoSource(script) {
+  return `import zlib
+_clip = open("/sandbox/work/clip.z", "rb")
+_decoder = zlib.decompressobj()
+def _picture():
+    remaining = width * height * 3
+    data = bytearray()
+    while remaining:
+        chunk = _decoder.unconsumed_tail or _clip.read(65536)
+        if not chunk:
+            raise ValueError("Missing picture")
+        raw = _decoder.decompress(chunk, remaining)
+        remaining -= len(raw)
+        data.extend(raw)
+    return Image.frombytes("RGB", (width,height), bytes(data))
+source = _picture()
+${script}
+_draw = frame
+def frame(t):
+    global source
+    if t > 0:
+        source = _picture()
+    return _draw(t)
+`;
+}
+
 // Never mount project paths, share the gateway agent's credentials or allow
 // project domains here. A disposable sandbox receives only raw RGB and code.
 export async function renderOffline(cli, directory, pixels, job, signal, log) {
@@ -56,7 +84,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
   if (
     ![720, 1280].includes(width) ||
     width * height !== 720 * 1280 ||
-    (streaming ? spec.mode !== "pixels" || spec.audio : pixels.length !== frameBytes)
+    (streaming ? spec.mode !== "pixels" : pixels.length !== frameBytes)
   ) {
     throw Error("Invalid render canvas");
   }
@@ -152,6 +180,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
     }
     ready = true;
     log?.record("Broker", "render.ready", "Verified offline media sandbox");
+    const payload = streaming ? { ...job, script: withVideoSource(spec.script) } : job;
     const child = spawn(cli, [...args, ...command], {
       ...options,
       stdio: ["pipe", "pipe", "ignore"],
@@ -166,7 +195,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
       await Promise.all([
         closed,
         pipeline(
-          [Buffer.from(JSON.stringify(job) + "\n"), pixels ?? Buffer.alloc(frameBytes)],
+          [Buffer.from(JSON.stringify(payload) + "\n"), pixels ?? Buffer.alloc(frameBytes)],
           child.stdin,
         ),
         pipeline(

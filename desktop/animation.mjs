@@ -60,8 +60,7 @@ export function animationDecision(input, value) {
   return "answer" in result ? result : { animation: result };
 }
 
-// The runner expects one still on stdin. For clips it receives a blank canvas
-// and reads the verified upload one frame at a time inside OpenShell.
+// Adapt the single-clip edit API to the same frame function used by scenes.
 export function clipProgram(value, clip) {
   const { script } = videoProgram.parse(value);
   return recipe.parse({
@@ -71,29 +70,16 @@ export function clipProgram(value, clip) {
     script:
       script +
       `
-import zlib
-_clip = open("/sandbox/work/clip.z", "rb")
-_decoder = zlib.decompressobj()
-def _picture():
-    remaining = width * height * 3
-    data = bytearray()
-    while remaining:
-        chunk = _decoder.unconsumed_tail or _clip.read(65536)
-        if not chunk:
-            raise ValueError("Missing picture")
-        raw = _decoder.decompress(chunk,remaining)
-        remaining -= len(raw)
-        data.extend(raw)
-    return Image.frombytes("RGB",(width,height),bytes(data))
 def frame(t):
-    i = round(t * (frames - 1))
-    image = _picture()
-    return edit(image, i)
+    return edit(source, round(t * (frames - 1)))
 `,
   });
 }
 export async function makeAnimation(cli, file, portrait, value, signal, log, clip) {
-  const spec = clip ? clipProgram(value, clip) : recipe.parse(value);
+  const spec = clip && !value.mode ? clipProgram(value, clip) : recipe.parse(value);
+  if (clip && (clip.frames !== spec.frames || (clip.audio && spec.audio))) {
+    throw Error("Invalid clip duration or audio.");
+  }
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-render-"));
   const orientation = portrait ? "portrait" : "landscape";
   const width = portrait ? 720 : 1280,
@@ -160,7 +146,13 @@ export async function makeAnimation(cli, file, portrait, value, signal, log, cli
     signal.throwIfAborted();
     return {
       bytes,
-      preview: { ...result, frames: spec.frames, audio: clip?.audio ?? spec.audio, width, height },
+      preview: {
+        ...result,
+        frames: spec.frames,
+        audio: !!clip?.audio || spec.audio,
+        width,
+        height,
+      },
     };
   } finally {
     await fs.rm(dir, { recursive: true, force: true });

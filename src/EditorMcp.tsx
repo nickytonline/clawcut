@@ -25,7 +25,7 @@ import {
 import type { Project, EditorAction } from "./model";
 import { OpeningComparison } from "./OpeningComparison";
 import { CompositionReview } from "./CompositionReview";
-import { compositionPreview } from "./composition";
+import { compositionPreview, validSceneSources } from "./composition";
 import type { CompositionPreview } from "./composition";
 import { Modal } from "./ui";
 
@@ -335,6 +335,10 @@ export function EditorMcp({
       try {
         let next: Project | undefined;
         if (call.name === "propose_composition") {
+          if (!validSceneSources(call.arguments.scenes, project.assets)) {
+            respond({ error: "source" });
+            return;
+          }
           if (project.assets.length + call.arguments.scenes.length > 500) {
             respond({ error: true });
             return;
@@ -490,10 +494,38 @@ export function EditorMcp({
         {toggle}
         <Modal title={composing ? "Review sequence" : "Review custom clip edit"} close={dismiss}>
           {composing ? (
-            <p>
-              A local MCP client proposes {call.arguments.scenes.length} new clips. Clawcut runs the
-              supplied Python offline in OpenShell.
-            </p>
+            <>
+              <p>
+                Clawcut runs the proposed Python offline in a separate OpenShell sandbox for each
+                scene.
+              </p>
+              {!sequence && (
+                <ol className="my-3 max-h-48 space-y-2 overflow-auto text-sm">
+                  {call.arguments.scenes.map((scene, index) => {
+                    const source = project.assets.find((a) => a.id === scene.assetId);
+                    const first = scene.offset ?? 0;
+                    return (
+                      <li key={index} className="break-words">
+                        <strong>
+                          {index + 1}. {scene.name}
+                        </strong>{" "}
+                        · {Number((scene.frames / fps).toFixed(2))}s
+                        <div className="text-zinc-300">
+                          {source?.name ?? "Blank canvas"}
+                          {source?.kind === "video" &&
+                            ` · frames ${first}–${first + scene.frames - 1} · no source audio`}
+                        </div>
+                        {scene.caption && <div>Caption · {scene.caption}</div>}
+                        {scene.narration && <div>Narration · {scene.narration}</div>}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+              <p className="my-2 text-sm text-zinc-300">
+                Only the listed pictures go into each render. The project folder stays on this Mac.
+              </p>
+            </>
           ) : (
             <>
               <p className="my-2 break-words">{call.arguments.description}</p>
@@ -527,7 +559,7 @@ export function EditorMcp({
               apply={(replace) => void approve(mode, replace)}
             />
           )}
-          {rendering && <p role="status">Rendering offline…</p>}
+          {rendering && <p role="status">Rendering offline in OpenShell…</p>}
           {error && <p role="alert">{error}</p>}
           {stale && <p role="alert">The editor changed or is busy. Request a fresh preview.</p>}
           <div className="row mt-4 justify-end">

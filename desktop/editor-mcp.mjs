@@ -37,6 +37,7 @@ import { webCalls, webTools, WebError } from "./web.mjs";
 import { connectSocket, socketPath } from "./mcp-socket.mjs";
 
 const revision = z.uuid();
+const instructions = `Prefer Clawcut tools for project work. Read get_editor_state before each edit or command. Use propose_edits for ordinary timeline edits. For new visuals, animation, narration or music, send a program to propose_composition. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut.`;
 const filename = z
   .string()
   .min(1)
@@ -69,12 +70,15 @@ export function catalog(local = false) {
     return {
       name,
       description:
-        local && name !== "get_editor_state"
-          ? (name === "propose_edits"
-              ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
-              : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
-            " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review."
-          : description,
+        local && name === "get_editor_state"
+          ? description +
+            " Prefer propose_composition for new footage using Media IDs and propose_clip_edit for existing clips. Clawcut runs both in offline OpenShell."
+          : local
+            ? (name === "propose_edits"
+                ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
+                : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
+              " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review."
+            : description,
       inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
       annotations: { readOnlyHint: name === "get_editor_state", openWorldHint: false },
     };
@@ -102,7 +106,7 @@ export function catalog(local = false) {
       {
         name: "propose_composition",
         description:
-          "Propose a new sequence from scratch. Read the current revision first. Supply one name and duration in frames per scene. Canvas 1280x720 or portrait 720x1280. " +
+          "Preferred workflow for creating footage, animation and sound in Clawcut. Read the revision first. Canvas 1280x720 or portrait 720x1280. Each scene may reference one image or video assetId from get_editor_state. For video, offset is the optional zero-based source frame (default 0). The range must fit. Inside frame(t), source is the fitted still or current video frame. Original sound is excluded. Use source.copy() before drawing. " +
           programGuide +
           " Returns pending_review. Even in direct mode, the person chooses whether to render offline in OpenShell, then append or replace the cut.",
         inputSchema: z.toJSONSchema(proposeComposition.shape.arguments.extend({ revision }), {
@@ -361,6 +365,11 @@ export function editorBridge(active, send, inspect, web) {
             "Save the current project or discard unsaved changes in Clawcut before opening another project.",
           );
         }
+        if (response?.error === "source") {
+          throw new EditorError(
+            "Read get_editor_state and choose an image or video assetId from Media. Only videos accept offset. The requested frames must fit the source.",
+          );
+        }
         if (response?.error === "create") {
           throw new EditorError(
             "Could not create the project. Choose a new or empty folder in an existing writable directory, then read the editor state again.",
@@ -475,7 +484,7 @@ class EditorTransport extends StdioServerTransport {
 }
 
 function serve(socket, dispatch, list) {
-  const server = new Server(identity, { capabilities });
+  const server = new Server(identity, { capabilities, instructions });
   registerSkills(server, list);
   let seen;
   server.setRequestHandler(ListToolsRequestSchema, () => ({ ...complete, tools: catalog(true) }));
