@@ -271,6 +271,166 @@ it("exports from the toolbar and File menu without opening a dialog in the edito
   }
 });
 
+it("adds a ChatGPT subscription from the model picker without switching or sending until chosen", async () => {
+  const { sample } = await import("./sample");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let catalog: Array<string> = [];
+  const connect = vi
+    .fn<() => Promise<boolean>>()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const invoke = vi.fn(async (action: string, data?: { choice?: string }) => {
+    switch (action) {
+      case "settings":
+        return {};
+      case "chooseModel":
+        return data?.choice;
+      case "open":
+        return { id: "saved", project: sample() };
+      case "models":
+        return ["test:local"];
+      case "chatgptModels":
+        return catalog;
+      case "connectChatGPT":
+        return connect();
+      case "agentStatus":
+        return "ready";
+      case "ask":
+        return { answer: "A demo", edits: [] };
+      case "conversation":
+      case "reports":
+      case "skills":
+        return [];
+      default:
+        return null;
+    }
+  });
+  let dispatch: (action: string) => void = vi.fn();
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (fn: typeof dispatch) => {
+      dispatch = fn;
+      return () => {};
+    },
+  });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const button = (label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>("dialog button")).find(
+      (item) => item.textContent?.trim() === label,
+    )!;
+  const click = (label: string) => act(async () => button(label).click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => dispatch("open"));
+    await settle();
+    const picker = el.querySelector<HTMLSelectElement>('[aria-label="Model provider"]')!;
+    const choose = (value: string) =>
+      act(async () => {
+        picker.value = value;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    const draft = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      draft.setRangeText("Summarize this");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(picker.value).toBe("test:local");
+    expect(picker.textContent).toContain("Add ChatGPT subscription");
+    await choose("@subscription");
+    expect(picker.value).toBe("test:local");
+    await click("Sign in with ChatGPT");
+    await settle();
+    expect(el.querySelector("dialog")?.textContent).not.toContain("Finish sign-in");
+    await click("Sign in with ChatGPT");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("connectChatGPT", { id: "saved" });
+    expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
+    catalog = ["gpt-5.5", "gpt-5.6"];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await settle();
+    expect(picker.value).toBe("test:local");
+    expect(picker.textContent).toContain("ChatGPT · gpt-5.5");
+    await click("gpt-5.6");
+    expect(el.querySelector("dialog")).toBeNull();
+    expect(draft.value).toBe("Summarize this");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("chooseModel", { id: "saved", choice: "@chatgpt/gpt-5.6" });
+    expect(picker.value).toBe("@chatgpt/gpt-5.6");
+    expect(el.querySelector(".composer")?.textContent).toContain("ChatGPT (plan)");
+    const direct = el.querySelector<HTMLInputElement>('.composer input[type="checkbox"]')!;
+    expect(direct.checked).toBe(true);
+    await act(async () => el.querySelector<HTMLButtonElement>(".composer .context")!.click());
+    expect(el.querySelector("dialog")).toBeNull();
+    expect(JSON.parse(el.querySelector(".composer pre")!.textContent).question).toBe(
+      "Summarize this",
+    );
+    expect(invoke.mock.calls.some(([action]) => action === "ask")).toBe(false);
+    const send = () => el.querySelector<HTMLButtonElement>(".send")!;
+    await act(async () => send().click());
+    await settle();
+    expect(invoke).toHaveBeenCalledWith(
+      "ask",
+      expect.objectContaining({
+        provider: "chatgpt",
+        model: "gpt-5.6",
+        remote: true,
+        question: "Summarize this",
+      }),
+    );
+    await act(async () => direct.click());
+    const enter = () =>
+      act(async () => {
+        draft.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+    await act(async () => {
+      draft.setRangeText("One more question");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await enter();
+    expect(el.querySelector("dialog")).toBeNull();
+    expect(el.querySelector(".composer")?.textContent).toContain("Send once");
+    expect(invoke.mock.calls.filter(([action]) => action === "ask")).toHaveLength(1);
+    await act(async () => el.querySelector<HTMLButtonElement>(".composer button.soft")!.click());
+    expect(draft.value).toBe("One more question");
+    expect(el.querySelector(".composer")?.textContent).not.toContain("Send once");
+    await enter();
+    await act(async () => el.querySelector<HTMLButtonElement>(".composer button.primary")!.click());
+    await settle();
+    expect(invoke.mock.calls.filter(([action]) => action === "ask")).toHaveLength(2);
+    expect(direct.checked).toBe(false);
+    catalog = [];
+    await act(async () => picker.focus());
+    await settle();
+    await act(async () => {
+      draft.setRangeText("Again");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(picker.value).toBe("@chatgpt/gpt-5.6");
+    expect(send().disabled).toBe(true);
+    await choose("test:local");
+    expect(send().disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    localStorage.removeItem("clawcut.sendWithoutAsking");
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows agent proposals for review and makes applied edits undoable", async () => {
   const { sample } = await import("./sample");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -683,8 +843,7 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
     await settle();
     expect(composer.textContent).toContain("Headshot.JPEG");
     await click(".composer .context");
-    const prompt = el.querySelector("dialog pre")!.textContent;
-    await click('dialog [aria-label="Close"]');
+    const prompt = composer.querySelector("pre")!.textContent;
     expect(prompt).not.toContain("Headshot.JPEG");
     expect(JSON.parse(prompt).reference.id).toBe("still");
     await click(".send");

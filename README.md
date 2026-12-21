@@ -276,7 +276,7 @@ from this clip.” Clawcut uses the selection when you send the message, even
 if the last edit was on a different clip. Check **Timeline context** to see
 the selected filename and track. The analysis checks both ends and preserves
 pauses in the middle. In the demo, select the voiceover because the Overview
-video has no embedded audio. Remote providers still require confirmation.
+video has no embedded audio.
 
 ### OpenShell setup
 
@@ -313,9 +313,10 @@ anywhere through the file picker. The editor copies it into the project's
    [bridge](desktop/sandbox/bridge.mjs) and a separate
    [offline media image](desktop/media-sandbox/Dockerfile).
    No host OpenClaw install or external project mount is needed.
-3. Start [Ollama](https://ollama.com/) with a local model. For example,
-   run `ollama pull qwen2.5:7b`. Start Clawcut with `npm start` and open a
-   saved project.
+3. For local models, start [Ollama](https://ollama.com/) and run
+   `ollama pull qwen2.5:7b` or choose another installed model. You can
+   skip Ollama if you use a [ChatGPT plan](#optional-chatgpt-plan).
+   Start Clawcut with `npm start` and open a saved project.
 
 To reproduce the isolation check, generate a two-second test recording
 outside the project, import it, and place it on the voice track.
@@ -332,11 +333,20 @@ on each side, the proposed duration is 36 frames (1.2 seconds).
 
 ### Optional ChatGPT plan
 
-Ollama stays selected by default. To use your ChatGPT plan, open a saved
-project and choose **Settings → Sign in with ChatGPT** on macOS. In
-Terminal, follow OpenClaw’s browser sign-in and approve plan sharing.
-Return to Settings, choose **Refresh models**, then select **ChatGPT**
-and an available model in the Agent panel.
+Ollama is the initial default. To use an eligible ChatGPT subscription without
+an API key, finish [OpenShell setup](#openshell-setup) and open a saved
+project in the desktop app.
+
+1. Open the model picker at the bottom of the Agent panel and choose
+   **+ Add ChatGPT subscription…**.
+2. On macOS, choose **Sign in with ChatGPT** and confirm **Open Terminal**.
+   Follow OpenClaw’s browser sign-in and approve plan sharing.
+3. Return to Clawcut. Choose one of the models that appears in the dialog.
+   Closing the dialog without choosing keeps your previous model and draft.
+
+You can also sign in from **Settings**. To check access again, choose
+**Manage ChatGPT subscription…** in the picker, then **Check connection**.
+**Refresh models** reloads the local list after a terminal setup.
 
 For a terminal setup, run `npm run setup:chatgpt` or combine it with the
 image build using `npm run setup:openclaw -- --chatgpt`. The script
@@ -348,8 +358,8 @@ to check access after plan or workspace changes. A browser or Codex CLI
 login alone does not grant OpenClaw access.
 
 Clawcut keeps this provider’s OpenClaw state in `~/.clawcut/chatgpt`,
-separate from your project and global OpenClaw configuration. After you
-confirm each request, the desktop uses [stateless inference](https://docs.openclaw.ai/cli/infer)
+separate from your project and global OpenClaw configuration. When you
+send a message, the desktop uses [stateless inference](https://docs.openclaw.ai/cli/infer)
 with the fixed editor instructions and approved text on standard input.
 This helper cannot run an agent turn or call tools. The project agent
 still runs inside OpenShell. **OpenAI API** is a separate, API-key-billed
@@ -379,6 +389,12 @@ choice. Clawcut never switches from your plan to API billing automatically.
   model receives. It includes the question, timeline IDs, frame timings,
   selected clip, playhead, layout, mute and fade settings, beat times and
   review notes. Keep sensitive information out of requests and notes.
+- Choosing a ChatGPT plan model or **OpenAI API** opts into that provider.
+  Send or Enter submits your message and timeline text directly. Expand
+  **Timeline context** in the composer to inspect the text. Uncheck **Send
+  without asking** to see **Send once** and **Cancel** in the composer before
+  each remote request. Clawcut remembers this preference on this device
+  across projects and both remote providers.
 - Clawcut remembers the last model you explicitly picked on this device
   across projects and restarts. An unavailable choice stays visible until
   you reconnect or select another model.
@@ -398,8 +414,8 @@ choice. Clawcut never switches from your plan to API billing automatically.
   music keep their timing. Undo reverses the insertion. Without a duration,
   images use their imported default (usually five seconds) and videos use
   their full length.
-- The **OpenAI API** option requires `OPENAI_API_KEY` in the desktop environment,
-  a model selection and native confirmation of each request. Clawcut never
+- The **OpenAI API** option requires `OPENAI_API_KEY` in the desktop environment.
+  Clawcut never
   attaches media, file paths or transcript phrases. Check any text you type
   into questions and notes, including earlier discussion in the active chat.
 - Every request uses the live timeline and up to three recent turns in this

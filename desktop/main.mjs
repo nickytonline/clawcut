@@ -1076,8 +1076,16 @@ async function request(event, action, data) {
   if (action === "ask") {
     const chat = chatId.parse(data.chatId);
     const message = z.string().trim().min(1).max(1500).parse(data.question);
-    const remote = data.provider === "chatgpt" ? "chatgpt" : data.remote === true;
-    const model = remote === true ? "gpt-4.1-mini" : modelName.parse(data.model);
+    // Only an explicit provider selection can route text off this computer.
+    const provider = z.enum(["chatgpt", "openai"]).optional().parse(data.provider);
+    if (Boolean(provider) !== (data.remote === true)) {
+      throw Error("Choose a model provider before sending.");
+    }
+    const remote = provider === "chatgpt" ? "chatgpt" : provider === "openai";
+    const model = modelName.parse(data.model);
+    if (remote === true && model !== "gpt-4.1-mini") {
+      throw Error("Choose an available OpenAI API model.");
+    }
     if (s.asking) {
       throw Error(s.asking.label + " is still working. Wait or cancel the active request.");
     }
@@ -1116,28 +1124,12 @@ async function request(event, action, data) {
       if (!repair && remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
         throw Error("Connect ChatGPT in Settings and select an available model.");
       }
-      controller.signal.throwIfAborted();
-      const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
-      if (remote && !repair && !placement) {
-        const result = await dialog.showMessageBox(win, {
-          message:
-            remote === "chatgpt"
-              ? "Send this text to ChatGPT (" + model + ") using your plan?"
-              : "Send this text to OpenAI using API billing?",
-          detail: requestPrompt,
-          buttons: ["Cancel", "Send once"],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        if (result.response !== 1) {
-          throw Error("Request cancelled");
-        }
-      }
       if (session !== s) {
         throw Error("Project changed. Ask again.");
       }
       controller.signal.throwIfAborted();
       s.pendingImage = undefined;
+      const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
       s.pendingAnimation = undefined;
       const direct =
         !drafting &&

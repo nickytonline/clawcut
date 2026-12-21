@@ -36,6 +36,7 @@ import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
 import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
+import { ChatGPTSubscription, useChatGPTModels } from "./ChatGPTSubscription";
 import { AssetPicker, AssetReference } from "./AgentAsset";
 import { OpeningComparison } from "./OpeningComparison";
 import { ChatPicker } from "./ChatPicker";
@@ -50,15 +51,7 @@ const notesPrompt =
 const promptLimit = 1500;
 const seconds = (n: number) => Number((n / fps).toFixed(2)) + "s";
 
-export function useChatGPTModels(id?: string) {
-  return useQuery({
-    queryKey: ["chatgptModels", id],
-    enabled: Boolean(id),
-    retry: false,
-    queryFn: async () =>
-      modelName.array().parse(await window.desktop.invoke("chatgptModels", { id })),
-  });
-}
+const directSendKey = "clawcut.sendWithoutAsking";
 
 export function Agent({
   sidebarTrigger,
@@ -115,6 +108,15 @@ export function Agent({
   const choice = selection ?? preference.data ?? "";
   const [text, setText] = useState(""),
     [inspect, setInspect] = useState(false);
+  const [directSend, setDirectSend] = useState(() => {
+    try {
+      return localStorage.getItem(directSendKey) !== "false";
+    } catch {
+      // If a saved preference is unreadable, keep review available.
+      return false;
+    }
+  });
+  const [confirming, setConfirming] = useState(false);
   const agent = useQuery({
     queryKey: ["agentStatus", id],
     enabled: Boolean(id),
@@ -154,9 +156,13 @@ export function Agent({
   const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
   const memory = chatContext(project, messages ?? []);
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
+  const [showSubscription, setShowSubscription] = useState(false);
   const chatGPTModels = useChatGPTModels(id);
+  const hasSubscription = Boolean(chatGPTModels.data?.length);
   const subscription = choice.startsWith("@chatgpt/");
-  const remote = choice === "@openai" || subscription;
+  const provider = subscription ? "chatgpt" : choice === "@openai" ? "openai" : undefined;
+  const remote = Boolean(provider);
+  const destination = subscription ? "ChatGPT (plan)" : "OpenAI (API billing)";
   const model = subscription
     ? choice.slice("@chatgpt/".length)
     : remote
@@ -166,11 +172,18 @@ export function Agent({
   const unavailable = missingLocal || (subscription && !chatGPTModels.data?.includes(model));
   const list = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const cancelReview = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (confirming) {
+      cancelReview.current?.focus();
+    }
+  }, [confirming]);
   const [referenceId, setReferenceId] = useState<string>();
   const reference = project.assets.find((a) => a.id === referenceId);
   const [dragging, setDragging] = useState(false);
   function attach(asset?: Asset) {
     setReferenceId(asset?.id);
+    setConfirming(false);
     composer.current?.focus();
   }
   const historyIndex = useRef<number | undefined>(undefined);
@@ -178,12 +191,14 @@ export function Agent({
   const remaining = promptLimit - prefix.length;
   function selectModel(value: string) {
     setInspect(false);
+    setConfirming(false);
     choose(value);
     if (id) {
       saveChoice.mutate(value);
     }
   }
   function changeDraft(value: string) {
+    setConfirming(false);
     historyIndex.current = undefined;
     setText(value);
   }
@@ -205,6 +220,7 @@ export function Agent({
       changeDraft("");
     } else {
       historyIndex.current = index;
+      setConfirming(false);
       setText(history[index].question);
     }
     return true;
@@ -304,7 +320,7 @@ export function Agent({
           referenceId: requestReference,
           prompt: requestPrompt,
           remote,
-          provider: subscription ? "chatgpt" : undefined,
+          provider,
           model,
         }),
       );
@@ -427,7 +443,7 @@ export function Agent({
     status === "restarting" ||
     updatingHistory ||
     (!!id && (agent.isPending || preference.isPending || prior.isPending || skills.isPending));
-  function send() {
+  function send(confirmed = false) {
     if (!id) {
       save();
       return;
@@ -435,6 +451,11 @@ export function Agent({
     if (!text.trim() || waiting || sending.current) {
       return;
     }
+    if (remote && !directSend && !(confirmed && confirming)) {
+      setConfirming(true);
+      return;
+    }
+    setInspect(false);
     setError("");
     // The previous proposal stays in history as unapplied. Only the new
     // response can become a proposal, always relative to the live project.
@@ -844,13 +865,37 @@ export function Agent({
         {saveChoice.isError && (
           <p role="alert">Couldn’t save the model preference on this device.</p>
         )}
-        {remote && (
-          <p>
-            {subscription ? "ChatGPT (plan)" : "OpenAI (API billing)"} will receive your question,
-            clip timings, settings and notes
-            {memory ? ", including recent chat context and edit outcomes" : ""}.
-            {activeSkill && " Skill instructions are included."} Review before sending.
-          </p>
+        {subscription && unavailable && (
+          <button type="button" className="context" onClick={() => setShowSubscription(true)}>
+            ChatGPT unavailable · Reconnect
+          </button>
+        )}
+        {remote && !unavailable && (
+          <div className="mb-2 border-b border-zinc-700 pb-2 text-[12px] text-zinc-300">
+            <strong className="text-zinc-100">{destination}</strong> requests include your message,
+            clip timings, settings and notes{memory && ", recent chat and edit outcomes"}
+            {activeSkill && ", plus skill instructions"}
+            {reference && ", and asset metadata"}. Media stays local.
+            <label className="mt-1.5 flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={directSend}
+                disabled={task.isPending}
+                onChange={(e) => {
+                  setConfirming(false);
+                  setDirectSend(e.target.checked);
+                  try {
+                    localStorage.setItem(directSendKey, String(e.target.checked));
+                  } catch {
+                    setError(
+                      "Couldn’t save this preference. It applies until you close the project.",
+                    );
+                  }
+                }}
+              />
+              Send without asking
+            </label>
+          </div>
         )}
         {id && !remote && (missingLocal || models.isError || models.data?.length === 0) && (
           <button type="button" className="context" onClick={() => void models.refetch()}>
@@ -913,8 +958,13 @@ export function Agent({
             }
           }}
         />
-        <div className="flex items-center gap-3">
-          <button type="button" className="context" onClick={() => setInspect(true)}>
+        <div className="flex flex-wrap items-center justify-between gap-0.5">
+          <button
+            type="button"
+            className="context"
+            aria-expanded={remote ? inspect : undefined}
+            onClick={() => setInspect(!inspect)}
+          >
             <ListVideo /> Timeline context
           </button>
           <Menu.Root>
@@ -1012,6 +1062,23 @@ export function Agent({
             />
           )}
         </div>
+        {remote && inspect && (
+          <>
+            {selected && clip && (
+              <div className="my-1 truncate text-[11px] text-zinc-300">
+                Selected locally · {asset?.name ?? clip.card} · {clip.track}
+              </div>
+            )}
+            <pre
+              className="my-2 max-h-40 overflow-auto rounded bg-zinc-950/50 p-2 text-[11px] whitespace-pre-wrap select-text [overflow-wrap:anywhere]"
+              tabIndex={0}
+              role="region"
+              aria-label="Text shared with the provider"
+            >
+              {JSON.stringify(JSON.parse(prompt), null, 2)}
+            </pre>
+          </>
+        )}
         <div className="row mt-2">
           <div className="provider">
             <span className={remote ? "remote" : ""} />
@@ -1025,7 +1092,13 @@ export function Agent({
                 }
               }}
               disabled={task.isPending || (!!id && preference.isPending)}
-              onChange={(e) => selectModel(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === "@subscription") {
+                  setShowSubscription(true);
+                } else {
+                  selectModel(e.target.value);
+                }
+              }}
             >
               {(missingLocal ? (models.data ?? []) : available).map((m) => (
                 <option value={m} key={m}>
@@ -1043,6 +1116,11 @@ export function Agent({
                 </option>
               )}
               <option value="@openai">OpenAI API · gpt-4.1-mini</option>
+              {id && (
+                <option value="@subscription">
+                  {hasSubscription ? "Manage ChatGPT subscription…" : "+ Add ChatGPT subscription…"}
+                </option>
+              )}
             </select>
             <ChevronDown />
           </div>
@@ -1057,18 +1135,69 @@ export function Agent({
               <Square fill="currentColor" aria-hidden="true" />
             </Button>
           ) : (
-            <Button
-              label={id ? "Send request" : "Choose a project folder to ask the agent"}
-              variant="secondary"
-              className="send"
-              disabled={!text.trim() || waiting}
-              onClick={send}
-            >
-              <ArrowUp />
-            </Button>
+            !confirming && (
+              <Button
+                label={
+                  id
+                    ? remote && !directSend
+                      ? "Review request"
+                      : "Send request"
+                    : "Choose a project folder to ask the agent"
+                }
+                variant="secondary"
+                className="send"
+                disabled={!text.trim() || waiting}
+                onClick={() => send()}
+              >
+                <ArrowUp />
+              </Button>
+            )
           )}
         </div>
+        {confirming && (
+          <div className="mt-2 border-t border-zinc-700 pt-2 text-[12px]">
+            <div role="status" className="mb-2 [overflow-wrap:anywhere]">
+              Send to {destination} · {model}?
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                ref={cancelReview}
+                type="button"
+                className="soft"
+                onClick={() => {
+                  setConfirming(false);
+                  composer.current?.focus();
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={waiting}
+                onClick={() => send(true)}
+              >
+                Send once
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+      {showSubscription && id && (
+        <Modal
+          title={hasSubscription ? "ChatGPT subscription" : "Add ChatGPT subscription"}
+          close={() => setShowSubscription(false)}
+        >
+          <ChatGPTSubscription
+            id={id}
+            onChoose={(name) => {
+              selectModel("@chatgpt/" + name);
+              setShowSubscription(false);
+              requestAnimationFrame(() => composer.current?.focus());
+            }}
+          />
+        </Modal>
+      )}
       {id &&
         opening &&
         proposal &&
@@ -1107,7 +1236,7 @@ export function Agent({
             </div>
           </Modal>
         )}
-      {inspect && (
+      {!remote && inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
           {selected && clip && (
             <p>
@@ -1115,11 +1244,9 @@ export function Agent({
             </p>
           )}
           <p>
-            {remote
-              ? "OpenAI receives the text below after you confirm."
-              : activeSkill
-                ? "OpenClaw sends the text below, including skill instructions, to Ollama."
-                : "Clawcut handles simple duration trims locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
+            {activeSkill
+              ? "OpenClaw sends the text below, including skill instructions, to Ollama."
+              : "Clawcut handles simple duration trims and asset placements locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
             Clawcut saves the last 100 exchanges in this project.
           </p>
           {memory ? (

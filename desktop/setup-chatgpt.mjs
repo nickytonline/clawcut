@@ -9,13 +9,11 @@ import {
   inventory,
   profile,
   runtime,
-  signedIn,
+  hasChatGPTProfile,
   version,
 } from "./chatgpt.mjs";
 
 const notice = (message) => process.stdout.write(message + "\n");
-const connected = async () =>
-  signedIn(await command(["models", "auth", "list", "--provider", "openai"]));
 const login = async () => {
   if (!process.stdin.isTTY) {
     throw Error("Use an interactive terminal for ChatGPT sign-in.");
@@ -37,7 +35,7 @@ const login = async () => {
     ],
     { cwd: home, env, stdio: "inherit" },
   );
-  if (!(await connected())) {
+  if (!(await hasChatGPTProfile())) {
     throw Error("ChatGPT sign-in did not complete.");
   }
 };
@@ -77,7 +75,7 @@ export async function setupChatGPT() {
         }
       },
     );
-  const known = await connected();
+  const known = await hasChatGPTProfile();
   // The renderer only advertises models verified by the latest successful setup.
   await fs.writeFile(inventory, "[]", { mode: 0o600 });
   if (!known) {

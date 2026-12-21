@@ -34,6 +34,10 @@ export function signedIn(data) {
     profiles[0].id === profile
   );
 }
+export async function hasChatGPTProfile(signal) {
+  return signedIn(await command(["models", "auth", "list", "--provider", "openai"], "", signal));
+}
+
 export function catalog(data) {
   const result = z
     .object({

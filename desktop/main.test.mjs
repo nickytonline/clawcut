@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { sample } from "../src/sample";
+import { chatgptModels } from "./chatgpt.mjs";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
@@ -26,6 +27,10 @@ const shell = vi.hoisted(() => ({
   })),
   request: undefined,
   media: undefined,
+}));
+vi.mock("./chatgpt.mjs", async (original) => ({
+  ...(await original()),
+  chatgptModels: vi.fn(async () => []),
 }));
 vi.mock("./openclaw.mjs", async (original) => ({
   ...(await original()),
@@ -534,7 +539,7 @@ it("keeps downloaded images in memory until a single approval in the original pr
   }
 });
 
-it("routes duration requests to local review and keeps model and confirmation fallbacks", async () => {
+it("routes duration requests to local review and rejects ambiguous remote providers", async () => {
   await import("./main.mjs");
   const ask = shell.ask.mockResolvedValue({ answer: "Which clip?", edits: [] });
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-trim-"));
@@ -580,12 +585,14 @@ it("routes duration requests to local review and keeps model and confirmation fa
       "Timeline context changed",
     );
     data.chatId = crypto.randomUUID();
-    shell.remote.mockResolvedValueOnce({ response: 0 });
-    await expect(request("ask", { ...data, remote: true })).rejects.toThrow("Request cancelled");
-    expect(shell.remote).toHaveBeenCalledOnce();
+    await expect(request("ask", { ...data, remote: true })).rejects.toThrow("provider");
+    await expect(request("ask", { ...data, remote: true, provider: "openai" })).rejects.toThrow(
+      "API model",
+    );
+    expect(shell.remote).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
     await expect(
-      request("ask", { ...data, provider: "chatgpt", model: "gpt-not-configured" }),
+      request("ask", { ...data, remote: true, provider: "chatgpt", model: "gpt-not-configured" }),
     ).rejects.toThrow("Connect ChatGPT");
     expect(ask).not.toHaveBeenCalled();
     await request("ask", {
@@ -747,8 +754,9 @@ it("rejects replayed relative trims and mixed edits across local and remote foll
       return request("ask", {
         question,
         remote,
+        provider: remote ? "openai" : undefined,
         project,
-        model: "test",
+        model: remote ? "gpt-4.1-mini" : "test",
         selected: "c0",
         chatId: "legacy",
         at: 0,
@@ -763,10 +771,12 @@ it("rejects replayed relative trims and mixed edits across local and remote foll
     const mute = { op: "mute", id: "c0", muted: true };
     shell.ask.mockResolvedValueOnce({ answer: "Trim again", edits: [replay] });
     expect((await ask("How long is it now?")).edits).toEqual([]);
-    shell.remote.mockResolvedValueOnce({ response: 1 });
+    shell.remote.mockClear();
     shell.ask.mockResolvedValueOnce({ answer: "Trim and mute", edits: [mute, replay] });
     expect((await ask("Mute it.", true)).edits).toEqual([]);
-    const preview = shell.remote.mock.calls.at(-1)[1].detail;
+    expect(shell.remote).not.toHaveBeenCalled();
+    const [preview, route, model] = shell.ask.mock.calls.at(-1);
+    expect([route, model]).toEqual([true, "gpt-4.1-mini"]);
     expect(preview).toContain("How long is it now?");
     expect(preview).toContain('"outcome":"applied"');
     expect(preview).not.toContain("Cut five seconds from the beginning.");
@@ -818,15 +828,57 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
     await expect(
       request("ask", { ...data, prompt: context(project, question, 0, "c0") }),
     ).rejects.toThrow(/context changed/);
-    shell.remote.mockResolvedValueOnce({ response: 0 });
-    await expect(request("ask", { ...data, remote: true })).rejects.toThrow(/cancelled/);
-    expect(shell.remote.mock.calls.at(-1)[1].detail).toContain(item.instructions);
+    const remote = { ...data, remote: true, provider: "openai", model: "gpt-4.1-mini" };
+    await expect(
+      request("ask", { ...remote, prompt: context(project, question, 0, "c0") }),
+    ).rejects.toThrow(/context changed/);
     shell.ask.mockResolvedValueOnce({
       answer: "Muted",
       edits: [{ op: "mute", id: "c0", muted: true }],
     });
-    expect((await request("ask", data)).edits).toEqual([]);
+    expect((await request("ask", remote)).edits).toEqual([]);
+    expect(shell.ask.mock.calls.at(-1)[0]).toContain(item.instructions);
     expect((await request("conversation"))[0].question).toBe(data.question);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("sends only matching timeline text to the chosen ChatGPT plan model without a dialog", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-chatgpt-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const question = "Summarize this cut";
+    const prompt = context(project, question, 0);
+    const model = "gpt-5.5";
+    const data = {
+      id,
+      request: "plan",
+      chatId: "legacy",
+      at: 0,
+      project,
+      question,
+      prompt,
+      model,
+      provider: "chatgpt",
+      remote: true,
+    };
+    chatgptModels.mockResolvedValueOnce([model]);
+    shell.ask.mockClear().mockResolvedValueOnce({ answer: "A demo", edits: [] });
+    shell.remote.mockClear();
+    await expect(shell.request(shell.event, "ask", { ...data, at: 1 })).rejects.toThrow(
+      "context changed",
+    );
+    await expect(shell.request(shell.event, "ask", { ...data, remote: false })).rejects.toThrow(
+      "provider",
+    );
+    expect(shell.ask).not.toHaveBeenCalled();
+    await shell.request(shell.event, "ask", data);
+    expect(shell.remote).not.toHaveBeenCalled();
+    expect(shell.ask).toHaveBeenCalledExactlyOnceWith(prompt, "chatgpt", model, expect.anything());
   } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }

@@ -1,4 +1,4 @@
-import { chatgpt } from "./chatgpt.mjs";
+import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
 import { animationPrompt, renderResponse, animationDecision, mediaCatalog } from "./animation.mjs";
 import { createMachine, createActor } from "xstate";
 import { startSandbox } from "./openshell.mjs";
@@ -148,7 +148,7 @@ export function modelRequest(prompt, model, remote = false) {
     attachment +
     animationHelp;
   return {
-    model: remote ? "gpt-4.1-mini" : model,
+    model: remote === true ? "gpt-4.1-mini" : model,
     messages: [
       {
         role: "system",
@@ -246,7 +246,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         );
       providerStarted = started;
       if (remote === "chatgpt") {
-        const text = await chatgpt(localModel, system, prompt, signal);
+        const text = await chatgpt(body.model, system, prompt, signal);
         report(text);
         finished = true;
         return completion(res, { content: text });
@@ -622,6 +622,10 @@ export function createProjectAgent(root, log, domains = []) {
       }
       send("ask");
       try {
+        // The cached model list can outlive the login or a change in billing method.
+        if (remote === "chatgpt" && !(await hasChatGPTProfile(signal))) {
+          throw Error("Sign in with ChatGPT again from the model picker.");
+        }
         if (remote === true && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");
         }

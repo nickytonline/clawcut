@@ -56,8 +56,9 @@ import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
-import { Agent, useChatGPTModels } from "./Agent";
+import { Agent } from "./Agent";
 import { EditorMcp } from "./EditorMcp";
+import { ChatGPTSubscription } from "./ChatGPTSubscription";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
@@ -123,10 +124,6 @@ export function Editor() {
   // snapshot with its review without writing chat IDs into the project.
   const [agentEdits] = useState(() => new WeakMap<Project, string>());
   const client = useQueryClient();
-  const chatGPT = useChatGPTModels(id);
-  const connect = useMutation({
-    mutationFn: async () => z.boolean().parse(await desktop.invoke("connectChatGPT", { id })),
-  });
   const outcomeKey = ["reviewOutcome", id];
   const updatingHistory = useIsMutating({ mutationKey: outcomeKey }) > 0;
   const record = useMutation({
@@ -1041,35 +1038,8 @@ export function Editor() {
             )}
             {id && (
               <section className="mt-5 border-t border-zinc-700 pt-4">
-                <h3 className="font-semibold">ChatGPT plan</h3>
-                <p className="my-2 text-zinc-300">
-                  {chatGPT.data?.length
-                    ? "ChatGPT models are available in the Agent panel."
-                    : "Optional. Sign in through OpenClaw to use your ChatGPT plan. Ollama stays the default."}
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="soft"
-                    disabled={connect.isPending}
-                    onClick={() => connect.mutate()}
-                  >
-                    {chatGPT.data?.length ? "Check connection" : "Sign in with ChatGPT"}
-                  </button>
-                  <button type="button" className="soft" onClick={() => void chatGPT.refetch()}>
-                    Refresh models
-                  </button>
-                </div>
-                {connect.data && (
-                  <p role="status">
-                    Finish setup in Terminal and your browser, then refresh models.
-                  </p>
-                )}
-                {connect.isError && (
-                  <p role="alert">
-                    Run <code>npm run setup:chatgpt</code> in the Clawcut repository.
-                  </p>
-                )}
+                <h3 className="font-semibold">ChatGPT subscription</h3>
+                <ChatGPTSubscription key={id} id={id} />
               </section>
             )}
           </>,
