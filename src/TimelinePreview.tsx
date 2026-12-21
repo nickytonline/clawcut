@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand";
 import { z } from "zod";
+import { audioRows } from "./audio";
 import { fps, time } from "./model";
 import type { compile } from "./model";
 
@@ -77,6 +78,8 @@ function Source({
     "data-start": clip.start,
     "data-track": clip.track,
     "data-offset": clip.offset,
+    "data-end": clip.start + clip.frames,
+    "data-extracted": clip.extracted || undefined,
     onError: () => (proxy ? setFailed(true) : setProxy("preparing")),
     onLoadedData: () => {
       if (proxy) {
@@ -123,7 +126,9 @@ function playbackPosition(root: HTMLElement, fallback: number) {
   const media = root.querySelectorAll<HTMLMediaElement>(active + "audio," + active + "video");
   let position = fallback;
   for (const element of media) {
-    if (element.paused || element.seeking || element.ended) {
+    // A WAV can start anywhere under a running video. Its decoder startup
+    // must never take over the clock and repeatedly seek the picture back.
+    if (element.dataset.extracted || element.paused || element.seeking || element.ended) {
       continue;
     }
     const { start, offset, track } = element.dataset;
@@ -151,7 +156,11 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
     }
   }
   for (const element of stage.querySelectorAll<HTMLMediaElement>("video,audio")) {
-    const { start, offset, hold, volume } = element.dataset;
+    const { start, offset, hold, volume, extracted, end } = element.dataset;
+    if (at >= Number(end)) {
+      pause(element);
+      continue;
+    }
     const elapsed = at - Number(start);
     const held = Number(hold ?? 0);
     const run = playing && elapsed >= held;
@@ -163,7 +172,7 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
     }
     if (element.readyState > 0) {
       const target = (Number(offset) + Math.max(held, elapsed)) / fps;
-      const tolerance = run && !element.paused ? 2 / fps : 0.001;
+      const tolerance = run && (!element.paused || extracted) ? 2 / fps : 0.001;
       if (
         (!run || !element.seeking) &&
         target < element.duration &&
@@ -172,7 +181,14 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
         element.currentTime = target;
       }
     }
-    if (elapsed >= 0 && !element.ended && (element.seeking || element.readyState < 2)) {
+    // A follower can correct drift without pausing and restarting every
+    // other decoder. Still wait for its initial load and surface failures.
+    if (
+      elapsed >= 0 &&
+      !element.ended &&
+      !(extracted && run && !element.paused) &&
+      (element.seeking || element.readyState < 2)
+    ) {
       ready = false;
     }
     if (run && !element.ended) {
@@ -216,14 +232,16 @@ export function TimelinePreview({
   const [retry, restart] = useState(0);
   const [errorAt, setErrorAt] = useState<number>();
   const tracks = useMemo(
-    () =>
-      ["video", "voice", "music"].map((track) =>
+    () => [
+      ...["video", "voice", "music"].map((track) =>
         plan.clips
           .filter(
             (c) => c.track === track && (track === "video" || c.audio) && c.start < plan.duration,
           )
           .sort((a, b) => a.start - b.start),
       ),
+      ...audioRows(plan.clips.filter((c) => c.audio && c.start < plan.duration)),
+    ],
     [plan],
   );
 

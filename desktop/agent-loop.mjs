@@ -1,6 +1,13 @@
+import { audioProposal } from "../out/audio.js";
 import { compile, prepareReply, validAction } from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
-import { requestedAction, requestedEdits, clarifyEdit } from "./edit-intent.mjs";
+import {
+  requestedAction,
+  requestedEdits,
+  requestedClip,
+  requestedEdit,
+  clarifyEdit,
+} from "./edit-intent.mjs";
 import { visualTarget } from "./visual-edit.mjs";
 import { planningDecision } from "./media-mcp.mjs";
 
@@ -78,6 +85,7 @@ const labels = {
   propose_clip_edit: "Rendering the clip offline",
   propose_composition: "Rendering scenes offline",
   propose_sequence: "Previewing the cut",
+  extract_audio: "Checking audio sources",
   propose_edits: "Checking proposed edits",
   request_action: "Checking the command",
 };
@@ -225,6 +233,15 @@ export async function runEditorAgent(
     }
     if (!authorized) {
       return clarifyEdit();
+    }
+    if (name === "extract_audio") {
+      if (
+        !requestedEdit(question, "extract_audio") ||
+        args.clipIds.some((id) => !requestedClip(options, id))
+      ) {
+        return clarifyEdit();
+      }
+      return audioProposal(project, args);
     }
     if (name === "propose_global_import") {
       if (!listedGlobals.has(args.assetId)) {

@@ -31,7 +31,7 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 - Keep timeline editing frame-accurate, with visible timecode, frame stepping, snapping, drag-in assets, and undo/redo that covers agent edits.
 - Keep all controls keyboard-operable, with visible focus and accessible names for icon-only buttons.
 - Timeline notes are context for the agent: it should be able to read them and make targeted edits in response to a note or direct request.
-- Keep voice and music on independent audio tracks; embedded clip audio can be kept or muted in V1. Detaching embedded clip audio into a separately editable track is a stretch goal.
+- Keep voice and music on independent audio tracks. V1 includes keeping, muting or extracting embedded audio. Extracted audio belongs on a separate Clip audio track, linked to its video by default until the person unlinks it.
 - Use XState for editor modes and workflows with real lifecycles. Use TanStack Query for backend requests and cached server data; keep ownership of each state clear.
 - Use Vite+ tooling, including Vitest, Oxlint, and Oxfmt.
 - Validate project, API, and agent-tool data at runtime. Valibot versus Zod is undecided; follow the PRD until that choice is made.

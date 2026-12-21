@@ -3,6 +3,7 @@ import { namedClips } from "../out/model.js";
 // Only inspect the new message. A discussion about a previous edit must
 // never become permission for the model to run that edit again.
 const commands = {
+  extract_audio: /^(?:extract|detach|separate)\b.*\b(?:audio|sound|soundtrack)\b/,
   card: /^(?:add|create|make|insert|append|prepend|put|place)\b.*\b(?:title(?:[ -]?card)?|card)\b/,
   retitle: /^(?:rename|change|edit|update|retitle|set)\b.*\b(?:card|title)\b/,
   split: /^split\b/,
@@ -45,7 +46,7 @@ export function requestedEdit(question, op) {
         command,
       )
     ) {
-      return op !== "image";
+      return op !== "image" && op !== "extract_audio";
     }
     if (
       op === "trim" &&

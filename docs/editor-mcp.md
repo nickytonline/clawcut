@@ -52,6 +52,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 
 | Local tool | Behavior |
 | --- | --- |
+| `extract_audio` | Pass `clipIds` for one or more video clips and an optional zero-based audio `stream` (default 0). Returns `pending_review`, `applied` or `unchanged` with skipped IDs in `skipped.silent` and `skipped.duplicates`. Reuses a project WAV per source and stream. The linked audio follows the video during moves, trims, splits and deletes. |
 | `get_editor_state` | Read the project name, revision, `direct`, `unsaved`, fps, duration, orientation, playhead, selection, assets, clips, notes and markers. Times use integer frames. |
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
 | `propose_composition` | Propose original scenes with optional embedded audio. A person starts the offline render and reviews the assembled video before applying it. |

@@ -65,15 +65,16 @@ def probe(path, options=None):
                           "-show_format", "-of", "json", path))
     video = next((s for s in data["streams"] if s["codec_type"] == "video"
                   and not s["disposition"]["attached_pic"]), {})
-    audio = any(s["codec_type"] == "audio" for s in data["streams"])
-    if not (video or audio):
+    audio_count = sum(s["codec_type"] == "audio" for s in data["streams"])
+    if not (video or audio_count):
         raise ValueError("No playable streams")
     still = data["format"]["format_name"].endswith("_pipe")
     duration = float(video.get("duration") or data["format"].get("duration", 5 if still else 0))
     if duration <= 0:
         raise ValueError("Unknown duration")
     return dict(kind="image" if still else "video" if video else "audio",
-                frames=max(1, round(duration * 30)), audio=audio,
+                frames=max(1, round(duration * 30)), audio=bool(audio_count),
+                **({"audioStreams": audio_count} if video and audio_count else {}),
                 width=video.get("width", 0), height=video.get("height", 0), peaks=[])
 
 
@@ -138,6 +139,32 @@ def prepare(root, relative, *, upload=False):
             chunk = raw[i:i+step]
             meta["peaks"].append(round(max(128-min(chunk), max(chunk)-128)/128, 3))
     return meta
+
+
+def extract_audio(root, job):
+    path = source(root, job["path"])
+    meta = probe(path)
+    stream, key = job["stream"], job["id"]
+    if (meta["kind"] != "video" or type(stream) is not int
+            or not 0 <= stream < min(256, meta.get("audioStreams", 0))
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key)
+            or meta["frames"] > 6 * 3600 * 30):
+        raise ValueError("Choose an available video audio stream")
+    # Match render's sample grid, padding short soundtracks through the last picture.
+    # Publish only after decoding and waveform preparation succeed. Never overwrite.
+    samples = meta["frames"] * 1600
+    with tempfile.TemporaryDirectory(dir=root / ".clawcut/tmp") as scratch:
+        tmp = Path(scratch)
+        (tmp / "media").mkdir()
+        relative = "media/" + key + ".wav"
+        ff("-xerror", *safe, "-i", path, "-map", f"0:a:{stream}", "-vn",
+           "-af", f"aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}",
+           "-ac", 2, "-c:a", "pcm_s24le", "-rf64", "auto", tmp / relative)
+        result = prepare(tmp, relative)
+        if result["frames"] != meta["frames"]:
+            raise ValueError("Extracted audio length does not match the video")
+        (root / relative).hardlink_to(tmp / relative)
+        return result
 
 
 def edge_silence(root, job):
@@ -316,6 +343,10 @@ def render(root, plan, folder, preview):
                          f"end_sample={1600*(c['offset']+length)},asetpts=PTS-STARTPTS,"
                          f"volume={volume},adelay={1600*c['start']}S:all=1[a{i}]")
             audio.append(f"[a{i}]")
+    tail = total - sum(c["frames"] for c in plan["clips"] if c["track"] == "video")
+    if tail > 0:
+        graph.append(f"color=black:s={w}x{h}:r=30,trim=end_frame={tail},setsar=1,format=yuv420p[tail]")
+        video.append("[tail]")
     # Some encoders inherit unknown primaries and transfer from the frames
     # even when the output options specify BT.709.
     graph.append("".join(video)+f"concat=n={len(video)}:v=1:a=0,"
@@ -416,6 +447,10 @@ def process(root, job):
         return prepare(root, job["path"], upload=True)
     if job["op"] == "prepare":
         return prepare(root, job["path"])
+    if job["op"] == "audio_streams":
+        return probe(source(root, job["path"])).get("audioStreams", 0)
+    if job["op"] == "extract_audio":
+        return extract_audio(root, job)
     if job["op"] == "edge-silence":
         return edge_silence(root, job)
     if job["op"] not in ("preview", "export"):

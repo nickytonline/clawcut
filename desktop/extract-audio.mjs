@@ -1,0 +1,68 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { assetSchema } from "../out/model.js";
+import { planAudio, placeAudio } from "../out/audio.js";
+
+// Only the broker chooses output names. A failed batch publishes no partial edit.
+export async function extractAudio(session, project, input, worker, inside, current) {
+  const plan = planAudio(project, input);
+  if (!plan.eligible.length) {
+    throw Error(plan.message);
+  }
+  const media = await inside(session.root, "media");
+  const created = [];
+  const files = [];
+  try {
+    for (const asset of plan.existing.values()) {
+      await inside(session.root, asset.path);
+    }
+    for (const source of plan.sources.values()) {
+      if (!current()) {
+        throw Error("Project changed.");
+      }
+      const id = randomUUID();
+      const meta = await worker(session, {
+        op: "extract_audio",
+        path: source.path,
+        stream: plan.stream,
+        id,
+      });
+      files.push(path.join(media, id + ".wav"));
+      const stem = source.name.replace(/\.[^.]+$/, "").slice(0, 220);
+      const suffix = plan.stream ? " " + (plan.stream + 1) : "";
+      created.push(
+        assetSchema.parse({
+          ...meta,
+          id,
+          name: stem + " audio" + suffix + ".wav",
+          path: "media/" + id + ".wav",
+          extractedFrom: { asset: source.id, stream: plan.stream },
+        }),
+      );
+    }
+    if (!current()) {
+      throw Error("Project changed.");
+    }
+    return placeAudio(project, plan, created);
+  } catch (error) {
+    await Promise.all(files.map((file) => fs.unlink(file).catch(() => {})));
+    throw error;
+  }
+}
+
+export async function audioStreams(session, project, input, worker) {
+  const plan = planAudio(project, input);
+  const assets = [
+    ...new Set(plan.eligible.map((id) => project.clips.find((c) => c.id === id).asset)),
+  ];
+  let count = 1;
+  for (const id of assets) {
+    const source = project.assets.find((a) => a.id === id);
+    const streams =
+      source.audioStreams ?? (await worker(session, { op: "audio_streams", path: source.path }));
+    count = Math.max(count, z.int().min(1).max(256).parse(streams));
+  }
+  return count;
+}

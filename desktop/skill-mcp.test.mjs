@@ -65,7 +65,8 @@ it("serves approved skills over stdio with manifests, explicit sharing, content 
     ).toBe(-32_022);
     const discovery = (await rpc("server/discover")).result;
     expect(discovery.capabilities.extensions["io.modelcontextprotocol/skills"]).toEqual({});
-    const [builtin] = await list();
+    const [builtin, audio] = await list();
+    expect(audio.frontmatter.name).toBe("extract-audio");
     expect(builtin.frontmatter.name).toBe("clean-opening");
     const dir = path.join(active.root, "skills/inset");
     await fs.mkdir(dir, { recursive: true });
@@ -85,7 +86,7 @@ Inset · picture only
     const item = (
       await updateSkills(active.root, user, { action: "approve", item: unapproved })
     ).find((s) => s.name === "inset");
-    expect(await list()).toEqual([builtin]);
+    expect(await list()).toEqual([builtin, audio]);
     await updateSkills(active.root, user, { action: "share", enabled: true, item });
     const entry = (await list()).find((i) => i.frontmatter.name === "inset");
     const { uri } = entry;
@@ -108,7 +109,7 @@ Inset · picture only
       },
     ]);
     active = await make();
-    expect(await list()).toEqual([builtin]);
+    expect(await list()).toEqual([builtin, audio]);
     expect((await rpc("resources/read", { uri })).error).toBeTruthy();
     active = original;
     await updateSkills(active.root, user, { action: "share", enabled: false, item });

@@ -61,8 +61,20 @@ last until you close or reload the page.
    the original file and the copy in `media/` stay on disk.
 3. Drag to reorder video, drag a selected edge to trim, or double-click a
    clip to enter exact frames, change layout, fade, mute, or replace a take.
-   Video runs continuously at 30 fps. Audio uses independent starts. Audio
-   beyond the end of the video is cut off. Use cards for titles and endings.
+   Video runs continuously at 30 fps. Use cards for titles and endings.
+   Voice and Music have independent starts and stop at the end of the cut.
+
+   Right-click a video clip and choose **Extract audio**. Shift-click more
+   videos first to extract a batch. If offered, choose the audio stream.
+   Clawcut saves a reusable 48 kHz WAV in Media, mutes the embedded sound and
+   places the matching range on **Clip audio**. Linked clips move, trim,
+   split and delete together. Choose **Unlink** on either clip to edit
+   independently. Extracted sound that extends past the picture plays over
+   black in preview and export. Undo restores the whole batch in one step.
+
+   In Agent, use `/extract-audio` for the selection or `/extract-audio all`
+   for the timeline. Both run locally without a model. Review the targets
+   before applying. Clips with no audio or an existing extraction are skipped.
 4. Space toggles playback. Arrow keys step one frame. S splits at the
    playhead, N adds a review note, M adds a story beat, and ? shows shortcuts.
    Right-click the timeline or press Shift+F10 on a focused clip or ruler

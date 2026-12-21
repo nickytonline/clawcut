@@ -210,3 +210,20 @@ it("requires discovery and keeps global paths and names out of remote observatio
     agentCall.parse(call("delete_global_asset", { assetId: asset.id }).agentCall),
   ).toThrow();
 });
+
+it("offers a bounded audio batch only for an explicit extraction request", async () => {
+  const p = sample();
+  p.assets[1].audio = true;
+  const proposal = call("extract_audio", { clipIds: ["c1", "c2"] });
+  expect(
+    await fixture("Extract audio from clips two and three", [proposal], p).run(),
+  ).toMatchObject({ extraction: proposal.agentCall.arguments, edits: [] });
+  for (const question of [
+    "How do I extract audio?",
+    "Extract audio from this clip",
+    "Don't extract audio",
+    "Make a title",
+  ]) {
+    expect((await fixture(question, [proposal], p).run()).extraction).toBeUndefined();
+  }
+});

@@ -42,6 +42,8 @@ import {
   time,
   uid,
 } from "./model";
+import { localExtraction } from "./audio";
+import { AudioReview } from "./AudioReview";
 import { webIntent, searchHost } from "./domains";
 import { sequenceIntent } from "./composition";
 import { CompositionReview } from "./CompositionReview";
@@ -112,6 +114,7 @@ export function Agent({
   run,
   clock,
   selected,
+  batch,
   id,
   edit,
   save,
@@ -127,6 +130,7 @@ export function Agent({
   run: (action: EditorAction, request: string) => boolean;
   clock: Playhead;
   selected?: string;
+  batch?: Array<string>;
   id?: string;
   edit: (p: Project, request: string) => boolean;
   updatingHistory: boolean;
@@ -339,6 +343,7 @@ export function Agent({
       revision: requestRevision,
       at: requestAt,
       selected: requestSelected,
+      batch: requestBatch,
       referenceId: requestReference,
       prompt: requestPrompt,
       names,
@@ -351,6 +356,7 @@ export function Agent({
       revision: string;
       at: number;
       selected?: string;
+      batch?: Array<string>;
       referenceId?: string;
       prompt: string;
       names?: Array<string>;
@@ -369,6 +375,7 @@ export function Agent({
           question,
           at: requestAt,
           selected: requestSelected,
+          batch: requestBatch,
           referenceId: requestReference,
           prompt: requestPrompt,
           names,
@@ -382,6 +389,7 @@ export function Agent({
       }
       setSources(response.web);
       return response.edits.length ||
+        response.extraction ||
         response.image ||
         response.globalAsset ||
         response.animation ||
@@ -389,6 +397,7 @@ export function Agent({
         response.command
         ? {
             revision: requestRevision,
+            extraction: response.extraction,
             command: response.command,
             image: response.image,
             globalAsset: response.globalAsset,
@@ -517,10 +526,12 @@ export function Agent({
     explicit,
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
-  const inspecting = !explicit && inspectClipIntent(question);
-  const web = !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
+  const extracting = !reference && localExtraction(project, question, selected, activeSkill, batch);
+  const inspecting = !extracting && !explicit && inspectClipIntent(question);
+  const web =
+    !extracting && !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
   const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
-  const localOnly = (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
+  const localOnly = !!extracting || (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
   const customEdit = !web && videoEditIntent(question);
 
   const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
@@ -538,6 +549,11 @@ export function Agent({
         return installSequence(project, input.request, input.replace);
       }
       const request = input;
+      if (proposal?.extraction) {
+        return projectSchema.parse(
+          await window.desktop.invoke("extractAudio", { id, project, input: proposal.extraction }),
+        );
+      }
       const asset = assetSchema.parse(
         proposal?.globalAsset
           ? await window.desktop.invoke("importGlobalAsset", {
@@ -612,6 +628,7 @@ export function Agent({
       revision,
       at: requestFrame,
       selected,
+      batch,
       referenceId,
       prompt:
         requestFrame === at
@@ -858,6 +875,9 @@ export function Agent({
                   )}
               </>
             )}
+            {proposal.extraction && (
+              <AudioReview project={proposal.p} input={proposal.extraction} />
+            )}
             {proposal.globalAsset && (
               <>
                 {proposal.globalAsset.kind !== "audio" && (
@@ -1037,14 +1057,23 @@ export function Agent({
               >
                 Run command
               </button>
-            ) : proposal.image || proposal.animation || proposal.globalAsset ? (
+            ) : proposal.extraction ||
+              proposal.image ||
+              proposal.animation ||
+              proposal.globalAsset ? (
               <button
                 className="primary"
                 type="button"
                 disabled={addMedia.isPending}
                 onClick={() => addMedia.mutate(proposal.request)}
               >
-                {addMedia.isPending ? "Adding…" : "Add to assets"}
+                {proposal.extraction
+                  ? addMedia.isPending
+                    ? "Extracting audio…"
+                    : "Extract audio"
+                  : addMedia.isPending
+                    ? "Adding…"
+                    : "Add to assets"}
               </button>
             ) : (
               <button
@@ -1173,6 +1202,11 @@ export function Agent({
                 : web.name === "import_web_asset"
                   ? "OpenShell will download one asset for review."
                   : "OpenShell will read the page without running scripts."}
+          </p>
+        )}
+        {extracting && (
+          <p role="status" className="mb-2 text-xs text-zinc-300">
+            Local audio · Review before extracting. No model request.
           </p>
         )}
         {inspecting && (

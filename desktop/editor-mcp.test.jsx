@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Editor } from "../src/Editor";
 import { empty } from "../src/model";
+import { placeAudio, planAudio } from "../src/audio";
 import { sample } from "../src/sample";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 
@@ -42,6 +43,7 @@ it(
   async () => {
     const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
     const project = sample();
+    project.assets[1].audio = true;
     await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
     const log = projectLog(randomUUID());
     const agent = live ? createProjectAgent(home, log) : undefined;
@@ -147,6 +149,18 @@ it(
             expect(data.id).toBe(session.id);
             bridge.reply(session, data.request, data.value);
             return;
+          case "extractAudio": {
+            const plan = planAudio(data.project, data.input);
+            return placeAudio(data.project, plan, [
+              {
+                ...project.assets[4],
+                id: "wav",
+                path: "media/wav.wav",
+                name: "Projects audio.wav",
+                extractedFrom: { asset: "a1", stream: 0 },
+              },
+            ]);
+          }
           case "import":
           case "export":
             picker(action, data);
@@ -218,6 +232,7 @@ it(
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name)).toEqual([
         "get_editor_state",
+        "extract_audio",
         "propose_edits",
         "request_action",
         "propose_skill",
@@ -676,6 +691,25 @@ it(
       };
       await access(1);
       expect((await read()).direct).toBe(false);
+      const audioInput = { revision: (await read()).revision, clipIds: ["c1", "c2"] };
+      const audioReview = await call("extract_audio", audioInput);
+      expect(JSON.parse(audioReview.content[0].text)).toEqual({
+        status: "pending_review",
+        skipped: { silent: ["c2"], duplicates: [] },
+      });
+      expect(document.querySelector("dialog").textContent).toContain("Skipped 1");
+      expect((await read()).clips).toEqual(initial.clips);
+      await click("dialog .primary");
+      const audioState = await read();
+      expect(audioState.clips.at(-1)).toMatchObject({
+        track: "clipAudio",
+        linkedTo: "c1",
+        start: 360,
+      });
+      expect(audioState.clips[1].muted).toBe(true);
+      expect((await call("extract_audio", audioInput)).isError).toBe(true);
+      await send("undo");
+      expect((await read()).clips).toEqual(initial.clips);
       pending(await propose((await read()).revision));
       const prior = await read();
       await fs.writeFile(

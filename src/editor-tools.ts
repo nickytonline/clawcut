@@ -1,7 +1,7 @@
 import { mediaComposition } from "./composition.js";
 import { z } from "zod";
 import { domainRule } from "./domains.js";
-import { reply, editorAction } from "./model.js";
+import { reply, editorAction, extraction } from "./model.js";
 
 // The same typed editor operations are advertised on both transports.
 // Only the local stdio client has to echo a revision. Gateway turns already
@@ -11,6 +11,11 @@ export const editorTools = {
     description:
       "Inspect the current unsaved cut, Media metadata, playhead, selection, notes and markers. Times are frames. Read before proposing work.",
     input: z.strictObject({}),
+  },
+  extract_audio: {
+    description:
+      "Extract a reusable WAV for one or more timeline video clip IDs, mute embedded sound and link audio beneath each cut. Optional stream is a zero-based audio index (default 0). Skip silent clips and duplicates.",
+    input: extraction,
   },
   propose_edits: {
     description:
@@ -28,6 +33,7 @@ export const editorCall = z.discriminatedUnion("name", [
     name: z.literal("get_editor_state"),
     arguments: editorTools.get_editor_state.input,
   }),
+  z.strictObject({ name: z.literal("extract_audio"), arguments: extraction }),
   z.strictObject({ name: z.literal("propose_edits"), arguments: editorTools.propose_edits.input }),
   z.strictObject({
     name: z.literal("request_action"),

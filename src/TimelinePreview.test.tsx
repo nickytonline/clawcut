@@ -149,3 +149,71 @@ it("plays a silent still for its frame range with no video element or media work
     vi.unstubAllGlobals();
   }
 });
+
+it("continues across the start of moved clip audio and through its tail after the picture", async () => {
+  const p = sample();
+  p.clips = [
+    { ...p.clips[0], frames: 30, muted: true },
+    { ...p.clips[4], track: "clipAudio", start: 12, frames: 30 },
+  ];
+  const plan = compile(p);
+  expect(plan.duration).toBe(42);
+  const clock = createStore(() => 0);
+  const stop = vi.fn();
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const media = HTMLMediaElement.prototype;
+  const running = new Set<HTMLMediaElement>();
+  vi.spyOn(media, "readyState", "get").mockReturnValue(4);
+  vi.spyOn(media, "duration", "get").mockReturnValue(60);
+  vi.spyOn(media, "paused", "get").mockImplementation(function (this: HTMLMediaElement) {
+    return !running.has(this);
+  });
+  vi.spyOn(media, "play").mockImplementation(async function (this: HTMLMediaElement) {
+    running.add(this);
+  });
+  vi.spyOn(media, "pause").mockImplementation(function (this: HTMLMediaElement) {
+    running.delete(this);
+  });
+  let tick: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+    tick = fn;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(performance, "now").mockReturnValue(0);
+  try {
+    await act(async () =>
+      root.render(
+        <TimelinePreview id="test" plan={plan} muted={false} playing clock={clock} stop={stop} />,
+      ),
+    );
+    const video = el.querySelector("video")!;
+    const wav = el.querySelector("audio")!;
+    expect(running.has(wav)).toBe(false);
+    video.currentTime = 0.4;
+    await act(async () => tick(400));
+    expect(running.has(wav)).toBe(true);
+    // Chromium's newly started WAV has not advanced yet.
+    video.currentTime = 0.6;
+    await act(async () => tick(600));
+    expect(clock.getState()).toBe(18);
+    expect(video.currentTime).toBe(0.6);
+    expect(wav.currentTime).toBeCloseTo(0.2);
+    video.currentTime = 1;
+    await act(async () => tick(1000));
+    expect(el.querySelector("video")).toBeNull();
+    expect(running.has(wav)).toBe(true);
+    await act(async () => tick(1200));
+    expect(clock.getState()).toBe(36);
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => tick(1400));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(clock.getState()).toBe(41);
+  } finally {
+    await act(async () => root.unmount());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

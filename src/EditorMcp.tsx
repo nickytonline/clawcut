@@ -28,6 +28,8 @@ import { OpeningComparison } from "./OpeningComparison";
 import { CompositionReview } from "./CompositionReview";
 import { compositionPreview, validSceneSources } from "./composition";
 import type { CompositionPreview } from "./composition";
+import { AudioReview } from "./AudioReview";
+import { planAudio } from "./audio";
 import { Modal } from "./ui";
 
 const packet = z.strictObject({
@@ -262,6 +264,15 @@ export function EditorMcp({
       return { status };
     }
     let next = item.next;
+    if (item.call.name === "extract_audio") {
+      next = projectSchema.parse(
+        await window.desktop.invoke("extractAudio", {
+          id: session,
+          project,
+          input: item.call.arguments,
+        }),
+      );
+    }
     if (item.call.name === "propose_composition") {
       next = projectSchema.parse(
         await window.desktop.invoke("addAnimation", {
@@ -335,6 +346,7 @@ export function EditorMcp({
       }
       try {
         let next: Project | undefined;
+        let skipped: Pick<ReturnType<typeof planAudio>, "silent" | "duplicates"> | undefined;
         if (call.name === "propose_composition") {
           if (!validSceneSources(call.arguments.scenes, project.assets)) {
             respond({ error: "source" });
@@ -353,6 +365,13 @@ export function EditorMcp({
             project.assets.length >= 500
           ) {
             respond({ error: true });
+            return;
+          }
+        } else if (call.name === "extract_audio") {
+          const { eligible, silent, duplicates } = planAudio(project, call.arguments);
+          skipped = { silent, duplicates };
+          if (!eligible.length) {
+            respond({ status: "unchanged", skipped });
             return;
           }
         } else if (call.name === "propose_edits") {
@@ -403,8 +422,9 @@ export function EditorMcp({
         occupied.current = true;
         if (direct && call.name !== "propose_clip_edit" && call.name !== "propose_composition") {
           void apply(item)
-            .then(respond, () =>
-              respond({ error: call.name === "allow_domain" ? "network" : true }),
+            .then(
+              (value) => respond(skipped ? { ...value, skipped } : value),
+              () => respond({ error: call.name === "allow_domain" ? "network" : true }),
             )
             .finally(() => {
               occupied.current = false;
@@ -412,7 +432,7 @@ export function EditorMcp({
           return;
         }
         setPending(item);
-        respond({ status: "pending_review" });
+        respond({ status: "pending_review", ...(skipped ? { skipped } : null) });
       } catch {
         respond({ error: true });
       }
@@ -616,6 +636,10 @@ export function EditorMcp({
             frames={opening?.frames}
             edits={call.arguments.edits}
           />
+        ) : call.name === "extract_audio" ? (
+          stale ? null : (
+            <AudioReview project={project} input={call.arguments} />
+          )
         ) : call.name === "allow_domain" ? (
           <p className="my-3 break-words">
             Allow the project agent to read HTTPS content from{" "}
@@ -696,11 +720,15 @@ export function EditorMcp({
           >
             {call.name === "request_action"
               ? "Run command"
-              : call.name === "allow_domain"
-                ? "Allow domain"
-                : call.name === "review_upload"
-                  ? "Add to Media"
-                  : "Apply edits"}
+              : call.name === "extract_audio"
+                ? working
+                  ? "Extracting audio…"
+                  : "Extract audio"
+                : call.name === "allow_domain"
+                  ? "Allow domain"
+                  : call.name === "review_upload"
+                    ? "Add to Media"
+                    : "Apply edits"}
           </button>
         </div>
         <div className="mt-4 border-t border-zinc-700 pt-3">

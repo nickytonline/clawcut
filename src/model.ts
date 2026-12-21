@@ -14,6 +14,12 @@ const frame = z
 const length = frame.min(1);
 const assetName = z.string().min(1).max(255);
 export const friendlyName = assetName.trim().min(1, "Enter an asset name.");
+const streamIndex = z.int().min(0).max(255);
+export const extraction = z.strictObject({
+  clipIds: z.array(id).min(1).max(500),
+  stream: streamIndex.optional(),
+});
+export type Extraction = z.infer<typeof extraction>;
 export const assetSchema = z
   .strictObject({
     id,
@@ -25,18 +31,21 @@ export const assetSchema = z
     kind: z.enum(["video", "image", "audio"]),
     frames: length,
     audio: z.boolean(),
+    audioStreams: z.int().min(1).max(256).optional(),
+    extractedFrom: z.strictObject({ asset: id, stream: streamIndex }).optional(),
     width: z.int().nonnegative(),
     height: z.int().nonnegative(),
     peaks: z.array(z.number().min(0).max(1)).max(1024),
   })
   .refine((a) => a.path.split("/")[1].startsWith(a.id + "."), "Asset path must match ID");
 const layout = z.enum(["fit", "fill", "inset"]);
-const track = z.enum(["video", "voice", "music"]);
+const track = z.enum(["video", "clipAudio", "voice", "music"]);
 const clipSchema = z.strictObject({
   id,
   asset: id.optional(),
   card: z.string().trim().min(1).max(160).optional(),
   track,
+  linkedTo: id.optional(),
   start: frame,
   offset: frame,
   frames: length,
@@ -76,6 +85,7 @@ export const projectSchema = z
     if (new Set(items.map((i) => i.id)).size !== items.length) {
       error("Duplicate IDs");
     }
+    const linked = new Set<string>();
     for (const c of p.clips) {
       const a = p.assets.find((a) => a.id === c.asset);
       if (
@@ -84,6 +94,28 @@ export const projectSchema = z
           : !a || (a.kind === "audio") !== (c.track !== "video")
       ) {
         error("Use an asset on a compatible track");
+      }
+      if (c.linkedTo) {
+        const video = p.clips.find((v) => v.id === c.linkedTo);
+        if (
+          c.track !== "clipAudio" ||
+          c.start !== 0 ||
+          !video ||
+          video.track !== "video" ||
+          !video.asset ||
+          !p.assets.some(
+            (source) => source.id === video.asset && source.kind === "video" && source.audio,
+          ) ||
+          !a?.audio ||
+          !video.muted ||
+          video.frames !== c.frames ||
+          video.offset !== c.offset ||
+          linked.has(video.id) ||
+          a?.extractedFrom?.asset !== video.asset
+        ) {
+          error("Invalid audio link. Unlink before changing the source or embedded sound.");
+        }
+        linked.add(c.linkedTo);
       }
       // A split inside a hold may leave a short clip showing just the held frame.
       if (c.openingHold && (a?.kind !== "video" || c.offset + c.openingHold >= a.frames)) {
@@ -100,6 +132,7 @@ export const projectSchema = z
       }
       if (
         c.track !== "video" &&
+        c.track !== "clipAudio" &&
         p.clips.some(
           (d) =>
             d !== c &&
@@ -141,18 +174,29 @@ export const time = (f: number) =>
     .join(":");
 export function compile(p: Project) {
   let duration = 0;
-  const clips = p.clips.map((c) => {
-    const start = c.track === "video" ? duration : c.start;
+  const starts = new Map<string, number>();
+  for (const c of p.clips) {
     if (c.track === "video") {
+      starts.set(c.id, duration);
       duration += c.frames;
     }
+  }
+  const clips = p.clips.map((c) => {
+    const start = starts.get(c.linkedTo ?? c.id) ?? c.start;
     const asset = p.assets.find((a) => a.id === c.asset);
+    // A detached recording can outlast the picture. Keep the existing cut-off
+    // for independent background music and voice beds.
+    if (c.track === "clipAudio" || asset?.extractedFrom) {
+      duration = Math.max(duration, start + c.frames);
+    }
     return {
       ...c,
       start,
       path: asset?.path,
       kind: asset?.kind,
       audio: asset?.audio && !c.muted,
+      audioStreams: asset?.audioStreams,
+      extracted: c.track === "clipAudio" || !!asset?.extractedFrom || undefined,
       width: asset?.width,
       height: asset?.height,
     };
@@ -168,7 +212,58 @@ export function compile(p: Project) {
 export function noteFrame(p: Project, n: Note) {
   return compile(p).clips.find((c) => c.id === n.clip)?.start ?? n.at;
 }
-export function removeClips(p: Project, ids: Set<string>): Project {
+export function linkedPair(p: Project, target: string) {
+  const audio = p.clips.find((c) => c.linkedTo && (c.id === target || c.linkedTo === target));
+  if (audio) {
+    const video = p.clips.find((c) => c.id === audio.linkedTo);
+    if (video) {
+      return { audio, video };
+    }
+  }
+}
+export function unlink(p: Project, target: string): Project {
+  const pair = linkedPair(p, target);
+  if (!pair) {
+    throw Error("Select a linked clip.");
+  }
+  const start = compile(p).clips.find((c) => c.id === pair.video.id)?.start ?? 0;
+  return {
+    ...p,
+    clips: p.clips.map((c) => (c === pair.audio ? { ...c, linkedTo: undefined, start } : c)),
+  };
+}
+// All timing edits, including those made from the audio side, use source frames.
+export function updateClip(p: Project, next: Clip): Project {
+  const pair = linkedPair(p, next.id);
+  return {
+    ...p,
+    clips: p.clips.map((c) => {
+      if (c.id === next.id) {
+        return next;
+      }
+      if (pair && (c === pair.audio || c === pair.video)) {
+        return {
+          ...c,
+          offset: next.offset,
+          frames: next.frames,
+          openingHold: shiftedHold(c, next.offset - c.offset),
+        };
+      }
+      return c;
+    }),
+  };
+}
+
+export function removeClips(p: Project, targets: Set<string>, paired = true): Project {
+  const ids = new Set(targets);
+  for (const c of p.clips) {
+    if (c.linkedTo && ids.has(c.linkedTo)) {
+      ids.add(c.id);
+    }
+    if (paired && c.linkedTo && ids.has(c.id)) {
+      ids.add(c.linkedTo);
+    }
+  }
   const starts = new Map(compile(p).clips.map((clip) => [clip.id, clip.start]));
   return {
     ...p,
@@ -214,7 +309,7 @@ export function releaseUnusedSources(p: Project): Project {
 export function removeAssets(p: Project, assetIds: Set<string>): Project {
   const uses = p.clips.filter((clip) => clip.asset && assetIds.has(clip.asset));
   return {
-    ...removeClips(p, new Set(uses.map((clip) => clip.id))),
+    ...removeClips(p, new Set(uses.map((clip) => clip.id)), false),
     assets: p.assets.filter((asset) => !assetIds.has(asset.id)),
   };
 }
@@ -226,9 +321,15 @@ export function addClip(
   clipId: string = uid(),
 ): Project {
   const audio = a.kind === "audio";
-  const lane = audio ? (t === "music" ? "music" : "voice") : "video";
+  const lane = audio ? (t === "video" ? "voice" : t) : "video";
   const start = audio
-    ? (at ?? Math.max(0, ...p.clips.filter((c) => c.track === lane).map((c) => c.start + c.frames)))
+    ? (at ??
+      Math.max(
+        0,
+        ...compile(p)
+          .clips.filter((c) => c.track === lane)
+          .map((c) => c.start + c.frames),
+      ))
     : 0;
   const clip: Clip = {
     id: clipId,
@@ -263,11 +364,13 @@ export function shiftedHold(c: Clip, delta: number) {
   return c.openingHold && delta >= 0 && delta < c.openingHold ? c.openingHold - delta : undefined;
 }
 export function split(p: Project, target: string, at: number) {
+  const pair = linkedPair(p, target);
+  const rightId = uid();
   const clips = p.clips.flatMap((c) => {
-    if (c.id !== target) {
+    if (c.id !== target && c !== pair?.audio && c !== pair?.video) {
       return [c];
     }
-    const start = compile(p).clips.find((d) => d.id === target)?.start ?? 0;
+    const start = compile(p).clips.find((d) => d.id === c.id)?.start ?? 0;
     const frames = at - start;
     if (frames <= 0 || frames >= c.frames) {
       throw Error("Place the playhead inside the selected clip");
@@ -277,8 +380,9 @@ export function split(p: Project, target: string, at: number) {
       { ...c, frames },
       {
         ...c,
-        id: uid(),
-        start: c.track === "video" ? 0 : at,
+        id: c.linkedTo ? uid() : rightId,
+        linkedTo: c.linkedTo ? rightId : undefined,
+        start: c.track === "video" || c.linkedTo ? 0 : at,
         offset: still ? 0 : c.offset + frames,
         openingHold: shiftedHold(c, frames),
         frames: c.frames - frames,
@@ -501,6 +605,7 @@ export function validAction(p: Project, command: EditorAction) {
   return true;
 }
 export const editorReply = proposalReply.extend({
+  extraction: extraction.optional(),
   globalAsset: z
     .strictObject({
       id: z.uuid(),
@@ -549,6 +654,9 @@ export function applyRenderedClip(p: Project, target: string, asset: Asset) {
     original.frames !== asset.frames
   ) {
     throw Error("Render no longer matches clip");
+  }
+  if (linkedPair(p, target)) {
+    p = unlink(p, target);
   }
   return projectSchema.parse({
     ...p,
@@ -685,7 +793,7 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
           e.op === "trim" && c.openingHold
             ? { openingHold: shiftedHold(c, e.offset - c.offset) }
             : {};
-        p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, ...change, ...hold } : d)) };
+        p = updateClip(p, { ...c, ...change, ...hold });
       }
     }
   }
@@ -764,7 +872,23 @@ export function context(
     portrait: p.portrait,
     mediaCount: p.assets.length,
     clips: plan.clips.map(
-      ({ id, start, frames, offset, track, muted, layout, kind, audio, fade, openingHold }) => ({
+      ({
+        id,
+        start,
+        frames,
+        offset,
+        track,
+        muted,
+        layout,
+        kind,
+        audio,
+        fade,
+        openingHold,
+        linkedTo,
+        audioStreams,
+      }) => ({
+        linkedTo,
+        audioStreams,
         openingHold,
         audio: !!audio,
         id,
@@ -1000,7 +1124,10 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
   const clipId = clip.id;
   switch (e.op) {
     case "remove":
-      return { clipId, description: "Remove clip" };
+      return {
+        clipId,
+        description: linkedPair(p, clipId) ? "Remove linked video and audio" : "Remove clip",
+      };
     case "split":
       return { clipId, description: "Split clip at frame " + e.at };
     case "retitle":

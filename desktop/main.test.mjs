@@ -454,6 +454,7 @@ it("reviews an animation as a separate asset and keeps the selected still intact
     expect((await request("conversation", { id })).at(-1).skillDraft).toEqual(draft);
     expect(await request("skills", { id })).toMatchObject([
       { name: "clean-opening", builtIn: true },
+      { name: "extract-audio", builtIn: true },
     ]);
     const saveDraft = (item) =>
       request("updateSkills", { id, change: { action: "saveDraft", draft: item } });
@@ -1028,6 +1029,7 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
     const expectedSkills = [
       item,
       expect.objectContaining({ name: "clean-opening", builtIn: true }),
+      expect.objectContaining({ name: "extract-audio", builtIn: true }),
     ];
     expect(shell.start.mock.results.at(-1).value.setSkills).toHaveBeenLastCalledWith(
       expectedSkills,
@@ -1895,5 +1897,76 @@ it("opens a saved folder by path without a picker, preserving the current projec
     await expect(open(folder)).rejects.toThrow("Open a project");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reviews /extract-audio locally, creates a single WAV, persists links and reuses Media", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-audio-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const request = (action, data = {}) => shell.request(shell.event, action, { id, ...data });
+    const p = sample();
+    Object.assign(p.assets[1], { frames: 60, audio: true });
+    Object.assign(p.clips[1], { frames: 25, offset: 8 });
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=320x180:r=30:d=2",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=duration=2",
+      path.join(folder, p.assets[1].path),
+    ]);
+    const skill = (await request("skills")).find((s) => s.name === "extract-audio");
+    shell.ask.mockClear();
+    const reply = await request("ask", {
+      question: "/extract-audio all",
+      project: p,
+      at: 0,
+      model: "unavailable",
+      request: "extract",
+      chatId: "legacy",
+      prompt: context(p, "all", 0, undefined, chatContext(p, [], "all"), skill),
+    });
+    expect(shell.ask).not.toHaveBeenCalled();
+    expect(reply.extraction.clipIds).toHaveLength(4);
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
+    const input = reply.extraction;
+    expect(await request("audioStreams", { project: p, input })).toBe(1);
+    const next = await request("extractAudio", { project: p, input });
+    const audio = next.assets.at(-1);
+    expect(audio).toMatchObject({
+      name: "Projects audio.wav",
+      kind: "audio",
+      frames: 60,
+      extractedFrom: { asset: "a1", stream: 0 },
+    });
+    expect(next.clips.at(-1)).toMatchObject({
+      asset: audio.id,
+      linkedTo: "c1",
+      offset: 8,
+      frames: 25,
+    });
+    await request("save", { project: next });
+    expect((await request("reload")).clips).toEqual(next.clips);
+    const extended = addClip(next, p.assets[1], "video");
+    const more = await request("extractAudio", {
+      project: extended,
+      input: { clipIds: [extended.clips.at(-1).id] },
+    });
+    expect(more.assets).toEqual(next.assets);
+    expect(more.clips.at(-1).asset).toBe(audio.id);
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(2);
+    p.assets[2].audio = true;
+    await expect(request("extractAudio", { project: p, input })).rejects.toThrow();
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(2);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
   }
 });

@@ -47,6 +47,9 @@ import {
   Settings,
 } from "lucide-react";
 import {
+  linkedPair,
+  updateClip,
+  unlink,
   projectSchema,
   logLevel,
   assetSchema,
@@ -77,6 +80,7 @@ import { Agent } from "./Agent";
 import { AgentLayoutMenu, useAgentLayout } from "./AgentLayout";
 import { EditorMcp } from "./EditorMcp";
 import { useModelPreference } from "./AgentModels";
+import { planAudio } from "./audio";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
@@ -153,7 +157,19 @@ export function Editor() {
   const composer = useRef<HTMLTextAreaElement>(null);
   const [clock] = useState(() => createStore(() => 132));
   const setAt = clock.setState;
-  const [selected, select] = useState<string | undefined>("c0");
+  const [selected, setSelected] = useState<string | undefined>("c0");
+  const [selection, setSelection] = useState<Array<string>>([]);
+  const batch = selection.filter((id) => p.clips.some((c) => c.id === id));
+  function select(id?: string, ids: Array<string> = []) {
+    setSelected(id);
+    setSelection(ids);
+  }
+  const [streams, setStreams] = useState<{
+    clipIds: Array<string>;
+    count: number;
+    revision: string;
+  }>();
+  const [audioNotice, setAudioNotice] = useState("");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [assetId, setAssetId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
@@ -233,6 +249,7 @@ export function Editor() {
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
   const picked = p.clips.find((c) => c.id === selected);
+  const pair = picked && linkedPair(p, picked.id);
   const globalTab = tab === "Global";
   const globalKey = ["globalAssets", id];
   const globals = useQuery({
@@ -363,6 +380,7 @@ export function Editor() {
       next = releaseUnusedSources(next);
       projectSchema.parse(next);
       stop();
+      setAudioNotice("");
       projectStore.getState().edit(next);
       applyProject(next);
       if (!next.clips.some((c) => c.id === selected)) {
@@ -447,6 +465,7 @@ export function Editor() {
   }
   function reset(project: Project, key: string) {
     review.reset();
+    setAudioNotice("");
     setCompare(0);
     stop();
     setSaved(project);
@@ -604,6 +623,58 @@ export function Editor() {
       status("");
     }
   }
+  async function extract(clipIds: Array<string>, stream?: number) {
+    if (busy || reviewing) {
+      return;
+    }
+    if (!id || !desktop) {
+      show(desktop ? "folder" : "desktop");
+      return;
+    }
+    stop();
+    fail("");
+    setAudioNotice("");
+    try {
+      const input = { clipIds, stream };
+      const info = planAudio(p, input);
+      if (!info.eligible.length) {
+        setAudioNotice(info.message);
+        return;
+      }
+      status("Checking audio…");
+      if (stream === undefined) {
+        const count = z
+          .int()
+          .min(1)
+          .max(256)
+          .parse(await invoke("audioStreams", { project: p, input }));
+        if (projectStore.getState().revision !== revision) {
+          throw Error("Project changed. Select the clips again.");
+        }
+        if (count > 1) {
+          setStreams({ clipIds, count, revision });
+          show("audioStreams");
+          return;
+        }
+      }
+      show("");
+      status("Extracting audio…");
+      const next = projectSchema.parse(await invoke("extractAudio", { project: p, input }));
+      if (projectStore.getState().revision !== revision) {
+        throw Error("Project changed. Select the clips again.");
+      }
+      if (edit(next, true)) {
+        setSelection([]);
+        if (info.silent.length || info.duplicates.length) {
+          setAudioNotice(info.message);
+        }
+      }
+    } catch (error_) {
+      fail(displayError(error_));
+    } finally {
+      status("");
+    }
+  }
   function runCommand({ action, frame, clipId }: EditorAction) {
     if (action === "seek" && frame !== undefined) {
       seek(frame);
@@ -671,7 +742,12 @@ export function Editor() {
         void files(action).catch((error_: unknown) => fail(displayError(error_)));
         return;
       }
+      if (action === "unlink" && picked) {
+        edit(unlink(p, picked.id));
+        return;
+      }
       if (action === "undo" || action === "redo") {
+        setAudioNotice("");
         const back = action === "undo";
         const state = projectStore.getState();
         const target = state[back ? "undo" : "redo"]();
@@ -1147,6 +1223,7 @@ export function Editor() {
               return true;
             }}
             selected={selected}
+            batch={batch}
             clock={clock}
             id={id}
             isCurrent={(expected) => projectStore.getState().revision === expected}
@@ -1177,6 +1254,8 @@ export function Editor() {
           working={job?.phase === "running" ? job.clipId : undefined}
           selected={selected}
           select={select}
+          batch={batch}
+          extract={(ids) => void extract(ids)}
           activeNoteId={activeNote?.id}
           openNote={openNote}
           clock={clock}
@@ -1188,6 +1267,42 @@ export function Editor() {
         />
       </div>
       {!modal && errorBox}
+      {!modal && audioNotice && (
+        <button className="notice" type="button" onClick={() => setAudioNotice("")}>
+          <span role="status">{audioNotice}</span> · Dismiss
+        </button>
+      )}
+      {modal === "audioStreams" &&
+        streams &&
+        dialog(
+          "Extract audio",
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (streams.revision !== revision) {
+                fail("Project changed. Select the clips again.");
+                return;
+              }
+              void extract(streams.clipIds, Number(new FormData(e.currentTarget).get("stream")));
+            }}
+          >
+            <label>
+              Audio stream
+              <select name="stream" defaultValue="0">
+                {Array.from({ length: streams.count }, (_, i) => (
+                  <option key={i} value={i}>
+                    Stream {i + 1}
+                    {i === 0 ? " (playback)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {streams.clipIds.length > 1 && <p>Clips without this stream will be skipped.</p>}
+            <button className="primary" type="submit">
+              Extract audio
+            </button>
+          </form>,
+        )}
       {showReopenNotice && (
         <Modal
           title="Note reopened"
@@ -1443,17 +1558,18 @@ export function Editor() {
                 offset: Number(data.get("offset")),
                 start: Number(data.get("start")),
                 layout: data.get("layout") ?? "fit",
-                muted: data.has("muted"),
+                muted: pair && !picked.linkedTo ? true : data.has("muted"),
                 fade: data.has("fade"),
                 openingHold: Number(data.get("openingHold")) || undefined,
                 ...(picked.card ? { card: String(data.get("card")) } : null),
-                track: picked.track === "video" ? "video" : data.get("track"),
+                track:
+                  picked.track === "video" || picked.linkedTo ? picked.track : data.get("track"),
               });
               if (!clip.success) {
                 fail(displayError(clip.error));
                 return;
               }
-              edit({ ...p, clips: p.clips.map((c) => (c === picked ? clip.data : c)) });
+              edit(updateClip(p, clip.data));
             }}
           >
             {picked.card && (
@@ -1517,11 +1633,12 @@ export function Editor() {
                   </Button>
                 </div>
               </>
-            ) : (
+            ) : picked.linkedTo ? null : (
               <>
                 <label>
                   Track
                   <select name="track" defaultValue={picked.track}>
+                    <option value="clipAudio">Clip audio</option>
                     <option value="voice">Voice</option>
                     <option value="music">Music</option>
                   </select>
@@ -1532,11 +1649,21 @@ export function Editor() {
                 </label>
               </>
             )}
-            <label>
-              <input name="muted" type="checkbox" defaultChecked={picked.muted} /> Mute audio
-            </label>
+            {pair && (
+              <p>
+                Audio and video move and trim together.{" "}
+                <button type="button" className="soft" onClick={() => command("unlink")}>
+                  Unlink
+                </button>
+              </p>
+            )}
+            {(!pair || picked.linkedTo) && (
+              <label>
+                <input name="muted" type="checkbox" defaultChecked={picked.muted} /> Mute audio
+              </label>
+            )}
             <div className="row">
-              {source && (
+              {source && !pair && (
                 <Button label="Replace take" onClick={() => command("replace")}>
                   Replace take
                 </Button>

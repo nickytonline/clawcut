@@ -3,6 +3,8 @@ import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from 
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { localExtraction, audioProposal } from "../out/audio.js";
+import { extractAudio, audioStreams } from "./extract-audio.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1494,6 +1496,12 @@ async function request(event, action, data) {
       return;
   }
   const p = projectSchema.parse(data.project);
+  if (action === "audioStreams") {
+    return audioStreams(s, p, data.input, worker);
+  }
+  if (action === "extractAudio") {
+    return extractAudio(s, p, data.input, worker, inside, () => s === session);
+  }
   if (action === "previewClipEdit" || action === "previewComposition") {
     const composing = action === "previewComposition";
     const { clipId, script } = composing ? {} : proposeClipEdit.shape.arguments.parse(data.edit);
@@ -1653,8 +1661,18 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
-      const inspecting = !explicit && inspectClipIntent(question);
-      const webCall = !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
+      const audio =
+        !reference &&
+        localExtraction(
+          p,
+          question,
+          selected,
+          activeSkill,
+          z.array(assetSchema.shape.id).max(500).optional().parse(data.batch),
+        );
+      const inspecting = !audio && !explicit && inspectClipIntent(question);
+      const webCall =
+        !audio && !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
       const canvas = JSON.parse(requestPrompt);
       let composing = !!canvas.composition;
       if (
@@ -1680,21 +1698,28 @@ async function request(event, action, data) {
           return research;
         }
       }
-      const drafting = !composing && requestsSkill(question);
+      const drafting = !audio && !composing && requestsSkill(question);
       const repair =
+        !audio &&
         !composing &&
         !inspecting &&
         !drafting &&
         (localVisual(p, question, selected, at, reference, activeSkill) ||
           (!activeSkill && openingRepair(p, question, selected, at, reference)));
-      const custom = !repair && !drafting && videoEditIntent(question);
+      const custom = !audio && !repair && !drafting && videoEditIntent(question);
       let video = (custom || inspecting) && visualTarget(p, question, selected, at, reference);
       if (custom && (!video || video.frames > 300)) {
         throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
       }
       const still =
-        !composing && !inspecting && !repair && !custom && animationTarget(p, requestPrompt);
+        !audio &&
+        !composing &&
+        !inspecting &&
+        !repair &&
+        !custom &&
+        animationTarget(p, requestPrompt);
       if (
+        !audio &&
         !inspecting &&
         !repair &&
         !research &&
@@ -1711,6 +1736,7 @@ async function request(event, action, data) {
       controller.signal.throwIfAborted();
       s.pendingImage = undefined;
       const placement =
+        !audio &&
         !composing &&
         !inspecting &&
         !custom &&
@@ -1720,6 +1746,7 @@ async function request(event, action, data) {
         assetInsert(p, question, reference);
       s.pendingAnimation = undefined;
       const direct =
+        !audio &&
         !composing &&
         !inspecting &&
         !custom &&
@@ -1736,12 +1763,14 @@ async function request(event, action, data) {
           selected,
           recentTurns(exchanges).findLast((m) => m.review)?.review,
         );
-      const localLabel = inspecting
-        ? "Local inspection"
-        : activeSkill?.recipe
-          ? "Local skill"
-          : "Local opening repair";
-      if (repair || inspecting) {
+      const localLabel = audio
+        ? "Local audio"
+        : inspecting
+          ? "Local inspection"
+          : activeSkill?.recipe
+            ? "Local skill"
+            : "Local opening repair";
+      if (audio || repair || inspecting) {
         s.asking.label = localLabel;
       } else if (placement) {
         s.asking.label = "Local asset";
@@ -1751,7 +1780,7 @@ async function request(event, action, data) {
       log.record(
         "Clawcut",
         "request.started",
-        repair || inspecting
+        audio || repair || inspecting
           ? localLabel + " requested"
           : placement
             ? "Asset placement requested"
@@ -1945,6 +1974,7 @@ async function request(event, action, data) {
         },
       };
       const result =
+        audio ||
         (inspecting && { answer: inspectionSummary(inspection), edits: [] }) ||
         repair ||
         placement ||
@@ -2009,40 +2039,47 @@ async function request(event, action, data) {
         }
       }
       const draft = drafting ? skillDraft.parse(result.skillDraft) : undefined;
-      const proposal = draft
-        ? {
-            answer: "Review the instructions below before saving /" + draft.name + ".",
-            edits: [],
-          }
-        : animation
+      const extracted =
+        result.extraction && (audio || planner) ? audioProposal(p, result.extraction) : undefined;
+      const proposal =
+        extracted ??
+        (draft
           ? {
-              answer: composing
-                ? !animation.preview.reviewOnly &&
-                  ["replace", "append"].includes(sequenceIntent(question))
-                  ? "Rendered the new sequence. Once applied, Undo restores the previous timeline."
-                  : "Review the new sequence. You can append it or replace the timeline in one undoable edit."
-                : video
-                  ? (result.check
-                      ? result.check.passed
-                        ? "Local OCR confirmed the replacement on all matching samples. "
-                        : "Local OCR could not confirm the replacement throughout. Check the fades and text carefully. "
-                      : "") +
-                    "Compare the edited clip with the original. Applying replaces only this timeline instance."
-                  : "Preview the video before adding it to Media. The original stays in your project.",
+              answer: "Review the instructions below before saving /" + draft.name + ".",
               edits: [],
             }
-          : !inspecting &&
-              !repair &&
-              !placement &&
-              !direct &&
-              !requestedEdits(options, result.edits)
-            ? clarifyEdit()
-            : result;
+          : animation
+            ? {
+                answer: composing
+                  ? !animation.preview.reviewOnly &&
+                    ["replace", "append"].includes(sequenceIntent(question))
+                    ? "Rendered the new sequence. Once applied, Undo restores the previous timeline."
+                    : "Review the new sequence. You can append it or replace the timeline in one undoable edit."
+                  : video
+                    ? (result.check
+                        ? result.check.passed
+                          ? "Local OCR confirmed the replacement on all matching samples. "
+                          : "Local OCR could not confirm the replacement throughout. Check the fades and text carefully. "
+                        : "") +
+                      "Compare the edited clip with the original. Applying replaces only this timeline instance."
+                    : "Preview the video before adding it to Media. The original stays in your project.",
+                edits: [],
+              }
+            : !inspecting &&
+                !repair &&
+                !placement &&
+                !direct &&
+                !requestedEdits(options, result.edits)
+              ? clarifyEdit()
+              : result);
       const { response, changes } = prepareReply(
         p,
-        proposal.globalAsset ? { answer: proposal.answer, edits: [] } : proposal,
+        proposal.globalAsset || extracted ? { answer: proposal.answer, edits: [] } : proposal,
         memory?.revision,
       );
+      if (extracted?.extraction) {
+        changes.push({ description: extracted.answer });
+      }
       if (proposal.globalAsset) {
         changes.push({ description: "Copy global asset into project" });
       }
@@ -2102,7 +2139,7 @@ async function request(event, action, data) {
           skillDraft: draft,
           answer: response.answer,
           model:
-            repair || inspecting
+            audio || repair || inspecting
               ? localLabel
               : placement
                 ? "Local asset"
@@ -2148,6 +2185,9 @@ async function request(event, action, data) {
       }
       if (proposal.globalAsset) {
         return { ...response, globalAsset: proposal.globalAsset };
+      }
+      if (extracted) {
+        return extracted;
       }
       return command ? { ...response, command } : response;
     } catch (error) {

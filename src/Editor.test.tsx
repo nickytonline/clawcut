@@ -3,6 +3,7 @@ import { it, expect, vi, beforeEach } from "vite-plus/test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
+import type { Extraction } from "./model";
 import { Editor } from "./Editor";
 
 beforeEach(() => {
@@ -1744,6 +1745,120 @@ it.each([
     await act(async () => root.unmount());
     el.remove();
     pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("extracts a batch through the keyboard menu, picks a stream and unlinks with undo", async () => {
+  const { sample } = await import("./sample");
+  const { placeAudio, planAudio } = await import("./audio");
+  const project = sample();
+  Object.assign(project.assets[0], { audio: true, audioStreams: 2 });
+  Object.assign(project.clips[1], { asset: "a0", offset: 60 });
+  const invoke = vi.fn(async (action: string, data: { input: Extraction }) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "saved", project };
+      case "settings":
+        return { autosave: false };
+      case "models":
+      case "skills":
+      case "reports":
+      case "conversation":
+        return [];
+      case "agentStatus":
+        return "unavailable";
+      case "audioStreams":
+        return 2;
+      case "extractAudio":
+        return placeAudio(project, planAudio(project, data.input), [
+          {
+            ...project.assets[4],
+            id: "wav",
+            name: "Dashboard audio 2.wav",
+            frames: 360,
+            path: "media/wav.wav",
+            extractedFrom: { asset: "a0", stream: 1 },
+          },
+        ]);
+      default:
+        return null;
+    }
+  });
+  vi.stubGlobal("desktop", { invoke, listen: () => () => {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const get = (s: string) => el.querySelector<HTMLButtonElement>(s)!;
+  const menu = async (selector: string) => {
+    const target = get(selector);
+    await act(async () => {
+      target.focus();
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "F10",
+          bubbles: true,
+          cancelable: true,
+          shiftKey: true,
+        }),
+      );
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    const first = get("[data-clip=c0]");
+    await act(async () => first.click());
+    await act(async () => {
+      get("[data-clip=c1]").dispatchEvent(
+        new MouseEvent("click", { bubbles: true, shiftKey: true }),
+      );
+    });
+    await menu("[data-clip=c0]");
+    await act(async () =>
+      items()
+        .find((i) => i.textContent.includes("Extract audio (2 clips)"))!
+        .click(),
+    );
+    el.querySelector<HTMLSelectElement>("dialog select[name=stream]")!.value = "1";
+    await act(async () => get("dialog .primary").click());
+    expect(invoke).toHaveBeenCalledWith(
+      "extractAudio",
+      expect.objectContaining({ input: { clipIds: ["c0", "c1"], stream: 1 } }),
+    );
+    expect(el.querySelectorAll(".clipAudio .clip")).toHaveLength(2);
+    expect(el.querySelectorAll('[aria-label="Rename Dashboard audio 2.wav"]')).toHaveLength(1);
+    expect(el.querySelector<HTMLVideoElement>(".stage video")?.muted).toBe(true);
+    expect(el.querySelector<HTMLAudioElement>(".stage audio[data-track=clipAudio]")?.muted).toBe(
+      false,
+    );
+    await menu(".clipAudio .clip");
+    await act(async () =>
+      items()
+        .find((i) => i.textContent === "Unlink")!
+        .click(),
+    );
+    expect(get(".clipAudio .clip").ariaLabel).not.toContain("Linked");
+    await key("z", true);
+    expect(get(".clipAudio .clip").ariaLabel).toContain("Linked");
+    await key("z", true);
+    expect(el.querySelector(".clipAudio")).toBeNull();
+    expect(el.querySelector('[aria-label="Rename Dashboard audio 2.wav"]')).toBeNull();
+    await menu("[data-clip=c2]");
+    expect(
+      items()
+        .find((i) => i.textContent === "Extract audio")
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
     vi.unstubAllGlobals();
   }
 });

@@ -24,7 +24,7 @@
     "test": "npm run build:model && vp test run && node desktop/python.mjs -m unittest discover -s tests -v",
     "format": "vp fmt src desktop",
     "lint": "vp lint -c vite.lint.config.ts src desktop",
-    "build:model": "tsc src/model.ts src/domains.ts src/editor-tools.ts --ignoreConfig --outDir out --target es2025 --module nodenext --skipLibCheck --strict",
+    "build:model": "tsc src/model.ts src/audio.ts src/domains.ts src/editor-tools.ts --ignoreConfig --outDir out --target es2025 --module nodenext --skipLibCheck --strict",
     "test:conversation": "npm run build:model && vp test run desktop/conversation.test.mjs desktop/project-skills.test.mjs src/ProjectSettings.test.tsx desktop/direct-trim.test.mjs desktop/media-mcp.test.mjs src/Editor.test.tsx && vp test run desktop/main.test.mjs -t \"rejects replayed relative trims|checks the skill preview\"",
     "eval:conversation": "npm run build:model && node --test tests/conversation.eval.mjs",
     "eval:animation": "npm run build:model && node --test tests/animation.eval.mjs",

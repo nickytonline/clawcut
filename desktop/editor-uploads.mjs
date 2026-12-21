@@ -48,18 +48,28 @@ const mediaInfo = z.strictObject({
   height: assetSchema.shape.height,
   frames: assetSchema.shape.frames.max(300 * fps),
   audio: assetSchema.shape.audio,
+  audioStreams: assetSchema.shape.audioStreams,
   peaks: assetSchema.shape.peaks,
   thumbnail: imagePreview.shape.thumbnail.optional(),
 });
 export function preparedMedia(meta, data, name, extension, log) {
-  const { audio, peaks, ...preview } = mediaInfo.parse(meta);
+  const { audio, audioStreams, peaks, ...preview } = mediaInfo.parse(meta);
   if (
     (preview.kind === "video") !== !!preview.thumbnail ||
     preview.width * preview.height > 16_000_000
   ) {
     throw Error("Invalid media preview.");
   }
-  return { preview, audio, peaks, extension, name, bytes: Buffer.from(data, "base64"), log };
+  return {
+    preview,
+    audio,
+    audioStreams,
+    peaks,
+    extension,
+    name,
+    bytes: Buffer.from(data, "base64"),
+    log,
+  };
 }
 
 // Both import routes use a desktop-generated filename and the decoded format.
@@ -75,6 +85,7 @@ export async function writeUpload(s, upload, inside, current) {
     kind: preview.kind ?? "image",
     frames: preview.frames ?? 5 * fps,
     audio: upload.audio ?? false,
+    audioStreams: upload.audioStreams,
     width: preview.width,
     height: preview.height,
     peaks: upload.peaks ?? [],

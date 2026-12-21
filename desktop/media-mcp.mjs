@@ -80,6 +80,10 @@ export const stateToolName = "media__get_editor_state";
 export const editsToolName = "media__propose_edits";
 export const actionToolName = "media__request_action";
 export const toolDecision = z.discriminatedUnion("tool", [
+  z.strictObject({
+    tool: z.literal("media__extract_audio"),
+    arguments: editorTools.extract_audio.input,
+  }),
   z.strictObject({ tool: z.literal(stateToolName), arguments: editorTools.get_editor_state.input }),
   z.strictObject({ tool: z.literal(editsToolName), arguments: editorTools.propose_edits.input }),
   z.strictObject({ tool: z.literal(actionToolName), arguments: editorTools.request_action.input }),
@@ -441,6 +445,7 @@ export function mediaServer(options, token = randomUUID(), log) {
         if (
           options?.planner &&
           (agentCall.safeParse(parsed.data).success ||
+            parsed.data.tool === "media__extract_audio" ||
             parsed.data.tool === stateToolName ||
             parsed.data.tool === editsToolName ||
             parsed.data.tool === actionToolName)
@@ -458,6 +463,9 @@ export function mediaServer(options, token = randomUUID(), log) {
             operation: parsed.data.tool,
           });
           return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        }
+        if (parsed.data.tool === "media__extract_audio") {
+          throw new McpError(ErrorCode.InvalidParams, "Use the editor planner.");
         }
         if ([stateToolName, editsToolName, actionToolName].includes(parsed.data.tool)) {
           const { reply, output } = editorResult(options, parsed.data);

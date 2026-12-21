@@ -41,6 +41,7 @@ function fixture() {
               { name: "check_network_access" },
               { name: "import_image" },
               { name: "get_editor_state" },
+              { name: "extract_audio" },
               { name: "propose_edits" },
               { name: "request_action" },
               { name: "fetch_webpage" },

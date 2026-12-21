@@ -74,9 +74,11 @@ export function catalog(local = false) {
           ? description +
             " Prefer propose_composition for new footage using Media IDs and propose_clip_edit for existing clips. Clawcut runs both in offline OpenShell."
           : local
-            ? (name === "propose_edits"
-                ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
-                : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
+            ? (name === "extract_audio"
+                ? description
+                : name === "propose_edits"
+                  ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
+                  : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
               " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review."
             : description,
       inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
@@ -195,15 +197,18 @@ export function publicState(value) {
     portrait: project.portrait,
     playhead: at,
     selected,
-    assets: project.assets.map(({ id, name, frames, kind, width, height, audio }) => ({
-      id,
-      name: name.split(/[\\/]/).at(-1),
-      frames,
-      kind,
-      width,
-      height,
-      audio,
-    })),
+    assets: project.assets.map(
+      ({ id, name, frames, kind, width, height, audio, audioStreams }) => ({
+        id,
+        name: name.split(/[\\/]/).at(-1),
+        frames,
+        kind,
+        width,
+        height,
+        audio,
+        audioStreams,
+      }),
+    ),
     clips: plan.clips.map(({ path: _path, ...clip }) => clip),
     notes: project.notes.map((note) => ({
       ...note,
@@ -339,7 +344,14 @@ export function editorBridge(active, send, inspect, web) {
       const gate = Promise.withResolvers();
       const cancel = () => gate.reject(new EditorError("The editor request expired."));
       const opening = call.name === "open_project" || call.name === "create_project";
-      const timeout = setTimeout(cancel, call.name === "allow_domain" || opening ? 30_000 : 5000);
+      const timeout = setTimeout(
+        cancel,
+        call.name === "extract_audio"
+          ? 7_200_000
+          : call.name === "allow_domain" || opening
+            ? 30_000
+            : 5000,
+      );
       pending.set(request, { session, gate, opening });
       signal?.addEventListener("abort", cancel, { once: true });
       try {
@@ -395,6 +407,15 @@ export function editorBridge(active, send, inspect, web) {
         }
         if (call.name === "get_editor_state") {
           return publicState(response);
+        }
+        if (call.name === "extract_audio") {
+          const ids = editorTools.extract_audio.input.shape.clipIds.element.array().max(500);
+          return z
+            .strictObject({
+              status: z.enum(["unchanged", "pending_review", "applied"]),
+              skipped: z.strictObject({ silent: ids, duplicates: ids }),
+            })
+            .parse(response);
         }
         if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
           return z.strictObject({ status: z.literal("pending_review") }).parse(response);

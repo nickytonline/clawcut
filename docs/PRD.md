@@ -196,6 +196,14 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Repair short glitches in the first second of a video clip by holding a later frame over its opening picture. Keep sound, duration and the source file unchanged. Use the same held source frame in the frame comparison, preview and export. Accept the edit from Clip settings, Agent and local MCP.
 - For a single opening repair from Agent, show a synchronized Before and After dialog with frame stepping and slow playback. Apply creates one undoable change. Keep editing returns to the proposal without changing the timeline. Reject stale approvals. Keep comparison frames local and out of model context.
 
+#### Extract audio
+
+- Offer **Extract audio** in the keyboard-accessible timeline context menu for one or more video clips. Disable it when none has audio. For recordings with multiple audio streams, default to the stream heard in playback and let the person choose another.
+- Extract the full source stream locally as a 48 kHz PCM WAV asset in Media. Reuse it for other cuts of the same source and stream. Preserve the original recording.
+- Place each audio clip on a **Clip audio** track directly below Video, matching the video clip's timeline start, source offset and duration. Mute the embedded sound on that timeline instance only. Leave Voice and Music untouched. Preview and export should sound the same before and after extracting the currently audible stream.
+- Link the pair by default and show the link on the timeline. Move, split and delete both clips together. Dragging an edge trims or restores the same source range on both clips at normal speed, up to the source limits. **Unlink** allows independent editing, including moving, trimming or deleting the audio. Keep playback continuous when the moved audio starts. If it ends after the picture, play the remaining sound over black in preview and export.
+- Use the same deterministic `extract_audio` operation for the editor, OpenClaw and local MCP. Provide a built-in `/extract-audio` skill for one or more clip IDs. Keep direct editing available without a model. Show agent proposals for review, report clips skipped for missing audio or duplicate placement, and undo or redo the entire batch as one edit.
+
 #### OpenClaw agent panel
 
 - Provide an in-editor panel as the primary user-facing OpenClaw integration.
@@ -242,7 +250,6 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Generative video, full narration synthesis, or autonomous creative direction.
 - Cloud media storage, accounts, or collaboration services.
 - Recording screen demos; recording tools may supply media and timing marks separately.
-- Detaching embedded clip audio into an independently editable timeline track.
 - Unrestricted agent access to footage, shell commands, or arbitrary project rewrites.
 - Complex compositing, color grading, keyframe animation, or a general multi-track mixing interface.
 
@@ -301,10 +308,6 @@ There is an existing collection of scripts and workflows for assembling narrated
 ## Stretch goal: promote project skills to built-in skills
 
 The person decides whether a project skill would be useful across Clawcut. Repeated use never publishes it, shares project data or installs it in other projects. To promote a skill, separate project-specific defaults from reusable behavior, test it on other material and bundle the reviewed skill with Clawcut. The Agent and MCP discover it through the same catalog. Existing project overrides keep working. A dedicated editor control is a separate product decision.
-
-## Stretch goal: detach clip audio
-
-Allow a person to extract or detach audio embedded in a video clip into its own independently editable timeline track. The video and extracted audio can then be edited separately.
 
 ## First implementation decisions
 

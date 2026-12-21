@@ -36,6 +36,72 @@ class MediaTest(TestCase):
             self.assertIn("BT.709", report["checks"])
             self.assertIn("LUFS",report["checks"][3])
 
+    def test_extract_audio(self):
+        import array
+        media = self.root / "media"
+        ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+           "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+           "-f", "lavfi", "-i", "sine=frequency=880:duration=0.5",
+           "-map", "0:v", "-map", "1:a", "-map", "2:a", media / "demo.mp4")
+        job = dict(op="extract_audio", path="media/demo.mp4", stream=0, id="one")
+        original = (media / "demo.mp4").read_bytes()
+        self.assertEqual(process(self.root, dict(job, op="audio_streams")), 2)
+        for stream, name in enumerate(("one", "two")):
+            info = process(self.root, dict(job, stream=stream, id=name))
+            self.assertEqual((info["kind"], info["frames"]), ("audio", 30))
+            self.assertTrue(info["peaks"])
+            self.assertEqual(run("ffprobe", "-v", "error", "-show_entries", "stream=sample_rate",
+                                 "-of", "csv=p=0", media / (name + ".wav")).strip(), b"48000")
+        self.assertEqual((media / "demo.mp4").read_bytes(), original)
+        def samples(path):
+            values = array.array("h")
+            values.frombytes(run("ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", 1,
+                                 "-ar", 48000, "-f", "s16le", "pipe:1"))
+            return values
+        second = samples(media / "two.wav")
+        self.assertEqual(len(second), 48000)
+        self.assertFalse(any(second[30000:]))
+        self.assertNotEqual(second[:4800], samples(media / "one.wav")[:4800])
+        for invalid in [dict(stream=2), dict(stream=-1), dict(id="../unsafe"), dict(path="../demo.mp4")]:
+            with self.assertRaises(ValueError):
+                process(self.root, {**job, **invalid})
+        with self.assertRaises(FileExistsError):
+            process(self.root, job)
+        self.assertEqual(list((self.root / ".clawcut/tmp").iterdir()), [])
+        video = dict(track="video", kind="video", path="media/demo.mp4", audio=True,
+                     start=0, offset=7, frames=18, layout="fit", fade=False)
+        separate = dict(video, track="clipAudio", kind="audio", path="media/one.wav")
+        def render_audio(clips):
+            plan = dict(width=320, height=180, duration=18, clips=clips)
+            report = process(self.root, dict(op="export", plan=plan, project=dict(markers=[])))
+            return samples(self.root / "exports" / report["version"] / "video.mp4")
+        before = render_audio([video])
+        after = render_audio([dict(video, audio=False), separate])
+        self.assertEqual(len(before), len(after))
+        self.assertGreater(max(before), 500)
+        error = sum((a - b)**2 for a, b in zip(before, after))
+        self.assertLess(error, 0.001 * sum(a*a for a in before))
+
+    def test_moved_audio_finishes_after_picture(self):
+        media = self.root / "media"
+        ff("-f", "lavfi", "-i", "color=c=red:s=160x90:r=30:d=1", media / "demo.mp4")
+        ff("-f", "lavfi", "-i", "sine=duration=1", media / "clip.wav")
+        video = dict(track="video", kind="video", path="media/demo.mp4", audio=False,
+                     start=0, offset=0, frames=30, layout="fit", fade=False)
+        audio = dict(track="clipAudio", kind="audio", path="media/clip.wav", audio=True,
+                     start=12, offset=0, frames=30, layout='fit')
+        for clips in ([video, audio], [audio]):
+            plan = dict(width=320, height=180, duration=42, clips=clips)
+            result = process(self.root, dict(op="export", plan=plan, project=dict(markers=[])))
+            movie = self.root / "exports" / result["version"] / "video.mp4"
+            self.assertEqual(probe(movie)["frames"], 42)
+            tail = run("ffmpeg", "-v", "error", "-ss", "1.1", "-i", movie, "-frames:v", "1",
+                       "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
+            self.assertLess(max(tail), 10)
+            samples = run("ffmpeg", "-v", "error", "-ss", "1.1", "-i", movie, "-vn",
+                          "-f", "u8", "pipe:1")
+            self.assertGreater(max(samples), 130)
+
     def test_media_upload(self):
         def inspect(name):
             return process(self.root, dict(op="inspect-media", path="media/" + name))

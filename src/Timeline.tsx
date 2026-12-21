@@ -5,6 +5,9 @@ import type { Playhead } from "./TimelinePreview";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { useRef, useState, useEffect } from "react";
 import {
+  AudioLines,
+  Link2,
+  Unlink,
   Scissors,
   Trash2,
   Magnet,
@@ -21,7 +24,17 @@ import {
   SlidersHorizontal,
   Diamond,
 } from "lucide-react";
-import { compile, fps, noteFrame, time, reorder, shiftedHold } from "./model";
+import { audioRows } from "./audio";
+import {
+  linkedPair,
+  updateClip,
+  compile,
+  fps,
+  noteFrame,
+  time,
+  reorder,
+  shiftedHold,
+} from "./model";
 import type { Project, Clip, Asset } from "./model";
 import { Button, Wave, isElement } from "./ui";
 function PlayheadSlider({ clock, ...props }: ComponentProps<"div"> & { clock: Playhead }) {
@@ -55,6 +68,8 @@ export function Timeline({
   openNote,
   activeNoteId,
   selected,
+  batch,
+  extract,
   command,
   thumb,
   add,
@@ -65,7 +80,9 @@ export function Timeline({
   working?: string;
   clock: Playhead;
   seek: (f: number) => void;
-  select: (id: string | undefined) => void;
+  select: (id: string | undefined, batch?: Array<string>) => void;
+  batch: Array<string>;
+  extract: (clipIds: Array<string>) => void;
   openNote: (id: string) => void;
   activeNoteId?: string;
   selected?: string;
@@ -97,6 +114,43 @@ export function Timeline({
     return snap ? (near ?? f) : f;
   }
   const picked = plan.clips.find((c) => c.id === selected);
+  const pickedPair = picked && linkedPair(p, picked.id);
+  const rows = audioRows(plan.clips);
+  const lanes = [
+    {
+      track: "video",
+      label: "Video",
+      Icon: Film,
+      clips: plan.clips.filter((c) => c.track === "video"),
+    },
+    ...rows.map((clips, i) => ({
+      track: "clipAudio" as const,
+      label: i ? "Audio " + (i + 1) : "Clip audio",
+      Icon: AudioLines,
+      clips,
+    })),
+    {
+      track: "voice",
+      label: "Voice",
+      Icon: Mic,
+      clips: plan.clips.filter((c) => c.track === "voice"),
+    },
+    {
+      track: "music",
+      label: "Music",
+      Icon: Music2,
+      clips: plan.clips.filter((c) => c.track === "music"),
+    },
+  ] as const;
+  const layout = { gridTemplateRows: "35px 1.4fr repeat(" + (lanes.length - 1) + ", 1fr)" };
+  const selection = picked && batch.includes(picked.id) ? batch : picked ? [picked.id] : [];
+  const extractable = plan.clips.some(
+    (c) =>
+      selection.includes(c.id) &&
+      c.kind === "video" &&
+      p.assets.find((a) => a.id === c.asset)?.audio &&
+      !linkedPair(p, c.id),
+  );
   const keyboardMenu = useRef<MouseEvent | null>(null);
   function targetMenu(event: ContextMenu.Root.ChangeEventDetails["event"]) {
     if (!isElement(event.target)) {
@@ -113,7 +167,7 @@ export function Timeline({
     const frame =
       event === keyboardMenu.current || x === undefined ? clock.getState() : position(x);
     const marker = target?.dataset.frame;
-    select(clip?.id);
+    select(clip?.id, clip && batch.includes(clip.id) ? batch : undefined);
     if (clip) {
       // A snap at a cut must never split or annotate the neighbouring clip.
       seek(
@@ -137,20 +191,19 @@ export function Timeline({
     if (!c || (change.from === c.start && change.to === c.start + c.frames)) {
       return;
     }
-    edit({
-      ...p,
-      clips: p.clips.map((item) =>
-        item.id === change.id
-          ? {
-              ...item,
-              start: c.track === "video" ? 0 : change.from,
-              offset: c.card || c.kind === "image" ? 0 : item.offset + change.from - c.start,
-              frames: change.to - change.from,
-              openingHold: shiftedHold(item, change.from - c.start),
-            }
-          : item,
-      ),
-    });
+    const item = p.clips.find((clip) => clip.id === change.id);
+    if (!item) {
+      return;
+    }
+    edit(
+      updateClip(p, {
+        ...item,
+        start: c.track === "video" || c.linkedTo ? 0 : change.from,
+        offset: c.card || c.kind === "image" ? 0 : item.offset + change.from - c.start,
+        frames: change.to - change.from,
+        openingHold: shiftedHold(item, change.from - c.start),
+      }),
+    );
   }
   return (
     <section className="timeline">
@@ -167,7 +220,7 @@ export function Timeline({
             <Scissors />
           </Button>
           <Button
-            label="Delete clip (Backspace)"
+            label={pickedPair ? "Delete linked pair (Backspace)" : "Delete clip (Backspace)"}
             disabled={!selected}
             onClick={() => command("delete")}
           >
@@ -217,21 +270,24 @@ export function Timeline({
         </div>
       </div>
       <div className="lanes">
-        <div className="labels">
+        <div className="labels" style={layout}>
           <div className="ruler" />
-          {(["video", "voice", "music"] as const).map((t, i) => {
-            const muted = p.clips.filter((c) => c.track === t).every((c) => c.muted);
-            const Icon = [Film, Mic, Music2][i];
+          {lanes.map(({ track: t, label, Icon, clips }) => {
+            const ids = new Set(
+              clips.filter((c) => t !== "video" || !linkedPair(p, c.id)).map((c) => c.id),
+            );
+            const muted = clips.filter((c) => ids.has(c.id)).every((c) => c.muted);
             return (
-              <div className={"lane " + t} key={t}>
+              <div className={"lane " + t} key={label}>
                 <Icon />
-                {["Video", "Voice", "Music"][i]}
+                {label}
                 <Button
-                  label={(muted ? "Unmute " : "Mute ") + t}
+                  disabled={!ids.size}
+                  label={(muted ? "Unmute " : "Mute ") + label.toLowerCase()}
                   onClick={() =>
                     edit({
                       ...p,
-                      clips: p.clips.map((c) => (c.track === t ? { ...c, muted: !muted } : c)),
+                      clips: p.clips.map((c) => (ids.has(c.id) ? { ...c, muted: !muted } : c)),
                     })
                   }
                 >
@@ -252,7 +308,7 @@ export function Timeline({
             <ContextMenu.Trigger
               className="canvas"
               ref={ref}
-              style={{ width: zoom * 100 + "%" }}
+              style={{ ...layout, width: zoom * 100 + "%" }}
               onKeyDown={(e) => {
                 if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) {
                   return;
@@ -342,10 +398,10 @@ export function Timeline({
                   </button>
                 ))}
               </div>
-              {(["video", "voice", "music"] as const).map((t) => (
+              {lanes.map(({ track: t, clips, label }) => (
                 <div
                   className={"lane " + t}
-                  key={t}
+                  key={label}
                   onClick={(e) => seek(position(e.clientX))}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
@@ -361,159 +417,188 @@ export function Timeline({
                     if (!clip) {
                       return;
                     }
-                    if (clip.track !== "video" && t !== "video") {
+                    if (!clip.linkedTo && clip.track !== "video" && t !== "video") {
                       edit({
                         ...p,
                         clips: p.clips.map((c) => (c.id === id ? { ...c, start: f, track: t } : c)),
                       });
                     }
-                    if (clip.track === "video" && t === "video") {
+                    if (
+                      (clip.track === "video" || clip.linkedTo) &&
+                      (t === "video" || (clip.linkedTo && t === "clipAudio"))
+                    ) {
                       const order = plan.clips.filter(
-                        (c) => c.track === "video" && c.id !== id && c.start + c.frames / 2 < f,
+                        (c) =>
+                          c.track === "video" &&
+                          c.id !== (clip.linkedTo ?? id) &&
+                          c.start + c.frames / 2 < f,
                       ).length;
-                      edit(reorder(p, id, order));
+                      edit(reorder(p, clip.linkedTo ?? id, order));
                     }
                   }}
                 >
-                  {plan.clips
-                    .filter((c) => c.track === t)
-                    .map((c) => {
-                      const a = p.assets.find((a) => a.id === c.asset);
-                      const name = a?.name ?? c.card;
-                      const next = proposed?.clips.find((item) => item.id === c.id);
-                      const shorter = next && next.frames < c.frames;
-                      const left = shorter ? (100 * (next.offset - c.offset)) / c.frames : 0;
-                      const right = shorter ? 100 - left - (100 * next.frames) / c.frames : 0;
-                      const bounds =
-                        trim?.id === c.id ? trim : { from: c.start, to: c.start + c.frames };
-                      const still = !a || a.kind === "image";
-                      return (
-                        <button
-                          type="button"
-                          key={c.id}
-                          data-clip={c.id}
-                          aria-haspopup="menu"
-                          aria-keyshortcuts="Shift+F10"
-                          className={
-                            "clip " +
-                            (selected === c.id ? "selected " : "") +
-                            (c.muted && t !== "video" ? "muted" : "")
+                  {clips.map((c) => {
+                    const pair = linkedPair(p, c.id);
+                    const linked = pair && (pair.audio.id === c.id ? pair.video.id : pair.audio.id);
+                    const a = p.assets.find((a) => a.id === c.asset);
+                    const name = a?.name ?? c.card;
+                    const next = proposed?.clips.find((item) => item.id === c.id);
+                    const shorter = next && next.frames < c.frames;
+                    const left = shorter ? (100 * (next.offset - c.offset)) / c.frames : 0;
+                    const right = shorter ? 100 - left - (100 * next.frames) / c.frames : 0;
+                    const bounds =
+                      trim && (trim.id === c.id || trim.id === linked)
+                        ? trim
+                        : { from: c.start, to: c.start + c.frames };
+                    const still = !a || a.kind === "image";
+                    return (
+                      <button
+                        type="button"
+                        key={c.id}
+                        data-clip={c.id}
+                        aria-haspopup="menu"
+                        aria-keyshortcuts="Shift+F10"
+                        className={
+                          "clip " +
+                          (selection.includes(c.id)
+                            ? "selected "
+                            : linked && linked === selected
+                              ? "paired "
+                              : "") +
+                          (c.muted && t !== "video" ? "muted" : "")
+                        }
+                        aria-label={
+                          name +
+                          " · " +
+                          time(c.start) +
+                          (linked ? " · Linked" : "") +
+                          (shorter ? " · Proposed duration " + time(next.frames) : "")
+                        }
+                        aria-busy={working === c.id}
+                        title={
+                          name +
+                          (linked ? " · Linked" : "") +
+                          " · Double-click to edit" +
+                          (c.kind === "video" ? " · Shift-click to select multiple clips" : "")
+                        }
+                        style={{
+                          left: percent(bounds.from),
+                          width: percent(bounds.to - bounds.from),
+                        }}
+                        draggable={!trim}
+                        onDragStart={(e) => e.dataTransfer.setData("clip", c.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && selected === c.id) {
+                            e.preventDefault();
+                            command("clip");
                           }
-                          aria-label={
-                            name +
-                            " · " +
-                            time(c.start) +
-                            (shorter ? " · Proposed duration " + time(next.frames) : "")
-                          }
-                          aria-busy={working === c.id}
-                          title={name + " · Double-click to edit"}
-                          style={{
-                            left: percent(bounds.from),
-                            width: percent(bounds.to - bounds.from),
-                          }}
-                          draggable={!trim}
-                          onDragStart={(e) => e.dataTransfer.setData("clip", c.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && selected === c.id) {
-                              e.preventDefault();
-                              command("clip");
-                            }
-                          }}
-                          onDoubleClick={() => command("clip")}
-                          onClick={(e) => {
+                        }}
+                        onDoubleClick={() => command("clip")}
+                        onClick={(e) => {
+                          if ((e.shiftKey || e.metaKey || e.ctrlKey) && c.kind === "video") {
+                            const ids = selection.filter((id) =>
+                              plan.clips.some((v) => v.kind === "video" && v.id === id),
+                            );
+                            const next = ids.includes(c.id)
+                              ? ids.filter((id) => id !== c.id)
+                              : [...ids, c.id];
+                            select(next.at(-1), next);
+                          } else {
                             select(c.id);
-                            if (!e.detail) {
-                              e.stopPropagation();
-                              seek(c.start);
-                            }
-                          }}
-                        >
-                          <span>
-                            {c.muted && <VolumeX />}
-                            {working === c.id
-                              ? "Analyzing…"
-                              : trim?.id === c.id
-                                ? time(bounds.to - bounds.from)
-                                : name}
-                          </span>
-                          {shorter && (
-                            <>
-                              {left > 0 && (
-                                <i
-                                  aria-hidden
-                                  className="cut-away start"
-                                  style={{ width: left + "%" }}
-                                />
-                              )}
-                              {right > 0.001 && (
-                                <i
-                                  aria-hidden
-                                  className="cut-away end"
-                                  style={{ width: right + "%" }}
-                                />
-                              )}
-                            </>
-                          )}
-                          {a && t === "video" ? (
-                            <div
-                              className="strip"
-                              style={{ backgroundImage: 'url("' + thumb(a) + '")' }}
-                            />
-                          ) : a ? (
-                            <Wave
-                              peaks={a.peaks.slice(
-                                Math.floor((c.offset / a.frames) * a.peaks.length),
-                                Math.ceil(((c.offset + c.frames) / a.frames) * a.peaks.length),
-                              )}
-                            />
-                          ) : null}
-                          {selected === c.id &&
-                            (["in", "out"] as const).map((edge) => (
-                              <b
-                                key={edge}
-                                className={"handle " + edge}
-                                title={
-                                  "Drag to trim " + edge + " point or press Enter for clip settings"
-                                }
-                                onPointerDown={(e) => {
-                                  if (e.button !== 0 || e.ctrlKey) {
-                                    return;
-                                  }
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  e.currentTarget.setPointerCapture(e.pointerId);
-                                  setTrim({ id: c.id, from: c.start, to: c.start + c.frames });
-                                }}
-                                onPointerMove={(e) => {
-                                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-                                    return;
-                                  }
-                                  const f = position(e.clientX);
-                                  const from =
-                                    edge === "in"
-                                      ? Math.max(
-                                          0,
-                                          still ? 0 : c.start - c.offset,
-                                          Math.min(c.start + c.frames - 1, f),
-                                        )
-                                      : c.start;
-                                  const to =
-                                    edge === "out"
-                                      ? Math.min(
-                                          still ? total : c.start + a.frames - c.offset,
-                                          Math.max(c.start + 1, f),
-                                        )
-                                      : c.start + c.frames;
-                                  setTrim({ id: c.id, from, to });
-                                }}
-                                onPointerCancel={() => setTrim(undefined)}
-                                onPointerUp={finishTrim}
-                                onClick={(e) => e.stopPropagation()}
+                          }
+                          if (!e.detail) {
+                            e.stopPropagation();
+                            seek(c.start);
+                          }
+                        }}
+                      >
+                        <span>
+                          {linked && <Link2 />}
+                          {c.muted && (!linked || c.linkedTo) && <VolumeX />}
+                          {working === c.id
+                            ? "Analyzing…"
+                            : trim?.id === c.id
+                              ? time(bounds.to - bounds.from)
+                              : name}
+                        </span>
+                        {shorter && (
+                          <>
+                            {left > 0 && (
+                              <i
+                                aria-hidden
+                                className="cut-away start"
+                                style={{ width: left + "%" }}
                               />
-                            ))}
-                        </button>
-                      );
-                    })}
+                            )}
+                            {right > 0.001 && (
+                              <i
+                                aria-hidden
+                                className="cut-away end"
+                                style={{ width: right + "%" }}
+                              />
+                            )}
+                          </>
+                        )}
+                        {a && t === "video" ? (
+                          <div
+                            className="strip"
+                            style={{ backgroundImage: 'url("' + thumb(a) + '")' }}
+                          />
+                        ) : a ? (
+                          <Wave
+                            peaks={a.peaks.slice(
+                              Math.floor((c.offset / a.frames) * a.peaks.length),
+                              Math.ceil(((c.offset + c.frames) / a.frames) * a.peaks.length),
+                            )}
+                          />
+                        ) : null}
+                        {selected === c.id &&
+                          (["in", "out"] as const).map((edge) => (
+                            <b
+                              key={edge}
+                              className={"handle " + edge}
+                              title={
+                                "Drag to trim " + edge + " point or press Enter for clip settings"
+                              }
+                              onPointerDown={(e) => {
+                                if (e.button !== 0 || e.ctrlKey) {
+                                  return;
+                                }
+                                e.preventDefault();
+                                e.stopPropagation();
+                                e.currentTarget.setPointerCapture(e.pointerId);
+                                setTrim({ id: c.id, from: c.start, to: c.start + c.frames });
+                              }}
+                              onPointerMove={(e) => {
+                                if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+                                  return;
+                                }
+                                const f = position(e.clientX);
+                                const from =
+                                  edge === "in"
+                                    ? Math.max(
+                                        0,
+                                        still ? 0 : c.start - c.offset,
+                                        Math.min(c.start + c.frames - 1, f),
+                                      )
+                                    : c.start;
+                                const to =
+                                  edge === "out"
+                                    ? Math.min(
+                                        still ? total : c.start + a.frames - c.offset,
+                                        Math.max(c.start + 1, f),
+                                      )
+                                    : c.start + c.frames;
+                                setTrim({ id: c.id, from, to });
+                              }}
+                              onPointerCancel={() => setTrim(undefined)}
+                              onPointerUp={finishTrim}
+                              onClick={(e) => e.stopPropagation()}
+                            />
+                          ))}
+                      </button>
+                    );
+                  })}
                 </div>
               ))}
               <PlayheadLine clock={clock} total={total} zoom={zoom} />
@@ -540,13 +625,30 @@ export function Timeline({
                         <Scissors />
                         Split clip<kbd aria-hidden="true">S</kbd>
                       </ContextMenu.Item>
+                      {picked.kind === "video" && (
+                        <ContextMenu.Item
+                          disabled={!extractable}
+                          onClick={() => extract(selection)}
+                        >
+                          <AudioLines />
+                          Extract audio
+                          {selection.length > 1 ? " (" + selection.length + " clips)" : ""}
+                        </ContextMenu.Item>
+                      )}
+                      {pickedPair && (
+                        <ContextMenu.Item onClick={() => command("unlink")}>
+                          <Unlink />
+                          Unlink
+                        </ContextMenu.Item>
+                      )}
                       <ContextMenu.Item onClick={() => command("clip")}>
                         <SlidersHorizontal />
                         Clip settings<kbd aria-hidden="true">Enter</kbd>
                       </ContextMenu.Item>
                       <ContextMenu.Item onClick={() => command("delete")}>
                         <Trash2 />
-                        Delete clip<kbd aria-hidden="true">⌫</kbd>
+                        {pickedPair ? "Delete linked pair" : "Delete clip"}
+                        <kbd aria-hidden="true">⌫</kbd>
                       </ContextMenu.Item>
                     </>
                   )}
