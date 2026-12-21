@@ -385,7 +385,10 @@ You can also sign in from **Settings**. To check access again, choose
 **Manage ChatGPT subscription…** in the picker, then **Check connection**.
 **Refresh models** reloads the local list after a terminal setup.
 
-For a terminal setup, run `npm run setup:chatgpt` or combine it with the
+On macOS, `./desktop/connect-chatgpt.command` uses the Node binary selected
+by `mise which node` for sign-in and its child processes, even when a login
+shell puts Homebrew first on PATH. For a terminal setup with your active
+Node, run `npm run setup:chatgpt` or combine it with the
 image build using `npm run setup:openclaw -- --chatgpt`. The script
 installs the pinned OpenClaw provider CLI on demand in the ignored app
 runtime. It checks the dedicated `openai:clawcut` OAuth profile, prompts
@@ -395,9 +398,9 @@ to check access after plan or workspace changes. A browser or Codex CLI
 login alone does not grant OpenClaw access.
 
 For sign-in diagnostics, choose **Debug** or **Trace** in Settings before
-starting sign-in. For one attempt from the command line, run
-`CLAWCUT_LOG_LEVEL=debug mise exec -- npm run setup:chatgpt` instead.
-Debug mode prints the Node version, trusted certificate count, issuer when
+starting sign-in. For one attempt from the command line on macOS, run
+`./desktop/connect-chatgpt-debug.command` instead.
+Debug mode prints the Node and OpenSSL versions, trusted certificate count, issuer when
 available, request stages and transport error codes in Terminal and appends
 them to `~/.clawcut/chatgpt/chatgpt-signin.log`. Return to **Info** to
 stop logging sign-in details. Existing entries stay on disk. Share only the diagnostic

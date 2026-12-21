@@ -1,8 +1,45 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vite-plus/test";
+
+it.runIf(process.platform === "darwin")(
+  "pins sign-in and its children to the mise Node even when another node is first",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "clawcut-launch-"));
+    try {
+      const desktop = path.join(directory, "desktop");
+      await mkdir(desktop);
+      const launcher = path.join(desktop, "connect-chatgpt.command");
+      await copyFile(new URL("./connect-chatgpt.command", import.meta.url), launcher);
+      await writeFile(
+        path.join(directory, "mise"),
+        '#!/bin/sh\n[ "$*" = "which node" ] && echo "$PINNED_NODE"\n',
+        { mode: 0o755 },
+      );
+      await writeFile(path.join(directory, "node"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+      await writeFile(
+        path.join(desktop, "install-openclaw.mjs"),
+        `
+      import { execFileSync } from "node:child_process";
+      console.log(process.execPath, process.env.CLAWCUT_LOG_LEVEL, process.argv[2]);
+      execFileSync("node", ["-p", "process.execPath"], { stdio: "inherit" });
+    `,
+      );
+      const result = spawnSync("/bin/zsh", ["-f", launcher, "--debug"], {
+        env: { PATH: directory + ":/usr/bin:/bin", PINNED_NODE: process.execPath },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(
+        `${process.execPath} debug --chatgpt-only\n${process.execPath}`,
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 // Exercise the same preload as the login CLI, without a browser or network.
 const simulate = `
@@ -26,12 +63,12 @@ it("reports a safe sign-in failure at every level and saves details only in debu
     const preload = new URL("./chatgpt-auth-diagnostics.mjs", import.meta.url).href;
     const logfile = path.join(directory, "chatgpt-signin.log");
     const status = path.join(directory, "clawcut-signin-error");
-    for (const level of ["info", "debug", "warn", "trace"]) {
+    for (const level of [undefined, "info", "debug", "warn", "trace"]) {
       await rm(status, { force: true });
       const before = await readFile(logfile, "utf8").catch(() => null);
       const result = spawnSync(process.execPath, ["--import", preload, "-e", simulate], {
         cwd: directory,
-        env: { CLAWCUT_LOG_LEVEL: level },
+        env: level ? { CLAWCUT_LOG_LEVEL: level } : {},
         encoding: "utf8",
       });
       expect(result.status).toBe(0);
@@ -40,6 +77,7 @@ it("reports a safe sign-in failure at every level and saves details only in debu
       if (level === "debug" || level === "trace") {
         for (const output of [result.stderr, after]) {
           expect(output).toContain('"level":20');
+          expect(output).toContain(process.versions.openssl);
           expect(output).toContain("token exchange");
           expect(output).toContain("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
           expect(output).not.toContain("PRIVATE");

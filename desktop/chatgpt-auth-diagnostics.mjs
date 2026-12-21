@@ -9,7 +9,7 @@ import pino from "pino";
 // exit immediately on error, so write the few debug events synchronously.
 const logger = pino(
   {
-    level: process.env.CLAWCUT_LOG_LEVEL,
+    level: process.env.CLAWCUT_LOG_LEVEL ?? "info",
     base: { source: "Clawcut sign-in" },
   },
   {
@@ -29,7 +29,11 @@ const logger = pino(
 
 if (logger.isLevelEnabled("debug")) {
   logger.debug(
-    { node: process.version, trustedCertificates: getCACertificates("default").length },
+    {
+      node: process.version,
+      openssl: process.versions.openssl,
+      trustedCertificates: getCACertificates("default").length,
+    },
     "Starting sign-in",
   );
 
