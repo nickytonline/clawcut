@@ -371,6 +371,18 @@ choice. Clawcut never switches from your plan to API billing automatically.
   model receives. It includes the question, timeline IDs, frame timings,
   selected clip, playhead, layout, mute and fade settings, beat times and
   review notes. Keep sensitive information out of requests and notes.
+- Drag one item from **Media** into **Agent** or choose **Add asset** next
+  to **Prompts**. Remove the reference with × or pick another to replace it.
+  For model requests, the reference adds only the asset ID, type, frame
+  count, dimensions, audio flag and IDs of clips using it. Media, filenames
+  and paths stay local unless you type identifying details into shared text.
+- Try “Add this at the beginning for 2 seconds” with a headshot attached.
+  **Local asset** proposes placing an image or video at the start or end
+  without contacting a model. **Preview insertion** shows the result before
+  **Apply edits**. The existing title stays in the sequence and voice and
+  music keep their timing. Undo reverses the insertion. Without a duration,
+  images use their imported default (usually five seconds) and videos use
+  their full length.
 - The **OpenAI API** option requires `OPENAI_API_KEY` in the desktop environment,
   a model selection and native confirmation of each request. Clawcut never
   attaches media, file paths or transcript phrases. Check any text you type
@@ -399,6 +411,28 @@ choice. Clawcut never switches from your plan to API billing automatically.
   Electron resolves clip IDs and dispatches analysis to the local worker.
   OpenClaw has no shell tool or direct access to the project folder.
 
+## Local editor MCP on macOS
+
+With Clawcut open, configure a local stdio client to run Node 26 with the
+absolute path to `desktop/mcp-stdio.mjs`. See [setup and tools](docs/editor-mcp.md).
+Clients on your macOS account can read the live cut, including filenames,
+notes and markers. Check what your client sends to remote models.
+
+**Review** asks before edits and commands. The toolbar also offers **This
+session** and **Always allow** for all local clients on your account. The
+latter persists across projects and restarts. Return to **Review** to revoke
+direct access. Direct clients can also add read-only HTTPS domains to the
+current project with `allow_domain`. Exact hosts are the default. Revoke
+these separately in **Project Settings → Network**. OpenClaw proposals
+still require approval.
+
+Save writes to the existing folder. New Project asks what to do with
+unsaved changes before you choose an empty folder. Its name becomes the
+project name. Use `import_media` for video and audio or `import_image` for
+stills. Send a filename and base64 bytes for files up to 8 MiB. Clawcut
+keeps the name in Media and makes a project copy without a file picker.
+Use `clear_annotations` to remove all notes and markers in one undoable edit.
+
 ## Development
 
 Run `./setup --no-launch` once, then activate mise in your shell
@@ -414,6 +448,7 @@ and `aac` for the demo, preview and export.
 | `npm run dev:web`        | Run the browser demo with synthetic media.                               |
 | `npm start`              | Build and launch the desktop editor.                                     |
 | `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
+| `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
 | `npm run format`         | Format the renderer and desktop sources.                                 |
@@ -425,8 +460,10 @@ and `aac` for the demo, preview and export.
 Use `npm run dev` for desktop development. CSS and compatible React component
 edits update the open window and preserve editor state. Changes to the main
 process, preload, or OpenClaw integration restart Electron. Editing
-either `src/model.ts` or `src/domains.ts` rebuilds the shared model before
-restarting. Save your project before a restart and reopen it afterward.
+`src/model.ts`, `src/editor-tools.ts`, `src/skills.ts` or `src/domains.ts` rebuilds the shared model before
+restarting. Clawcut skips a development restart during an active agent
+request. Save the source file again once the request finishes to retry.
+Save your project before a restart and reopen it afterward.
 Python worker edits take effect on the next media operation. Quit Electron
 to stop the dev server.
 

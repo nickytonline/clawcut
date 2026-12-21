@@ -11,9 +11,15 @@ The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA Ope
 | Ready | The bridge has verified filesystem isolation and started the loopback Gateway. A synthetic turn has discovered the media tool and received a fixed local answer. This does not load a model or send timeline data. |
 | Thinking | One request is in progress. Electron checks the selected provider, opens a temporary relay, and accepts only messages with this turn’s ID. The panel shows media work separately. |
 | Unavailable | Setup, isolation or runtime failed. The next model question retries startup. Check the local OpenShell service and rebuild the image with `npm run setup:openclaw` after changing the bridge. Editing, export and direct duration trims remain available. |
-| Closed | Switching projects, quitting or accepting a development restart cancels active work and requests sandbox deletion. A new project gets a new sandbox, credentials and log buffer. |
+| Closed | Switching projects or quitting cancels active work and requests sandbox deletion. Development restarts are skipped while a request is active. A new project gets a new sandbox, credentials and log buffer. |
 
 A healthy Gateway stays warm across saves, model changes and chat changes. A bounded 24-hour sandbox lifetime limits orphaned processes if Electron exits abruptly. When the runtime expires the next model request starts a replacement.
+
+## Local editor clients
+
+The [stdio adapter](editor-mcp.md) connects to the running editor through a private macOS socket. It reads the live cut and checks its revision before edits. Review is the default. This session ends on a project switch or window restart. Always allow is a device preference for all same-account clients. With direct access, a local client can use `allow_domain` to add a read-only HTTPS rule without opening Settings. In Review, the editor shows the hostname and whether subdomains are included. The same domain validation, local approval checks and sandbox restart apply. OpenClaw cannot call this tool or change the review mode.
+
+New Project uses the same unsaved changes prompt and folder picker as the File menu. The current Gateway stays active on cancellation or save failure. A successful switch retires the old session, releases pending upload bytes and starts a Gateway for the chosen folder. OpenClaw never receives the socket, client upload bytes or project creation tool.
 
 ## Project skills
 
@@ -35,7 +41,7 @@ Finish any active turn before choosing **Save**. Clawcut automatically closes th
 
 ## One question
 
-1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim without a skill goes directly to the [media broker](media-jobs.md), even during startup.
+1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim without a skill goes directly to the [media broker](media-jobs.md), even during startup. An explicit image or video placement at the start or end also runs locally without a skill. Electron resolves the asset from the project and builds the proposed insertion. Models cannot issue insert operations.
 2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. Each request includes up to three turns from the selected chat. Discussion uses short excerpts. Turns with proposals contribute only edit outcomes. New chat starts empty. The last 100 completed exchanges live in `.clawcut/conversation.json`.
 3. OpenClaw can refresh its tool list. Electron owns the provider credentials and only sends the approved prompt. Both the optional ChatGPT plan and OpenAI API routes require native confirmation every time. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Only an Ollama decision can authorize a single matching trim, network check or image import. The sandbox has no mount of the project or Desktop.
 4. The temporary listener closes. A proposal needs review before it changes the timeline. A failed request is never replayed automatically.
