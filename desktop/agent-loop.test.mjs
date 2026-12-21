@@ -174,3 +174,39 @@ it("bounds tool calls and respects cancellation between steps", async () => {
   await expect(stop.run()).rejects.toThrow();
   expect(stop.render).not.toHaveBeenCalled();
 });
+
+it("requires discovery and keeps global paths and names out of remote observations", async () => {
+  const project = sample();
+  const asset = {
+    ...project.assets[0],
+    id: crypto.randomUUID(),
+    name: "Private stinger",
+    originalName: "my-actual-file.mov",
+  };
+  const listGlobals = vi.fn(async () => [asset]);
+  const question = "Import the stinger from Global assets";
+  const propose = call("propose_global_import", { assetId: asset.id });
+  const responses = [propose, call("list_global_assets"), propose];
+  const ask = vi.fn(async () => responses.shift());
+  const tools = { ask, listGlobals, status: vi.fn(), remote: true, labelsAllowed: true };
+  const run = (text) =>
+    runEditorAgent(
+      context(project, text, 0),
+      { project, question: text, signal: new AbortController().signal },
+      tools,
+    );
+  expect((await run(question)).globalAsset).toMatchObject({ id: asset.id, name: asset.name });
+  expect(listGlobals).toHaveBeenCalledOnce();
+  expect(ask.mock.calls[1][0]).toContain("Call list_global_assets first");
+  expect(ask.mock.calls[2][0]).toContain(asset.id);
+  expect(ask.mock.calls[2][0]).not.toMatch(/Private|my-actual-file|media\/|peaks/);
+  responses.push(call("list_global_assets"), { answer: "Done", edits: [] });
+  await run("What is on this timeline?");
+  expect(listGlobals).toHaveBeenCalledOnce();
+  responses.push(call("list_global_assets"), propose);
+  expect((await run("What global assets are available?")).globalAsset).toBeUndefined();
+  expect(() => agentCall.parse(call("list_global_assets", { path: "/" }).agentCall)).toThrow();
+  expect(() =>
+    agentCall.parse(call("delete_global_asset", { assetId: asset.id }).agentCall),
+  ).toThrow();
+});

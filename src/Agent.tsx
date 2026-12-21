@@ -338,6 +338,7 @@ export function Agent({
       setSources(response.web);
       return response.edits.length ||
         response.image ||
+        response.globalAsset ||
         response.animation ||
         response.composition ||
         response.command
@@ -345,6 +346,7 @@ export function Agent({
             revision: requestRevision,
             command: response.command,
             image: response.image,
+            globalAsset: response.globalAsset,
             animation: response.animation,
             composition: response.composition,
             request,
@@ -472,9 +474,14 @@ export function Agent({
       }
       const request = input;
       const asset = assetSchema.parse(
-        proposal?.animation
-          ? await window.desktop.invoke("addAnimation", { id, request, project })
-          : await window.desktop.invoke("addImage", { id, request }),
+        proposal?.globalAsset
+          ? await window.desktop.invoke("importGlobalAsset", {
+              id,
+              assetId: proposal.globalAsset.id,
+            })
+          : proposal?.animation
+            ? await window.desktop.invoke("addAnimation", { id, request, project })
+            : await window.desktop.invoke("addImage", { id, request }),
       );
       return proposal?.animation?.replaceClip
         ? applyRenderedClip(project, proposal.animation.replaceClip, asset)
@@ -716,11 +723,13 @@ export function Agent({
                   ? "Custom edit"
                   : proposal.animation
                     ? "Animation preview"
-                    : proposal.image
-                      ? "kind" in proposal.image
-                        ? "Media preview"
-                        : "Image preview"
-                      : "Proposed changes"}
+                    : proposal.globalAsset
+                      ? "Global asset"
+                      : proposal.image
+                        ? "kind" in proposal.image
+                          ? "Media preview"
+                          : "Image preview"
+                        : "Proposed changes"}
             </h3>
             {proposal.animation && !proposal.animation.replaceClip && (
               <>
@@ -757,6 +766,21 @@ export function Agent({
                       Revise prompt
                     </button>
                   )}
+              </>
+            )}
+            {proposal.globalAsset && (
+              <>
+                {proposal.globalAsset.kind !== "audio" && (
+                  <img
+                    className="max-h-44 max-w-full"
+                    alt="Global asset preview"
+                    src={`cut://${id}/global/${proposal.globalAsset.id}.jpg`}
+                  />
+                )}
+                <p className="wrap-anywhere">{proposal.globalAsset.name}</p>
+                <small>
+                  {proposal.globalAsset.kind} · {seconds(proposal.globalAsset.frames)}
+                </small>
               </>
             )}
             {proposal.image && (
@@ -923,7 +947,7 @@ export function Agent({
               >
                 Run command
               </button>
-            ) : proposal.image || proposal.animation ? (
+            ) : proposal.image || proposal.animation || proposal.globalAsset ? (
               <button
                 className="primary"
                 type="button"
@@ -1051,7 +1075,8 @@ export function Agent({
               <summary>Agent tools · sharing details</summary>
               Up to eight steps can share Media IDs, types, timing, dimensions, audio flags, matches
               to your words, numeric frame checks and tool results with {destination}. Footage, OCR
-              text and paths stay local.
+              text and paths stay local. Mentioning Global assets allows the same metadata for that
+              library. Global names stay local.
               {project.assets.length > 0 && (
                 <label className="mt-1 flex gap-2">
                   <input

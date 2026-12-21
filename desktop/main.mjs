@@ -529,6 +529,15 @@ function worker(s, job, signal) {
     child.stdin.end(JSON.stringify(job));
   });
 }
+async function agentSettings(s) {
+  return {
+    folder: s.root,
+    globalAssetsDirectory:
+      (await readSettings()).globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
+    ...s.network,
+  };
+}
+
 async function globalDirectory() {
   const { globalAssetsDirectory } = await readSettings();
   if (globalAssetsDirectory) {
@@ -1314,7 +1323,7 @@ async function request(event, action, data) {
       }
     }
     case "projectSettings":
-      return { folder: s.root, ...s.network };
+      return agentSettings(s);
     case "allowDomain":
     case "saveProjectSettings": {
       if (s.asking || s.restarting || s.webBusy) {
@@ -1362,7 +1371,7 @@ async function request(event, action, data) {
           throw Error("Project changed.");
         }
         startAgent(s);
-        return action === "allowDomain" ? "applied" : { folder: s.root, ...network };
+        return action === "allowDomain" ? "applied" : await agentSettings(s);
       } finally {
         s.restarting = false;
       }
@@ -1691,6 +1700,7 @@ async function request(event, action, data) {
         !custom &&
         !drafting &&
         !activeSkill &&
+        !/\bglobal\b/i.test(question) &&
         assetInsert(p, question, reference);
       s.pendingAnimation = undefined;
       const direct =
@@ -1860,6 +1870,8 @@ async function request(event, action, data) {
       const tools = {
         status,
         labelsAllowed: !remote || data.names !== undefined,
+        remote: Boolean(remote),
+        listGlobals: () => globals.list(),
         ask: (step) => s.agent.ask(step, remote, model, { ...options, planner: true }),
         inspect: (clip, terms) =>
           inspectClip(p, clip, terms, (job, signal) => worker(s, job, signal), controller.signal),
@@ -2010,7 +2022,14 @@ async function request(event, action, data) {
               !requestedEdits(options, result.edits)
             ? clarifyEdit()
             : result;
-      const { response, changes } = prepareReply(p, proposal, memory?.revision);
+      const { response, changes } = prepareReply(
+        p,
+        proposal.globalAsset ? { answer: proposal.answer, edits: [] } : proposal,
+        memory?.revision,
+      );
+      if (proposal.globalAsset) {
+        changes.push({ description: "Copy global asset into project" });
+      }
       const command = editorAction.optional().parse(result.command);
       if (command) {
         if (
@@ -2110,6 +2129,9 @@ async function request(event, action, data) {
       if (image && session === s && !controller.signal.aborted) {
         s.pendingImage = image;
         return { ...response, image: image.preview };
+      }
+      if (proposal.globalAsset) {
+        return { ...response, globalAsset: proposal.globalAsset };
       }
       return command ? { ...response, command } : response;
     } catch (error) {

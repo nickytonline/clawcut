@@ -12,6 +12,7 @@ import test from "node:test";
 import { loadSkills, updateSkills } from "../desktop/project-skills.mjs";
 import { createProjectAgent, resolveOpenShell } from "../desktop/openclaw.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
+import { runEditorAgent } from "../desktop/agent-loop.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
 import { webIntent } from "../out/domains.js";
@@ -19,6 +20,44 @@ import { webIntent } from "../out/domains.js";
 const exact = { host: "example.com", includeSubdomains: false };
 const imageHost = "raw.githubusercontent.com";
 const project = empty("Integration");
+test("global assets through OpenClaw MCP", { timeout: 180_000 }, async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "clawcut-global-mcp-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const log = projectLog(randomUUID());
+  const agent = createProjectAgent(root, log);
+  t.after(() => agent.close());
+  const original = globalThis.fetch;
+  const model = "integration:local";
+  const asset = { id: randomUUID(), kind: "video", frames: 30, name: "Stinger" };
+  const calls = [
+    { tool: "media__list_global_assets", arguments: {} },
+    { tool: "media__propose_global_import", arguments: { assetId: asset.id } },
+  ];
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    if (url === "http://127.0.0.1:11434/api/tags") {
+      return Response.json({ models: [{ name: model }] });
+    }
+    if (url === "http://127.0.0.1:11434/v1/chat/completions") {
+      if (calls.length === 1) {
+        assert(options.body.includes(asset.id));
+      }
+      return Response.json({ choices: [{ message: { content: JSON.stringify(calls.shift()) } }] });
+    }
+    assert.match(String(url), /^http:\/\/127\.0\.0\.1:\d+\/(mcp|v1\/chat\/completions)$/);
+    return original(url, options);
+  });
+  const question = "Import my stinger from Global assets";
+  const options = { project, question, signal: t.signal, planner: true, log: log.request() };
+  const result = await runEditorAgent(context(project, question, 0), options, {
+    ask: (prompt) => agent.ask(prompt, false, model, options),
+    listGlobals: async () => [asset],
+    status: () => {},
+  });
+  assert.deepEqual(result.globalAsset, asset);
+  assert.deepEqual(result.edits, []);
+  assert.deepEqual(project.assets, []);
+});
+
 test("web selection through OpenClaw MCP", { timeout: 240_000 }, async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "clawcut-web-selection-"));
   t.after(() => rm(root, { recursive: true, force: true }));

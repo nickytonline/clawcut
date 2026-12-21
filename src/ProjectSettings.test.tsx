@@ -9,7 +9,12 @@ import { SkillDraftReview } from "./ProjectSkills";
 it("reviews copied permissions, opts into subdomains per row and revokes all access", async () => {
   const client = new QueryClient();
   const existing = { host: "example.com", includeSubdomains: false };
-  const initial = { folder: "/demo", domains: [existing], approved: false };
+  const initial = {
+    folder: "/demo",
+    globalAssetsDirectory: "/library",
+    domains: [existing],
+    approved: false,
+  };
   client.setQueryData(["projectSettings", "demo"], initial);
   client.setQueryData(["skills", "demo"], []);
   const invoke = vi.fn((action: string, data: { domains?: typeof initial.domains }) =>
@@ -106,6 +111,7 @@ it("adds, enables and removes a skill without saving network settings", async ()
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["projectSettings", "demo"], {
     folder: "/demo",
+    globalAssetsDirectory: "/library",
     domains: [],
     approved: true,
   });

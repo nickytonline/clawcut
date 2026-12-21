@@ -10,6 +10,7 @@ import { allowedDomains } from "./domains";
 
 const settings = z.strictObject({
   folder: z.string(),
+  globalAssetsDirectory: z.string(),
   domains: allowedDomains,
   approved: z.boolean(),
 });
@@ -41,10 +42,19 @@ export default function ProjectSettings({
     <section className="project-settings">
       {view !== "projectSettings" ? (
         <div className="mb-3 text-zinc-300">
-          <p>The agent’s file access is limited to this folder.</p>
-          <p className="mt-1 max-h-16 overflow-y-auto text-sm wrap-anywhere select-text">
-            {folder}
+          <p>
+            The agent can access this project and browse Global assets. Copying an asset into the
+            project requires your approval.
           </p>
+          <details className="mt-2">
+            <summary className="cursor-pointer">Show folders</summary>
+            <dl className="mt-2 max-h-28 overflow-y-auto text-sm wrap-anywhere select-text">
+              <dt className="font-semibold">Project folder</dt>
+              <dd>{folder}</dd>
+              <dt className="mt-2 font-semibold">Global assets folder · read-only</dt>
+              <dd>{current.data.globalAssetsDirectory}</dd>
+            </dl>
+          </details>
         </div>
       ) : (
         <>

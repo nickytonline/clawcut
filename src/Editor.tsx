@@ -507,6 +507,7 @@ export function Editor() {
       if (folder !== globalFolder) {
         setGlobalFolder(folder);
         await client.resetQueries({ queryKey: ["globalAssets"] });
+        await client.resetQueries({ queryKey: ["projectSettings"] });
       }
       return;
     }

@@ -655,7 +655,7 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
       case "models":
         return local.slice();
       case "projectSettings":
-        return { folder: "/demo", domains: [], approved: true };
+        return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
       case "chatgptModels":
         return catalog;
       case "chatgptSetupError":
@@ -865,7 +865,7 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
       case "models":
         return ["offline:1b", "other:2b"];
       case "projectSettings":
-        return { folder: "/demo", domains: [], approved: true };
+        return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
       case "reports":
       case "skills":
         return [];
@@ -927,11 +927,14 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     const agentSettings = el.querySelector('dialog[aria-label="Agent Settings"]')!;
     expect(agentSettings.querySelector("h3")?.textContent).not.toBe("Agent");
     expect(agentSettings.querySelector("input[readonly]")).toBeNull();
-    expect(agentSettings.querySelector(".project-settings > details")).toBeNull();
-    expect(agentSettings.textContent).toContain(
-      "The agent’s file access is limited to this folder.",
-    );
-    expect(agentSettings.textContent).toContain("/demo");
+    expect(agentSettings.textContent).toContain("access this project and browse Global assets");
+    const folders = agentSettings.querySelector<HTMLDetailsElement>("details")!;
+    expect(folders.open).toBe(false);
+    await act(async () => folders.querySelector("summary")!.click());
+    expect(folders.open).toBe(true);
+    expect(folders.textContent).toContain("/demo");
+    expect(folders.textContent).toContain("/library");
+    expect(folders.textContent).toContain("read-only");
     const tabs = agentSettings.querySelectorAll('[aria-label="Agent settings"] [role="tab"]');
     expect(Array.from(tabs, (tab) => tab.textContent?.trim())).toEqual([
       "Models",
@@ -1319,6 +1322,77 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
     expect(el.querySelectorAll(".clip")).toHaveLength(7);
     await act(async () => dispatch("undo"));
     expect(el.querySelectorAll(".clip")).toHaveLength(6);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("copies a global asset only after agent review and supports undo", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const globalAsset = { id: crypto.randomUUID(), name: "Intro sting", kind: "video", frames: 60 };
+  const local = { ...project.assets[0], ...globalAsset, id: "local", path: "media/local.mov" };
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "models":
+        return ["test:local"];
+      case "agentStatus":
+        return "ready";
+      case "settings":
+        return {};
+      case "changed":
+        return false;
+      case "preview":
+        return "test.mp4";
+      case "ask":
+        return { answer: "Review it", edits: [], globalAsset };
+      case "importGlobalAsset":
+        return local;
+      default:
+        return [];
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    const input = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      input.setRangeText("Import my intro from Global assets");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(".composer .send");
+    await settle();
+    expect(el.querySelector(".proposal")?.textContent).toContain("Intro sting");
+    expect(invoke).not.toHaveBeenCalledWith("importGlobalAsset", expect.anything());
+    await click(".proposal .primary");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("importGlobalAsset", {
+      id: "demo",
+      assetId: globalAsset.id,
+    });
+    expect(el.querySelectorAll(".asset")).toHaveLength(7);
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    await click('[aria-label^="Undo"]');
+    expect(el.querySelectorAll(".asset")).toHaveLength(6);
   } finally {
     await act(async () => root.unmount());
     el.remove();

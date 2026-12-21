@@ -501,6 +501,14 @@ export function validAction(p: Project, command: EditorAction) {
   return true;
 }
 export const editorReply = proposalReply.extend({
+  globalAsset: z
+    .strictObject({
+      id: z.uuid(),
+      name: assetName,
+      kind: assetSchema.shape.kind,
+      frames: length,
+    })
+    .optional(),
   command: editorAction.optional(),
   web: webSources.optional(),
   composition: compositionPreview.optional(),

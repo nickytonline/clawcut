@@ -190,7 +190,12 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const active = { id: reopened.id };
     const previous = shell.start.mock.results.at(-1).value;
     const domains = [{ host: "example.com", includeSubdomains: true }];
-    const settings = { folder: await fs.realpath(folder), domains: [], approved: true };
+    const settings = {
+      folder: await fs.realpath(folder),
+      globalAssetsDirectory: (await request("settings")).globalAssetsDirectory,
+      domains: [],
+      approved: true,
+    };
     expect(await request("projectSettings", active)).toEqual(settings);
     await expect(request("saveProjectSettings", { id, domains })).rejects.toThrow();
     await expect(request("saveProjectSettings", { ...active, domains: ["*"] })).rejects.toThrow();
@@ -781,6 +786,9 @@ it("keeps independent global assets across projects and restricts access to mana
     await expect(request("chooseGlobalAssetsDirectory")).rejects.toThrow("empty folder");
     expect(await request("chooseGlobalAssetsDirectory")).toBe(await fs.realpath(other));
     expect(await request("globalAssets", { id: next.id })).toEqual([]);
+    expect((await request("projectSettings", { id: next.id })).globalAssetsDirectory).toBe(
+      await fs.realpath(other),
+    );
     expect(await request("chooseGlobalAssetsDirectory")).toBe(await fs.realpath(other));
     await request("chooseGlobalAssetsDirectory");
     expect(await request("globalAssets", { id: next.id })).toEqual([global]);
@@ -796,6 +804,36 @@ it("keeps independent global assets across projects and restricts access to mana
     await expect(
       request("deleteGlobalAsset", { ...target, assetId: "../Image.PNG" }),
     ).rejects.toThrow();
+    const question = "Import the brand mark from Global assets";
+    shell.ask
+      .mockResolvedValueOnce({ agentCall: { tool: "media__list_global_assets", arguments: {} } })
+      .mockResolvedValueOnce({
+        agentCall: { tool: "media__propose_global_import", arguments: { assetId: global.id } },
+      });
+    const proposal = await request("ask", {
+      id: next.id,
+      project: next.project,
+      question,
+      chatId: "legacy",
+      request: "copyglobal",
+      model: "test",
+      at: 0,
+      prompt: context(next.project, question, 0),
+    });
+    expect(proposal.globalAsset).toEqual({
+      id: global.id,
+      name: "Brand mark",
+      kind: "image",
+      frames: global.frames,
+    });
+    const step = shell.ask.mock.calls.at(-1)[0];
+    expect(step).toContain("Brand mark");
+    expect(step).not.toContain(library);
+    expect(step).not.toContain(source.name);
+    expect(await fs.readdir(path.join(second, "media"))).toEqual([]);
+    expect((await request("conversation", { id: next.id })).at(-1).review.outcome).toBe(
+      "unapplied",
+    );
     const copy = await request("importGlobalAsset", target);
     expect(copy).toMatchObject({ name: "Brand mark", originalName: "Image.PNG", kind: "image" });
     expect(copy.id).not.toBe(global.id);

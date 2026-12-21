@@ -27,6 +27,8 @@ export const assembly = z
 
 const inputs = {
   list_media: z.strictObject({ offset: z.int().min(0).max(499).optional() }),
+  list_global_assets: z.strictObject({ offset: z.int().nonnegative().optional() }),
+  propose_global_import: z.strictObject({ assetId: z.uuid() }),
   inspect_clip: z.strictObject({ clipId: id, word: term.optional() }),
   propose_clip_edit: proposeClipEdit.shape.arguments.extend({
     replace: z.strictObject({ from: term, to: term }).optional(),
@@ -36,6 +38,8 @@ const inputs = {
 };
 const descriptions = {
   list_media: "List project Media in pages of 40. No paths or bytes.",
+  list_global_assets: "List the shared device library in pages of 40. No paths or bytes.",
+  propose_global_import: "Request review of a project copy of one listed global asset.",
   inspect_clip:
     "Inspect a timeline picture locally. Optional word must occur in the current request.",
   propose_clip_edit:
@@ -63,6 +67,7 @@ export const plannerPrompt = `You are the editor inside Clawcut. Complete the us
 Return exactly one JSON object per step. For a tool return {"tool":"media__list_media","arguments":{}} using the appropriate name and arguments. For a final answer or necessary clarification return {"answer":"...","edits":[]}. No markdown around JSON. After a tool, use observations to continue, correct errors and finish. Do not repeat successful reads. Times are integer frames at 30fps. Use selected for "this clip", otherwise namedClipIds or playhead. No raw paths, shell or network. You cannot see or hear media directly.
 Tools (all names begin media__):
 get_editor_state {} for clip/asset associations and audio presence. list_media {offset?:0} for actual assets. Always consult Media before building from footage. Match asset IDs and available ranges exactly. Labels may be withheld. Reuse existing chapter footage when appropriate. For a showcase use the current clip order, lengths, matched chapter terms and asset metadata to make a first cut even if labels are hidden. Prioritize an editable preview over asking the user for a shot list.
+list_global_assets {offset?:0} for the shared library across projects. Use it to find reusable media such as a global stinger or logo. Global IDs cannot be edited or placed directly. When asked to use one, call propose_global_import {assetId} with its listed ID. The person must approve the project copy before using it for edits. Never move, delete or rename global assets.
 inspect_clip {clipId,word?} for local visual analysis. For changing visible lettering inspect the original word first, then use propose_clip_edit with replace. A silent video has no spoken words. Do not ask for coordinates when matches locate the text. Use retitle for editable cards.
 propose_sequence {shots:[{assetId,frames,offset?,fade?,muted?} or {card:"title",frames}],musicId?}. Preferred for a complete editable cut with existing footage, fading chapters and a separate music track. 1-24 shots up to 300 frames each, total <=1800. Music must cover the cut. Use one shot per clip. Use all relevant material. Chapter cards fade both ways. Never invent IDs.
 propose_composition {scenes:[{name,frames,assetId?,offset?,caption?,narration?}],audio,script} for new animated scenes. Optional Media source per scene without its audio. Use source.copy() inside frame(t) for existing material. Include only requested narration. Use original art and motion. When composition is present only list_media, propose_sequence and propose_composition are available.

@@ -30,9 +30,8 @@ export function allowsPreview(question) {
   );
 }
 
-function mediaPage(project, offset, labels, question) {
-  const clips = compile(project).clips;
-  const assets = project.assets
+function mediaPage(items, offset, labels, question, clips = []) {
+  const assets = items
     .slice(offset, offset + 40)
     .map(({ id, name, kind, frames, audio, width, height }) => ({
       id,
@@ -50,8 +49,8 @@ function mediaPage(project, offset, labels, question) {
     }));
   return {
     assets,
-    total: project.assets.length,
-    next: offset + assets.length < project.assets.length ? offset + assets.length : undefined,
+    total: items.length,
+    next: offset + assets.length < items.length ? offset + assets.length : undefined,
   };
 }
 
@@ -72,6 +71,8 @@ export function replacementCheck(before, after, updated) {
 
 const labels = {
   list_media: "Reading Media",
+  list_global_assets: "Reading Global assets",
+  propose_global_import: "Checking the global asset",
   get_editor_state: "Checking the timeline",
   inspect_clip: "Inspecting frames locally",
   propose_clip_edit: "Rendering the clip offline",
@@ -86,7 +87,7 @@ const labels = {
 export async function runEditorAgent(
   prompt,
   options,
-  { ask, inspect, render, verify, status, labelsAllowed = false },
+  { ask, inspect, render, verify, status, labelsAllowed = false, listGlobals, remote = false },
 ) {
   const { project, signal, question, selected, reference } = options;
   const input = JSON.parse(prompt);
@@ -95,6 +96,8 @@ export async function runEditorAgent(
   const observations = [];
   const inspections = new Map();
   const mediaIds = new Set();
+  const listedGlobals = new Set();
+  let globalAssets;
   const remember = (tool, data) => observations.push({ tool, result: data });
   let attempts = 0,
     previous,
@@ -160,9 +163,22 @@ export async function runEditorAgent(
       continue;
     }
     if (name === "list_media") {
-      const page = mediaPage(project, args.offset ?? 0, labelsAllowed, question);
+      const page = mediaPage(project.assets, args.offset ?? 0, labelsAllowed, question, plan.clips);
       for (const asset of page.assets) {
         mediaIds.add(asset.id);
+      }
+      remember(name, page);
+      continue;
+    }
+    if (name === "list_global_assets") {
+      if (remote && !/\bglobal\b/i.test(question)) {
+        remember(name, "Ask the person to mention Global assets in this request.");
+        continue;
+      }
+      globalAssets ??= await listGlobals();
+      const page = mediaPage(globalAssets, args.offset ?? 0, !remote, question);
+      for (const asset of page.assets) {
+        listedGlobals.add(asset.id);
       }
       remember(name, page);
       continue;
@@ -209,6 +225,27 @@ export async function runEditorAgent(
     }
     if (!authorized) {
       return clarifyEdit();
+    }
+    if (name === "propose_global_import") {
+      if (!listedGlobals.has(args.assetId)) {
+        remember(name, "Call list_global_assets first and choose an ID from that library.");
+        continue;
+      }
+      if (project.assets.length >= 500) {
+        return answer("Remove a project asset before adding another one.");
+      }
+      const {
+        id,
+        name: label,
+        kind,
+        frames,
+      } = globalAssets.find((item) => item.id === args.assetId);
+      return {
+        ...answer(
+          "Review the global asset before copying it into this project. The timeline will stay unchanged.",
+        ),
+        globalAsset: { id, name: label, kind, frames },
+      };
     }
     if (name === "propose_clip_edit") {
       if (!target || target.id !== args.clipId || target.frames > 300) {

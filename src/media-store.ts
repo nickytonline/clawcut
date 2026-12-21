@@ -11,6 +11,7 @@ type Proposal = {
   edits: Reply["edits"];
   composition?: EditorReply["composition"];
   image?: EditorReply["image"];
+  globalAsset?: EditorReply["globalAsset"];
   animation?: EditorReply["animation"];
 };
 type Review = {

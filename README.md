@@ -140,8 +140,13 @@ timing and shutdown.
 
 ### Project settings
 
-The gear in the agent panel opens **Agent Settings → Models**. The path above
-the tabs shows which project folder the agent can access.
+The gear in the agent panel opens **Agent Settings → Models**. Expand
+**Show folders** to check the current project and the shared library.
+Every OpenShell session can browse global asset metadata through the broker
+and propose a project copy. Try “Import my stinger from Global assets.”
+Review the preview and choose **Add to assets** to make an undoable copy.
+The agent cannot modify the library. Remote models only see global metadata
+when you mention Global assets. Global names, file paths and media stay local.
 **File → Project Settings…** opens **Network**. Both dialogs manage the same project’s skills and
 network permissions.
 
