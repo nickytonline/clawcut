@@ -85,6 +85,14 @@ Select a video clip and use **Agent → Prompts → Fix clipped opening**. You c
 
 The repair holds the whole picture, including any background motion. A three-frame hold replaces frames 0–2 with frame 3. Sound and duration are unchanged. The local broker suggests a tenth of a second for an unspecified clipped opening. Check the comparison to decide whether that frame works. Clawcut does not automatically detect missing lettering or reconstruct text.
 
+### Make a one-off visual edit
+
+Select a timeline image or video up to ten seconds long. Choose **Agent → Prompts → Custom visual edit** or type “Edit: Blur the address in the top right corner for the first second.” Describe where the edit belongs and what should stay untouched. The model works from text and can ask for clarification. It cannot inspect the footage.
+
+Clawcut runs the proposed Python function in a disposable offline OpenShell sandbox. Compare synchronized frames and move through the clip one second at a time. **Keep editing** brings the brief back for revision. **Apply change** adds a 720p MP4 to Media and replaces just this timeline instance. The original asset stays available and Undo restores the prior cut. Existing layout, fades and opening holds are baked into the new picture. Longer shots need to be split first.
+
+An external agent can propose the same kind of edit with [`propose_clip_edit`](docs/editor-mcp.md#one-off-visual-edits). You choose **Render preview** and review the result in Clawcut, including in **Always allow** mode. Applying a one-off edit never creates a skill.
+
 ### Animate a still image
 
 Select a still on the timeline and ask “Animate this image with a slow zoom in
@@ -109,6 +117,8 @@ The project folder stays above the **Agent** tabs. The gear in the agent
 panel opens **Skills**. **File → Project Settings…** opens **Network**.
 
 #### Skills
+
+Select a video clip and send `/clean-opening` to compare a three-frame opening hold locally without a model. Built-in skills are also available over [MCP](docs/editor-mcp.md#shared-skill-discovery). To share an approved project skill, expand it in **Skills** and check **Share /name over MCP**. Local clients may forward the shared instructions to their providers. Unchecking stops future reads.
 
 Choose **Add a skill**. On macOS the same picker accepts a folder containing
 `SKILL.md` or a single Markdown file. On Windows and Linux, select the Markdown

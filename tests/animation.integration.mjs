@@ -138,3 +138,54 @@ test("offline speech moves the mouth, holds the camera and leaves source bytes i
   ]);
   await assert.rejects(render(60), /complete animation/);
 });
+
+test("custom clip edit streams successive pictures through offline OpenShell and keeps audio", async (t) => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-clip-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "in.mp4");
+  const ff = (...args) =>
+    execFileSync("ffmpeg", ["-v", "error", ...args], { maxBuffer: 4 * 1024 * 1024 });
+  ff(
+    "-f",
+    "lavfi",
+    "-i",
+    "testsrc2=size=320x180:rate=30:duration=1",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=500:sample_rate=48000:duration=1",
+    "-c:a",
+    "aac",
+    file,
+  );
+  const clip = { kind: "video", frames: 8, offset: 2, fade: false, layout: "fit", audio: true };
+  const { bytes } = await makeAnimation(
+    process.env.CLAWCUT_OPENSHELL ?? "openshell",
+    file,
+    false,
+    { script: "def edit(image,i):\n    image.paste((255,0,0),(0,0,120,100))\n    return image" },
+    new AbortController().signal,
+    undefined,
+    clip,
+  );
+  const out = path.join(dir, "out.mp4");
+  await fs.writeFile(out, bytes);
+  const audio = (f, filter) => ff("-i", f, "-vn", "-af", filter, "-ac", "2", "-f", "s16le", "-");
+  assert.deepEqual(audio(out, "anull"), audio(file, "atrim=start_sample=3200:end_sample=16000"));
+  const data = ff(
+    "-i",
+    out,
+    "-vf",
+    "scale=320:180",
+    "-an",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgb24",
+    "-",
+  );
+  const size = 320 * 180 * 3;
+  assert.equal(data.length, size * 8);
+  assert.notDeepEqual(data.subarray(0, size), data.subarray(size, size * 2));
+  for (let i = 0; i < 8; i++) assert.ok(data[i * size + 12] > 230 && data[i * size + 13] < 20);
+});

@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { animationIntent, chatContext, context, conversation } from "../out/model.js";
 import { animationTarget, animationPrompt, animationDecision } from "./animation.mjs";
+import { videoDecision, videoPrompt } from "./visual-edit.mjs";
 import { modelRequest } from "./openclaw.mjs";
 import { sample } from "../src/sample";
 
@@ -206,4 +207,35 @@ it("uses a separate text-only response for a skill draft and includes the render
     expect(JSON.parse(input).animationContext).toBeUndefined();
     expect(modelRequest(input, "test").response_format.type).toBe("json_object");
   }
+});
+
+it("lets the agent author a custom visual edit without a matching skill or timeline command", () => {
+  const program = { script: "def edit(image, i): return image" };
+  for (const question of [
+    "Remove my name from the clip",
+    "Remove my name from this clip. Sample the background on each frame.",
+    "Move the image down 20 pixels",
+    "Edit: Give just the clouds a paper cutout texture",
+  ]) {
+    for (const provider of [false, true, "chatgpt"]) {
+      const body = modelRequest(prompt(question), "test", provider);
+      expect(body.messages[0].content).toBe(videoPrompt);
+      if (!provider) {
+        expect(body.response_format.json_schema.name).toBe("clip_edit");
+      }
+    }
+    expect(videoDecision({ question }, program)).toEqual({ videoEdit: program });
+    expect(() => videoDecision({ question }, { ...program, path: "media/another.mp4" })).toThrow();
+  }
+  for (const question of [
+    "How would you remove my name?",
+    "Remove the selected clip",
+    "Remove two seconds from the clip",
+    "Don't blur this clip",
+    "Save that as a skill",
+  ]) {
+    expect(() => videoDecision({ question }, program)).toThrow();
+  }
+  const clarify = { answer: "Where is the text?", edits: [] };
+  expect(videoDecision({ question: "Remove my name" }, clarify)).toEqual(clarify);
 });

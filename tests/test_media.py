@@ -135,3 +135,21 @@ class MediaTest(TestCase):
         with patch.dict("sys.modules", {"PIL": None}):
             result = process(self.root, dict(op="inspect-image", data="eHl6"))
         self.assertEqual(result, {"error": "missing_pillow"})
+
+    def test_picture_comparison_pages_through_still_layout_changes(self):
+        import base64
+        from io import BytesIO
+        from PIL import Image
+        path = self.root/"media/tall.png"
+        image = Image.new("RGB", (1920, 1200), "red")
+        image.paste("white", (0, 0, 1920, 60))
+        image.save(path)
+        c = dict(track="video", kind="image", path="media/tall.png", audio=False,
+                 start=0, offset=0, frames=32, layout="fill", fade=False)
+        after = dict(c, layout="fit")
+        pairs = process(self.root, dict(op="compare-clip", clip=c, after=after,
+                                        portrait=False, start=30))
+        self.assertEqual(len(pairs), 2)
+        with Image.open(BytesIO(base64.b64decode(pairs[0]))) as pair:
+            self.assertLess(pair.getpixel((200, 1))[1], 50)
+            self.assertGreater(pair.getpixel((712, 1))[1], 200)

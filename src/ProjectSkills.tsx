@@ -13,6 +13,7 @@ export function useProjectSkills(id?: string) {
 }
 
 type Change =
+  | { action: "share"; item: Skill; enabled: boolean }
   | { action: "add" }
   | { action: "approve"; item: Skill }
   | { action: "remove"; name: string }
@@ -66,6 +67,30 @@ export function ProjectSkills({ id }: { id: string }) {
               <details>
                 <summary className="cursor-pointer font-semibold">/{item.name}</summary>
                 <pre className="my-2 select-text">{item.instructions}</pre>
+                {item.compatibility && <p>{item.compatibility}</p>}
+                {item.recipe && (
+                  <pre className="my-2 select-text">
+                    {JSON.stringify(item.recipe.steps, null, 2)}
+                  </pre>
+                )}
+                {item.approved && !item.builtIn && (
+                  <label className="my-2 block">
+                    <input
+                      type="checkbox"
+                      aria-label={`Share /${item.name} over MCP`}
+                      checked={!!item.shared}
+                      disabled={save.isPending}
+                      onChange={(e) =>
+                        save.mutate({ action: "share", item, enabled: e.target.checked })
+                      }
+                    />{" "}
+                    Share /{item.name} over MCP
+                    <small className="block">
+                      Local clients can read these instructions and settings and may send them to
+                      their model. Supporting files stay private.
+                    </small>
+                  </label>
+                )}
                 {!item.approved && (
                   <button
                     type="button"
@@ -81,7 +106,7 @@ export function ProjectSkills({ id }: { id: string }) {
               {!item.approved ? (
                 <small>Expand to review before use</small>
               ) : item.manualOnly ? (
-                <small>Manual only</small>
+                <small>{item.recipe ? "Replay locally · manual only" : "Manual only"}</small>
               ) : (
                 <label>
                   <input

@@ -121,6 +121,7 @@ it("adds, enables and removes a skill without saving network settings", async ()
     .mockResolvedValueOnce(null)
     .mockResolvedValueOnce([item])
     .mockResolvedValueOnce([{ ...item, automatic: true }])
+    .mockResolvedValueOnce([{ ...item, automatic: true, shared: true }])
     .mockResolvedValueOnce([]);
   vi.stubGlobal("desktop", { invoke });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -156,7 +157,13 @@ it("adds, enables and removes a skill without saving network settings", async ()
     await click("Add a skill");
     expect(el.querySelector("summary")?.textContent).toBe("/pacing");
     await click("Use /pacing automatically");
-    expect(el.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+    expect(
+      el.querySelector<HTMLInputElement>('[aria-label="Use /pacing automatically"]')?.checked,
+    ).toBe(true);
+    await click("Share /pacing over MCP");
+    expect(
+      el.querySelector<HTMLInputElement>('[aria-label="Share /pacing over MCP"]')?.checked,
+    ).toBe(true);
     await click("Remove /pacing");
     expect(el.querySelector("summary")).toBeNull();
     expect(invoke.mock.calls).toEqual([
@@ -165,6 +172,13 @@ it("adds, enables and removes a skill without saving network settings", async ()
       [
         "updateSkills",
         { id: "demo", change: { action: "automatic", name: "pacing", enabled: true } },
+      ],
+      [
+        "updateSkills",
+        {
+          id: "demo",
+          change: { action: "share", item: { ...item, automatic: true }, enabled: true },
+        },
       ],
       ["updateSkills", { id: "demo", change: { action: "remove", name: "pacing" } }],
     ]);

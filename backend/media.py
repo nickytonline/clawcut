@@ -218,19 +218,41 @@ def compare_opening(root, job):
     if (c["kind"] != "video" or type(hold) is not int or
             not 0 <= hold < min(31, c["frames"])):
         raise ValueError("Choose an opening frame within a video clip")
-    path = source(root, c["path"])
+    return compare_clip(root, {**job, "after":dict(c, openingHold=hold)})
+
+
+def compare_clip(root, job):
+    c, after = job["clip"], job["after"]
+    start = job.get("start", 0)
+    if c["kind"] not in ("video", "image") or type(start) is not int or not 0 <= start < c["frames"]:
+        raise ValueError("Invalid comparison target")
     w, h = (288, 512) if job["portrait"] else (512, 288)
-    count = min(c["frames"], max(30, hold + 10, c.get("openingHold", 0) + 10))
-    after = dict(c, openingHold=hold)
-    # One image per pair keeps stepping and slow playback frame-synchronous.
-    graph = (f"[0:V]split[a][b];[a]{picture(c, w, h)}[before];"
-             f"[b]{picture(after, w, h)}[after];[before][after]hstack[pair]")
+    path = source(root, c["path"])
+    page = 30
+    if job.get("op") == "compare-opening":
+        page = max(page, after.get("openingHold", 0) + 10, c.get("openingHold", 0) + 10)
+    count = min(c["frames"] - start, page)
     with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as tmp:
-        ff(*safe, "-i", path, "-filter_complex", graph, "-map", "[pair]",
+        args = list(input_options(path))
+        if c["kind"] == "image":
+            args += ["-loop", "1", "-framerate", "30"]
+        args += ["-i", path]
+        prefix, left, right = "[0:V]split[a][b];", "[a]", "[b]"
+        if "render" in job:
+            output = Path(tmp) / "render.mp4"
+            output.write_bytes(base64.b64decode(job["render"], validate=True))
+            args += [*safe, "-i", output]
+            prefix, left, right = "", "[0:V]", "[1:V]"
+        elif c["path"] != after["path"]:
+            raise ValueError("Comparison source changed")
+        window = f",trim=start_frame={start}:end_frame={start+count},setpts=PTS-STARTPTS"
+        graph = (f"{prefix}{left}{picture(c, w, h)}{window}[before];"
+                 f"{right}{picture(after, w, h)}{window}[after];[before][after]hstack[pair]")
+        ff(*args, "-filter_complex", graph, "-map", "[pair]",
            "-frames:v", count, "-q:v", 3, Path(tmp) / "%02d.jpg")
         frames = sorted(Path(tmp).glob("*.jpg"))
         if len(frames) != count:
-            raise ValueError("Opening comparison unavailable")
+            raise ValueError("Comparison unavailable")
         return [base64.b64encode(f.read_bytes()).decode("ascii") for f in frames]
 
 
@@ -313,6 +335,8 @@ def process(root, job):
         directory.mkdir(exist_ok=True)
     if job["op"] == "inspect-image":
         return inspect_image(job["data"])
+    if job["op"] == "compare-clip":
+        return compare_clip(root, job)
     if job["op"] == "compare-opening":
         return compare_opening(root, job)
     if job["op"] == "inspect-media":

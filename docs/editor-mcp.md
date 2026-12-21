@@ -31,7 +31,20 @@ Use the MCP button in the toolbar. Edit requests also offer approval just once o
 | This session | All local clients on this account can edit, save, allow network domains and run commands directly until the project switches, the window reloads or the app quits. |
 | Always allow | The same direct access applies across projects and restarts on this Mac. Clawcut stores the choice in device settings. |
 
-Choose **Review** to revoke direct access. The native folder picker, unsaved changes prompt and OpenClaw chat approvals still apply in either direct mode.
+Choose **Review** to revoke direct access. The native folder picker, unsaved changes prompt, custom render review and OpenClaw chat approvals still apply in either direct mode.
+
+## Shared skill discovery
+
+The local server advertises `io.modelcontextprotocol/skills` and resources for the [Skills over MCP beta](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills). The adapter handles per-request discovery for protocol version `2026-07-28` alongside the existing SDK initialization path. Clients without the extension can still list tools and read Markdown via resources. OpenClaw continues to use its local skills folder and the same broker catalog.
+
+With a project open, clients can discover built-ins and approved project skills explicitly shared from **Agent → Skills → Share /name over MCP**. Project overrides take precedence. A private or unapproved override hides the built-in of the same name. Sharing is local to this computer and bound to the reviewed content. Clients can retain text they already received.
+
+1. Call `skills/list` for entries and manifests. Use `skills/get` with the entry’s `uri` to refresh one.
+2. Read the standalone Markdown using `resources/read` with the same URI. For example, the built-in opening repair is `skill://clawcut/builtin/clean-opening/SKILL.md`. Respect `disable-model-invocation` and check `compatibility` for prerequisites. Project URIs expire on project switch.
+3. Follow instruction skills in the client’s own conversation. Only the reviewed fields and body are served. Supporting files, scripts, credentials and footage are outside the catalog.
+4. For a skill with `metadata.clawcut-recipe`, read the current editor state. Call `propose_skill` with `revision`, `clipId`, `uri` and `digest` from `resources[0].digest`. The server rechecks sharing and content, then proposes the steps using the ordinary edit review or direct access setting.
+
+A version 1 recipe is a JSON string in Markdown frontmatter, for example `'{"version":1,"steps":[{"op":"holdOpening","frames":3}]}'`. Supported steps are layout, fade and holdOpening, each at most once. The target is supplied at invocation. Recipes run locally without a model. An instruction skill alone cannot execute code.
 
 ## Work with the live timeline
 
@@ -41,6 +54,8 @@ Call `get_editor_state` with `{}` on the same connection before every write or c
 | --- | --- |
 | `get_editor_state` | Read the revision, `direct`, `unsaved`, fps, duration, orientation, playhead, selection, assets, clips, notes and markers. Times use integer frames. |
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
+| `propose_clip_edit` | Propose a custom offline transformation of one clip. The person reviews the program and the result. |
+| `propose_skill` | Replay a shared recipe against one clip after checking the current URI, digest and revision. |
 | `clear_annotations` | Remove all notes, story beats and transcript markers together. Undo restores them. Clips and assets stay in place. |
 | `import_media` | Send `name` with the original extension and canonical base64 `data` for one audio or video asset. The client reads the file. Clawcut makes a project copy without a picker. |
 | `import_image` | Supply `name` and canonical base64 `data` for one still PNG, JPEG or WebP. Adds an asset to Media. Use a separate placement edit for the timeline. |
@@ -79,6 +94,23 @@ Use `propose_edits` with the current revision and the video clip ID from `get_ed
 Frames are zero-based relative to the clip’s in-point. This example shows frame 3 in place of frames 0–2 and continues in sync. The entire picture holds for 100 ms at 30 fps. The source file, audio, duration and following cuts stay unchanged. Use a whole number from 1 through 30 within the clip, or 0 to clear. Active holds appear as `openingHold` on clips.
 
 Send this as a single edit in **Review** to show a local Before and After comparison. Direct access applies it immediately. The in-app Agent offers a separate review even when the local MCP has direct access. Comparison images stay inside Clawcut.
+
+### One-off visual edits
+
+An external agent can author a transformation without a skill, a file import or a second model call. Obtain the current revision and a timeline clip ID from `get_editor_state`. For example, these arguments to `propose_clip_edit` desaturate only the first half second.
+
+```json
+{
+  "revision": "<current revision>",
+  "clipId": "<timeline clip ID>",
+  "description": "Show the first 15 frames in black and white.",
+  "script": "def edit(image, i):\n    return image.convert('L').convert('RGB') if i < 15 else image"
+}
+```
+
+The script has up to 10,500 characters. Return a same-size Pillow RGB image for each zero-based frame. Globals include `Image`, `np`, `cv2`, `math`, `width`, `height`, `frames` and `fps` (30). The canvas is 1280 × 720 or 720 × 1280. A single video or still timeline instance may be up to 300 frames. Specify a region when needed. No pixels, audio, paths or program output are sent back to the client.
+
+The response is `pending_review`, even in direct mode. The editor shows the description and code. **Render preview** runs the function in a verified offline OpenShell sandbox with frames decoded locally. Sound stays on the host. **Apply edit** adds a derived MP4 (up to 32 MiB) and updates just that clip in one undoable change. The original stays in Media. Dismiss the proposal before requesting a variation. A new request needs a fresh revision.
 
 ### Import without the file picker
 

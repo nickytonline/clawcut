@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
+import { createDeflate } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -49,10 +50,12 @@ export async function* exactBytes(input, size) {
 export async function renderOffline(cli, directory, pixels, job, signal, log) {
   const { width, height, ...spec } = job;
   recipe.parse(spec);
+  const frameBytes = width * height * 3;
+  const streaming = pixels === null;
   if (
     ![720, 1280].includes(width) ||
     width * height !== 720 * 1280 ||
-    pixels.length !== width * height * 3
+    (streaming ? spec.mode !== "pixels" || spec.audio : pixels.length !== frameBytes)
   ) {
     throw Error("Invalid render canvas");
   }
@@ -109,6 +112,46 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
     if ((await run(...command, "probe")).stdout.trim() !== "isolated") {
       throw Error("Invalid probe");
     }
+    if (streaming) {
+      // OpenShell limits piped stdin to 4 MiB. Send lossless RGB chunks only
+      // after verification. No host path or generated code in the writer.
+      const compressed = createReadStream(path.join(directory, "source.rgb"))
+        .compose((input) => exactBytes(input, frameBytes * job.frames))
+        .compose(createDeflate({ level: 1 }));
+      const writer = [
+        ...command.slice(0, -1),
+        "-c",
+        "import sys; open('/sandbox/work/clip.z', 'ab').write(sys.stdin.buffer.read(4000000))",
+      ];
+      const limit = 3 * 1024 * 1024;
+      let chunks = [],
+        length = 0;
+      async function flush() {
+        const child = spawn(cli, [...args, ...writer], {
+          ...options,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        const done = new Promise((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", (code) =>
+            code === 0 ? resolve() : reject(Error("Transfer failed")),
+          );
+        });
+        await Promise.all([done, pipeline(chunks, child.stdin)]);
+        chunks = [];
+        length = 0;
+      }
+      for await (const chunk of compressed) {
+        if (length + chunk.length > limit) {
+          await flush();
+        }
+        chunks.push(chunk);
+        length += chunk.length;
+      }
+      if (length) {
+        await flush();
+      }
+    }
     ready = true;
     log?.record("Broker", "render.ready", "Verified offline media sandbox");
     const child = spawn(cli, [...args, ...command], {
@@ -120,11 +163,14 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
       child.once("close", (code) => (code === 0 ? resolve() : reject(Error("Render failed"))));
     });
     const expected =
-      ((job.mode === "camera" ? 32 : pixels.length) + (job.audio ? 3200 : 0)) * job.frames;
+      ((job.mode === "camera" ? 32 : frameBytes) + (job.audio ? 3200 : 0)) * job.frames;
     try {
       await Promise.all([
         closed,
-        pipeline([Buffer.from(JSON.stringify(job) + "\n"), pixels], child.stdin),
+        pipeline(
+          [Buffer.from(JSON.stringify(job) + "\n"), pixels ?? Buffer.alloc(frameBytes)],
+          child.stdin,
+        ),
         pipeline(
           child.stdout,
           (input) => exactBytes(input, expected),

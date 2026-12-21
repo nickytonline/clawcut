@@ -429,7 +429,9 @@ it("reviews an animation as a separate asset and keeps the selected still intact
     expect(proposed.edits).toEqual([]);
     expect(render).toHaveBeenCalledTimes(rendered);
     expect((await request("conversation", { id })).at(-1).skillDraft).toEqual(draft);
-    expect(await request("skills", { id })).toEqual([]);
+    expect(await request("skills", { id })).toMatchObject([
+      { name: "clean-opening", builtIn: true },
+    ]);
     const saveDraft = (item) =>
       request("updateSkills", { id, change: { action: "saveDraft", draft: item } });
     await expect(saveDraft({ ...draft, instructions: "Changed" })).rejects.toThrow("Review");
@@ -808,8 +810,14 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
       properties: process.platform === "darwin" ? ["openFile", "openDirectory"] : ["openFile"],
       filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
     });
-    expect(shell.start.mock.results.at(-1).value.setSkills).toHaveBeenLastCalledWith([item]);
-    expect(await request("skills")).toEqual([item]);
+    const expectedSkills = [
+      item,
+      expect.objectContaining({ name: "clean-opening", builtIn: true }),
+    ];
+    expect(shell.start.mock.results.at(-1).value.setSkills).toHaveBeenLastCalledWith(
+      expectedSkills,
+    );
+    expect(await request("skills")).toEqual(expectedSkills);
     const project = sample();
     const question = "How long is it?";
     const data = {
@@ -1113,6 +1121,136 @@ it("keeps opening fixes and frame comparisons local with a remote model selected
     await expect(compare("c0", 31)).rejects.toThrow();
     expect(await compare("c0", 3)).toHaveLength(30);
   } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("replays built-in picture settings on the selected clip without a provider and compares the rendered frames", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-replay-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const p = sample();
+    const request = (action, data = {}) => shell.request(shell.event, action, { id, ...data });
+    const ask = async (message, selected, requestId) => {
+      const history = await request("conversation");
+      const skill = (await request("skills")).find((s) => message === "/" + s.name);
+      return request("ask", {
+        question: message,
+        selected,
+        project: p,
+        model: "unavailable-model",
+        at: 0,
+        request: requestId,
+        chatId: "legacy",
+        prompt: context(p, skill ? "" : message, 0, selected, chatContext(p, history), skill),
+      });
+    };
+    shell.ask.mockClear();
+    const replay = await ask("/clean-opening", "c1", "builtIn");
+    expect(replay.edits).toEqual([{ op: "holdOpening", id: "c1", frames: 3 }]);
+    expect(shell.ask).not.toHaveBeenCalled();
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=320x180:r=30:d=2",
+      path.join(folder, p.assets[1].path),
+    ]);
+    const compare = (clipId, start) =>
+      request("compareClip", { project: p, clipId, start, edits: replay.edits });
+    await expect(compare("c0", 0)).rejects.toThrow();
+    expect(await compare("c1", 30)).toHaveLength(30);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("keeps a custom edit private until accepted, binds it to its original cut and can compare before replacing", async () => {
+  await import("./main.mjs");
+  const animation = await import("./animation.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-effect-"));
+  const render = vi.spyOn(animation, "makeAnimation");
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const p = sample();
+    p.clips[1].frames = 15;
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=320x180:r=30:d=0.5",
+      path.join(folder, p.assets[1].path),
+    ]);
+    const bytes = execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=red:s=1280x720:r=30:d=0.5",
+      "-c:v",
+      "libx264",
+      "-f",
+      "mp4",
+      "-movflags",
+      "frag_keyframe+empty_moov",
+      "-",
+    ]);
+    render.mockResolvedValueOnce({
+      bytes,
+      preview: {
+        frames: 15,
+        width: 1280,
+        height: 720,
+        audio: false,
+        renderer: "OpenShell",
+        codec: "libx264",
+      },
+    });
+    const question = "Edit: Cover the left side with red";
+    const request = (action, data = {}) =>
+      shell.request(shell.event, action, { id, project: p, request: "effect", ...data });
+    shell.ask.mockResolvedValueOnce({ videoEdit: { script: "def edit(image,i): return image" } });
+    const result = await request("ask", {
+      question,
+      selected: "c1",
+      at: 0,
+      chatId: "legacy",
+      model: "test",
+      prompt: context(p, question, 0, "c1"),
+    });
+    expect(result.animation.replaceClip).toBe("c1");
+    const external = {
+      request: crypto.randomUUID(),
+      edit: {
+        clipId: "c1",
+        description: "Cover the left side",
+        script: "def edit(image, i): return image",
+      },
+    };
+    render.mockResolvedValueOnce({ bytes, preview: result.animation });
+    expect(await request("previewClipEdit", external)).toBe(true);
+    expect(await request("compareClip", { ...external, clipId: "c1", start: 0 })).toHaveLength(15);
+    await request("dismissClipEdit", external);
+    await expect(request("addAnimation", external)).rejects.toThrow("expired");
+    expect(render.mock.calls[1][3]).toEqual({ script: external.edit.script });
+    expect(render.mock.calls[0].at(-1).id).toBe("c1");
+    expect(await request("compareClip", { clipId: "c1", start: 0 })).toHaveLength(15);
+    await expect(request("addAnimation", { project: { ...p, portrait: true } })).rejects.toThrow(
+      "expired",
+    );
+    expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
+    expect((await request("addAnimation")).frames).toBe(15);
+    await expect(request("addAnimation")).rejects.toThrow("expired");
+  } finally {
+    render.mockRestore();
     await fs.rm(folder, { recursive: true, force: true });
   }
 });

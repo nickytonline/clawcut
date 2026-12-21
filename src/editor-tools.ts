@@ -56,3 +56,14 @@ export const allowDomain = z.strictObject({
     .strictObject({ ...domainRule.shape, includeSubdomains: z.boolean().default(false) })
     .refine((rule) => domainRule.safeParse(rule).success),
 });
+
+// Local clients author a single transformation. It must be reviewed in the
+// editor, even if the client has direct access to ordinary timeline commands.
+export const videoProgram = z.strictObject({ script: z.string().trim().min(1).max(10_500) });
+export const proposeClipEdit = z.strictObject({
+  name: z.literal("propose_clip_edit"),
+  arguments: videoProgram.extend({
+    clipId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+    description: z.string().trim().min(1).max(500),
+  }),
+});

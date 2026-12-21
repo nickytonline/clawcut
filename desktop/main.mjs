@@ -22,8 +22,11 @@ import {
   context,
   empty,
   projectSchema,
+  videoEditIntent,
+  visualRecipe,
   reportSchema,
 } from "../out/model.js";
+import { proposeClipEdit } from "../out/editor-tools.js";
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
@@ -35,11 +38,13 @@ import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
 import { createProjectAgent, localModels, resolveOpenShell } from "./openclaw.mjs";
 import { clarifyEdit, requestedEdits, requestedAction } from "./edit-intent.mjs";
+import { visualTarget, localVisual } from "./visual-edit.mjs";
 import { openingRepair } from "./opening-hold.mjs";
 import { assetInsert } from "./asset-insert.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 import { inspectUpload, preparedImage, writeUpload } from "./editor-uploads.mjs";
+import { skillCatalog } from "./skill-mcp.mjs";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
@@ -133,6 +138,7 @@ function retire() {
   bridge.clearUpload(previous);
   previous.log.record("Clawcut", "project.closed", "Project closed");
   previous.asking?.controller.abort();
+  previous.clipJob?.controller.abort();
   const cleanup = previous.agent.close();
   retiring.add(cleanup);
   void cleanup.finally(() => retiring.delete(cleanup));
@@ -487,6 +493,33 @@ async function importMedia(s, one) {
   return assets;
 }
 
+// Agent and local MCP proposals use the same host decoder and disposable
+// offline sandbox. Only the approved copy is written to project media.
+async function renderPicture(s, p, request, video, still, program, signal, log) {
+  const cli = await resolveOpenShell(s.root);
+  const rendered = await makeAnimation(
+    cli,
+    await inside(s.root, video ? video.path : still.path),
+    p.portrait,
+    program,
+    signal,
+    log,
+    video ? { ...video, audio: p.assets.find((a) => a.id === video.asset)?.audio } : undefined,
+  );
+
+  return {
+    request,
+    base: JSON.stringify(p),
+    bytes: rendered.bytes,
+    preview: {
+      ...rendered.preview,
+      token: randomUUID(),
+      source: video ? video.asset : still.id,
+      ...(video ? { replaceClip: video.id } : null),
+    },
+  };
+}
+
 // A single pending download belongs to one project and request. Only the
 // desktop chooses the filenames. The renderer can accept by request ID only.
 async function addImage(s, request) {
@@ -499,7 +532,8 @@ async function addImage(s, request) {
 }
 
 async function addAnimation(s, data) {
-  const pending = s.pendingAnimation;
+  const key = s.mcpPreview?.request === data.request ? "mcpPreview" : "pendingAnimation";
+  const pending = s[key];
   if (
     !pending ||
     pending.request !== data.request ||
@@ -509,7 +543,7 @@ async function addAnimation(s, data) {
   ) {
     throw Error("Animation expired or timeline changed. Ask again to refresh.");
   }
-  s.pendingAnimation = undefined;
+  s[key] = undefined;
   const id = randomUUID();
   const relative = "media/" + id + ".mp4";
   const file = path.join(await inside(s.root, "media"), id + ".mp4");
@@ -526,7 +560,7 @@ async function addAnimation(s, data) {
       ...meta,
       id,
       path: relative,
-      name: "Animation " + id.slice(0, 8) + ".mp4",
+      name: (pending.preview.replaceClip ? "Edit " : "Animation ") + id.slice(0, 8) + ".mp4",
     });
     s.log.record("Clawcut", "import.completed", "Animation added to project media");
     return asset;
@@ -814,6 +848,14 @@ async function request(event, action, data) {
     }
     case "setMcpAlways":
       return (await updateSettings({ mcpAlways: z.boolean().parse(data.allow) })).mcpAlways;
+    case "dismissClipEdit":
+      if (s.clipJob?.request === data.request) {
+        s.clipJob.controller.abort();
+      }
+      if (s.mcpPreview?.request === data.request) {
+        s.mcpPreview = undefined;
+      }
+      return;
     case "dismissMcpUpload":
       bridge.clearUpload(s, z.uuid().parse(data.request));
       return;
@@ -1047,6 +1089,91 @@ async function request(event, action, data) {
       return;
   }
   const p = projectSchema.parse(data.project);
+  if (action === "previewClipEdit") {
+    const { clipId, script } = proposeClipEdit.shape.arguments.parse(data.edit);
+    const request = z.uuid().parse(data.request);
+    const clip = compile(p).clips.find((c) => c.id === clipId);
+    if (
+      !clip ||
+      !["image", "video"].includes(clip.kind) ||
+      clip.frames > 300 ||
+      s.asking ||
+      s.clipJob ||
+      s.restarting
+    ) {
+      throw Error("Choose an available visual clip up to ten seconds.");
+    }
+    const controller = new AbortController();
+    s.clipJob = { controller, request };
+    s.mcpPreview = undefined;
+    try {
+      const result = await renderPicture(
+        s,
+        p,
+        request,
+        clip,
+        undefined,
+        { script },
+        controller.signal,
+        s.log,
+      );
+      controller.signal.throwIfAborted();
+      if (s !== session) {
+        throw Error("Project changed.");
+      }
+      s.mcpPreview = result;
+      return true;
+    } finally {
+      s.clipJob = undefined;
+    }
+  }
+  if (action === "compareClip") {
+    const clip = compile(p).clips.find((c) => c.id === data.clipId);
+    const start = z.int().nonnegative().parse(data.start);
+    if (!clip || !["image", "video"].includes(clip.kind) || start >= clip.frames || s.comparing) {
+      throw Error("Select an available picture.");
+    }
+    let after, render;
+    if (data.request) {
+      const pending = s.mcpPreview?.request === data.request ? s.mcpPreview : s.pendingAnimation;
+      if (
+        !pending ||
+        pending.request !== data.request ||
+        pending.preview.replaceClip !== clip.id ||
+        pending.base !== JSON.stringify(p)
+      ) {
+        throw Error("The preview expired.");
+      }
+      after = {
+        ...clip,
+        offset: 0,
+        layout: "fit",
+        openingHold: undefined,
+        fade: false,
+      };
+      render = pending.bytes.toString("base64");
+    } else {
+      const { response, next } = prepareReply(p, { answer: "Compare", edits: data.edits });
+      if (visualRecipe(response.edits)?.id !== clip.id) {
+        throw Error("Expected visual edits on one clip.");
+      }
+      after = compile(next).clips.find((c) => c.id === clip.id);
+    }
+    s.comparing = true;
+    try {
+      const pairs = await worker(
+        s,
+        { op: "compare-clip", clip, after, portrait: p.portrait, start, render },
+        AbortSignal.timeout(30_000),
+      );
+      if (session !== s) {
+        throw Error("Project changed.");
+      }
+      return pairs;
+    } finally {
+      s.comparing = false;
+    }
+  }
   if (action === "compareOpening") {
     const clip = compile(p).clips.find((item) => item.id === data.clipId);
     const frames = z.int().min(0).max(30).parse(data.frames);
@@ -1086,6 +1213,9 @@ async function request(event, action, data) {
     if (remote === true && model !== "gpt-4.1-mini") {
       throw Error("Choose an available OpenAI API model.");
     }
+    if (s.clipJob) {
+      throw Error("Finish the current clip preview first.");
+    }
     if (s.asking) {
       throw Error(s.asking.label + " is still working. Wait or cancel the active request.");
     }
@@ -1118,9 +1248,16 @@ async function request(event, action, data) {
         throw Error("Timeline context changed; send the request again");
       }
       const drafting = requestsSkill(question);
-      const still = animationTarget(p, requestPrompt);
       const repair =
-        !drafting && !activeSkill && openingRepair(p, question, selected, at, reference);
+        !drafting &&
+        (localVisual(p, question, selected, at, reference, activeSkill) ||
+          (!activeSkill && openingRepair(p, question, selected, at, reference)));
+      const custom = !repair && !drafting && videoEditIntent(question);
+      const video = custom && visualTarget(p, question, selected, at, reference);
+      if (custom && (!video || video.frames > 300)) {
+        throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
+      }
+      const still = !repair && !custom && animationTarget(p, requestPrompt);
       if (!repair && remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
         throw Error("Connect ChatGPT in Settings and select an available model.");
       }
@@ -1129,9 +1266,10 @@ async function request(event, action, data) {
       }
       controller.signal.throwIfAborted();
       s.pendingImage = undefined;
-      const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
+      const placement = !custom && !drafting && !activeSkill && assetInsert(p, question, reference);
       s.pendingAnimation = undefined;
       const direct =
+        !custom &&
         !drafting &&
         !still &&
         !placement &&
@@ -1145,8 +1283,9 @@ async function request(event, action, data) {
           selected,
           recentTurns(exchanges).findLast((m) => m.review)?.review,
         );
+      const localLabel = activeSkill?.recipe ? "Local skill" : "Local opening repair";
       if (repair) {
-        s.asking.label = "Local opening repair";
+        s.asking.label = localLabel;
       } else if (placement) {
         s.asking.label = "Local asset";
       } else if (direct) {
@@ -1156,7 +1295,7 @@ async function request(event, action, data) {
         "Clawcut",
         "request.started",
         repair
-          ? "Opening repair requested"
+          ? localLabel + " requested"
           : placement
             ? "Asset placement requested"
             : direct
@@ -1247,31 +1386,21 @@ async function request(event, action, data) {
         throw Error("Agent request cancelled.");
       }
       let animation;
-      if (still && result.animation) {
-        const target = p.clips.find((c) => c.id === selected && c.asset === still.id);
+      if ((still && result.animation) || (video && result.videoEdit)) {
+        const target = video || p.clips.find((c) => c.id === selected && c.asset === still.id);
         const job = { job: randomUUID(), clipId: target?.id ?? still.id, mode: "animation" };
         options.publish({ ...job, phase: "running" });
         try {
-          const cli = await resolveOpenShell(s.root);
-          const rendered = await makeAnimation(
-            cli,
-            await inside(s.root, still.path),
-            p.portrait,
-            result.animation,
+          animation = await renderPicture(
+            s,
+            p,
+            request,
+            video,
+            still,
+            video ? result.videoEdit : result.animation,
             controller.signal,
             log,
           );
-
-          animation = {
-            request,
-            base: JSON.stringify(p),
-            bytes: rendered.bytes,
-            preview: {
-              ...rendered.preview,
-              token: randomUUID(),
-              source: still.id,
-            },
-          };
           options.publish({ ...job, phase: "succeeded" });
         } catch (error) {
           options.publish({ ...job, phase: controller.signal.aborted ? "cancelled" : "failed" });
@@ -1289,8 +1418,9 @@ async function request(event, action, data) {
           }
         : animation
           ? {
-              answer:
-                "Preview the video before adding it to Media. The original stays in your project.",
+              answer: video
+                ? "Compare the edited clip with the original. Applying replaces only this timeline instance."
+                : "Preview the video before adding it to Media. The original stays in your project.",
               edits: [],
             }
           : !repair && !placement && !direct && !requestedEdits(options, result.edits)
@@ -1312,7 +1442,12 @@ async function request(event, action, data) {
         }
         changes.push({ description: "Editor command · " + command.action });
       }
-      if (animation) {
+      if (animation && video) {
+        changes.push({
+          clipId: video.id,
+          description: "Replace the picture with a reviewed local render",
+        });
+      } else if (animation) {
         const { animationContext, animationSource } = JSON.parse(requestPrompt);
         const previousBrief =
           animationContext?.brief ??
@@ -1341,7 +1476,7 @@ async function request(event, action, data) {
           skillDraft: draft,
           answer: response.answer,
           model: repair
-            ? "Local opening repair"
+            ? localLabel
             : placement
               ? "Local asset"
               : direct
@@ -1349,7 +1484,13 @@ async function request(event, action, data) {
                 : remote === "chatgpt"
                   ? "ChatGPT · " + model
                   : model,
-          review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
+          review: changes.length
+            ? {
+                request,
+                outcome: "unapplied",
+                changes,
+              }
+            : undefined,
         },
       ]);
       const summary =
@@ -1455,7 +1596,11 @@ app
       minHeight: 700,
     });
     if (process.platform === "darwin" && process.versions.electron) {
-      void listenEditor(bridge.call)
+      void listenEditor(
+        bridge.call,
+        undefined,
+        skillCatalog(() => session, app.getPath("userData")),
+      )
         .then((close) => {
           if (win.isDestroyed()) {
             close();

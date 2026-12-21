@@ -5,7 +5,14 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
-import { projectSkills, skill, skillDraft, skillFileBytes, skillName } from "../out/skills.js";
+import {
+  projectSkills,
+  skill,
+  skillDraft,
+  skillRecipe,
+  skillFileBytes,
+  skillName,
+} from "../out/skills.js";
 import { projectIdentity, replace } from "./project-files.mjs";
 import { python } from "./python.mjs";
 
@@ -13,6 +20,8 @@ const execute = promisify(execFile);
 const metadata = z.object({
   name: skillName,
   description: skill.shape.description,
+  compatibility: skill.shape.compatibility,
+  metadata: z.object({ "clawcut-recipe": z.string().max(2048).optional() }).optional(),
   "disable-model-invocation": z.boolean().optional(),
 });
 
@@ -82,11 +91,14 @@ async function readSkill(file) {
         throw Error("The skill header needs a name and description.");
     }
   }
+  const rawRecipe = info.data.metadata?.["clawcut-recipe"];
   const item = skill.parse({
+    ...(rawRecipe !== undefined ? { recipe: skillRecipe.parse(JSON.parse(rawRecipe)) } : null),
+    ...(info.data.compatibility ? { compatibility: info.data.compatibility } : null),
     name: info.data.name,
     description: info.data.description,
     instructions,
-    manualOnly: info.data["disable-model-invocation"] === true,
+    manualOnly: rawRecipe !== undefined || info.data["disable-model-invocation"] === true,
     automatic: false,
     approved: false,
   });
@@ -96,12 +108,18 @@ async function readSkill(file) {
 }
 
 const approvals = z.array(
-  z.strictObject({ name: skillName, digest: z.string(), automatic: z.boolean() }),
+  z.strictObject({
+    name: skillName,
+    digest: z.string(),
+    automatic: z.boolean(),
+    shared: z.literal(true).optional(),
+  }),
 );
-function digest({ name, description, instructions, manualOnly, builtIn }) {
+function digest({ name, description, instructions, manualOnly, builtIn, recipe, compatibility }) {
   return createHash("sha256")
     .update(builtIn ? "builtin:" : "")
     .update(JSON.stringify([name, description, instructions, manualOnly]))
+    .update(recipe || compatibility ? JSON.stringify([recipe, compatibility]) : "")
     .digest("hex");
 }
 
@@ -152,6 +170,9 @@ export async function loadSkills(root, userData, builtinsDir = bundled) {
   for (const item of items) {
     const grant = approved.find((a) => a.name === item.name && a.digest === digest(item));
     item.approved = !!item.builtIn || !!grant;
+    if (grant?.shared) {
+      item.shared = true;
+    }
     item.automatic = !!grant?.automatic && !item.manualOnly;
   }
   return projectSkills.parse(items);
@@ -160,6 +181,7 @@ export async function loadSkills(root, userData, builtinsDir = bundled) {
 const edit = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("add") }),
   z.strictObject({ action: z.literal("saveDraft"), draft: skillDraft }),
+  z.strictObject({ action: z.literal("share"), item: skill, enabled: z.boolean() }),
   z.strictObject({ action: z.literal("approve"), item: skill }),
   z.strictObject({ action: z.literal("remove"), name: skillName }),
   z.strictObject({ action: z.literal("automatic"), name: skillName, enabled: z.boolean() }),
@@ -257,7 +279,11 @@ export async function updateSkills(root, userData, input, { picked, trash, built
       if (current.some((item) => item.name === name)) {
         throw Error("This skill already exists. Choose another name.");
       }
-      const header = stringify({ name, description, "disable-model-invocation": true });
+      const header = stringify({
+        name,
+        description,
+        "disable-model-invocation": true,
+      });
       const markdown = "---\n" + header + "---\n" + instructions + "\n";
       if (Buffer.byteLength(markdown) > skillFileBytes) {
         throw Error("Skill exceeds 64 KiB.");
@@ -273,7 +299,8 @@ export async function updateSkills(root, userData, input, { picked, trash, built
       current.push(await importSkill(dir, picked));
     }
   } else {
-    const name = change.action === "approve" ? change.item.name : change.name;
+    const name =
+      change.action === "approve" || change.action === "share" ? change.item.name : change.name;
     const item = current.find((entry) => entry.name === name);
     if (!item) {
       throw Error("Skill not found.");
@@ -284,6 +311,15 @@ export async function updateSkills(root, userData, input, { picked, trash, built
       }
       await trash(path.join(dir, name));
       item.approved = false;
+    } else if (change.action === "share") {
+      if (!item.approved || item.builtIn || digest(item) !== digest(change.item)) {
+        throw Error("Skill changed. Review it again.");
+      }
+      if (change.enabled) {
+        item.shared = true;
+      } else {
+        delete item.shared;
+      }
     } else if (change.action === "approve") {
       if (digest(item) !== digest(change.item)) {
         throw Error("Skill changed. Review it again.");
@@ -301,6 +337,7 @@ export async function updateSkills(root, userData, input, { picked, trash, built
     .map((item) => ({
       name: item.name,
       digest: digest(item),
+      ...(item.shared ? { shared: true } : null),
       automatic: item.automatic,
     }));
   await fs.mkdir(path.dirname(approvalFile), { recursive: true, mode: 0o700 });

@@ -19,6 +19,9 @@ import {
   modelName,
   conversation,
   chatContext,
+  applyRenderedClip,
+  visualRecipe,
+  videoEditIntent,
   apply,
   context,
   editorReply,
@@ -234,6 +237,9 @@ export function Agent({
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
+    ...(asset && asset.kind !== "audio"
+      ? [{ Icon: Clock, label: "Custom visual edit", prompt: "Edit: " }]
+      : []),
     ...(asset?.kind === "video"
       ? [
           {
@@ -275,11 +281,17 @@ export function Agent({
   }
   const [error, setError] = useState("");
   const sending = useRef(false);
+  const [comparisonReady, setComparisonReady] = useState(false);
   const [comparison, compare] = useState<string>();
   const opening =
     proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening"
       ? proposal.edits[0]
       : undefined;
+  const visual = proposal && visualRecipe(proposal.edits);
+  const comparisonId =
+    proposal?.animation?.replaceClip ??
+    (proposal?.p.clips.find((c) => c.id === visual?.id)?.asset ? visual?.id : undefined);
+  const compareTitle = opening ? "Compare opening" : "Compare clip";
   const task = useMutation({
     mutationFn: async ({
       request,
@@ -350,8 +362,14 @@ export function Agent({
       await prior.refetch();
       setReferenceId(undefined);
       review.finish(v.request, proposal);
-      if (proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening") {
+      const picture = proposal && visualRecipe(proposal.edits);
+      if (
+        proposal &&
+        (proposal.animation?.replaceClip ||
+          (picture && proposal.p.clips.some((c) => c.id === picture.id && c.asset)))
+      ) {
         pausePlayback();
+        setComparisonReady(false);
         compare(v.request);
       }
     },
@@ -413,7 +431,8 @@ export function Agent({
     explicit,
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
-  const animationMode = animationIntent(question, memory);
+  const customEdit = videoEditIntent(question);
+  const animationMode = !customEdit && animationIntent(question, memory);
   const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
   const addMedia = useMutation({
     mutationFn: async (request: string) =>
@@ -427,7 +446,11 @@ export function Agent({
         setError("Project changed. Ask again to refresh.");
         return;
       }
-      if (edit({ ...project, assets: [...project.assets, asset] }, request)) {
+      const next = proposal.animation?.replaceClip
+        ? applyRenderedClip(project, proposal.animation.replaceClip, asset)
+        : { ...project, assets: [...project.assets, asset] };
+      if (edit(next, request)) {
+        compare(undefined);
         review.reset();
       }
     },
@@ -436,7 +459,7 @@ export function Agent({
   const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
     (!!referenceId && !reference) ||
-    unavailable ||
+    (unavailable && !activeSkill?.recipe) ||
     unknownSkill ||
     addMedia.isPending ||
     inProgress ||
@@ -451,7 +474,7 @@ export function Agent({
     if (!text.trim() || waiting || sending.current) {
       return;
     }
-    if (remote && !directSend && !(confirmed && confirming)) {
+    if (!activeSkill?.recipe && remote && !directSend && !(confirmed && confirming)) {
       setConfirming(true);
       return;
     }
@@ -631,13 +654,15 @@ export function Agent({
         {proposal && (
           <div className="proposal">
             <h3>
-              {proposal.animation
-                ? "Animation preview"
-                : proposal.image
-                  ? "Image preview"
-                  : "Proposed changes"}
+              {proposal.animation?.replaceClip
+                ? "Custom edit"
+                : proposal.animation
+                  ? "Animation preview"
+                  : proposal.image
+                    ? "Image preview"
+                    : "Proposed changes"}
             </h3>
-            {proposal.animation && (
+            {proposal.animation && !proposal.animation.replaceClip && (
               <>
                 <video
                   className="max-h-52 w-full bg-black"
@@ -795,7 +820,7 @@ export function Agent({
               )}
             {proposal.revision !== revision ? (
               <p>Timeline changed. Ask again to refresh.</p>
-            ) : opening ? (
+            ) : comparisonId ? (
               <button
                 type="button"
                 className="primary"
@@ -804,7 +829,7 @@ export function Agent({
                   compare(proposal.request);
                 }}
               >
-                Compare opening
+                {compareTitle}
               </button>
             ) : proposal.command ? (
               <button
@@ -859,7 +884,8 @@ export function Agent({
             className="mb-2 truncate text-[12px] text-zinc-300"
             title={activeSkill.description}
           >
-            {explicit ? "Using" : "Auto-matched"} /{activeSkill.name}
+            {activeSkill.recipe ? "Local replay" : explicit ? "Using" : "Auto-matched"} /
+            {activeSkill.name}
           </div>
         )}
         {saveChoice.isError && (
@@ -870,7 +896,7 @@ export function Agent({
             ChatGPT unavailable · Reconnect
           </button>
         )}
-        {remote && !unavailable && (
+        {remote && !activeSkill?.recipe && !unavailable && (
           <div className="mb-2 border-b border-zinc-700 pb-2 text-[12px] text-zinc-300">
             <strong className="text-zinc-100">{destination}</strong> requests include your message,
             clip timings, settings and notes{memory && ", recent chat and edit outcomes"}
@@ -909,6 +935,13 @@ export function Agent({
             remove={() => attach()}
             disabled={task.isPending}
           />
+        )}
+        {customEdit && (
+          <p role="status" className="mb-2 text-xs text-zinc-300">
+            Custom edit · Select an image or video clip up to 10 seconds. Describe the area to
+            change. The model writes a script from text. OpenShell processes the frames offline at
+            720p.
+          </p>
         )}
         {animationMode && (
           <p role="status" className="mb-2 text-xs text-zinc-300">
@@ -1035,14 +1068,14 @@ export function Agent({
                   </Menu.Item>
                   <Menu.Separator />
                   <div className="prompt-heading">
-                    {canTrim
+                    {asset
                       ? (selected ? "Selected · " : "At playhead · ") + asset.name
                       : "Select a video or audio clip"}
                   </div>
                   {clipPrompts.map(({ Icon, label, prompt }) => (
                     <Menu.Item
                       key={label}
-                      disabled={!canTrim || prompt.length > remaining}
+                      disabled={(!canTrim && prompt !== "Edit: ") || prompt.length > remaining}
                       onClick={() => insertPrompt(prompt)}
                     >
                       <Icon /> {label}
@@ -1199,23 +1232,45 @@ export function Agent({
         </Modal>
       )}
       {id &&
-        opening &&
+        comparisonId &&
         proposal &&
         proposal.request === comparison &&
         proposal.revision === revision && (
-          <Modal title="Compare opening" close={() => compare(undefined)}>
+          <Modal
+            title={compareTitle}
+            close={() => {
+              if (!addMedia.isPending) {
+                compare(undefined);
+              }
+            }}
+          >
             <OpeningComparison
               session={id}
               project={proposal.p}
-              clipId={opening.id}
-              frames={opening.frames}
+              clipId={comparisonId}
+              frames={opening?.frames}
+              edits={proposal.edits}
+              request={proposal.animation?.replaceClip ? proposal.request : undefined}
+              onReady={setComparisonReady}
             />
+            {addMedia.isError && (
+              <p role="alert">This render is unavailable. Try the edit again.</p>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
                 className="soft"
+                disabled={addMedia.isPending}
                 onClick={() => {
                   compare(undefined);
+                  if (
+                    proposal.animation?.replaceClip &&
+                    !text &&
+                    task.variables?.request === proposal.request
+                  ) {
+                    const original = task.variables.question;
+                    changeDraft(/^edit:/i.test(original) ? original : "Edit: " + original);
+                  }
                   composer.current?.focus();
                 }}
               >
@@ -1224,7 +1279,14 @@ export function Agent({
               <button
                 type="button"
                 className="primary"
+                disabled={
+                  addMedia.isPending || (!!proposal.animation?.replaceClip && !comparisonReady)
+                }
                 onClick={() => {
+                  if (proposal.animation?.replaceClip) {
+                    addMedia.mutate(proposal.request);
+                    return;
+                  }
                   if (edit(proposal.next, proposal.request)) {
                     compare(undefined);
                     review.reset();

@@ -106,6 +106,31 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Return raw pixels or numeric camera moves and optional audio samples to trusted host code. Use Metal where available for camera rendering and VideoToolbox for H.264 encoding, with CPU implementations for unsupported hardware. The sandbox is required even on the CPU path.
 - Review the actual MP4 before adding a new, independent asset. Preserve the original still and all timeline clips. Support dismissal, revision, undo and redo. Keep the first implementation to ten seconds at 30 fps. See [animation](animation.md).
 
+#### One-off edits to existing clips
+
+- Let the in-app Agent and local MCP clients propose a custom edit for one selected timeline image or video through the same broker. Support up to 300 frames at 30 fps and a 720p derived MP4 up to 32 MiB. For a shorter range, split the clip first or have the function leave other frames alone. Use existing editor operations when they fit. Otherwise, let the agent compose a short program from approved media tools for this request. Adding an effect should not require a new editor command or a phrase matcher.
+- Extend the offline animation workflow to existing footage. The broker binds the request to the current project revision, clip and range. Only the required frames enter the verified disposable OpenShell media sandbox. The model receives text only. Ask the person to describe the region if the target is ambiguous. Keep the original sound and timing for picture edits.
+- Route explicit **Edit:** briefs and visual requests to the selected provider. An external agent supplies its own frame function through `propose_clip_edit`. Always require the person to start the external render and approve the result, even with direct access. Never execute scripts from a skill document.
+- Show the actual result alongside the original in synchronized playback. **Keep editing** lets the person refine the proposal before it touches the timeline. **Apply** records the reviewed render as a project asset and updates only the targeted clip in one undoable edit. Preserve the original and reuse the accepted render on reopen and export without asking a model to recreate it.
+- First acceptance case — “Remove my name from this clip.” For an editable title, change its text. For lettering baked into a video, try a local repair across the frames where it appears. Check that the background, other text and motion outside the lettering are preserved. Explain any visible reconstruction artifacts. Verify that a follow-up such as “Keep my first name” can start from the original without a new tool.
+
+#### Shared skills for the Agent and MCP
+
+- Give both clients the same broker-managed catalog for the open project. A skill's origin (built-in or project) determines where it is available. Its behavior (instructions or a deterministic recipe) determines how it runs. Either kind can ship with Clawcut without a dedicated control.
+- Keep the existing folder-based loading path for the in-app Agent. The broker resolves slash commands and opt-in matches locally and syncs approved project skills into OpenClaw’s isolated workspace. If OpenClaw uses Skills over MCP for discovery, use the same catalog through its internal connection and load each skill only once.
+- Publish built-ins and explicitly shared, approved project skills to compatible external agents through the [Skills over MCP extension](editor-mcp.md#shared-skill-discovery). The external host loads instructions on demand and uses Clawcut’s editor tools in its own conversation. Calling MCP does not start a second conversation with the in-app Agent.
+- Resolve project overrides and approvals in the broker. Preserve manual-only guidance for clients. Keep edit authorization separate from skill discovery. A skill may guide an edit but cannot grant permission to make it. Keep one-off edits available when no skill fits.
+
+- Replay a version 1 visual recipe locally through a manual slash command or `propose_skill` with a fresh digest and revision. A recipe may set layout, fade and opening hold on one clip. The built-in `/clean-opening` uses a three-frame hold.
+
+#### Turning a session into a reusable skill (planned)
+
+- Applying an edit does not save a skill. If the person wants to reuse a method, use the existing [project skill](animation.md#reuse-the-workflow-as-a-project-skill) workflow, Skills panel and slash command.
+- A skill can guide the model with Markdown instructions or include a reviewed, versioned recipe of approved editor operations. Show which behavior the skill uses. The broker validates the recipe and its inputs, then replays the steps without a model call. Store the steps as data. Never execute code bundled with a skill.
+- For example, after reviewing an intro cleanup, the person can ask “Save that as a skill.” Preview the command, steps, defaults and adjustable inputs before approval. The skill could remember this project's title region and background color while accepting a different clip and frame range on each run. If the edit cannot be reproduced with approved operations, explain that limitation and offer an instruction-only skill.
+- Let the Agent and local MCP clients invoke the same approved skill in the active project. Require explicit invocation, review changes to the skill and keep the usual comparison and undo flow. Trying a variation once leaves the saved skill intact. Revising or removing a skill leaves accepted renders intact.
+- Acceptance test — save the intro cleanup as a skill, reopen the project and run its slash command on a second take with the model offline. Verify repeatable output for identical inputs and operation versions. Compare, apply and undo the edit. Open another project and verify that neither the Agent nor MCP can discover or run the first project's skill.
+
 #### UI inspection through Chrome DevTools MCP
 
 - Make Chrome DevTools MCP available to OpenClaw for inspecting and interacting with the editor UI during development and troubleshooting.
@@ -183,7 +208,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 ## Product principles
 
 1. **The project belongs to the person.** Keep it in readable, portable files that can be inspected, versioned, and edited by the UI, CLI, or an agent.
-2. **Agent actions are visible and reversible.** Make changes through named operations, show what changed, and support undo and review before export.
+2. **Agent actions are visible and reversible.** Use named operations for familiar edits and reviewable custom renders for one-off requests. Show what changed and support undo and review before export.
 3. **Same inputs, same plan.** Drive rendering with a deterministic compiler so a project can be reproduced and checked.
 4. **Human judgment stays in the loop.** Agents can propose or perform bounded edits; people review the video and decide when it is done.
 5. **Local-first and private by default.** Keep footage, audio, and personal material on the user's machine. Make any model interaction explicit about the text it sends.
@@ -232,9 +257,9 @@ Create a usable project format and a thin editing workflow around one real narra
 
 There is an existing collection of scripts and workflows for assembling narrated work videos. Bring that pipeline into Clawcut over time, after the first editor and agent workflow is established. Identify which scripts, formats, and conventions are worth reusing, then integrate or replace them incrementally so useful work is preserved and the pipeline can be driven from the project and editor.
 
-## Stretch goal: turn agent work into editor tools
+## Stretch goal: promote project skills to built-in skills
 
-As people use agents to edit, look for repeated, reliable workflows that can become deterministic operations in Clawcut itself. A recurring request an agent handles well could become a named edit, check, or timeline action with predictable results and tests. First learn which agentic workflows are useful in V1, then promote stable ones into editor tooling.
+The person decides whether a project skill would be useful across Clawcut. Repeated use never publishes it, shares project data or installs it in other projects. To promote a skill, separate project-specific defaults from reusable behavior, test it on other material and bundle the reviewed skill with Clawcut. The Agent and MCP discover it through the same catalog. Existing project overrides keep working. A dedicated editor control is a separate product decision.
 
 ## Stretch goal: detach clip audio
 

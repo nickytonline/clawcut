@@ -149,6 +149,17 @@ it(
             return [model];
           case "agentStatus":
             return agent?.status() ?? "ready";
+          case "previewClipEdit":
+            expect(data.edit.clipId).toBe("c1");
+            return true;
+          case "addAnimation":
+            return {
+              ...project.assets[1],
+              id: "rendered",
+              path: "media/rendered.mp4",
+              name: "Edited.mp4",
+            };
+          case "compareClip":
           case "compareOpening":
             return ["YQ==", "Yg=="];
           case "ask":
@@ -200,6 +211,8 @@ it(
         "get_editor_state",
         "propose_edits",
         "request_action",
+        "propose_skill",
+        "propose_clip_edit",
         "import_image",
         "import_media",
         "clear_annotations",
@@ -306,6 +319,17 @@ it(
           .isError,
       ).toBe(true);
       expect((await read()).clips).toEqual(initial.clips);
+      pending(
+        await propose((await read()).revision, [{ op: "layout", id: "c0", layout: "inset" }]),
+      );
+      await vi.waitFor(async () => {
+        await settle();
+        expect(document.querySelector("dialog .opening-comparison img")).toBeTruthy();
+      });
+      expect(document.querySelector("dialog").textContent).toContain("Layout · inset");
+      await click("dialog .primary");
+      expect((await read()).clips[0].layout).toEqual("inset");
+      await send("undo");
       const hold = { op: "holdOpening", id: "c0", frames: 3 };
       pending(await propose((await read()).revision, [hold]));
       await vi.waitFor(async () => {
@@ -482,6 +506,30 @@ it(
       pending(await seek());
       await click("dialog .soft.w-full");
       expect((await read()).direct).toBe(true);
+      // Even direct clients cannot execute a program or replace the source without review.
+      const custom = async (clipId) =>
+        call("propose_clip_edit", {
+          revision: (await read()).revision,
+          clipId,
+          description: "Invert colors",
+          script: "def edit(image, i): return Image.fromarray(255 - np.asarray(image))",
+        });
+      expect((await custom("c0")).isError).toBe(true);
+      expect((await custom("c4")).isError).toBe(true);
+      pending(await custom("c1"));
+      expect(document.querySelector("dialog .primary").textContent).toBe("Render preview");
+      await click("dialog .primary");
+      await vi.waitFor(async () => {
+        await settle();
+        expect(document.querySelector("dialog .opening-comparison img")).toBeTruthy();
+        expect(document.querySelector("dialog .primary").disabled).toBe(false);
+      });
+      expect((await read()).clips[1].asset).toBe("a1");
+      await click("dialog .primary");
+      expect((await read()).clips[1].asset).toBe("rendered");
+      expect((await read()).direct).toBe(true);
+      await send("undo");
+      expect((await read()).clips).toEqual(initial.clips);
       const copies = [];
       for (let i = 0; i < 2; i++) {
         const result = JSON.parse((await audio()).content[0].text);

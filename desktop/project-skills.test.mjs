@@ -5,6 +5,11 @@ import { expect, it, vi } from "vite-plus/test";
 import { resolveSkill } from "../out/skills.js";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
 
+const builtinOpening = expect.objectContaining({
+  builtIn: true,
+  name: "clean-opening",
+  approved: true,
+});
 const markdown = "---\nname: pacing\ndescription: Review dead air\n---\nCheck clip durations.\n";
 
 it("imports folders and Markdown immediately and checks the project copy on every load", async () => {
@@ -33,10 +38,13 @@ it("imports folders and Markdown immediately and checks the project copy on ever
     expect(await fs.readFile(copy, "utf8")).toBe(markdown);
     await expect(updateSkills(root, data, add, { picked: source })).rejects.toThrow(/already/);
     await fs.writeFile(file, "Changed");
-    expect(await loadSkills(root, data)).toEqual([item]);
-    expect(await loadSkills(root, source)).toEqual([{ ...item, approved: false }]);
+    expect(await loadSkills(root, data)).toEqual([item, builtinOpening]);
+    expect(await loadSkills(root, source)).toEqual([{ ...item, approved: false }, builtinOpening]);
     const enable = { action: "automatic", name: item.name, enabled: true };
-    expect(await updateSkills(root, data, enable)).toEqual([{ ...item, automatic: true }]);
+    expect(await updateSkills(root, data, enable)).toEqual([
+      { ...item, automatic: true },
+      builtinOpening,
+    ]);
     await fs.writeFile(copy, markdown.replace("name:", "disable-model-invocation: true\nname:"));
     const [changed] = await loadSkills(root, data);
     expect(changed).toMatchObject({ manualOnly: true, automatic: false, approved: false });
@@ -50,7 +58,7 @@ it("imports folders and Markdown immediately and checks the project copy on ever
         { action: "remove", name: item.name },
         { trash: (folder) => fs.rename(folder, path.join(root, "trashed")) },
       ),
-    ).toEqual([]);
+    ).toEqual([builtinOpening]);
     expect(await fs.readFile(file, "utf8")).toBe("Changed");
     const picked = path.join(source, "Review pauses.md");
     await fs.writeFile(picked, "# Find dead air\nList pauses.");
@@ -65,7 +73,7 @@ it("imports folders and Markdown immediately and checks the project copy on ever
     await expect(updateSkills(root, data, add, { picked: source })).rejects.toThrow(/Markdown/);
     await fs.mkdir(installed);
     await fs.symlink(file + ".original", copy);
-    expect(await loadSkills(root, data)).toEqual([plain]);
+    expect(await loadSkills(root, data)).toEqual([plain, builtinOpening]);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -126,7 +134,7 @@ it.runIf(process.platform === "darwin")(
         }
         return readFile(name, ...args);
       });
-      expect(await add(source)).toMatchObject([{ name: "pacing", approved: true }]);
+      expect(await add(source)).toMatchObject([{ name: "pacing", approved: true }, builtinOpening]);
       expect(attempts).toBe(2);
       read.mockRestore();
       await fs.writeFile(file, markdown.replace("pacing", "timing"));
@@ -168,7 +176,7 @@ it("preserves long instructions through import and reload up to the file size li
       path.join(folder, "SKILL.md"),
       markdown.replace("Check clip durations.", instructions),
     );
-    expect(await add(folder)).toMatchObject([{ name: "pacing", instructions }]);
+    expect(await add(folder)).toMatchObject([{ name: "pacing", instructions }, builtinOpening]);
     const plain = path.join(root, "Notes.md");
     const full = "x".repeat(65_536);
     await fs.writeFile(plain, full);

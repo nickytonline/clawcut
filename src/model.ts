@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { requestsSkill, skillDraft } from "./skills.js";
+import { requestsSkill, skillDraft, skillRecipe, visualStep } from "./skills.js";
 import type { Skill } from "./skills.js";
 
 export const fps = 30;
@@ -354,6 +354,34 @@ function directAnimation(text: string) {
   );
 }
 
+export function videoEditIntent(question = "") {
+  const text = commandText(question);
+  // The explicit prefix accepts any brief. These verbs only route a request
+  // to the creative renderer. The model decides how to implement the effect.
+  if (/^(?:edit|edit clip|effect):\s*\S/.test(text)) {
+    return true;
+  }
+  if (
+    /\b(?:do not|don['’]t|never|what if|no edits|skills?|notes?|timeline|voice|music|audio|track|markers?|cards?|transitions?|fade|silence|opening hold)\b/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  return (
+    /^(?:erase|blur|obscure|mask|cover|redact|reposition|recolor|pixelate|rotate)\s+\S/.test(
+      text,
+    ) ||
+    /^(?:move|nudge|shift)\b.*(?:\b(?:up|down|left|right)|\d\s*(?:pixels?|px))\b/.test(text) ||
+    (/^(?:hide|remove)\s+\S/.test(text) &&
+      !/\b(?:seconds?|frames?|clips?) (?:from|of)\b/.test(text) &&
+      (/\bfrom (?:the |my |this |that )?(?:clip|video|picture|image)\b/.test(text) ||
+        /^(?:hide|remove) (?:my |the |a )?(?:name|lettering|logo|watermark|face|text|username|email|address)\b/.test(
+          text,
+        )))
+  );
+}
+
 export function animationIntent(question = "", history?: AnimationHistory) {
   const text = commandText(question);
   if (directAnimation(text)) {
@@ -435,6 +463,7 @@ export const editorReply = proposalReply.extend({
   animation: z
     .strictObject({
       token: z.uuid(),
+      replaceClip: id.optional(),
       source: id,
       frames: length.max(300),
       audio: z.boolean(),
@@ -447,6 +476,55 @@ export const editorReply = proposalReply.extend({
 });
 export type EditorReply = z.infer<typeof editorReply>;
 export type Reply = z.infer<typeof proposalReply>;
+export function applyRenderedClip(p: Project, target: string, asset: Asset) {
+  const original = p.clips.find((c) => c.id === target);
+  if (
+    !original ||
+    original.track !== "video" ||
+    asset.kind !== "video" ||
+    original.frames !== asset.frames
+  ) {
+    throw Error("Render no longer matches clip");
+  }
+  return projectSchema.parse({
+    ...p,
+    assets: [...p.assets, asset],
+    clips: p.clips.map((c) =>
+      c === original
+        ? {
+            ...c,
+            asset: asset.id,
+            offset: 0,
+            layout: "fit",
+            openingHold: undefined,
+            fade: false,
+          }
+        : c,
+    ),
+  });
+}
+export function visualRecipe(edits: Reply["edits"]) {
+  const first = edits[0];
+  if (!first || !("id" in first)) {
+    return;
+  }
+  const steps = [];
+  for (const edit of edits) {
+    if (!("id" in edit) || edit.id !== first.id) {
+      return;
+    }
+    const { id: _id, ...step } = edit;
+    const parsed = visualStep.safeParse(step);
+    if (!parsed.success) {
+      return;
+    }
+    steps.push(parsed.data);
+  }
+  const result = skillRecipe.safeParse({ version: 1, steps });
+  if (result.success) {
+    return { id: first.id, recipe: result.data };
+  }
+}
 type Revision = { clipId: string; maxFrames: number; originalOffset?: number };
 export function addCard(p: Project, text: string, position: "start" | "end", frames = 3 * fps) {
   const card: Clip = {
@@ -634,6 +712,7 @@ export function context(
       name: skill.name,
       description: skill.description,
       instructions: skill.instructions,
+      recipe: skill.recipe,
     },
     question,
   });

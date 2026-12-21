@@ -5,11 +5,30 @@ export const skillName = z
   .string()
   .max(64)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+// A recipe is data. The target clip is supplied at invocation, never by the file.
+export const visualStep = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("layout"), layout: z.enum(["fit", "fill", "inset"]) }),
+  z.strictObject({ op: z.literal("fade"), fade: z.boolean() }),
+  z.strictObject({ op: z.literal("holdOpening"), frames: z.int().min(0).max(30) }),
+]);
+export const skillRecipe = z
+  .strictObject({
+    version: z.literal(1),
+    steps: z.array(visualStep).min(1).max(3),
+  })
+  .refine(({ steps }) => new Set(steps.map((s) => s.op)).size === steps.length);
+export type SkillRecipe = z.infer<typeof skillRecipe>;
+export function recipeEdits(recipe: SkillRecipe, id: string) {
+  return skillRecipe.parse(recipe).steps.map((step) => ({ ...step, id }));
+}
 export const skill = z.strictObject({
   name: skillName,
   description: z.string().trim().min(1).max(1024),
   instructions: z.string().trim().min(1).max(skillFileBytes),
   approved: z.boolean(),
+  shared: z.literal(true).optional(),
+  compatibility: z.string().trim().min(1).max(500).optional(),
+  recipe: skillRecipe.optional(),
   builtIn: z.literal(true).optional(),
   automatic: z.boolean(),
   manualOnly: z.boolean(),

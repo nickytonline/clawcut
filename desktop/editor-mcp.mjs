@@ -1,3 +1,11 @@
+import {
+  capabilities,
+  complete,
+  identity,
+  registerSkills,
+  replay,
+  replayCall,
+} from "./skill-mcp.mjs";
 import fs from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
@@ -17,6 +25,7 @@ import {
   createProject,
   editorCall,
   editorTools,
+  proposeClipEdit,
 } from "../out/editor-tools.js";
 import { compile, projectSchema } from "../out/model.js";
 import { imageData, imageLimit } from "./image-import.mjs";
@@ -39,6 +48,8 @@ const mediaInput = imageInput.extend({
 const localImage = z.strictObject({ name: z.literal("import_image"), arguments: imageInput });
 const localCall = z.discriminatedUnion("name", [
   editorCall,
+  proposeClipEdit,
+  replay,
   localImage,
   z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
   clearAnnotations,
@@ -63,6 +74,24 @@ export function catalog(local = false) {
   });
   if (local) {
     tools.push(
+      {
+        name: "propose_skill",
+        description:
+          "Replay a shared deterministic skill on one visual clip. Use the SKILL.md URI and resources[0].digest from skills/list or skills/get, a clipId and the current editor revision. Direct mode applies immediately, otherwise review in Clawcut. Instructions alone cannot be replayed.",
+        inputSchema: z.toJSONSchema(replay.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false },
+      },
+      {
+        name: "propose_clip_edit",
+        description:
+          "Propose a one-off edit on one timeline image or video (max 300 frames). Read the current revision. Provide a plain-language description and offline Python defining edit(image, i). Return a same-size RGB Pillow image for each zero-based frame i. Globals: Image, np, cv2, math, width, height, fps=30, frames. Canvas 1280x720 or 720x1280. No file, network, shell or audio access. Ask for location if unclear. The person previews and accepts in Clawcut even in direct mode. Returns pending_review. No media or script output is returned.",
+        inputSchema: z.toJSONSchema(proposeClipEdit.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false },
+      },
       {
         name: "import_image",
         description:
@@ -282,6 +311,9 @@ export function editorBridge(active, send, inspect) {
         if (call.name === "get_editor_state") {
           return publicState(response);
         }
+        if (call.name === "propose_clip_edit") {
+          return z.strictObject({ status: z.literal("pending_review") }).parse(response);
+        }
         if (call.name === "allow_domain") {
           return z
             .strictObject({ status: z.enum(["pending_review", "applied", "already_allowed"]) })
@@ -325,13 +357,49 @@ export function editorBridge(active, send, inspect) {
   };
 }
 
-function serve(socket, dispatch) {
-  const server = new Server(
-    { name: "clawcut-editor", version: "1.0.0" },
-    { capabilities: { tools: {} } },
-  );
+// Keep the installed SDK's legacy initialize handshake. The newer stdio
+// discovery path sends a version per request. SDK 1 also strips resultType
+// while validating tools/call, so add the envelope after that validation.
+class EditorTransport extends StdioServerTransport {
+  modern = new Set();
+  start() {
+    const receive = this.onmessage;
+    this.onmessage = (message) => {
+      if ("id" in message && "method" in message) {
+        const version = message.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+        if (version !== undefined) {
+          if (version !== "2026-07-28") {
+            void super.send({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: {
+                code: -32_022,
+                message: "Unsupported protocol version",
+                data: { supported: ["2026-07-28"], requested: version },
+              },
+            });
+            return;
+          }
+          this.modern.add(message.id);
+        }
+      }
+      receive?.(message);
+    };
+    return super.start();
+  }
+  send(message) {
+    if ("id" in message && this.modern.delete(message.id) && "result" in message) {
+      return super.send({ ...message, result: { ...message.result, resultType: "complete" } });
+    }
+    return super.send(message);
+  }
+}
+
+function serve(socket, dispatch, list) {
+  const server = new Server(identity, { capabilities });
+  registerSkills(server, list);
   let seen;
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: catalog(true) }));
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ ...complete, tools: catalog(true) }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     const { revision: version, ...args } = params.arguments ?? {};
     const parsed = localCall.safeParse({ name: params.name, arguments: args });
@@ -345,7 +413,11 @@ function serve(socket, dispatch) {
         }
         seen = undefined;
       }
-      const result = await dispatch(parsed.data, version, signal);
+      const call =
+        parsed.data.name === "propose_skill"
+          ? await replayCall(list, parsed.data.arguments)
+          : parsed.data;
+      const result = await dispatch(call, version, signal);
       if (params.name === "get_editor_state") {
         seen = result.revision;
       }
@@ -366,7 +438,7 @@ function serve(socket, dispatch) {
     }
   });
   // Override the SDK's 10 MiB receive default for an 8 MiB base64 payload.
-  const transport = new StdioServerTransport(socket, socket, {
+  const transport = new EditorTransport(socket, socket, {
     maxBufferSize: 4 * Math.ceil(imageLimit / 3) + 65_536,
   });
   server.onerror = () => socket.destroy();
@@ -374,7 +446,7 @@ function serve(socket, dispatch) {
   void server.connect(transport).catch(() => socket.destroy());
 }
 
-export async function listenEditor(dispatch, home) {
+export async function listenEditor(dispatch, home, list = async () => []) {
   const file = await socketPath(home, true);
   // Never unlink a live editor's socket or replace an unrelated file.
   let old;
@@ -408,7 +480,7 @@ export async function listenEditor(dispatch, home) {
     clients.add(socket);
     socket.on("error", () => socket.destroy());
     socket.once("close", () => clients.delete(socket));
-    serve(socket, dispatch);
+    serve(socket, dispatch, list);
   });
   listener.maxConnections = 4;
   listener.listen(file);

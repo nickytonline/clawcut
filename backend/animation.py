@@ -8,10 +8,10 @@ import sys
 from PIL import Image, ImageOps
 
 if __package__:
-    from .media import ff, probe
+    from .media import ff, probe, picture, input_options
     from .encoding import encode
 else:
-    from media import ff, probe
+    from media import ff, probe, picture, input_options
     from encoding import encode
 
 
@@ -64,7 +64,27 @@ def camera(size, moves):
     return "rgb24", "Pillow"
 
 
-def finish(size, frames, mode, audio):
+def extract_clip(size, path, clip):
+    # Only host-generated FFmpeg filters see the original path and sound.
+    count = clip["frames"]
+    if clip["kind"] not in ("video", "image") or not 1 <= count <= 300:
+        raise ValueError("Expected a video up to ten seconds")
+    args = list(input_options(Path(path)))
+    if clip["kind"] == "image":
+        args += ["-loop", "1", "-framerate", "30"]
+    args += ["-i", path, "-map", "0:V:0", "-vf", picture(clip, *size),
+            "-frames:v", count, "-pix_fmt", "rgb24", "-f", "rawvideo", "source.rgb"]
+    if clip["audio"]:
+        start = clip["offset"] * 1600
+        args += ["-map", "0:a:0", "-af",
+                 f"aresample=48000,atrim=start_sample={start}:end_sample={start + count*1600},asetpts=PTS-STARTPTS",
+                 "-ac", "2", "-f", "s16le", "sound.raw"]
+    ff(*args)
+    if Path("source.rgb").stat().st_size != size[0]*size[1]*3*count:
+        raise ValueError("Incomplete clip")
+
+
+def finish(size, frames, mode, audio, original=False):
     w, h = size
     raw = Path("frames.raw")
     length = frames * (32 if mode == "camera" else w*h*3)
@@ -86,10 +106,12 @@ def finish(size, frames, mode, audio):
               "-framerate", 30, "-i", raw]
     if audio:
         inputs.extend(["-f", "s16le", "-ar", 48000, "-ac", 1, "-i", "sound.raw"])
+    if original:
+        inputs.extend(["-f", "s16le", "-ar", 48000, "-ac", 2, "-i", "sound.raw"])
     video = Path("video.mp4")
-    codec = encode(ff, inputs, ["-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"], video)
+    codec = encode(ff, inputs, ["-pix_fmt", "yuv420p", "-c:a", "alac" if original else "aac", "-movflags", "+faststart"], video)
     meta = probe(video)
-    if (meta["frames"], meta["width"], meta["height"], meta["audio"]) != (frames, w, h, audio):
+    if (meta["frames"], meta["width"], meta["height"], meta["audio"]) != (frames, w, h, audio or original):
         raise ValueError("Unexpected animation format")
     # Decode the entire result, including audio, before offering it for review.
     ff("-xerror", "-i", video, "-f", "null", "-")
@@ -101,8 +123,10 @@ if __name__ == "__main__":
     size = (720, 1280) if orientation == "portrait" else (1280, 720)
     if op == "canvas":
         canvas(size)
+    elif op == "clip":
+        extract_clip(size, sys.argv[3], json.loads(sys.argv[4]))
     elif op == "finish":
         count, mode, audio = sys.argv[3:]
         if not 1 <= int(count) <= 300 or mode not in ("pixels", "camera"):
             raise ValueError("Invalid render")
-        finish(size, int(count), mode, audio == "sound")
+        finish(size, int(count), mode, audio == "sound", audio == "original")

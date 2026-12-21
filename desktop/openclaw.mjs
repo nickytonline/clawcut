@@ -1,3 +1,5 @@
+import { videoEditIntent } from "../out/model.js";
+import { videoPrompt, videoDecision, videoResponse } from "./visual-edit.mjs";
 import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
 import { animationPrompt, renderResponse, animationDecision, mediaCatalog } from "./animation.mjs";
 import { createMachine, createActor } from "xstate";
@@ -105,6 +107,11 @@ const scriptFormat = {
   json_schema: { name: "animation", strict: true, schema: z.toJSONSchema(renderResponse) },
 };
 
+const videoFormat = {
+  type: "json_schema",
+  json_schema: { name: "clip_edit", strict: true, schema: z.toJSONSchema(videoResponse) },
+};
+
 const draftFormat = {
   type: "json_schema",
   json_schema: { name: "skill_draft", strict: true, schema: z.toJSONSchema(skillDraft) },
@@ -118,7 +125,8 @@ const draftPrompt =
 export function modelRequest(prompt, model, remote = false) {
   const input = JSON.parse(prompt);
   const draft = requestsSkill(input.question);
-  const intent = animationIntent(input.question, input);
+  const video = videoEditIntent(input.question);
+  const intent = !video && animationIntent(input.question, input);
   const { question, skill, reference } = input;
   const base = asksForEdit(question) ? (remote ? instruction : localInstruction) : discussion;
   const selection =
@@ -154,16 +162,24 @@ export function modelRequest(prompt, model, remote = false) {
         role: "system",
         content: draft
           ? draftPrompt
-          : intent
-            ? animationPrompt + (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
-            : system,
+          : video
+            ? videoPrompt + (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
+            : intent
+              ? animationPrompt + (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
+              : system,
       },
       { role: "user", content: prompt },
     ],
     stream: false,
     ...(!remote
       ? {
-          response_format: draft ? draftFormat : intent ? scriptFormat : { type: "json_object" },
+          response_format: draft
+            ? draftFormat
+            : video
+              ? videoFormat
+              : intent
+                ? scriptFormat
+                : { type: "json_object" },
           temperature: 0,
         }
       : null),
@@ -179,6 +195,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
   let finished = false;
   const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
   let failure;
+  let modelTimeout = 90_000;
   const server = createServer(async (req, res) => {
     if (req.url === "/mcp") {
       try {
@@ -228,6 +245,9 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       }
       const started = performance.now();
       const body = modelRequest(prompt, localModel, remote);
+      if (!remote && body.response_format === videoFormat) {
+        modelTimeout = 180_000;
+      }
       const system = body.messages[0].content;
       log?.record(provider, "model.started", "Sending model prompt", {}, "info", {
         system,
@@ -258,7 +278,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(modelTimeout)]),
           headers: {
             "Content-Type": "application/json",
             ...(remote ? { Authorization: "Bearer " + process.env.OPENAI_API_KEY } : null),
@@ -276,7 +296,11 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       if (media) {
         const input = JSON.parse(prompt);
         const { question } = input;
-        if (requestsSkill(question) || animationIntent(question, input)) {
+        if (
+          requestsSkill(question) ||
+          videoEditIntent(question) ||
+          animationIntent(question, input)
+        ) {
           finished = true;
           return completion(res, { content: text });
         }
@@ -344,9 +368,12 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       }
       if (providerStarted !== undefined && !signal.aborted) {
         const durationMs = Math.round(performance.now() - providerStarted);
-        const timedOut = error?.name === "TimeoutError" || durationMs >= 90_000;
+        const timedOut = error?.name === "TimeoutError" || durationMs >= modelTimeout;
         const message = timedOut
-          ? provider + " did not respond within 90 seconds. Retry or choose another model."
+          ? provider +
+            " did not respond within " +
+            modelTimeout / 1000 +
+            " seconds. Retry or choose another model."
           : provider +
             " could not complete the request. Check the connection or choose another model.";
         failure = Error(message);
@@ -489,6 +516,9 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
         const input = JSON.parse(prompt);
         if (requestsSkill(input.question)) {
           return { skillDraft: skillDraft.parse(value) };
+        }
+        if (videoEditIntent(input.question)) {
+          return videoDecision(input, value);
         }
         if (animationIntent(input.question, input)) {
           return animationDecision(input, value);
