@@ -64,6 +64,7 @@ import { useModelPreference } from "./AgentModels";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
+import { useProjectSave } from "./useProjectSave";
 import { createMediaStore } from "./media-store";
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
@@ -126,8 +127,7 @@ export function Editor() {
   const revision = useStore(projectStore, (state) => state.revision);
   const canUndo = useStore(projectStore, (state) => state.past.length > 0);
   const canRedo = useStore(projectStore, (state) => state.future.length > 0);
-  const [saved, save] = useState(p),
-    [id, setId] = useState<string>();
+  const [id, setId] = useState<string>();
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [at, setAt] = useState(132),
@@ -238,6 +238,12 @@ export function Editor() {
     retry: false,
     queryFn: async () => z.boolean().parse(await invoke("changed")),
   });
+  const { autosave, saved, setSaved, dirty, saving, save, pendingSave } = useProjectSave(
+    id,
+    p,
+    !!busy || !!external.data,
+    fail,
+  );
   const render = useMutation({
     mutationFn: async () => reportSchema.nullable().parse(await invoke("export", { project: p })),
     onSettled: (report) => {
@@ -324,11 +330,6 @@ export function Editor() {
     handle = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(handle);
   }, [playing, duration]);
-  useEffect(() => {
-    if (id) {
-      void desktop.invoke("dirty", { id, value: p !== saved });
-    }
-  }, [id, p, saved]);
   function applyProject(next: Project) {
     setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
     if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
@@ -375,7 +376,7 @@ export function Editor() {
     review.reset();
     setCompare(0);
     stop();
-    save(project);
+    setSaved(project);
     projectStore.getState().reset(project);
     setId(key);
     select(undefined);
@@ -388,7 +389,7 @@ export function Editor() {
     render.reset();
   }
   async function switchByPath(path: string, action: "open" | "create") {
-    if (busy || p !== saved || render.isPending || projectStore.getState().revision !== revision) {
+    if (busy || dirty || render.isPending || projectStore.getState().revision !== revision) {
       throw Error("The project changed or is busy.");
     }
     status("Opening…");
@@ -431,13 +432,6 @@ export function Editor() {
       show("folder");
       return;
     }
-    if (
-      ["open", "reload"].includes(action) &&
-      p !== saved &&
-      !confirm("Discard unsaved changes?")
-    ) {
-      return;
-    }
     if (render.isPending && ["new", "open", "reload"].includes(action)) {
       throw Error("Wait for the export to finish");
     }
@@ -449,7 +443,17 @@ export function Editor() {
           : "Opening…",
     );
     try {
-      if (action === "new" && id && p !== saved) {
+      // Finish a background write before deciding what still needs saving or discarding.
+      const writing = pendingSave();
+      const onDisk = writing ? await writing : saved;
+      if (
+        ["open", "reload"].includes(action) &&
+        p !== onDisk &&
+        !confirm("Discard unsaved changes?")
+      ) {
+        return;
+      }
+      if (action === "new" && id && p !== onDisk) {
         const choice = z
           .enum(["save", "discard", "cancel"])
           .parse(await invoke("beforeNewProject"));
@@ -458,8 +462,7 @@ export function Editor() {
         }
         if (choice === "save") {
           status("Saving…");
-          await invoke("save", { project: p });
-          save(p);
+          await save(p);
           if (projectStore.getState().revision !== revision) {
             return;
           }
@@ -479,8 +482,9 @@ export function Editor() {
         reset(projectSchema.parse(await invoke("reload")), id);
         void external.refetch();
       } else if (action === "save") {
-        await invoke("save", { project: p });
-        save(p);
+        if (!writing || p !== onDisk) {
+          await save(p);
+        }
         show("");
       } else {
         const assets = z
@@ -781,7 +785,9 @@ export function Editor() {
             onClick={() => command("save")}
           >
             {busy ||
-              (p !== saved ? (
+              (saving ? (
+                "Saving…"
+              ) : dirty ? (
                 "Save changes"
               ) : id ? (
                 <>
@@ -804,7 +810,7 @@ export function Editor() {
               busy={!!busy || !!modal || !!proposal || !!agentRequest || render.isPending}
               edit={edit}
               run={runCommand}
-              unsaved={p !== saved}
+              unsaved={dirty}
               switchByPath={switchByPath}
             />
           )}
@@ -1106,6 +1112,22 @@ export function Editor() {
             >
               Choose folder…
             </button>
+            <section className="mt-5 border-t border-zinc-700 pt-4">
+              <label className="flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  aria-describedby="autosave-description"
+                  checked={autosave.checked}
+                  disabled={autosave.disabled}
+                  onChange={(event) => autosave.set(event.target.checked)}
+                />
+                Autosave
+              </label>
+              <p id="autosave-description" className="mt-1 text-zinc-300">
+                Save changes to any project on this device after two seconds without edits.
+              </p>
+              {autosave.error && <p role="alert">{autosave.error}</p>}
+            </section>
             {logging && <LogLevelSetting initial={logging} />}
             {id && (
               <section className="mt-5 border-t border-zinc-700 pt-4">

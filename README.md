@@ -58,9 +58,12 @@ last until you close or reload the page.
    (⌘/Ctrl+Enter) to apply the text and status together, or Escape to cancel.
    Use Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z to undo and redo. Transcript accepts
    a text file or pasted lines such as `4.5 Open the dashboard`, in seconds.
-5. Save to update `project.json`. External edits to this file prompt for
-   reload. Save refuses to overwrite a changed file. Replace media inside
-   the editor so metadata stays current.
+5. Clawcut saves `project.json` two seconds after your last edit. Undo, redo
+   and applied agent edits count. Playback and selection changes don't.
+   Turn off **Settings → Autosave** for all projects on this device, or
+   press ⌘/Ctrl+S to save immediately. If the file changes outside Clawcut,
+   the editor offers to reload it and refuses to overwrite it. Replace
+   media inside the editor so metadata stays current.
 6. Choose **Export** (⌘/Ctrl+E), then pick a new MP4 filename and location
    in the system dialog. You can save anywhere you have write access.
    The toolbar shows **Exported** when the file is ready.

@@ -152,7 +152,8 @@ it(
             picker(action, data);
             return action === "import" ? [] : null;
           case "settings":
-            return { modelChoice: model, mcpAlways };
+            // Exercise explicit Save and project switching with a dirty cut.
+            return { modelChoice: model, mcpAlways, autosave: false };
           case "models":
             return [model];
           case "agentStatus":

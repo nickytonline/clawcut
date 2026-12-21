@@ -280,12 +280,13 @@ async function readSettings() {
     const settings = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
     return {
       projectsDirectory: path.resolve(settings.projectsDirectory),
+      autosave: settings.autosave !== false,
       mcpAlways: settings.mcpAlways === true,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
       logLevel: logLevel.safeParse(settings.logLevel).data,
     };
   } catch {
-    return { projectsDirectory: defaultProjectsDirectory() };
+    return { projectsDirectory: defaultProjectsDirectory(), autosave: true };
   }
 }
 let settingsWrite = Promise.resolve();
@@ -1069,6 +1070,9 @@ async function request(event, action, data) {
   }
   if (action === "settings") {
     return { ...(await readSettings()), logging: loggingSettings() };
+  }
+  if (action === "setAutosave") {
+    return (await updateSettings({ autosave: z.boolean().parse(data?.enabled) })).autosave;
   }
   if (action === "setLogLevel") {
     const level = logLevel.parse(data?.level);

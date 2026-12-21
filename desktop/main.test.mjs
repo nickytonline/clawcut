@@ -909,6 +909,9 @@ it("remembers explicit provider choices independently of the project and project
   const request = shell.request.bind(null, shell.event);
   try {
     expect((await request("settings")).modelChoice).toBeUndefined();
+    expect((await request("settings")).autosave).toBe(true);
+    await expect(request("setAutosave", { enabled: "false" })).rejects.toThrow();
+    expect(await request("setAutosave", { enabled: false })).toBe(false);
     await expect(request("setLogLevel", { level: "invalid" })).rejects.toThrow();
     expect(await request("setLogLevel", { level: "debug" })).toEqual({
       level: "debug",
@@ -929,12 +932,15 @@ it("remembers explicit provider choices independently of the project and project
     await request("chooseProjectsDirectory");
     expect(await request("settings")).toEqual({
       projectsDirectory: await fs.realpath(dir),
+      autosave: false,
       modelChoice: "@chatgpt/gpt-5.5",
       mcpAlways: true,
       logLevel: "debug",
       logging: { level: "debug", overridden: false },
     });
     await request("setLogLevel", { level: "info" });
+    await request("setAutosave", { enabled: true });
+    expect((await request("settings")).autosave).toBe(true);
     expect(await request("setMcpAlways", { id, allow: false })).toBe(false);
     expect((await request("settings")).mcpAlways).toBe(false);
   } finally {
