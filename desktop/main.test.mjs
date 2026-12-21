@@ -1486,3 +1486,29 @@ it.each([false, true])(
     }
   },
 );
+
+it("opens a saved folder by path without a picker, preserving the current project on failure", async () => {
+  await import("./main.mjs");
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-open-")));
+  try {
+    const folder = path.join(root, "test");
+    await fs.mkdir(folder);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const open = (path) => shell.request(shell.event, "openProjectPath", { id, path });
+    const count = shell.dialog.mock.calls.length;
+    await expect(open("relative")).rejects.toThrow();
+    await expect(open(root)).rejects.toThrow();
+    await fs.writeFile(path.join(root, "project.json"), JSON.stringify(sample()));
+    await shell.request(shell.event, "dirty", { id, value: true });
+    await expect(open(root)).rejects.toThrow("changed");
+    await shell.request(shell.event, "dirty", { id, value: false });
+    const result = await open(root);
+    expect(result.project.name).toBe(sample().name);
+    expect(result.id).not.toBe(id);
+    expect(shell.dialog).toHaveBeenCalledTimes(count);
+    await expect(open(folder)).rejects.toThrow("Open a project");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

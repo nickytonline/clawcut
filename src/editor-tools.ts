@@ -44,6 +44,18 @@ export const clearAnnotations = z.strictObject({
 });
 
 // Only the person using Electron can supply the destination folder.
+// Only the local editor MCP can switch the active project.
+export const openProject = z.strictObject({
+  name: z.literal("open_project"),
+  arguments: z.strictObject({
+    path: z
+      .string()
+      .min(2)
+      .max(4096)
+      .regex(/^\/(?!\/).+$/)
+      .refine((value) => !/\p{Cc}/u.test(value)),
+  }),
+});
 export const createProject = z.strictObject({
   name: z.literal("create_project"),
   arguments: z.strictObject({}),

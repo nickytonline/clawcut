@@ -481,7 +481,9 @@ notes and markers. Check what your client sends to remote models.
 **Review** asks before edits and commands. The toolbar also offers **This
 session** and **Always allow** for all local clients on your account. The
 latter persists across projects and restarts. Return to **Review** to revoke
-direct access. Direct clients can also add read-only HTTPS domains to the
+direct access. Use `open_project` with an absolute folder path and the current
+revision to open a saved project without a picker. Unsaved edits block the
+switch. Direct clients can also add read-only HTTPS domains to the
 current project with `allow_domain`. Exact hosts are the default. Revoke
 these separately in **Project Settings → Network**. OpenClaw proposals
 still require approval.

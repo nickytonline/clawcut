@@ -98,8 +98,12 @@ it(
       },
       async invoke(action, data) {
         switch (action) {
+          case "openProjectPath":
           case "bootstrap":
           case "open": {
+            if (action === "openProjectPath") {
+              expect(data.path).toBe(home);
+            }
             bridge.clearUpload(session);
             session = {
               log,
@@ -221,6 +225,7 @@ it(
         "import_image",
         "import_media",
         "clear_annotations",
+        "open_project",
         "create_project",
         "allow_domain",
         "fetch_webpage",
@@ -710,6 +715,12 @@ it(
       await propose((await read()).revision);
       const dirty = await read();
       expect(dirty.unsaved).toBe(true);
+      const openFolder = (revision, folder = home) =>
+        call("open_project", { revision, path: folder });
+      const blocked = await openFolder(dirty.revision);
+      expect(blocked.isError).toBe(true);
+      expect(blocked.content[0].text).toContain("unsaved");
+      expect(await read()).toEqual(dirty);
       beforeNew.mockReturnValueOnce("cancel");
       expect(JSON.parse((await create()).content[0].text)).toEqual({ status: "dispatched" });
       await settle();
@@ -756,6 +767,19 @@ it(
         duration: 0,
       });
       expect((await propose(previous.revision)).isError).toBe(true);
+      const blank = await read();
+      await expect(openFolder(blank.revision, "relative")).rejects.toThrow("Invalid editor tool");
+      expect((await openFolder(previous.revision)).isError).toBe(true);
+      pending(await openFolder(blank.revision));
+      await click("dialog .soft");
+      await access(2);
+      const opened = await openFolder((await read()).revision);
+      expect(JSON.parse(opened.content[0].text)).toEqual({ status: "opened" });
+      const current = await read();
+      expect(current.revision).not.toBe(blank.revision);
+      expect(current.unsaved).toBe(false);
+      expect(current.name).toBe("Second");
+      expect(current.direct).toBe(false);
     } finally {
       await client.close();
       stop();

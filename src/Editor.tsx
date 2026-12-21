@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { useStore } from "zustand";
@@ -345,6 +346,22 @@ export function Editor() {
 
     refresh((g) => g + 1);
     render.reset();
+  }
+  async function openByPath(path: string) {
+    if (busy || p !== saved || render.isPending || projectStore.getState().revision !== revision) {
+      throw Error("The project changed or is busy.");
+    }
+    status("Opening…");
+    try {
+      const result = z
+        .object({ id: z.string(), project: projectSchema })
+        .parse(await invoke("openProjectPath", { path }));
+      // Install the new MCP listener before acknowledging the project switch.
+      flushSync(() => reset(result.project, result.id));
+      return result.id;
+    } finally {
+      status("");
+    }
   }
   async function files(action: string) {
     if (!desktop) {
@@ -710,6 +727,7 @@ export function Editor() {
               edit={edit}
               run={runCommand}
               unsaved={p !== saved}
+              openByPath={openByPath}
               newProject={() => command("new")}
             />
           )}

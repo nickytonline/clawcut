@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   allowDomain,
   clearAnnotations,
+  openProject,
   createProject,
   editorCall,
   proposeComposition,
@@ -38,6 +39,7 @@ const packet = z.strictObject({
     proposeClipEdit,
     clearAnnotations,
     allowDomain,
+    openProject,
     createProject,
     z.strictObject({
       name: z.literal("review_upload"),
@@ -74,9 +76,10 @@ type Access = keyof typeof access;
 
 const scope = (
   <p className="mt-2 text-xs text-zinc-300">
-    All local MCP clients on your account can edit, save, run commands and allow network domains
-    without review. This session ends when you reopen or switch projects. Always allow covers every
-    project on this Mac across restarts. Choose Review in the MCP toolbar menu to turn it off.
+    All local MCP clients on your account can open saved projects by path, edit, save, run commands
+    and allow network domains without review. This session ends when you reopen or switch projects.
+    Always allow covers every project on this Mac across restarts. Choose Review in the MCP toolbar
+    menu to turn it off.
   </p>
 );
 
@@ -89,6 +92,7 @@ export function EditorMcp({
   busy,
   edit,
   run,
+  openByPath,
   newProject,
   unsaved,
 }: {
@@ -100,6 +104,7 @@ export function EditorMcp({
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
+  openByPath: (path: string) => Promise<string>;
   newProject: () => void;
   unsaved: boolean;
 }) {
@@ -352,6 +357,29 @@ export function EditorMcp({
           }
           next = proposal.next;
           call.arguments.edits = proposal.response.edits.filter((e) => e.op !== "insert");
+        } else if (call.name === "open_project") {
+          if (unsaved) {
+            respond({ error: "unsaved" });
+            return;
+          }
+          if (direct) {
+            occupied.current = true;
+            void openByPath(call.arguments.path)
+              .then(
+                (id) =>
+                  window.desktop.invoke("editorResult", {
+                    id,
+                    request,
+                    value: { status: "opened" },
+                  }),
+                () => respond({ error: "open" }),
+              )
+              .catch(() => {})
+              .finally(() => {
+                occupied.current = false;
+              });
+            return;
+          }
         } else if (call.name === "create_project") {
           if (direct) {
             // Reply in the current session before a picker can switch projects.
@@ -451,6 +479,38 @@ export function EditorMcp({
   }
   const { call } = pending;
   const stale = busy || revision !== pending.revision;
+  if (call.name === "open_project") {
+    return (
+      <>
+        {toggle}
+        <Modal title="Open project?" close={dismiss}>
+          <p>A local MCP client wants to switch to this project folder.</p>
+          <p className="my-2 break-all">{call.arguments.path}</p>
+          {stale && <p role="alert">The editor changed or is busy. Request a fresh review.</p>}
+          {error && <p role="alert">{error}</p>}
+          <div className="row mt-4 justify-end">
+            <button type="button" className="soft" disabled={working} onClick={dismiss}>
+              Dismiss
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={stale || working || unsaved}
+              onClick={() => {
+                setWorking(true);
+                void openByPath(call.arguments.path).catch(() => {
+                  setError("Could not open this project. Check the folder and project.json.");
+                  setWorking(false);
+                });
+              }}
+            >
+              Open project
+            </button>
+          </div>
+        </Modal>
+      </>
+    );
+  }
   if (call.name === "create_project") {
     return (
       <>

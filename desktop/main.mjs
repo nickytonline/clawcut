@@ -29,7 +29,7 @@ import {
 } from "../out/model.js";
 import { sequenceIntent } from "../out/composition.js";
 import { renderComposition, installComposition } from "./composition.mjs";
-import { proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
+import { openProject, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
@@ -175,9 +175,18 @@ function syncSkills(s, items) {
   return items;
 }
 
-async function activate(next) {
+function checkSwitch(expected) {
+  if (
+    expected &&
+    (session !== expected || dirty || expected.asking || expected.saving || expected.clipJob)
+  ) {
+    throw Error("The project changed or is busy.");
+  }
+}
+async function activate(next, expected) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
+  checkSwitch(expected);
   retire();
   session = next;
   for (const [kind, window] of logWindows) {
@@ -213,7 +222,13 @@ async function choose(create) {
   if (result.canceled) {
     return null;
   }
-  const root = await fs.realpath(result.filePaths[0]);
+  return loadProject(result.filePaths[0], create);
+}
+async function loadProject(folder, create, expected) {
+  const root = await fs.realpath(folder);
+  if (!create && !(await fs.stat(await inside(root, "project.json"))).isFile()) {
+    throw Error("Invalid project manifest");
+  }
   if (create && (await fs.readdir(root)).some((n) => n !== ".DS_Store")) {
     throw Error("Choose an empty folder");
   }
@@ -227,7 +242,7 @@ async function choose(create) {
   if (create) {
     await save(next, p);
   }
-  await activate(next);
+  await activate(next, expected);
   return { project: p, id: next.id };
 }
 const preferredModel = z.union([
@@ -1014,6 +1029,11 @@ async function request(event, action, data) {
     throw Error("Open a project folder first");
   }
   switch (action) {
+    case "openProjectPath": {
+      checkSwitch(s);
+      const { path: folder } = openProject.shape.arguments.parse({ path: data.path });
+      return loadProject(folder, false, s);
+    }
     case "beforeNewProject": {
       const { response } = await dialog.showMessageBox(win, {
         type: "question",

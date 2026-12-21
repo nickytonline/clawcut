@@ -22,6 +22,7 @@ import { z } from "zod";
 import {
   allowDomain,
   clearAnnotations,
+  openProject,
   createProject,
   editorCall,
   editorTools,
@@ -57,6 +58,7 @@ const localCall = z.discriminatedUnion("name", [
   localImage,
   z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
   clearAnnotations,
+  openProject,
   createProject,
   allowDomain,
   ...webCalls,
@@ -132,6 +134,15 @@ export function catalog(local = false) {
         annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
       },
       {
+        name: "open_project",
+        description:
+          "Open an existing Clawcut project by absolute folder path without a folder picker. Read the current revision first. Unsaved changes block opening. After opened or approval, read the new editor state.",
+        inputSchema: z.toJSONSchema(openProject.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false },
+      },
+      {
         name: "create_project",
         description:
           "Request a new empty project. Read the current revision first. The person chooses or creates an empty folder in Clawcut and its name becomes the project name. Dispatched means the UI was asked, not that a project was created. Wait for the person and read the new state before editing.",
@@ -172,6 +183,7 @@ export function publicState(value) {
   const plan = compile(project);
   return {
     revision: version,
+    name: project.name,
     direct,
     unsaved,
     fps: plan.fps,
@@ -200,8 +212,7 @@ export function publicState(value) {
 // Never forward exceptions from IPC, filesystem operations or schema validation.
 class EditorError extends Error {}
 
-// One short-lived request to the active renderer. Never read project.json,
-// route to a previous window, or let a caller choose a project or file.
+// Each request targets the active renderer. Only open_project can complete in a new session.
 export function editorBridge(active, send, inspect, web) {
   const pending = new Map();
   // One decode or review at a time across all local clients. Chat has a
@@ -323,13 +334,19 @@ export function editorBridge(active, send, inspect, web) {
       let reviewingUpload = false;
       const gate = Promise.withResolvers();
       const cancel = () => gate.reject(new EditorError("The editor request expired."));
-      const timeout = setTimeout(cancel, call.name === "allow_domain" ? 30_000 : 5000);
-      pending.set(request, { session, gate });
+      const timeout = setTimeout(
+        cancel,
+        call.name === "allow_domain" || call.name === "open_project" ? 30_000 : 5000,
+      );
+      pending.set(request, { session, gate, opening: call.name === "open_project" });
       signal?.addEventListener("abort", cancel, { once: true });
       try {
         signal?.throwIfAborted();
         send({ session: session.id, request, revision: version, call });
         const response = await gate.promise;
+        if (call.name === "open_project" && response?.status === "opened" && active() !== session) {
+          return { status: "opened" };
+        }
         if (active() !== session) {
           throw new EditorError("The open project changed.");
         }
@@ -339,6 +356,16 @@ export function editorBridge(active, send, inspect, web) {
         if (response?.error === "busy") {
           throw new EditorError(
             "Finish the current review or operation, then read the editor state again.",
+          );
+        }
+        if (response?.error === "unsaved") {
+          throw new EditorError(
+            "Save the current project or discard unsaved changes in Clawcut before opening another project.",
+          );
+        }
+        if (response?.error === "open") {
+          throw new EditorError(
+            "Could not open the project. Check the absolute folder path and project.json, then read the editor state again.",
           );
         }
         if (response?.error === "network") {
@@ -393,7 +420,11 @@ export function editorBridge(active, send, inspect, web) {
     },
     reply(session, request, value) {
       const entry = pending.get(request);
-      if (entry && entry.session === session && active() === session) {
+      if (
+        entry &&
+        active() === session &&
+        (entry.session === session || (entry.opening && value?.status === "opened"))
+      ) {
         entry.gate.resolve(value);
       }
     },
