@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { ProjectSkills } from "./ProjectSkills";
-import { Globe, Plus, BookOpen, X } from "lucide-react";
+import { AgentModels } from "./AgentModels";
+import { Globe, Plus, BookOpen, Cpu, X } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
 import type { DomainRule } from "./domains";
@@ -16,15 +17,20 @@ const settings = z.strictObject({
 export default function ProjectSettings({
   id,
   view = "projectSettings",
+  choice,
+  onChoose,
 }: {
   id: string;
   view?: "agentSettings" | "projectSettings";
+  choice?: string;
+  onChoose?: (value: string) => void;
 }) {
   const current = useQuery({
     queryKey: ["projectSettings", id],
     queryFn: async () => settings.parse(await window.desktop.invoke("projectSettings", { id })),
     retry: false,
   });
+  const [modelsOpened, setModelsOpened] = useState(view === "agentSettings");
   if (!current.data) {
     return (
       <p role="status">{current.isError ? "Could not load settings." : "Loading settings…"}</p>
@@ -33,7 +39,7 @@ export default function ProjectSettings({
   const { folder } = current.data;
   return (
     <section className="project-settings">
-      {view === "agentSettings" ? (
+      {view !== "projectSettings" ? (
         <div className="mb-3 text-zinc-300">
           <p>The agent’s file access is limited to this folder.</p>
           <p className="mt-1 max-h-16 overflow-y-auto text-sm wrap-anywhere select-text">
@@ -50,22 +56,33 @@ export default function ProjectSettings({
         </>
       )}
       <Tabs.Root
-        defaultValue={view === "agentSettings" ? "skills" : "network"}
+        defaultValue={view === "agentSettings" ? "models" : "network"}
+        onValueChange={(tab) => {
+          if (tab === "models") {
+            setModelsOpened(true);
+          }
+        }}
         className="flex min-h-0 grow flex-col"
       >
         <Tabs.List aria-label="Agent settings" className="flex gap-2 border-b border-zinc-700">
-          <Tabs.Tab value="skills">
-            <BookOpen /> Skills
+          <Tabs.Tab value="models">
+            <Cpu /> Models
           </Tabs.Tab>
           <Tabs.Tab value="network">
             <Globe /> Network
           </Tabs.Tab>
+          <Tabs.Tab value="skills">
+            <BookOpen /> Skills
+          </Tabs.Tab>
         </Tabs.List>
-        <Tabs.Panel value="skills" keepMounted className="overflow-y-auto px-1 pt-5 pb-1">
-          <ProjectSkills id={id} />
+        <Tabs.Panel value="models" keepMounted className="px-1 pt-4 pb-1">
+          {modelsOpened && <AgentModels id={id} choice={choice} onChoose={onChoose} />}
         </Tabs.Panel>
         <Tabs.Panel value="network" keepMounted>
           <NetworkSettings id={id} current={current.data} />
+        </Tabs.Panel>
+        <Tabs.Panel value="skills" keepMounted className="overflow-y-auto px-1 pt-5 pb-1">
+          <ProjectSkills id={id} />
         </Tabs.Panel>
       </Tabs.Root>
     </section>

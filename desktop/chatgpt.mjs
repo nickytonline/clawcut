@@ -107,7 +107,7 @@ export function command(args, input = "", signal) {
     const fail = () =>
       reject(
         Error(
-          "OpenClaw could not access ChatGPT. Check your connection and sign in again in Settings.",
+          "OpenClaw could not access ChatGPT. Check your connection and sign in again in Agent Settings → Models → OpenAI.",
         ),
       );
     const child = execFile(

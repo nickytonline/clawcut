@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { z } from "zod";
 import { Menu } from "@base-ui/react/menu";
 import {
@@ -15,9 +15,8 @@ import {
   Settings,
   TextQuote,
 } from "lucide-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
-  modelName,
   conversation,
   chatContext,
   applyRenderedClip,
@@ -46,7 +45,8 @@ import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
 import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
-import { ChatGPTSubscription, useChatGPTModels } from "./ChatGPTSubscription";
+import { useOllamaModels, useChatGPTModels } from "./AgentModels";
+import type { useModelPreference } from "./AgentModels";
 import { AssetPicker, AssetReference } from "./AgentAsset";
 import { OpeningComparison } from "./OpeningComparison";
 import { ChatPicker } from "./ChatPicker";
@@ -66,6 +66,8 @@ const directSendKey = "clawcut.sendWithoutAsking";
 export function Agent({
   sidebarTrigger,
   openSettings,
+  modelPreference,
+  composer,
   review,
   updatingHistory,
   dismissed,
@@ -83,6 +85,8 @@ export function Agent({
 }: {
   sidebarTrigger: ReactNode;
   openSettings: () => void;
+  modelPreference: ReturnType<typeof useModelPreference>;
+  composer: RefObject<HTMLTextAreaElement | null>;
   project: Project;
   revision: string;
   isCurrent: (expected: string) => boolean;
@@ -98,26 +102,7 @@ export function Agent({
   pausePlayback: () => void;
   save: () => void;
 }) {
-  const client = useQueryClient();
-  const preference = useQuery({
-    queryKey: ["preferredModel"],
-    enabled: Boolean(id),
-    retry: false,
-    queryFn: async () => {
-      const settings = z
-        .object({ modelChoice: z.string().optional() })
-        .parse(await window.desktop.invoke("settings"));
-      return settings.modelChoice ?? "";
-    },
-  });
-  const saveChoice = useMutation({
-    scope: { id: "preferredModel" },
-    mutationFn: async (choice: string) =>
-      z.literal(choice).parse(await window.desktop.invoke("chooseModel", { id, choice })),
-    onSuccess: (choice) => client.setQueryData(["preferredModel"], choice),
-  });
-  const [selection, choose] = useState<string>();
-  const choice = selection ?? preference.data ?? "";
+  const { choice, preference, saveChoice, selectModel } = modelPreference;
   const [text, setText] = useState(""),
     [inspect, setInspect] = useState(false);
   const [directSend, setDirectSend] = useState(() => {
@@ -129,6 +114,13 @@ export function Agent({
     }
   });
   const [confirming, setConfirming] = useState(false);
+  // A context preview or send confirmation belongs to the model it named.
+  const [previousChoice, setPreviousChoice] = useState(choice);
+  if (previousChoice !== choice) {
+    setPreviousChoice(choice);
+    setInspect(false);
+    setConfirming(false);
+  }
   const agent = useQuery({
     queryKey: ["agentStatus", id],
     enabled: Boolean(id),
@@ -152,12 +144,7 @@ export function Agent({
         : agent.isError
           ? "unavailable"
           : "starting";
-  const models = useQuery({
-    queryKey: ["models", id],
-    enabled: Boolean(id),
-    retry: false,
-    queryFn: async () => modelName.array().parse(await window.desktop.invoke("models", { id })),
-  });
+  const models = useOllamaModels(id);
   const prior = useQuery({
     queryKey: ["conversation", id],
     enabled: Boolean(id),
@@ -168,9 +155,7 @@ export function Agent({
   const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
   const memory = chatContext(project, messages ?? [], text.trim());
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
-  const [showSubscription, setShowSubscription] = useState(false);
   const chatGPTModels = useChatGPTModels(id);
-  const hasSubscription = Boolean(chatGPTModels.data?.length);
   const subscription = choice.startsWith("@chatgpt/");
   const provider = subscription ? "chatgpt" : choice === "@openai" ? "openai" : undefined;
   const remote = Boolean(provider);
@@ -183,7 +168,6 @@ export function Agent({
   const missingLocal = !remote && !!choice && !models.data?.includes(choice);
   const unavailable = missingLocal || (subscription && !chatGPTModels.data?.includes(model));
   const list = useRef<HTMLDivElement>(null);
-  const composer = useRef<HTMLTextAreaElement>(null);
   const cancelReview = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (confirming) {
@@ -201,14 +185,6 @@ export function Agent({
   const historyIndex = useRef<number | undefined>(undefined);
   const prefix = text.trim() ? text + "\n" : "";
   const remaining = promptLimit - prefix.length;
-  function selectModel(value: string) {
-    setInspect(false);
-    setConfirming(false);
-    choose(value);
-    if (id) {
-      saveChoice.mutate(value);
-    }
-  }
   function changeDraft(value: string) {
     setConfirming(false);
     historyIndex.current = undefined;
@@ -1012,7 +988,7 @@ export function Agent({
           <p role="alert">Couldn’t save the model preference on this device.</p>
         )}
         {subscription && unavailable && (
-          <button type="button" className="context" onClick={() => setShowSubscription(true)}>
+          <button type="button" className="context" onClick={openSettings}>
             ChatGPT unavailable · Reconnect
           </button>
         )}
@@ -1289,8 +1265,8 @@ export function Agent({
               }}
               disabled={task.isPending || (!!id && preference.isPending)}
               onChange={(e) => {
-                if (e.target.value === "@subscription") {
-                  setShowSubscription(true);
+                if (e.target.value === "@models") {
+                  openSettings();
                 } else {
                   selectModel(e.target.value);
                 }
@@ -1312,11 +1288,7 @@ export function Agent({
                 </option>
               )}
               <option value="@openai">OpenAI API · gpt-4.1-mini</option>
-              {id && (
-                <option value="@subscription">
-                  {hasSubscription ? "Manage ChatGPT subscription…" : "+ Add ChatGPT subscription…"}
-                </option>
-              )}
+              {id && <option value="@models">Manage models…</option>}
             </select>
             <ChevronDown />
           </div>
@@ -1379,21 +1351,6 @@ export function Agent({
           </div>
         )}
       </div>
-      {showSubscription && id && (
-        <Modal
-          title={hasSubscription ? "ChatGPT subscription" : "Add ChatGPT subscription"}
-          close={() => setShowSubscription(false)}
-        >
-          <ChatGPTSubscription
-            id={id}
-            onChoose={(name) => {
-              selectModel("@chatgpt/" + name);
-              setShowSubscription(false);
-              requestAnimationFrame(() => composer.current?.focus());
-            }}
-          />
-        </Modal>
-      )}
       {id &&
         comparisonId &&
         proposal &&

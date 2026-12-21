@@ -1283,6 +1283,14 @@ dialog:has(.project-settings) {
   border-color: var(--focus);
   color: white;
 }
+.project-settings .model-providers [role="tab"] {
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+}
+.project-settings .model-providers [role="tab"][aria-selected="true"] {
+  background: #34353c;
+}
 .project-settings [role="tabpanel"] {
   flex: 1;
   min-height: 0;

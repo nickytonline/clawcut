@@ -123,7 +123,7 @@ timing and shutdown.
 
 ### Project settings
 
-The gear in the agent panel opens **Agent Settings → Skills**. The path above
+The gear in the agent panel opens **Agent Settings → Models**. The path above
 the tabs shows which project folder the agent can access.
 **File → Project Settings…** opens **Network**. Both dialogs manage the same project’s skills and
 network permissions.
@@ -381,16 +381,19 @@ Ollama is the initial default. To use an eligible ChatGPT subscription without
 an API key, finish [OpenShell setup](#openshell-setup) and open a saved
 project in the desktop app.
 
-1. Open the model picker at the bottom of the Agent panel and choose
-   **+ Add ChatGPT subscription…**.
-2. On macOS, choose **Sign in with ChatGPT** and confirm **Open Terminal**.
-   Follow OpenClaw’s browser sign-in and approve plan sharing.
-3. Return to Clawcut. Choose one of the models that appears in the dialog.
-   Closing the dialog without choosing keeps your previous model and draft.
+1. Click the gear in the Agent panel to open **Models**. You can also
+   choose **Manage models…** from the model picker or open **File → Project
+   Settings → Models**.
+2. On the **OpenAI** tab under **ChatGPT subscription**, choose **Connect to ChatGPT** on macOS
+   and confirm **Open Terminal**. Follow OpenClaw’s browser sign-in and
+   approve plan sharing.
+3. Select a model to use it in the Agent panel. Signing in or refreshing
+   the list leaves your draft and provider choice intact. **Check connection**
+   checks access again. **Refresh models** reloads the list after a terminal setup.
 
-You can also sign in from **Settings**. To check access again, choose
-**Manage ChatGPT subscription…** in the picker, then **Check connection**.
-**Refresh models** reloads the local list after a terminal setup.
+On the **Ollama** tab, choose **Refresh Ollama models** after installing or removing
+a local model. Choose a model here or in the composer. Clawcut remembers
+your selection across projects on this device.
 
 On macOS, `./desktop/connect-chatgpt.command` uses the Node binary selected
 by `mise which node` for sign-in and its child processes, even when a login

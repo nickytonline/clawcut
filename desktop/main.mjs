@@ -1520,7 +1520,9 @@ async function request(event, action, data) {
         remote === "chatgpt" &&
         !(await chatgptModels(s.root)).includes(model)
       ) {
-        throw Error("Connect ChatGPT in Settings and select an available model.");
+        throw Error(
+          "Connect ChatGPT in Agent Settings → Models → OpenAI and select an available model.",
+        );
       }
       if (session !== s) {
         throw Error("Project changed. Ask again.");

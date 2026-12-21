@@ -271,11 +271,12 @@ it("exports from the toolbar and File menu without opening a dialog in the edito
   }
 });
 
-it("adds a ChatGPT subscription from the model picker without switching or sending until chosen", async () => {
+it("manages Ollama and ChatGPT in Agent Settings without switching or sending until chosen", async () => {
   const { sample } = await import("./sample");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const local = ["test:local"];
   let catalog: Array<string> = [];
   let certificateFailure = false;
   const connect = vi
@@ -284,6 +285,8 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
     .mockResolvedValue(true);
   const invoke = vi.fn(async (action: string, data?: { choice?: string }) => {
     switch (action) {
+      case "preview":
+        return "preview.mp4";
       case "settings":
         return {};
       case "chooseModel":
@@ -291,7 +294,9 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
       case "open":
         return { id: "saved", project: sample() };
       case "models":
-        return ["test:local"];
+        return local.slice();
+      case "projectSettings":
+        return { folder: "/demo", domains: [], approved: true };
       case "chatgptModels":
         return catalog;
       case "chatgptSetupError":
@@ -348,26 +353,54 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
       draft.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(picker.value).toBe("test:local");
-    expect(picker.textContent).toContain("Add ChatGPT subscription");
-    await choose("@subscription");
+    expect(picker.textContent).not.toContain("Add ChatGPT subscription");
+    await choose("@models");
+    await vi.waitFor(async () => {
+      await settle();
+      expect(
+        el
+          .querySelector('dialog[aria-label="Agent Settings"] [role="tab"][aria-selected="true"]')
+          ?.textContent?.trim(),
+      ).toBe("Models");
+    });
+    expect(button("Ollama").getAttribute("aria-selected")).toBe("true");
+    expect(button("Connect to ChatGPT").closest("[hidden]")).not.toBeNull();
+    expect(button("test:local").getAttribute("aria-pressed")).toBe("true");
+    local.push("added:4b");
+    await click("Refresh Ollama models");
+    await settle();
+    expect(button("added:4b").getAttribute("aria-pressed")).toBe("false");
+    expect(picker.textContent).toContain("Ollama · added:4b");
+    await click("OpenAI");
+    expect(button("test:local").closest("[hidden]")).not.toBeNull();
+    expect(button("Connect to ChatGPT").closest("[hidden]")).toBeNull();
+    expect(button("Connect to ChatGPT").disabled).toBe(false);
+    expect(el.querySelector("dialog")?.textContent).not.toContain(
+      "Use your plan without an API key",
+    );
     expect(picker.value).toBe("test:local");
-    await click("Sign in with ChatGPT");
+    await click("Connect to ChatGPT");
     await settle();
     expect(el.querySelector("dialog")?.textContent).not.toContain("Finish sign-in");
-    await click("Sign in with ChatGPT");
+    await click("Connect to ChatGPT");
     await settle();
     expect(invoke).toHaveBeenCalledWith("connectChatGPT", { id: "saved" });
+    expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
+    await click("Ollama");
+    await click("OpenAI");
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
     certificateFailure = true;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500);
     });
     await settle();
-    expect(el.querySelector("dialog [role=alert]")?.textContent).toContain("auth.openai.com");
+    expect(
+      el.querySelector('dialog [aria-label="ChatGPT subscription"] [role=alert]')?.textContent,
+    ).toContain("auth.openai.com");
     expect(el.querySelector("dialog")?.textContent).not.toContain("Finish sign-in");
     expect(picker.value).toBe("test:local");
     certificateFailure = false;
-    await click("Sign in with ChatGPT");
+    await click("Connect to ChatGPT");
     await settle();
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
     catalog = ["gpt-5.5", "gpt-5.6"];
@@ -377,6 +410,8 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
     await settle();
     expect(picker.value).toBe("test:local");
     expect(picker.textContent).toContain("ChatGPT · gpt-5.5");
+    expect(button("Check connection").disabled).toBe(false);
+    expect(button("Connect to ChatGPT")).toBeUndefined();
     await click("gpt-5.6");
     expect(el.querySelector("dialog")).toBeNull();
     expect(draft.value).toBe("Summarize this");
@@ -434,7 +469,19 @@ it("adds a ChatGPT subscription from the model picker without switching or sendi
     });
     expect(picker.value).toBe("@chatgpt/gpt-5.6");
     expect(send().disabled).toBe(true);
-    await choose("test:local");
+    await act(async () =>
+      el.querySelector<HTMLButtonElement>('.agent [aria-label="Agent settings"]')!.click(),
+    );
+    await settle();
+    expect(button("Models").getAttribute("aria-selected")).toBe("true");
+    expect(button("OpenAI").getAttribute("aria-selected")).toBe("true");
+    await click("Ollama");
+    await click("added:4b");
+    await settle();
+    expect(el.querySelector("dialog")).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("chooseModel", { id: "saved", choice: "added:4b" });
+    expect(picker.value).toBe("added:4b");
+    expect(draft.value).toBe("Again");
     expect(send().disabled).toBe(false);
   } finally {
     await act(async () => root.unmount());
@@ -526,9 +573,13 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
       "The agent’s file access is limited to this folder.",
     );
     expect(agentSettings.textContent).toContain("/demo");
-    expect(el.querySelector('dialog [role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
+    const tabs = agentSettings.querySelectorAll('[aria-label="Agent settings"] [role="tab"]');
+    expect(Array.from(tabs, (tab) => tab.textContent?.trim())).toEqual([
+      "Models",
+      "Network",
       "Skills",
-    );
+    ]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
     await act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
     await act(async () => dispatch("projectSettings"));
     await settle();

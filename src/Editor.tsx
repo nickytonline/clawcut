@@ -60,7 +60,7 @@ import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { EditorMcp } from "./EditorMcp";
-import { ChatGPTSubscription } from "./ChatGPTSubscription";
+import { useModelPreference } from "./AgentModels";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
@@ -128,6 +128,8 @@ export function Editor() {
   const canRedo = useStore(projectStore, (state) => state.future.length > 0);
   const [saved, save] = useState(p),
     [id, setId] = useState<string>();
+  const modelPreference = useModelPreference(id);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const [at, setAt] = useState(132),
     [selected, select] = useState<string | undefined>("c0");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
@@ -932,6 +934,8 @@ export function Editor() {
           <Agent
             sidebarTrigger={agent.open && agentTrigger}
             openSettings={() => command("agentSettings")}
+            modelPreference={modelPreference}
+            composer={composer}
             review={review}
             updatingHistory={updatingHistory}
             dismissed={(request) => record.mutate({ request, outcome: "dismissed" })}
@@ -1057,9 +1061,23 @@ export function Editor() {
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(
-          modal === "agentSettings" ? "Agent Settings" : "Project Settings",
+          modal === "projectSettings" ? "Project Settings" : "Agent Settings",
           <Suspense fallback={<p role="status">Loading settings…</p>}>
-            <ProjectSettings key={id} id={id} view={modal} />
+            <ProjectSettings
+              key={id}
+              id={id}
+              view={modal}
+              choice={modelPreference.choice}
+              onChoose={
+                agentRequest || modelPreference.preference.isPending
+                  ? undefined
+                  : (value) => {
+                      modelPreference.selectModel(value);
+                      show("");
+                      requestAnimationFrame(() => composer.current?.focus());
+                    }
+              }
+            />
           </Suspense>,
         )}
       {modal === "settings" &&
@@ -1082,17 +1100,11 @@ export function Editor() {
               <section className="mt-5 border-t border-zinc-700 pt-4">
                 <h3 className="font-semibold">Current project</h3>
                 <p className="my-2 text-zinc-300">
-                  Manage agent skills and network access for {p.name}.
+                  Manage agent skills, network access and models for {p.name}.
                 </p>
                 <button className="soft" type="button" onClick={() => command("projectSettings")}>
                   <ShieldCheck /> Project settings
                 </button>
-              </section>
-            )}
-            {id && (
-              <section className="mt-5 border-t border-zinc-700 pt-4">
-                <h3 className="font-semibold">ChatGPT subscription</h3>
-                <ChatGPTSubscription key={id} id={id} />
               </section>
             )}
           </>,

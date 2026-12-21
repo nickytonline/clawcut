@@ -60,12 +60,16 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
       input.setRangeText("assets.example.org");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click('[role="tab"]:first-of-type');
+    await click('[role="tab"]:last-of-type');
     expect(el.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
       "Skills",
     );
     expect(folder?.closest("[hidden]")).toBeNull();
-    await click('[role="tab"]:last-of-type');
+    const network = Array.from(el.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.trim() === "Network",
+    );
+    expect(network).toBeDefined();
+    await act(async () => network?.click());
     expect(el.querySelector<HTMLInputElement>("#allowed-domain")?.value).toBe("assets.example.org");
     await click('button[type="submit"]');
     const boxes = el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
@@ -106,6 +110,8 @@ it("adds, enables and removes a skill without saving network settings", async ()
     approved: true,
   });
   client.setQueryData(["skills", "demo"], []);
+  client.setQueryData(["models", "demo"], []);
+  client.setQueryData(["chatgptModels", "demo"], []);
   const item = {
     name: "pacing",
     description: "Review pacing",
@@ -150,6 +156,11 @@ it("adds, enables and removes a skill without saving network settings", async ()
         </QueryClientProvider>,
       ),
     );
+    const skills = el.querySelector<HTMLButtonElement>(
+      '[aria-label="Agent settings"] [role="tab"]:last-of-type',
+    );
+    expect(skills?.textContent?.trim()).toBe("Skills");
+    await act(async () => skills?.click());
     await click("Add a skill");
     expect(el.querySelector("li summary")).toBeNull();
     await click("Add a skill");

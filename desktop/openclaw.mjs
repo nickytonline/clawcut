@@ -699,7 +699,7 @@ export function createProjectAgent(root, log, domains = []) {
       try {
         // The cached model list can outlive the login or a change in billing method.
         if (remote === "chatgpt" && !(await hasChatGPTProfile(signal))) {
-          throw Error("Sign in with ChatGPT again from the model picker.");
+          throw Error("Sign in with ChatGPT again in Agent Settings → Models → OpenAI.");
         }
         if (remote === true && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");
