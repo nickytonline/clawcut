@@ -18,7 +18,7 @@ import {
   FileText,
   Trash2,
 } from "lucide-react";
-import { time, noteFrame } from "./model";
+import { time, noteFrame, friendlyName } from "./model";
 import type { Project, Note, Asset, Clip } from "./model";
 import { Button, Divider, Wave } from "./ui";
 
@@ -198,6 +198,59 @@ function NoteCard({
   );
 }
 
+export function RenameAssetForm({
+  asset,
+  save,
+  cancel,
+}: {
+  asset: Asset;
+  save: (name: string) => void;
+  cancel: () => void;
+}) {
+  const [draft, setDraft] = useState(asset.name);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.select();
+  }, []);
+  const name = friendlyName.safeParse(draft);
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (name.success && name.data !== asset.name) {
+          save(name.data);
+        }
+      }}
+    >
+      <label>
+        Asset name
+        <input
+          ref={input}
+          required
+          maxLength={255}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+      </label>
+      <p className="mt-2 wrap-anywhere text-(--dim)">
+        Original file · {asset.originalName ?? asset.name}
+      </p>
+      <div className="mt-5 flex justify-end gap-3">
+        <button type="button" className="soft" onClick={cancel}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!name.success || name.data === asset.name}
+        >
+          Rename
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function Library({
   sidebarTrigger,
   p,
@@ -211,6 +264,7 @@ export function Library({
   thumb,
   add,
   remove,
+  rename,
   edit,
   seek,
   left,
@@ -228,6 +282,7 @@ export function Library({
   thumb: (a: Asset) => string;
   add: (a: Asset, t?: Clip["track"]) => void;
   remove: (a: Asset) => void;
+  rename: (a: Asset) => void;
   edit: (p: Project) => boolean;
   seek: (frame: number) => void;
   left: number;
@@ -238,7 +293,9 @@ export function Library({
   const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
   const query = search.trim().toLowerCase();
   const assets = p.assets.filter(
-    (a) => (type === "all" || a.kind === type) && a.name.toLowerCase().includes(query),
+    (a) =>
+      (type === "all" || a.kind === type) &&
+      (a.name.toLowerCase().includes(query) || a.originalName?.toLowerCase().includes(query)),
   );
   const openNotes = p.notes.filter((n) => n.status === "open").length;
   const updateNote = (next: Note, modified: boolean) => {
@@ -307,6 +364,10 @@ export function Library({
                   className="asset relative"
                   key={a.id}
                   onKeyDown={(event) => {
+                    if (event.key === "F2") {
+                      event.preventDefault();
+                      rename(a);
+                    }
                     if (event.key === "Delete" || event.key === "Backspace") {
                       event.preventDefault();
                       remove(a);
@@ -338,7 +399,16 @@ export function Library({
                   </Button>
                   <div className="filename">
                     {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
-                    <span title={a.name}>{a.name}</span>
+                    <button
+                      type="button"
+                      className="asset-name"
+                      aria-label={"Rename " + a.name}
+                      title={"Rename " + a.name + " (F2)"}
+                      onClick={() => rename(a)}
+                    >
+                      <span>{a.name}</span>
+                      <Pencil />
+                    </button>
                     {a.kind === "audio" && (
                       <Button label={"Add " + a.name + " as music"} onClick={() => add(a, "music")}>
                         <Plus />

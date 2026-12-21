@@ -46,6 +46,7 @@ import {
   fps,
   noteFrame,
   removeAssets,
+  renameAsset,
   removeClips,
   reorder,
   split,
@@ -56,7 +57,7 @@ import type { Project, Clip, Asset, EditorAction } from "./model";
 import { Button, Modal, Divider, playback } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
-import { Library } from "./Library";
+import { Library, RenameAssetForm } from "./Library";
 import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { EditorMcp } from "./EditorMcp";
@@ -133,7 +134,7 @@ export function Editor() {
   const [at, setAt] = useState(132),
     [selected, select] = useState<string | undefined>("c0");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
-  const [removalId, setRemovalId] = useState<string>();
+  const [assetId, setAssetId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
   const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
   const [modal, show] = useState(""),
@@ -208,10 +209,8 @@ export function Editor() {
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
   const picked = p.clips.find((c) => c.id === selected);
-  const removal =
-    modal === "removeAllAssets"
-      ? "all"
-      : modal === "removeAsset" && p.assets.find((asset) => asset.id === removalId);
+  const targetAsset = p.assets.find((asset) => asset.id === assetId);
+  const removal = modal === "removeAllAssets" ? "all" : modal === "removeAsset" && targetAsset;
   const source = p.assets.find((a) => a.id === picked?.asset);
   const thumb = (a: Asset) =>
     id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
@@ -859,8 +858,12 @@ export function Editor() {
             command={command}
             thumb={thumb}
             add={add}
+            rename={(asset) => {
+              setAssetId(asset.id);
+              command("renameAsset");
+            }}
             remove={(asset) => {
-              setRemovalId(asset.id);
+              setAssetId(asset.id);
               command("removeAsset");
             }}
             edit={edit}
@@ -1074,6 +1077,21 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "renameAsset" &&
+        targetAsset &&
+        dialog(
+          "Rename asset",
+          <RenameAssetForm
+            asset={targetAsset}
+            cancel={() => show("")}
+            save={(name) =>
+              edit({
+                ...p,
+                assets: p.assets.map((a) => (a.id === targetAsset.id ? renameAsset(a, name) : a)),
+              })
+            }
+          />,
+        )}
       {removal && removalDialog(removal)}
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&

@@ -358,6 +358,18 @@ textarea::placeholder {
   color: #a3a6af;
   width: 13px;
 }
+.asset-name {
+  min-width: 0;
+  gap: 4px;
+  font-weight: inherit;
+}
+.asset-name svg {
+  display: none;
+}
+.asset:hover .asset-name svg,
+.asset:focus-within .asset-name svg {
+  display: block;
+}
 .filename span {
   overflow: hidden;
   white-space: nowrap;

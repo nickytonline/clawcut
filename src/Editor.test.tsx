@@ -137,6 +137,52 @@ it("collapses each sidebar independently and restores its width and draft", asyn
   }
 });
 
+it("renames an asset and its timeline labels in one undoable edit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      );
+    });
+    await click('[aria-label="Rename Projects.mov"]');
+    const input = el.querySelector<HTMLInputElement>("dialog input")!;
+    const submit = el.querySelector<HTMLButtonElement>("dialog .primary")!;
+    const type = (text: string) =>
+      act(async () => {
+        input.setRangeText(text, 0, input.value.length);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    expect(submit.disabled).toBe(true);
+    await type("   ");
+    expect(submit.disabled).toBe(true);
+    await type("  Opening take  ");
+    await click("dialog .primary");
+    expect(el.querySelector('.clip[aria-label^="Opening take ·"]')).toBeTruthy();
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    await click('[aria-label^="Undo"]');
+    expect(el.querySelector('[aria-label="Rename Projects.mov"]')).toBeTruthy();
+    await click('[aria-label^="Redo"]');
+    const search = el.querySelector<HTMLInputElement>('[aria-label="Search media"]')!;
+    await act(async () => {
+      search.setRangeText("projects.mov");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(el.querySelector(".filename span")?.textContent).toBe("Opening take");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("confirms asset removal and undoes all timeline uses together", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");

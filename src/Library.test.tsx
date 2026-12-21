@@ -51,6 +51,7 @@ it("combines media types with filename search and clears them independently", as
           thumb={() => "test.png"}
           add={vi.fn()}
           remove={vi.fn()}
+          rename={vi.fn()}
           edit={vi.fn()}
           seek={vi.fn()}
           left={272}

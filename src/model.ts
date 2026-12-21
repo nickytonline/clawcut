@@ -12,10 +12,13 @@ const frame = z
   .min(0)
   .max(fps * 60 * 60 * 6);
 const length = frame.min(1);
+const assetName = z.string().min(1).max(255);
+export const friendlyName = assetName.trim().min(1, "Enter an asset name.");
 export const assetSchema = z
   .strictObject({
     id,
-    name: z.string().min(1).max(255),
+    name: assetName,
+    originalName: assetName.optional(),
     path: z.string().regex(/^media\/[a-zA-Z0-9_-]+\.[a-z0-9]{1,8}$/),
     kind: z.enum(["video", "image", "audio"]),
     frames: length,
@@ -181,6 +184,11 @@ export function removeClips(p: Project, ids: Set<string>): Project {
       };
     }),
   };
+}
+export function renameAsset(asset: Asset, value: string): Asset {
+  const name = friendlyName.parse(value);
+  const originalName = asset.originalName ?? asset.name;
+  return { ...asset, name, originalName: name === originalName ? undefined : originalName };
 }
 export function removeAssets(p: Project, assetIds: Set<string>): Project {
   const uses = p.clips.filter((clip) => clip.asset && assetIds.has(clip.asset));

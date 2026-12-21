@@ -10,10 +10,22 @@ import {
   addClip,
   addCard,
   removeAssets,
+  renameAsset,
   removeClips,
 } from "./model";
 import { sample } from "./sample";
 describe("project operations", () => {
+  it("round-trips friendly names without changing the render plan or losing the source name", () => {
+    const p = sample();
+    const first = p.assets[0];
+    const renamed = renameAsset(renameAsset(first, "Intro"), "  Welcome  ");
+    const manifest = JSON.stringify({ ...p, assets: [renamed, ...p.assets.slice(1)] });
+    const next = projectSchema.parse(JSON.parse(manifest));
+    expect(next.assets[0]).toEqual({ ...first, name: "Welcome", originalName: first.name });
+    expect(compile(next)).toEqual(compile(p));
+    expect(() => renameAsset(first, "  ")).toThrow();
+    expect(() => renameAsset(first, "x".repeat(256))).toThrow();
+  });
   it("removes all uses of one asset by ID and keeps pinned notes at their previous times", () => {
     const p = sample();
     p.assets[0].name = p.assets[1].name;
