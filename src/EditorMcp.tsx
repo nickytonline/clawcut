@@ -1,3 +1,4 @@
+import type { Playhead } from "./TimelinePreview";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -90,7 +91,7 @@ export function EditorMcp({
   session,
   project,
   revision,
-  at,
+  clock,
   selected,
   busy,
   edit,
@@ -101,7 +102,7 @@ export function EditorMcp({
   session: string;
   revision: string;
   project: Project;
-  at: number;
+  clock: Playhead;
   selected?: string;
   busy: boolean;
   edit: (next: Project) => boolean;
@@ -321,7 +322,7 @@ export function EditorMcp({
       const respond = (value: object) =>
         void window.desktop.invoke("editorResult", { id: session, request, value }).catch(() => {});
       if (call.name === "get_editor_state") {
-        respond({ revision, project, at, selected, direct, unsaved });
+        respond({ revision, project, at: clock.getState(), selected, direct, unsaved });
         return;
       }
       if (expected !== revision) {

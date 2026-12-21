@@ -53,8 +53,6 @@ async function workspace(autosave = true, changed = false) {
           return;
         case "changed":
           return changed;
-        case "preview":
-          return "demo.mp4";
         case "agentStatus":
           return "ready";
         default:

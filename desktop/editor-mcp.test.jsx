@@ -182,8 +182,6 @@ it(
               editorRevision: data.revision,
               signal: AbortSignal.timeout(150_000),
             });
-          case "preview":
-            return "preview.mp4";
           case "changed":
             return false;
           default:

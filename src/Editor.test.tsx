@@ -381,6 +381,67 @@ const settle = () =>
     });
   });
 
+it("plays a reordered cut immediately and preloads the full still across edits and undo", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  Object.assign(project.assets[1], { kind: "image", name: "Frame.png", path: "media/a1.png" });
+  Object.assign(project.clips[1], { frames: 6, layout: "inset", fade: true });
+  const invoke = vi.fn(async (action: string) => {
+    if (action === "bootstrap") {
+      return { id: "demo", project };
+    }
+    return action === "changed" ? false : [];
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (label: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  const active = '.stage [data-active="true"] ';
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    const still = el.querySelector(".stage img");
+    expect(still?.getAttribute("src")).toBe("cut://demo/media/a1.png");
+    expect(el.querySelector(active + "video")?.getAttribute("src")).toBe("cut://demo/media/a0.mov");
+    await act(async () => el.querySelector<HTMLButtonElement>('[data-clip="c0"]')!.click());
+    await click("Clip settings (Enter)");
+    await click("Move later");
+    expect(el.querySelector(active + "img")).toBe(still);
+    expect(still?.parentElement?.classList.contains("inset")).toBe(true);
+    expect(still?.parentElement?.style.opacity).toBe("0");
+    expect(el.querySelector(".stage video")?.getAttribute("src")).toBe("cut://demo/media/a0.mov");
+    await click("Play");
+    expect(el.querySelector('[aria-label="Pause"]')).toBeTruthy();
+    await click("Pause");
+    for (let frame = 1; frame <= 6; frame++) {
+      await key("ArrowRight");
+      expect(el.querySelector(active + "img")).toBe(frame < 6 ? still : null);
+      if (frame === 3) {
+        expect(still?.parentElement?.style.opacity).toBe("1");
+      }
+    }
+    expect(el.querySelector(active + "video")?.getAttribute("src")).toBe("cut://demo/media/a0.mov");
+    await key("ArrowLeft");
+    expect(el.querySelector(active + "img")).toBeTruthy();
+    await key("z", true);
+    expect(el.querySelector(active + "video")?.getAttribute("src")).toBe("cut://demo/media/a0.mov");
+    expect(invoke.mock.calls.some(([action]) => action === "preview")).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("promotes, renames, copies and deletes a global asset independently of the cut", async () => {
   const { sample } = await import("./sample");
   const project = sample();
@@ -393,8 +454,6 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
     switch (action) {
       case "bootstrap":
         return { id: "demo", project };
-      case "preview":
-        return "test.mp4";
       case "changed":
         return false;
       case "globalAssets":
@@ -502,8 +561,6 @@ it.each([false, true])(
           return { id: "demo", project };
         case "settings":
           return { autosave: false };
-        case "preview":
-          return "preview.mp4";
         case "changed":
           return false;
         case "promoteAsset":
@@ -605,8 +662,6 @@ it("exports from the toolbar and File menu without opening a dialog in the edito
           return renderVideo(data);
         case "reports":
           return renderVideo.mock.calls.length === 2 ? [report] : [];
-        case "preview":
-          return "test.mp4";
         case "changed":
           return false;
         default:
@@ -676,8 +731,6 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
         return false;
       case "setMediaNameSharing":
         return data?.enabled;
-      case "preview":
-        return "preview.mp4";
       case "settings":
         return {};
       case "chooseModel":
@@ -947,8 +1000,6 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
         ];
       case "changed":
         return false;
-      case "preview":
-        return "test.mp4";
       case "ask":
         return {
           answer: "Remove one second",
@@ -1429,8 +1480,6 @@ it("copies a global asset only after agent review and supports undo", async () =
         return {};
       case "changed":
         return false;
-      case "preview":
-        return "test.mp4";
       case "ask":
         return { answer: "Review it", edits: [], globalAsset };
       case "importGlobalAsset":

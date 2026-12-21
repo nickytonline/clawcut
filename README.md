@@ -89,9 +89,14 @@ and a JPEG for each story beat. **Show in folder** reveals the project copy.
 The checks flag potential issues with duration, dimensions, audio loudness,
 color, cropping, dark frames and flashes. Inspect the video before sign-off.
 
-Temporary renders live in `.clawcut/tmp/`. The worker cleans its staging
-directory on completion. The app retains up to two recent previews per
-session. With Clawcut closed you can remove the scratch directory.
+Press Play after a trim or reorder to review the new cut immediately. The
+viewer cues the next clip on each track and holds images and title cards
+for their timeline duration. If the desktop cannot decode a source, FFmpeg
+prepares a local playback copy of that asset. The first playback may take
+longer. Later edits reuse the copy for the rest of the project session.
+
+Temporary playback copies and render files live in `.clawcut/tmp/`.
+With Clawcut closed you can remove the scratch directory.
 Keep the other project files together when moving a project.
 
 ## OpenClaw
@@ -375,7 +380,7 @@ Clawcut handles these commands directly and labels the reply **Local trim**.
 It bypasses the Gateway and model, so these trims also work when
 Ollama is offline. The same broker that backs the media MCP tool calculates
 the duration from the clip’s current in point. At 30 fps, 0.75 seconds rounds
-to 23 frames. FFmpeg runs separately for preview and export.
+to 23 frames. Preview and export use the same cut points.
 
 The hatched area shows the proposed removal. **Preview trim** shows the
 shorter cut in the viewer and timeline. Use **Show original** to compare,

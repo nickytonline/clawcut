@@ -1,0 +1,312 @@
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useStore } from "zustand";
+import type { StoreApi } from "zustand";
+import { z } from "zod";
+import { fps, time } from "./model";
+import type { compile } from "./model";
+
+type Plan = ReturnType<typeof compile>;
+type Item = Plan["clips"][number];
+export type Playhead = StoreApi<number>;
+
+export function Timecode({ clock }: { clock: Playhead }) {
+  return time(useStore(clock));
+}
+
+// Only mount the current and next source on each track. Keep the same
+// element across a cut so Chromium can use the already decoded first frame.
+function upcoming(track: Array<Item>, at: number) {
+  const index = track.findIndex((c) => c.start + c.frames > at);
+  if (index < 0) {
+    return [];
+  }
+  return track.slice(index, index + (track[index].start > at ? 1 : 2));
+}
+
+function Title({ id, text, portrait }: { id: string; text: string; portrait: boolean }) {
+  const card = useQuery({
+    queryKey: ["previewCard", id, text, portrait],
+    staleTime: Infinity,
+    networkMode: "always",
+    retry: false,
+    queryFn: async () =>
+      z.base64().parse(await window.desktop.invoke("previewCard", { id, text, portrait })),
+  });
+  if (card.isPending) {
+    return <span data-loading />;
+  }
+  if (card.isError) {
+    return <span data-failed />;
+  }
+  return <img alt={text} src={"data:image/png;base64," + card.data} />;
+}
+
+function Source({
+  id,
+  clip,
+  at,
+  muted,
+  portrait,
+}: {
+  id: string;
+  clip: Item;
+  at: number;
+  muted: boolean;
+  portrait: boolean;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = container.current;
+    return () => node?.querySelectorAll<HTMLMediaElement>("video,audio").forEach(pause);
+  }, []);
+  const [proxy, setProxy] = useState<"preparing" | "ready">();
+  const [failed, setFailed] = useState(false);
+  const active = at >= clip.start;
+  const elapsed = Math.max(0, at - clip.start);
+  const fade = clip.fade && clip.frames >= 4 ? Math.min(9, Math.floor(clip.frames / 2)) : 0;
+  const opacity = fade ? Math.min(1, elapsed / fade, (clip.frames - elapsed) / fade) : 1;
+  const src = "cut://" + id + "/" + (proxy ? clip.path?.replace("media/", "proxy/") : clip.path);
+  const audio = clip.track !== "video";
+  const hold = clip.openingHold ?? 0;
+  const sound = !muted && !!clip.audio;
+  const media = {
+    src,
+    preload: "auto",
+    muted: !sound,
+    "data-start": clip.start,
+    "data-track": clip.track,
+    "data-offset": clip.offset,
+    onError: () => (proxy ? setFailed(true) : setProxy("preparing")),
+    onLoadedData: () => {
+      if (proxy) {
+        setProxy("ready");
+      }
+    },
+  };
+  return (
+    <div
+      ref={container}
+      className={"source " + clip.layout}
+      data-active={active}
+      data-preparing={(proxy === "preparing" && !failed) || undefined}
+      data-failed={failed || undefined}
+      aria-hidden={!active}
+      style={{ opacity, visibility: active ? "visible" : "hidden" }}
+    >
+      {clip.card ? (
+        <Title id={id} text={clip.card} portrait={portrait} />
+      ) : clip.kind === "image" ? (
+        <img alt="" src={src} onError={() => setFailed(true)} />
+      ) : audio ? (
+        <audio {...media} data-volume={clip.track === "music" ? 0.18 : 1} />
+      ) : (
+        <>
+          <video {...media} muted={!sound || !!hold} data-hold={hold} playsInline />
+          {hold > 0 && clip.audio && <audio {...media} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+function pause(element: HTMLMediaElement) {
+  if (!element.paused) {
+    element.pause();
+  }
+}
+
+// Use continuous narration/music as the clock across video cuts. Fall back
+// to embedded media, or elapsed time for a still or a held picture.
+function playbackPosition(root: HTMLElement, fallback: number) {
+  const active = '[data-active="true"] ';
+  const media = root.querySelectorAll<HTMLMediaElement>(active + "audio," + active + "video");
+  let position = fallback;
+  for (const element of media) {
+    if (element.paused || element.seeking || element.ended) {
+      continue;
+    }
+    const { start, offset, track } = element.dataset;
+    position = Number(start) + element.currentTime * fps - Number(offset);
+    if (track !== "video") {
+      break;
+    }
+  }
+  return position;
+}
+
+// Seek exactly when paused or cueing a source. Leave running decoders alone
+// unless they drift more than two frames from the clock.
+function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void) {
+  const active = '[data-active="true"]';
+  if (stage.querySelector(active + "[data-failed], " + active + " [data-failed]")) {
+    fail();
+    return false;
+  }
+  let ready = !stage.querySelector(active + " [data-loading]");
+  const running: Array<HTMLMediaElement> = [];
+  for (const image of stage.querySelectorAll<HTMLImageElement>(active + " img")) {
+    if (!image.complete || !image.naturalWidth) {
+      ready = false;
+    }
+  }
+  for (const element of stage.querySelectorAll<HTMLMediaElement>("video,audio")) {
+    const { start, offset, hold, volume } = element.dataset;
+    const elapsed = at - Number(start);
+    const held = Number(hold ?? 0);
+    const run = playing && elapsed >= held;
+    if (!run) {
+      pause(element);
+    }
+    if (volume && element.volume !== Number(volume)) {
+      element.volume = Number(volume);
+    }
+    if (element.readyState > 0) {
+      const target = (Number(offset) + Math.max(held, elapsed)) / fps;
+      const tolerance = run && !element.paused ? 2 / fps : 0.001;
+      if (
+        (!run || !element.seeking) &&
+        target < element.duration &&
+        Math.abs(element.currentTime - target) > tolerance
+      ) {
+        element.currentTime = target;
+      }
+    }
+    if (elapsed >= 0 && !element.ended && (element.seeking || element.readyState < 2)) {
+      ready = false;
+    }
+    if (run && !element.ended) {
+      running.push(element);
+    }
+  }
+  for (const element of running) {
+    if (!ready) {
+      pause(element);
+    } else if (element.paused) {
+      void element.play().catch((error: unknown) => {
+        if (
+          element.isConnected &&
+          !(error instanceof DOMException && error.name === "AbortError")
+        ) {
+          fail();
+        }
+      });
+    }
+  }
+  return ready;
+}
+
+export function TimelinePreview({
+  id,
+  plan,
+  playing,
+  muted,
+  clock,
+  stop,
+}: {
+  id: string;
+  plan: Plan;
+  playing: boolean;
+  muted: boolean;
+  clock: Playhead;
+  stop: () => void;
+}) {
+  const stage = useRef<HTMLDivElement>(null);
+  const at = useStore(clock);
+  const [retry, restart] = useState(0);
+  const [errorAt, setErrorAt] = useState<number>();
+  const tracks = useMemo(
+    () =>
+      ["video", "voice", "music"].map((track) =>
+        plan.clips
+          .filter(
+            (c) => c.track === track && (track === "video" || c.audio) && c.start < plan.duration,
+          )
+          .sort((a, b) => a.start - b.start),
+      ),
+    [plan],
+  );
+
+  useLayoutEffect(() => {
+    const root = stage.current;
+    if (!root) {
+      return;
+    }
+    let last = performance.now();
+    let position = clock.getState();
+    let handle = 0;
+    const fail = () => {
+      stop();
+      setErrorAt(clock.getState());
+    };
+    const update = () => sync(root, clock.getState(), playing, fail);
+    const tick = (now: number) => {
+      const elapsed = Math.max(0, now - last);
+      last = now;
+      const measured = playbackPosition(root, position + (elapsed * fps) / 1000);
+      const next = Math.max(position, measured);
+      const frame = Math.floor(next);
+      // Do not seek an advancing master back to the previous UI frame.
+      if (sync(root, frame, playing, fail)) {
+        position = next;
+        if (frame >= plan.duration) {
+          clock.setState(plan.duration - 1);
+          stop();
+          return;
+        }
+        if (frame !== clock.getState()) {
+          clock.setState(frame);
+        }
+      }
+      handle = requestAnimationFrame(tick);
+    };
+    update();
+    if (playing) {
+      handle = requestAnimationFrame(tick);
+    }
+    root.addEventListener("loadedmetadata", update, true);
+    return () => {
+      cancelAnimationFrame(handle);
+      root.removeEventListener("loadedmetadata", update, true);
+      root.querySelectorAll<HTMLMediaElement>("video,audio").forEach(pause);
+    };
+  }, [clock, playing, plan, stop, retry]);
+
+  useLayoutEffect(() => {
+    if (!playing && stage.current) {
+      sync(stage.current, at, false, () => setErrorAt(at));
+    }
+  }, [playing, at, stop]);
+
+  const portrait = plan.width < plan.height;
+  return (
+    <div ref={stage} className={"preview-canvas" + (portrait ? " portrait" : "")}>
+      {tracks
+        .flatMap((track) => upcoming(track, at))
+        .map((clip) => (
+          <Source
+            key={retry + ":" + clip.id + ":" + clip.path}
+            id={id}
+            clip={clip}
+            at={at}
+            muted={muted}
+            portrait={portrait}
+          />
+        ))}
+      <span role="status" className="preparing-source">
+        Preparing playback copy…
+      </span>
+      <button
+        type="button"
+        className="retry-preview"
+        data-error={errorAt === at || undefined}
+        onClick={() => {
+          setErrorAt(undefined);
+          restart((n) => n + 1);
+        }}
+      >
+        Preview unavailable. Retry
+      </button>
+    </div>
+  );
+}

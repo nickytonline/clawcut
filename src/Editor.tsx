@@ -5,13 +5,15 @@ import {
   useEffect,
   useEffectEvent,
   useCallback,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
-import { useStore } from "zustand";
+import { createStore, useStore } from "zustand";
+import { Timecode, TimelinePreview } from "./TimelinePreview";
 import { z } from "zod";
 import {
   FolderOpen,
@@ -149,8 +151,9 @@ export function Editor() {
   const [id, setId] = useState<string>();
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const [at, setAt] = useState(132),
-    [selected, select] = useState<string | undefined>("c0");
+  const [clock] = useState(() => createStore(() => 132));
+  const setAt = clock.setState;
+  const [selected, select] = useState<string | undefined>("c0");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [assetId, setAssetId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
@@ -176,7 +179,8 @@ export function Editor() {
     },
     () => actor.getSnapshot().value === "playing",
   );
-  const player = useRef<HTMLVideoElement>(null);
+  // Only the player and time displays need to update on every desktop frame.
+  const at = useStore(clock, (frame) => (playing && id ? undefined : frame)) ?? clock.getState();
   const bootstrapped = useRef(false);
   const [compare, setCompare] = useState(0);
   const [review] = useState(createMediaStore);
@@ -197,7 +201,7 @@ export function Editor() {
   const pending = proposal?.revision === revision ? proposal : undefined;
   const reviewing = !!pending && previewing;
   const shown = reviewing ? pending.next : p;
-  const plan = compile(shown),
+  const plan = useMemo(() => compile(shown), [shown]),
     duration = plan.duration;
   const beforePreview = useRef(0);
   function togglePreview() {
@@ -206,7 +210,7 @@ export function Editor() {
     }
     stop();
     if (!reviewing) {
-      beforePreview.current = at;
+      beforePreview.current = clock.getState();
     }
     const target = pending.edits.find(
       (edit) => edit.op === "trim" || edit.op === "card" || edit.op === "insert",
@@ -248,14 +252,6 @@ export function Editor() {
   const media = p.assets.find((a) => a.id === current?.asset);
   const invoke = (action: string, extra: object = {}) => desktop.invoke(action, { id, ...extra });
   const [generation, refresh] = useState(0);
-  const preview = useQuery({
-    queryKey: ["preview", id, generation, plan],
-    enabled: Boolean(id && duration),
-    retry: false,
-    gcTime: 0,
-    staleTime: Infinity,
-    queryFn: async () => z.string().parse(await invoke("preview", { project: shown })),
-  });
   const reports = useQuery({
     queryKey: ["reports", id],
     enabled: Boolean(id),
@@ -298,15 +294,11 @@ export function Editor() {
   const startFrame = useRef(at);
   const stop = useCallback(() => {
     actor.send({ type: "STOP" });
-    player.current?.pause();
   }, [actor]);
   function seek(frame: number) {
     stop();
     const next = Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame)));
     setAt(next);
-    if (player.current) {
-      player.current.currentTime = next / fps;
-    }
   }
   function showNotes() {
     library.setOpen(true);
@@ -327,31 +319,24 @@ export function Editor() {
       stop();
       return;
     }
-    if (!duration || (id && !preview.data)) {
+    if (!duration) {
       return;
     }
-    startFrame.current = at >= duration - 1 ? 0 : at;
-    if (player.current) {
-      player.current.currentTime = startFrame.current / fps;
-      void player.current.play().catch((error_: unknown) => {
-        stop();
-        fail(displayError(error_));
-      });
-    }
+    const frame = clock.getState();
+    startFrame.current = frame >= duration - 1 ? 0 : frame;
+    setAt(startFrame.current);
     actor.send({ type: "PLAY" });
   }
   useEffect(() => {
-    if (!playing) {
+    if (!playing || id) {
       return;
     }
     const start = performance.now();
     let handle = 0;
     function tick(now: number) {
-      const frame = player.current
-        ? Math.floor(player.current.currentTime * fps)
-        : startFrame.current + Math.floor(((now - start) * fps) / 1000);
+      const frame = startFrame.current + Math.floor(((now - start) * fps) / 1000);
       setAt(Math.min(frame, duration - 1));
-      if (frame >= duration || player.current?.ended) {
+      if (frame >= duration) {
         stop();
       } else {
         handle = requestAnimationFrame(tick);
@@ -359,9 +344,9 @@ export function Editor() {
     }
     handle = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(handle);
-  }, [playing, duration, stop]);
+  }, [playing, duration, stop, id, setAt]);
   function applyProject(next: Project) {
-    setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
+    setAt(Math.max(0, Math.min(clock.getState(), compile(next).duration - 1)));
     if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
       setActiveNote(undefined);
     }
@@ -658,7 +643,7 @@ export function Editor() {
         return;
       }
       if (action === "back" || action === "forward") {
-        seek(at + (action === "back" ? -1 : 1));
+        seek(clock.getState() + (action === "back" ? -1 : 1));
         return;
       }
       if (action === "home" || action === "end") {
@@ -705,7 +690,7 @@ export function Editor() {
           return;
         }
         if (action === "split") {
-          edit(split(p, picked.id, at));
+          edit(split(p, picked.id, clock.getState()));
           return;
         }
         if (action === "delete") {
@@ -779,21 +764,12 @@ export function Editor() {
   }, [desktop, modal]);
   const videoClips = p.clips.filter((c) => c.track === "video");
   const order = picked ? videoClips.indexOf(picked) : -1;
-  const problem =
-    error || preview.error?.message || external.error?.message || reports.error?.message;
+  const problem = error || external.error?.message || reports.error?.message;
   const errorBox = problem && (
     <div role="alert" className="error">
       {problem}
-      <button
-        type="button"
-        onClick={() => {
-          fail("");
-          if (preview.error) {
-            void preview.refetch();
-          }
-        }}
-      >
-        {preview.error ? "Retry" : "Dismiss"}
+      <button type="button" onClick={() => fail("")}>
+        Dismiss
       </button>
     </div>
   );
@@ -928,7 +904,7 @@ export function Editor() {
               key={id}
               session={id}
               project={p}
-              at={at}
+              clock={clock}
               selected={picked?.id}
               revision={revision}
               busy={!!busy || !!modal || !!proposal || !!agentRequest || render.isPending}
@@ -1071,19 +1047,15 @@ export function Editor() {
                 Add media to the timeline to preview
               </button>
             ) : id ? (
-              preview.data ? (
-                <video
-                  ref={player}
-                  src={"cut://" + id + "/tmp/" + preview.data}
-                  muted={muted}
-                  onLoadedMetadata={(e) => {
-                    e.currentTarget.currentTime = at / fps;
-                  }}
-                  onError={() => fail("Preview unavailable. Try rendering again.")}
-                />
-              ) : (
-                <span>{preview.isFetching ? "Rendering preview…" : "Preview unavailable"}</span>
-              )
+              <TimelinePreview
+                key={id + generation}
+                id={id}
+                plan={plan}
+                clock={clock}
+                playing={playing}
+                muted={muted}
+                stop={stop}
+              />
             ) : (
               <div
                 className={"sample " + current?.layout + (p.portrait ? " portrait" : "")}
@@ -1107,27 +1079,27 @@ export function Editor() {
           </div>
           <div className="transport">
             <div className="timer">
-              {time(at)} <span>/ {time(duration)}</span>
+              <Timecode clock={clock} /> <span>/ {time(duration)}</span>
             </div>
             <div className="controls">
-              <Button label="Rewind 5 seconds" onClick={() => seek(at - 150)}>
+              <Button label="Rewind 5 seconds" onClick={() => seek(clock.getState() - 150)}>
                 <SkipBack fill="currentColor" />
               </Button>
-              <Button label="Previous frame (←)" onClick={() => seek(at - 1)}>
+              <Button label="Previous frame (←)" onClick={() => seek(clock.getState() - 1)}>
                 <StepBack />
               </Button>
               <Button
                 label={playing ? "Pause" : "Play"}
                 className="play"
-                disabled={!duration || (!!id && !preview.data)}
+                disabled={!duration}
                 onClick={play}
               >
                 {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
               </Button>
-              <Button label="Next frame (→)" onClick={() => seek(at + 1)}>
+              <Button label="Next frame (→)" onClick={() => seek(clock.getState() + 1)}>
                 <StepForward />
               </Button>
-              <Button label="Forward 5 seconds" onClick={() => seek(at + 150)}>
+              <Button label="Forward 5 seconds" onClick={() => seek(clock.getState() + 150)}>
                 <SkipForward fill="currentColor" />
               </Button>
             </div>
@@ -1175,7 +1147,7 @@ export function Editor() {
               return true;
             }}
             selected={selected}
-            at={at}
+            clock={clock}
             id={id}
             isCurrent={(expected) => projectStore.getState().revision === expected}
             edit={(next, request) => {
@@ -1207,7 +1179,7 @@ export function Editor() {
           select={select}
           activeNoteId={activeNote?.id}
           openNote={openNote}
-          at={at}
+          clock={clock}
           seek={seek}
           command={command}
           add={add}

@@ -34,7 +34,7 @@ import { sequenceIntent } from "../out/composition.js";
 import { renderComposition, installComposition, previewSequence } from "./composition.mjs";
 import { projectPath, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
 import { python } from "./python.mjs";
-import { previewResponse } from "./preview.mjs";
+import { previewResponse, playbackMedia } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
 import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
@@ -162,6 +162,7 @@ function retire() {
   previous.log.record("Clawcut", "project.closed", "Project closed");
   previous.asking?.controller.abort();
   previous.clipJob?.controller.abort();
+  previous.playback.close();
   const cleanup = previous.agent.close();
   retiring.add(cleanup);
   void cleanup.finally(() => retiring.delete(cleanup));
@@ -205,6 +206,9 @@ async function activate(next, expected) {
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   checkSwitch(expected);
   retire();
+  next.playback = playbackMedia(next.root, inside, (source, signal) =>
+    worker(next, { op: "proxy", path: source }, signal),
+  );
   session = next;
   for (const [kind, window] of logWindows) {
     void window.loadURL(logPage(next, kind));
@@ -266,7 +270,7 @@ async function loadProject(folder, create, expected) {
     await fs.mkdir(path.join(root, dir), { recursive: true });
     await inside(root, dir);
   }
-  const next = { root, raw, id: randomUUID(), previews: [], queue: Promise.resolve(), revision: 0 };
+  const next = { root, raw, id: randomUUID() };
   if (create) {
     await save(next, p);
   }
@@ -393,9 +397,6 @@ async function createStarter(root) {
     root,
     raw: undefined,
     id: randomUUID(),
-    previews: [],
-    queue: Promise.resolve(),
-    revision: 0,
   };
   const names = [
     "Overview.mp4",
@@ -474,23 +475,8 @@ async function openStarter() {
     root: await fs.realpath(root),
     raw,
     id: randomUUID(),
-    previews: [],
-    queue: Promise.resolve(),
-    revision: 0,
   });
   return { id: session.id, project };
-}
-function enqueuePreview(s, job) {
-  // Coalesce intermediate edits while a render is running.
-  const revision = ++s.revision;
-  const result = s.queue.then(() => {
-    if (s !== session || revision !== s.revision) {
-      throw Error("Preview superseded");
-    }
-    return worker(s, job);
-  });
-  s.queue = result.catch(() => {});
-  return result;
 }
 function worker(s, job, signal) {
   return new Promise((resolve, reject) => {
@@ -1459,6 +1445,11 @@ async function request(event, action, data) {
       s.raw = raw;
       return project;
     }
+    case "previewCard": {
+      const text = projectSchema.shape.clips.element.shape.card.unwrap().parse(data.text);
+      const portrait = z.boolean().parse(data.portrait);
+      return worker(s, { op: "preview-card", text, portrait });
+    }
     case "globalAssets":
       return globals.list();
     case "promoteAsset":
@@ -2171,29 +2162,16 @@ async function request(event, action, data) {
       s.asking = undefined;
     }
   }
-  if (action === "export" || action === "preview") {
-    const plan = compile(p);
-    if (action === "export") {
-      if (s.exporting) {
-        throw Error("Wait for the export to finish.");
-      }
-      s.exporting = true;
-      try {
-        return await exportVideo(s, p, plan);
-      } finally {
-        s.exporting = false;
-      }
+  if (action === "export") {
+    if (s.exporting) {
+      throw Error("Wait for the export to finish.");
     }
-    const result = await enqueuePreview(s, { op: action, plan, project: p });
-    const name = z
-      .string()
-      .regex(/^[a-f0-9]{32}\.mp4$/)
-      .parse(result);
-    s.previews.push(name);
-    if (s.previews.length > 2) {
-      await fs.unlink(await inside(s.root, ".clawcut/tmp/" + s.previews.shift())).catch(() => {});
+    s.exporting = true;
+    try {
+      return await exportVideo(s, p, compile(p));
+    } finally {
+      s.exporting = false;
     }
-    return name;
   }
   throw Error("Unknown action");
 }
@@ -2216,6 +2194,9 @@ app
       const url = new URL(req.url),
         s = session;
       const name = url.pathname.slice(1);
+      if (s && url.hostname === s.id && /^(media|proxy)\//.test(name)) {
+        return s.playback.respond(name, req);
+      }
       const globalThumb = /^global\/([a-f0-9-]{36})\.jpg$/.exec(name);
       if (s && url.hostname === s.id && globalThumb && z.uuid().safeParse(globalThumb[1]).success) {
         const file = await globals.thumbnail(globalThumb[1]);
@@ -2230,14 +2211,11 @@ app
       if (
         !s ||
         url.hostname !== s.id ||
-        !/^([\w-]+\.jpg|tmp\/[a-f0-9]{32}\.mp4|exports\/v\d+\/beat-\d+\.jpg)$/.test(name)
+        !/^([\w-]+\.jpg|exports\/v\d+\/beat-\d+\.jpg)$/.test(name)
       ) {
         return new Response(null, { status: 403 });
       }
       const file = await inside(s.root, name.startsWith("exports/") ? name : ".clawcut/" + name);
-      if (name.startsWith("tmp/")) {
-        return previewResponse(file, req);
-      }
       return net.fetch(pathToFileURL(file).href, { headers: req.headers });
     });
     ipcMain.handle("editor", request);

@@ -1,3 +1,7 @@
+import { useStore } from "zustand";
+import type { ComponentProps } from "react";
+import { Timecode } from "./TimelinePreview";
+import type { Playhead } from "./TimelinePreview";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { useRef, useState, useEffect } from "react";
 import {
@@ -20,11 +24,32 @@ import {
 import { compile, fps, noteFrame, time, reorder, shiftedHold } from "./model";
 import type { Project, Clip, Asset } from "./model";
 import { Button, Wave, isElement } from "./ui";
+function PlayheadSlider({ clock, ...props }: ComponentProps<"div"> & { clock: Playhead }) {
+  const at = useStore(clock);
+  return <div {...props} aria-valuetext={time(at)} aria-valuenow={at} />;
+}
+
+function PlayheadLine({ clock, total, zoom }: { clock: Playhead; total: number; zoom: number }) {
+  const at = useStore(clock);
+  const line = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const scroll = line.current?.parentElement?.parentElement;
+    if (!scroll) {
+      return;
+    }
+    const x = (scroll.scrollWidth * at) / total;
+    if (x < scroll.scrollLeft || x >= scroll.scrollLeft + scroll.clientWidth) {
+      scroll.scrollLeft = Math.max(0, x - scroll.clientWidth / 3);
+    }
+  }, [at, total, zoom]);
+
+  return <div ref={line} className="head" style={{ left: (at / total) * 100 + "%" }} />;
+}
 export function Timeline({
   p,
   proposed,
   working,
-  at,
+  clock,
   seek,
   select,
   openNote,
@@ -38,7 +63,7 @@ export function Timeline({
   p: Project;
   proposed?: Project;
   working?: string;
-  at: number;
+  clock: Playhead;
   seek: (f: number) => void;
   select: (id: string | undefined) => void;
   openNote: (id: string) => void;
@@ -55,16 +80,7 @@ export function Timeline({
   const plan = compile(p);
   const [trim, setTrim] = useState<{ id: string; from: number; to: number }>();
   const total = Math.max(plan.duration, ...plan.clips.map((c) => c.start + c.frames), fps * 5);
-  useEffect(() => {
-    const scroll = ref.current?.parentElement;
-    if (!scroll) {
-      return;
-    }
-    const x = (scroll.scrollWidth * at) / total;
-    if (x < scroll.scrollLeft || x >= scroll.scrollLeft + scroll.clientWidth) {
-      scroll.scrollLeft = Math.max(0, x - scroll.clientWidth / 3);
-    }
-  }, [at, total, zoom]);
+  const at = clock.getState();
   const percent = (n: number) => (n / total) * 100 + "%";
   const step = Math.max(1, Math.ceil(total / fps / (zoom * 8)));
   function position(x: number) {
@@ -94,7 +110,8 @@ export function Timeline({
         : "touches" in event
           ? event.touches[0]?.clientX
           : undefined;
-    const frame = event === keyboardMenu.current || x === undefined ? at : position(x);
+    const frame =
+      event === keyboardMenu.current || x === undefined ? clock.getState() : position(x);
     const marker = target?.dataset.frame;
     select(clip?.id);
     if (clip) {
@@ -139,7 +156,9 @@ export function Timeline({
     <section className="timeline">
       <div className="bar row">
         <div className="flex items-center gap-1">
-          <span className="tc">{time(at)}</span>
+          <span className="tc">
+            <Timecode clock={clock} />
+          </span>
           <Button
             label="Split at playhead (S)"
             onClick={() => command("split")}
@@ -260,7 +279,8 @@ export function Timeline({
               }}
             >
               <div className="ruler">
-                <div
+                <PlayheadSlider
+                  clock={clock}
                   className="scrub"
                   role="slider"
                   aria-label="Playhead"
@@ -269,8 +289,6 @@ export function Timeline({
                   tabIndex={0}
                   aria-valuemin={0}
                   aria-valuemax={Math.max(0, plan.duration - 1)}
-                  aria-valuetext={time(at)}
-                  aria-valuenow={at}
                   onPointerDown={(e) => {
                     if (e.button !== 0 || e.ctrlKey) {
                       return;
@@ -289,7 +307,7 @@ export function Timeline({
                       {time(i * step * fps).slice(3, 8)}
                     </span>
                   ))}
-                </div>
+                </PlayheadSlider>
                 {p.markers.map((m) => (
                   <button
                     type="button"
@@ -498,7 +516,7 @@ export function Timeline({
                     })}
                 </div>
               ))}
-              <div className="head" style={{ left: percent(at) }} />
+              <PlayheadLine clock={clock} total={total} zoom={zoom} />
             </ContextMenu.Trigger>
             <ContextMenu.Portal>
               <ContextMenu.Positioner className="timeline-menu-position" collisionPadding={8}>

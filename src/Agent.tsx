@@ -1,3 +1,4 @@
+import type { Playhead } from "./TimelinePreview";
 import { useState, useRef, useEffect } from "react";
 import type { ReactNode, RefObject } from "react";
 import { z } from "zod";
@@ -109,7 +110,7 @@ export function Agent({
   revision,
   isCurrent,
   run,
-  at,
+  clock,
   selected,
   id,
   edit,
@@ -124,7 +125,7 @@ export function Agent({
   revision: string;
   isCurrent: (expected: string) => boolean;
   run: (action: EditorAction, request: string) => boolean;
-  at: number;
+  clock: Playhead;
   selected?: string;
   id?: string;
   edit: (p: Project, request: string) => boolean;
@@ -258,6 +259,8 @@ export function Agent({
     }
     return true;
   }
+  // Track every frame only when the shared timeline context is visible.
+  const at = useStore(clock, (frame) => (inspect ? frame : undefined)) ?? clock.getState();
   const clip = selected
     ? project.clips.find((c) => c.id === selected)
     : compile(project).clips.find(
@@ -586,6 +589,7 @@ export function Agent({
       setConfirming(true);
       return;
     }
+    const requestFrame = clock.getState();
     setInspect(false);
     setError("");
     // The previous proposal stays in history as unapplied. Only the new
@@ -606,10 +610,13 @@ export function Agent({
       question: text.trim(),
       base: project,
       revision,
-      at,
+      at: requestFrame,
       selected,
       referenceId,
-      prompt,
+      prompt:
+        requestFrame === at
+          ? prompt
+          : context(project, question, requestFrame, selected, memory, activeSkill, reference?.id),
       names:
         remote && shareNames && !localOnly ? project.assets.map((asset) => asset.name) : undefined,
       history: memory,

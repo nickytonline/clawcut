@@ -186,7 +186,7 @@ def card(path, text, w, h):
         font = ImageFont.load_default(size=size)
     lines = textwrap.fill(text, max(8, int(w*.8/size)))
     draw.multiline_text((w//2, h//2), lines, "white", font=font, anchor="mm", align="center")
-    image.save(path)
+    image.save(path, format='PNG')
 
 
 def picture(c, w, h):
@@ -360,6 +360,30 @@ def inspect(path, plan):
     return checks
 
 
+def playback_proxy(root, relative):
+    """Prepare a seekable copy only when the desktop cannot decode a source."""
+    import uuid
+    path = source(root, relative)
+    meta = probe(path)
+    if meta["kind"] == "image":
+        raise ValueError("Expected audio or video")
+    tmp = root / ".clawcut/tmp"
+    name = uuid.uuid4().hex + ".mp4"
+    with tempfile.TemporaryDirectory(dir=tmp) as scratch:
+        out = Path(scratch) / name
+        inputs = [*input_options(path), "-i", path]
+        outputs = ["-c:a", "aac", "-ar", 48000, "-b:a", "192k", "-movflags", "+faststart"]
+        if meta["kind"] == "video":
+            scale = ("fps=30,scale=w='min(1280,iw)':h='min(1280,ih)':"
+                     "force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p")
+            encode(ff, [*inputs, "-map", "0:V:0", "-map", "0:a:0?", "-vf", scale],
+                   ["-g", 30, *outputs], out, preview=True)
+        else:
+            ff(*inputs, "-map", "0:a:0", *outputs, out)
+        out.rename(tmp / name)
+    return name
+
+
 def process(root, job):
     if job["op"] == "web-document":
         if __package__:
@@ -373,6 +397,13 @@ def process(root, job):
         if directory.is_symlink():
             raise ValueError("Unsafe project directory")
         directory.mkdir(exist_ok=True)
+    if job["op"] == "proxy":
+        return playback_proxy(root, job["path"])
+    if job["op"] == "preview-card":
+        image = BytesIO()
+        w, h = (540, 960) if job["portrait"] else (960, 540)
+        card(image, job["text"], w, h)
+        return base64.b64encode(image.getvalue()).decode("ascii")
     if job["op"] == "inspect-image":
         return inspect_image(job["data"])
     if job["op"] == "inspect-clip":

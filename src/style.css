@@ -509,13 +509,15 @@ h3 {
   container-type: size;
   overflow: hidden;
 }
-.stage video,
+.source,
+.preview-canvas,
 .sample {
   position: absolute;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
+.preview-canvas,
 .sample {
   width: min(100cqw, 177.7778cqh);
   height: auto;
@@ -527,19 +529,49 @@ h3 {
   border-radius: 4px;
   font-size: 4cqw;
 }
+.preview-canvas.portrait,
 .sample.portrait {
   aspect-ratio: 9/16;
   width: min(100cqw, 56.25cqh);
 }
+.preview-canvas {
+  background: black;
+}
+.source {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.preparing-source,
+.retry-preview {
+  display: none;
+  position: relative;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 13px;
+  background: #151824;
+}
+.preview-canvas:has([data-active="true"][data-preparing]) .preparing-source,
+.preview-canvas:has([data-active="true"][data-failed], [data-active="true"] [data-failed])
+  .retry-preview,
+.retry-preview[data-error] {
+  display: block;
+}
+.source:has(video, img) {
+  background: #151824;
+}
+.source :is(img, video),
 .sample img {
   object-fit: contain;
   position: absolute;
   width: 100%;
   height: 100%;
 }
+.source.fill :is(img, video),
 .sample.fill img {
   object-fit: cover;
 }
+.source.inset :is(img, video),
 .sample.inset img {
   width: 90%;
   height: 90%;
