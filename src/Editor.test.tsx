@@ -131,7 +131,34 @@ it("collapses each sidebar independently and restores its width and draft", asyn
     expect(right.hidden).toBe(false);
     expect(document.activeElement).toBe(button("Collapse Agent panel"));
     expect(draft()).toBe(prompt);
+    const dock = async (label: string) => {
+      await act(async () => button("Agent panel layout").click());
+      await settle();
+      const item = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ).find((option) => option.textContent?.includes(label));
+      await act(async () => item!.click());
+      await settle();
+    };
+    const layout = () => el.querySelector("main")?.dataset.agentLayout;
+    expect(layout()).toBe("right");
+    await dock("Full height on left");
+    expect(layout()).toBe("left");
+    expect(right.querySelector(".divider.left")).toBeTruthy();
+    expect(left.querySelector(".divider.right")).toBeTruthy();
+    await act(async () => {
+      right
+        .querySelector(".divider")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(right.style.width).toBe("372px");
+    await dock("Above timeline");
+    expect(layout()).toBe("above");
+    expect(localStorage.getItem("clawcut.agentLayout")).toBe("above");
+    expect(right.style.width).toBe("372px");
+    expect(draft()).toBe(prompt);
   } finally {
+    localStorage.removeItem("clawcut.agentLayout");
     await act(async () => root.unmount());
     el.remove();
     vi.unstubAllGlobals();
@@ -643,8 +670,12 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     .fn<() => Promise<boolean>>()
     .mockResolvedValueOnce(false)
     .mockResolvedValue(true);
-  const invoke = vi.fn(async (action: string, data?: { choice?: string }) => {
+  const invoke = vi.fn(async (action: string, data?: { choice?: string; enabled?: boolean }) => {
     switch (action) {
+      case "mediaNameSharing":
+        return false;
+      case "setMediaNameSharing":
+        return data?.enabled;
       case "preview":
         return "preview.mp4";
       case "settings":
@@ -702,6 +733,9 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     await act(async () => dispatch("open"));
     await settle();
     const picker = el.querySelector<HTMLSelectElement>('[aria-label="Model provider"]')!;
+    const sharing = () =>
+      el.querySelector<HTMLButtonElement>('[aria-label="Sharing & send options"]')!;
+    expect(sharing()).toBeNull();
     const choose = (value: string) =>
       act(async () => {
         picker.value = value;
@@ -779,8 +813,28 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     expect(invoke).toHaveBeenCalledWith("chooseModel", { id: "saved", choice: "@chatgpt/gpt-5.6" });
     expect(picker.value).toBe("@chatgpt/gpt-5.6");
     expect(el.querySelector(".composer")?.textContent).toContain("ChatGPT (plan)");
-    const direct = el.querySelector<HTMLInputElement>('.composer input[type="checkbox"]')!;
-    expect(direct.checked).toBe(true);
+    expect(el.querySelector(".composer input[type=checkbox]")).toBeNull();
+    await act(async () => sharing().click());
+    expect(el.querySelector("dialog")?.textContent).toContain("clip timings");
+    const direct = () => el.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
+    expect(direct().checked).toBe(true);
+    const scope = () => el.querySelector<HTMLSelectElement>("dialog select")!;
+    const setScope = async (value: string) => {
+      await act(async () => {
+        scope().value = value;
+        scope().dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await settle();
+    };
+    expect(scope().value).toBe("off");
+    await setScope("once");
+    expect(el.querySelector('[aria-label="Media names to share"]')?.textContent).toContain(
+      "Projects.mov",
+    );
+    expect(invoke.mock.calls.some(([action]) => action === "setMediaNameSharing")).toBe(false);
+    await click("Done");
+    expect(sharing().textContent).toContain("Media names included");
+    expect(draft.value).toBe("Summarize this");
     await act(async () => el.querySelector<HTMLButtonElement>(".composer .context")!.click());
     expect(el.querySelector("dialog")).toBeNull();
     expect(JSON.parse(el.querySelector(".composer pre")!.textContent).question).toBe(
@@ -796,10 +850,16 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
         provider: "chatgpt",
         model: "gpt-5.6",
         remote: true,
+        names: sample().assets.map((asset) => asset.name),
         question: "Summarize this",
       }),
     );
-    await act(async () => direct.click());
+    await act(async () => sharing().click());
+    expect(scope().value).toBe("off");
+    await setScope("project");
+    expect(invoke).toHaveBeenCalledWith("setMediaNameSharing", { id: "saved", enabled: true });
+    await act(async () => direct().click());
+    await click("Done");
     const enter = () =>
       act(async () => {
         draft.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -819,7 +879,12 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     await act(async () => el.querySelector<HTMLButtonElement>(".composer button.primary")!.click());
     await settle();
     expect(invoke.mock.calls.filter(([action]) => action === "ask")).toHaveLength(2);
-    expect(direct.checked).toBe(false);
+    await act(async () => sharing().click());
+    expect(direct().checked).toBe(false);
+    expect(scope().value).toBe("project");
+    await setScope("off");
+    expect(invoke).toHaveBeenCalledWith("setMediaNameSharing", { id: "saved", enabled: false });
+    await click("Done");
     catalog = [];
     await act(async () => picker.focus());
     await settle();
@@ -916,6 +981,14 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     await act(async () => dispatch("open"));
     await settle();
     expect(el.textContent).toContain("offline:1b");
+    const turn = el.querySelector(".conversation .message")!;
+    expect(
+      Array.from(turn.querySelectorAll(".speaker strong"), (node) => node.textContent),
+    ).toEqual(["You", "Agent"]);
+    expect(turn.querySelector(".speaker span")?.textContent).toBe("test");
+    expect(turn.querySelector("details")).toBeNull();
+    expect(el.querySelector(".suggest")).toBeNull();
+    expect(el.querySelector('[aria-label="Prompts"]')).toBeTruthy();
     const gear = el.querySelector<HTMLButtonElement>(
       '.agent .panel-title [aria-label="Agent settings"]',
     )!;

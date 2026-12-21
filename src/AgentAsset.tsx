@@ -39,9 +39,14 @@ export function AssetPicker({
 }) {
   return (
     <Menu.Root>
-      <Menu.Trigger className="context" disabled={disabled}>
+      <Menu.Trigger
+        className="context"
+        aria-label="Add asset"
+        title="Add asset"
+        disabled={disabled}
+      >
         <Paperclip />
-        Add asset
+        <span>Add asset</span>
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner

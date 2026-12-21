@@ -72,6 +72,7 @@ import { HistoryView } from "./HistoryView";
 import { Library, RenameAssetForm } from "./Library";
 import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
+import { AgentLayoutMenu, useAgentLayout } from "./AgentLayout";
 import { EditorMcp } from "./EditorMcp";
 import { useModelPreference } from "./AgentModels";
 import { Timeline } from "./Timeline";
@@ -162,7 +163,8 @@ export function Editor() {
   const [globalFolder, setGlobalFolder] = useState("");
   const [logging, setLogging] = useState<z.infer<typeof loggingSettings>>();
   const library = useSidebar(272);
-  const agent = useSidebar(312);
+  const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
+  const agentLeft = layout === "left";
   const [bottom, B] = useState(298);
   const [full, expand] = useState(false),
     [muted, mute] = useState(false);
@@ -866,10 +868,17 @@ export function Editor() {
       ))}
     </div>
   );
-  const libraryTrigger = <SidebarTrigger sidebar={library} side="left" label="Media and Notes" />;
-  const agentTrigger = <SidebarTrigger sidebar={agent} side="right" label="Agent" />;
+  const libraryTrigger = (
+    <SidebarTrigger sidebar={library} side={agentLeft ? "right" : "left"} label="Media and Notes" />
+  );
+  const agentTrigger = (
+    <SidebarTrigger sidebar={agent} side={agentLeft ? "left" : "right"} label="Agent" />
+  );
   return (
-    <main style={{ gridTemplateRows: "auto minmax(0,1fr) min(" + bottom + "px,48vh)" }}>
+    <main
+      data-agent-layout={layout}
+      style={{ gridTemplateRows: "auto minmax(0,1fr) min(" + bottom + "px,48vh)" }}
+    >
       <header className="row">
         <div className="flex items-center gap-3">
           <div className="brand">
@@ -959,6 +968,7 @@ export function Editor() {
       <div inert={!!busy} className="workspace">
         <Sidebar sidebar={library}>
           <Library
+            side={agentLeft ? "right" : "left"}
             sidebarTrigger={library.open && libraryTrigger}
             p={p}
             tab={tab}
@@ -1034,7 +1044,7 @@ export function Editor() {
         <section className={"viewer " + (full ? "full" : "")}>
           <div className="panel-title row">
             <div className="flex gap-2 items-center">
-              {!full && !library.open && libraryTrigger}
+              {!full && (agentLeft ? !agent.open && agentTrigger : !library.open && libraryTrigger)}
               <h2>{reviewing ? "Proposed cut" : "Preview"}</h2>
             </div>
             <div className="flex gap-2 items-center">
@@ -1051,7 +1061,7 @@ export function Editor() {
               <Button label="Expand preview" onClick={() => expand(!full)}>
                 {full ? <Minimize /> : <Expand />}
               </Button>
-              {!full && !agent.open && agentTrigger}
+              {!full && (agentLeft ? !library.open && libraryTrigger : !agent.open && agentTrigger)}
             </div>
           </div>
           <div className="stage" aria-label="Video preview">
@@ -1130,14 +1140,15 @@ export function Editor() {
         </section>
         <Sidebar sidebar={agent}>
           <Divider
-            axis="right"
+            axis={agentLeft ? "left" : "right"}
             label="Agent panel width"
             value={agent.width}
             min={264}
-            max={430}
+            max={max}
             change={agent.resize}
           />
           <Agent
+            layoutMenu={<AgentLayoutMenu layout={layout} change={change} />}
             sidebarTrigger={agent.open && agentTrigger}
             openSettings={() => command("agentSettings")}
             modelPreference={modelPreference}
@@ -1179,7 +1190,7 @@ export function Editor() {
           />
         </Sidebar>
       </div>
-      <div inert={!!busy || reviewing} className="relative">
+      <div inert={!!busy || reviewing} className="relative timeline-panel">
         <Divider
           axis="bottom"
           label="Timeline height"

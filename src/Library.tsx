@@ -256,6 +256,7 @@ export function RenameAssetForm({
 }
 
 export function Library({
+  side = "left",
   sidebarTrigger,
   p,
   tab,
@@ -278,6 +279,7 @@ export function Library({
   left,
   resize,
 }: {
+  side?: "left" | "right";
   sidebarTrigger?: ReactNode;
   p: Project;
   tab: string;
@@ -385,7 +387,7 @@ export function Library({
         </div>
       </Activity>
       <Divider
-        axis="left"
+        axis={side}
         label="Media panel width"
         value={left}
         min={222}

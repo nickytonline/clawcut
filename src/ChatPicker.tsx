@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
-import { Check, ChevronDown, History, SquarePen } from "lucide-react";
+import { Check, History, SquarePen } from "lucide-react";
+import { Button } from "./ui";
 import { useMemo } from "react";
 import type { RefObject } from "react";
 import { uid } from "./model";
@@ -47,14 +48,12 @@ export function ChatPicker({
     <div className="chat-picker row">
       <Menu.Root>
         <Menu.Trigger
-          className="chat-history"
+          className="btn"
           aria-label="Chat history"
-          title={current?.title ?? "Chat history"}
+          title={current ? "Chat history · " + current.title : "Chat history"}
           disabled={disabled || !chats.length}
         >
           <History />
-          <span className="truncate">{current?.title ?? "Chat history"}</span>
-          <ChevronDown />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner className="z-30" sideOffset={6} align="start" collisionPadding={8}>
@@ -94,9 +93,9 @@ export function ChatPicker({
           </Menu.Positioner>
         </Menu.Portal>
       </Menu.Root>
-      <button type="button" disabled={disabled} onClick={() => onSelect(uid())}>
-        <SquarePen /> New chat
-      </button>
+      <Button label="New chat" disabled={disabled} onClick={() => onSelect(uid())}>
+        <SquarePen />
+      </Button>
     </div>
   );
 }

@@ -40,6 +40,7 @@ import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
+import { projectIdentity, replace } from "./project-files.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
@@ -1219,6 +1220,30 @@ async function request(event, action, data) {
     }
     case "setMcpAlways":
       return (await updateSettings({ mcpAlways: z.boolean().parse(data.allow) })).mcpAlways;
+    case "mediaNameSharing":
+    case "setMediaNameSharing": {
+      // Bind consent to this folder on this device. A copied project carries no grant.
+      const { key } = await projectIdentity(s.root);
+      const dir = path.join(app.getPath("userData"), "media-name-sharing");
+      const file = path.join(dir, key + ".json");
+      if (action === "mediaNameSharing") {
+        try {
+          return z.boolean().parse(JSON.parse(await fs.readFile(file, "utf8")));
+        } catch (error) {
+          if (error.code === "ENOENT") {
+            return false;
+          }
+          throw error;
+        }
+      }
+      const enabled = z.boolean().parse(data.enabled);
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      if (session !== s) {
+        throw Error("Project changed.");
+      }
+      await replace(file, JSON.stringify(enabled) + "\n");
+      return enabled;
+    }
     case "dismissClipEdit":
       if (s.clipJob?.request === data.request) {
         s.clipJob.controller.abort();

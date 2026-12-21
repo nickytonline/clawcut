@@ -1092,6 +1092,39 @@ it("sends only matching timeline text to the chosen ChatGPT plan model without a
   }
 });
 
+it("keeps Media name consent on this device and scoped to the original project folder", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-sharing-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  const original = path.join(dir, "original");
+  const copy = path.join(dir, "copy");
+  async function open(folder, action = "open") {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await request(action);
+    return { id };
+  }
+  try {
+    await fs.mkdir(original);
+    const first = await open(original, "new");
+    expect(await request("mediaNameSharing", first)).toBe(false);
+    await expect(request("setMediaNameSharing", { ...first, enabled: "true" })).rejects.toThrow();
+    expect(await request("setMediaNameSharing", { ...first, enabled: true })).toBe(true);
+    await fs.cp(original, copy, { recursive: true });
+    const other = await open(copy);
+    expect(await request("mediaNameSharing", other)).toBe(false);
+    await expect(request("setMediaNameSharing", { ...first, enabled: false })).rejects.toThrow();
+    const reopened = await open(original);
+    expect(await request("mediaNameSharing", reopened)).toBe(true);
+    await request("setMediaNameSharing", { ...reopened, enabled: false });
+    expect(await request("mediaNameSharing", await open(original))).toBe(false);
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("remembers explicit provider choices independently of the project and projects directory", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");

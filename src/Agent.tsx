@@ -4,8 +4,12 @@ import { z } from "zod";
 import { Menu } from "@base-ui/react/menu";
 import {
   ArrowUp,
+  ArrowDown,
+  Bot,
   AudioLines,
   ChevronDown,
+  ChevronRight,
+  Cloud,
   Clock,
   ListVideo,
   MessageSquareText,
@@ -14,6 +18,7 @@ import {
   Square,
   Settings,
   TextQuote,
+  UserRound,
 } from "lucide-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -51,6 +56,7 @@ import type { useModelPreference } from "./AgentModels";
 import { AssetPicker, AssetReference } from "./AgentAsset";
 import { OpeningComparison } from "./OpeningComparison";
 import { ChatPicker } from "./ChatPicker";
+import { useMediaNameSharing } from "./useMediaNameSharing";
 
 const starters = [
   { Icon: ListVideo, label: "Summarize this cut" },
@@ -64,8 +70,33 @@ const seconds = (n: number) => Number((n / fps).toFixed(2)) + "s";
 
 const directSendKey = "clawcut.sendWithoutAsking";
 
+function ChatQuestion({ text }: { text: string }) {
+  return (
+    <>
+      <div className="speaker justify-end">
+        <UserRound aria-hidden="true" />
+        <strong>You</strong>
+      </div>
+      <div className="question">{text}</div>
+    </>
+  );
+}
+
+function AgentLabel({ model }: { model?: string }) {
+  return (
+    <div className="speaker agent-speaker">
+      <strong className="inline-flex items-center gap-1.5">
+        <Bot aria-hidden="true" />
+        Agent
+      </strong>
+      {model && <span className="min-w-0 wrap-anywhere">{model}</span>}
+    </div>
+  );
+}
+
 export function Agent({
   sidebarTrigger,
+  layoutMenu,
   openSettings,
   modelPreference,
   composer,
@@ -85,6 +116,7 @@ export function Agent({
   save,
 }: {
   sidebarTrigger: ReactNode;
+  layoutMenu: ReactNode;
   openSettings: () => void;
   modelPreference: ReturnType<typeof useModelPreference>;
   composer: RefObject<HTMLTextAreaElement | null>;
@@ -116,11 +148,14 @@ export function Agent({
   });
   const [confirming, setConfirming] = useState(false);
   // A context preview or send confirmation belongs to the model it named.
-  const [shareNames, setShareNames] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState(false);
+  const sharing = useMediaNameSharing(id);
+  const shareNames = sharing.scope !== "off" && project.assets.length > 0;
   const [previousChoice, setPreviousChoice] = useState(choice);
   if (previousChoice !== choice) {
     setPreviousChoice(choice);
-    setShareNames(false);
+    setSharingOpen(false);
+    sharing.clearOnce();
     setInspect(false);
     setConfirming(false);
   }
@@ -171,6 +206,13 @@ export function Agent({
   const missingLocal = !remote && !!choice && !models.data?.includes(choice);
   const unavailable = missingLocal || (subscription && !chatGPTModels.data?.includes(model));
   const list = useRef<HTMLDivElement>(null);
+  const [readingHistory, setReadingHistory] = useState(false);
+  const sharedText = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (inspect) {
+      sharedText.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [inspect]);
   const cancelReview = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (confirming) {
@@ -428,20 +470,40 @@ export function Agent({
     previousRequest.current = detached;
   }, [detached, refreshHistory]);
   useEffect(() => {
-    if (list.current) {
+    if (list.current && !readingHistory) {
       list.current.scrollTop = list.current.scrollHeight;
     }
-  }, [prior.data, activeChat, inProgress, proposal, error]);
+  }, [prior.data, activeChat, inProgress, proposal, error, readingHistory]);
+  // Docking, resizing and a growing draft all change the available reading space.
+  useEffect(() => {
+    const view = list.current;
+    if (!view || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (!view.clientHeight) {
+        return;
+      }
+      if (!readingHistory) {
+        view.scrollTop = view.scrollHeight;
+      } else if (view.scrollHeight <= view.clientHeight) {
+        setReadingHistory(false);
+      }
+    });
+    observer.observe(view);
+    return () => observer.disconnect();
+  }, [readingHistory]);
   function switchChat(chat: string) {
     if (inProgress || addMedia.isPending || chat === activeChat) {
       return;
     }
     dismiss();
-    setShareNames(false);
+    sharing.clearOnce();
     setReferenceId(undefined);
     changeDraft("");
     setError("");
     setSources(undefined);
+    setReadingHistory(false);
     chooseChat(chat);
     composer.current?.focus();
   }
@@ -505,6 +567,7 @@ export function Agent({
   const waiting =
     (!!referenceId && !reference) ||
     (unavailable && !localOnly) ||
+    (remote && !localOnly && sharing.pending) ||
     unknownSkill ||
     addMedia.isPending ||
     inProgress ||
@@ -532,6 +595,7 @@ export function Agent({
     }
     const request = uid();
     const chatId = activeChat ?? uid();
+    setReadingHistory(false);
     chooseChat(chatId);
     review.reset(request);
     setSources(undefined);
@@ -550,12 +614,13 @@ export function Agent({
         remote && shareNames && !localOnly ? project.assets.map((asset) => asset.name) : undefined,
       history: memory,
     });
-    setShareNames(false);
+    sharing.clearOnce();
     changeDraft("");
   }
   return (
     <aside
-      className="agent pane relative overflow-y-auto"
+      className="agent pane relative"
+      aria-label="Agent"
       onDragOver={(event) => {
         if (id && !task.isPending && event.dataTransfer.types.includes("asset")) {
           event.preventDefault();
@@ -593,9 +658,13 @@ export function Agent({
       )}
       <div className="panel-title row">
         {sidebarTrigger}
-        <h2 className="mr-auto">Agent</h2>
+        <h2>Agent</h2>
         {id && (
-          <small role="status" className="text-[12px] text-zinc-400" title="OpenClaw Gateway">
+          <small
+            role="status"
+            className="truncate text-[12px] text-zinc-400"
+            title="OpenClaw Gateway"
+          >
             {
               {
                 restarting: "Restarting…",
@@ -607,25 +676,38 @@ export function Agent({
             }
           </small>
         )}
-        <Button label="Agent settings" onClick={openSettings}>
-          <Settings />
-        </Button>
+        <div className="ml-auto flex items-center">
+          {id && (
+            <ChatPicker
+              history={prior.data}
+              active={activeChat}
+              disabled={inProgress || addMedia.isPending}
+              onSelect={switchChat}
+              composer={composer}
+            />
+          )}
+          {layoutMenu}
+          <Button label="Agent settings" onClick={openSettings}>
+            <Settings />
+          </Button>
+        </div>
       </div>
-      {id && (
-        <ChatPicker
-          history={prior.data}
-          active={activeChat}
-          disabled={inProgress || addMedia.isPending}
-          onSelect={switchChat}
-          composer={composer}
-        />
-      )}
-      <div ref={list} className="min-h-16 grow overflow-auto px-4 pb-3">
+      <div
+        ref={list}
+        className="conversation"
+        role="log"
+        aria-label="Agent conversation"
+        onScroll={(event) => {
+          const view = event.currentTarget;
+          if (view.clientHeight) {
+            setReadingHistory(view.scrollHeight - view.scrollTop - view.clientHeight > 32);
+          }
+        }}
+      >
         {!messages?.length && !inProgress ? (
           <div className="welcome">
-            <h3>How can I help?</h3>
-            <p>Ask about your timeline, suggest edits, or work through review notes.</p>
-            {starters.map(({ Icon, label }) => (
+            <h3>What would you like to edit?</h3>
+            {starters.slice(0, 2).map(({ Icon, label }) => (
               <button
                 type="button"
                 className="suggest"
@@ -640,21 +722,22 @@ export function Agent({
           </div>
         ) : (
           messages?.map((m, i) => (
-            <div key={i} className="message">
-              <strong>{m.question}</strong>
+            <div key={m.chatId + (m.completedAt ?? i)} className="message">
+              <ChatQuestion text={m.question} />
+              <AgentLabel model={m.model} />
               <p>{m.answer}</p>
               {id && m.skillDraft && <SkillDraftReview id={id} draft={m.skillDraft} />}
-              {m.review && (
+              {m.review && proposal?.request !== m.review.request && (
                 <div className="edit-record">
                   <b>
-                    {proposal?.request === m.review.request
-                      ? "Proposed"
-                      : {
-                          applied: "Applied",
-                          undone: "Undone",
-                          dismissed: "Dismissed",
-                          unapplied: "Not applied",
-                        }[m.review.outcome]}
+                    {
+                      {
+                        applied: "Applied",
+                        undone: "Undone",
+                        dismissed: "Dismissed",
+                        unapplied: "Not applied",
+                      }[m.review.outcome]
+                    }
                   </b>
                   {m.review.changes.map((change, index) => {
                     const clip = project.clips.find((c) => c.id === change.clipId);
@@ -668,7 +751,6 @@ export function Agent({
                   })}
                 </div>
               )}
-              <small>{m.model}</small>
             </div>
           ))
         )}
@@ -684,7 +766,8 @@ export function Agent({
         )}
         {requestId && (
           <div className="message">
-            {task.isPending && <strong>{task.variables.question}</strong>}
+            {task.isPending && <ChatQuestion text={task.variables.question} />}
+            <AgentLabel />
             <p role="status">
               {stopping
                 ? "Stopping…"
@@ -980,6 +1063,11 @@ export function Agent({
           </div>
         )}
       </div>
+      {readingHistory && (
+        <button type="button" className="latest soft" onClick={() => setReadingHistory(false)}>
+          <ArrowDown /> Latest
+        </button>
+      )}
       {proposal?.composition && comparison === proposal.request && id && (
         <Modal
           title="Review sequence"
@@ -1031,73 +1119,29 @@ export function Agent({
           </button>
         )}
         {remote && !localOnly && !unavailable && (
-          <div className="mb-2 border-b border-zinc-700 pb-2 text-[12px] text-zinc-300">
-            <strong className="text-zinc-100">{destination}</strong>{" "}
-            {webChoice ? (
-              <>
-                receives your message with the URL hidden to choose a web tool. If no web tool is
-                needed, the usual editor context may follow.
-              </>
-            ) : composing ? (
-              <>
-                receives your message, canvas settings
-                {memory?.brief?.proposal && " and the full prior brief and proposal"}. Media stays
-                local.
-              </>
-            ) : (
-              <>
-                requests include your message, clip timings, settings and notes
-                {memory && ", recent chat and edit outcomes"}
-                {activeSkill && ", plus skill instructions"}
-                {reference && ", and asset metadata"}. Media stays local.
-              </>
-            )}
-            <label className="mt-1.5 flex cursor-pointer items-center gap-2">
-              <input
-                type="checkbox"
-                checked={directSend}
-                disabled={task.isPending}
-                onChange={(e) => {
-                  setConfirming(false);
-                  setDirectSend(e.target.checked);
-                  try {
-                    localStorage.setItem(directSendKey, String(e.target.checked));
-                  } catch {
-                    setError(
-                      "Couldn’t save this preference. It applies until you close the project.",
-                    );
-                  }
-                }}
-              />
-              Send without asking
-            </label>
-            <details className="mt-1">
-              <summary>Agent tools · sharing details</summary>
-              Up to eight steps can share Media IDs, types, timing, dimensions, audio flags, matches
-              to your words, numeric frame checks and tool results with {destination}. Footage, OCR
-              text and paths stay local. Mentioning Global assets allows the same metadata for that
-              library. Global names stay local.
-              {project.assets.length > 0 && (
-                <label className="mt-1 flex gap-2">
-                  <input
-                    type="checkbox"
-                    checked={shareNames}
-                    disabled={task.isPending}
-                    onChange={(e) => {
-                      setConfirming(false);
-                      setShareNames(e.target.checked);
-                    }}
-                  />
-                  Include Media names for this request
-                </label>
-              )}
-            </details>
-            {shareNames && (
-              <div className="max-h-20 overflow-auto break-all">
-                Names available to {destination} · {project.assets.map((a) => a.name).join(", ")}
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            className="sharing-summary"
+            aria-haspopup="dialog"
+            aria-label="Sharing & send options"
+            title="Sharing & send options"
+            onClick={() => setSharingOpen(true)}
+          >
+            <Cloud />
+            <span>
+              <strong>{destination}</strong> ·{" "}
+              {webChoice
+                ? "Message with URL hidden"
+                : composing
+                  ? memory?.brief?.proposal
+                    ? "Message, canvas & full prior brief and proposal"
+                    : "Message & canvas"
+                  : "Message & timeline"}
+              {shareNames && <b className="text-amber-200"> · Media names included</b>}
+              {sharing.error && <b className="text-amber-200"> · Check sharing settings</b>}
+            </span>
+            <ChevronRight className="ml-auto" />
+          </button>
         )}
         {id && !remote && (missingLocal || models.isError || models.data?.length === 0) && (
           <button type="button" className="context" onClick={() => void models.refetch()}>
@@ -1196,18 +1240,25 @@ export function Agent({
             }
           }}
         />
-        <div className="flex flex-wrap items-center justify-between gap-0.5">
+        <div className="composer-tools">
           <button
             type="button"
             className="context"
+            aria-label="Timeline context"
+            title="Timeline context"
             aria-expanded={remote ? inspect : undefined}
             onClick={() => setInspect(!inspect)}
           >
-            <ListVideo /> Timeline context
+            <ListVideo /> <span>Timeline context</span>
           </button>
           <Menu.Root>
-            <Menu.Trigger className="context" disabled={task.isPending}>
-              <TextQuote /> Prompts
+            <Menu.Trigger
+              className="context"
+              aria-label="Prompts"
+              title="Prompts"
+              disabled={task.isPending}
+            >
+              <TextQuote /> <span>Prompts</span>
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner
@@ -1303,32 +1354,6 @@ export function Agent({
             />
           )}
         </div>
-        {remote && inspect && !localOnly && (
-          <>
-            {webChoice && (
-              <>
-                <h3>Web tool selection</h3>
-                <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {JSON.stringify(JSON.parse(webChoice), null, 2)}
-                </pre>
-                <h3>Editor context if no web tool is needed</h3>
-              </>
-            )}
-            {selected && clip && (
-              <div className="my-1 truncate text-[11px] text-zinc-300">
-                Selected locally · {asset?.name ?? clip.card} · {clip.track}
-              </div>
-            )}
-            <pre
-              className="my-2 max-h-40 overflow-auto rounded bg-zinc-950/50 p-2 text-[11px] whitespace-pre-wrap select-text [overflow-wrap:anywhere]"
-              tabIndex={0}
-              role="region"
-              aria-label="Text shared with the provider"
-            >
-              {JSON.stringify(JSON.parse(prompt), null, 2)}
-            </pre>
-          </>
-        )}
         <div className="row mt-2">
           <div className="provider">
             <span className={remote ? "remote" : ""} />
@@ -1400,6 +1425,33 @@ export function Agent({
             )
           )}
         </div>
+        {remote && inspect && !localOnly && (
+          <div
+            ref={sharedText}
+            tabIndex={0}
+            role="region"
+            aria-label="Text shared with the provider"
+            className="my-2 max-h-[min(160px,32cqh)] overflow-auto rounded bg-zinc-950/50 p-2 text-[12px] select-text"
+          >
+            {webChoice && (
+              <>
+                <h3>Web tool selection</h3>
+                <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {JSON.stringify(JSON.parse(webChoice), null, 2)}
+                </pre>
+                <h3>Editor context if no web tool is needed</h3>
+              </>
+            )}
+            {selected && clip && (
+              <div className="my-1 truncate text-[11px] text-zinc-300">
+                Selected locally · {asset?.name ?? clip.card} · {clip.track}
+              </div>
+            )}
+            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {JSON.stringify(JSON.parse(prompt), null, 2)}
+            </pre>
+          </div>
+        )}
         {confirming && (
           <div className="mt-2 border-t border-zinc-700 pt-2 text-[12px]">
             <div role="status" className="mb-2 [overflow-wrap:anywhere]">
@@ -1496,6 +1548,116 @@ export function Agent({
             </div>
           </Modal>
         )}
+      {sharingOpen && remote && !localOnly && !unavailable && (
+        <Modal title="Sharing & send options" close={() => setSharingOpen(false)}>
+          <div className="sharing-details">
+            <h3>
+              {destination} · {model}
+            </h3>
+            <p>
+              {webChoice ? (
+                <>
+                  To choose a web tool, the model receives your message with the URL hidden. If no
+                  tool is needed, it may also receive the editor context shown in Timeline context.
+                </>
+              ) : composing ? (
+                <>
+                  The model receives your message, canvas settings
+                  {memory?.brief?.proposal && " and the full prior brief and proposal"}.
+                </>
+              ) : (
+                <>
+                  The model receives your message, clip timings, settings and notes
+                  {memory && ", recent chat and edit outcomes"}
+                  {activeSkill && ", skill instructions"}
+                  {reference && ", and asset metadata"}.
+                </>
+              )}
+            </p>
+            <h3>What tools can share</h3>
+            <p>
+              Up to eight steps can share Media IDs, types, timing, dimensions, audio flags, matches
+              to your words, numeric frame checks and tool results. Mentioning Global assets allows
+              the same metadata for that library.
+            </p>
+            <p>Footage, recognized text, file paths and Global asset names stay local.</p>
+            <div className="border-t border-zinc-700 pt-3">
+              <label className="my-1.5 flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={directSend}
+                  disabled={task.isPending}
+                  onChange={(e) => {
+                    setConfirming(false);
+                    setDirectSend(e.target.checked);
+                    try {
+                      localStorage.setItem(directSendKey, String(e.target.checked));
+                    } catch {
+                      setError(
+                        "Couldn’t save this preference. It applies until you close the project.",
+                      );
+                    }
+                  }}
+                />
+                Send without asking
+              </label>
+
+              <div className="ml-6 mb-3 text-[12px] text-zinc-400">
+                Applies across projects and remote providers on this device.
+              </div>
+              <label className="flex flex-wrap items-center justify-between gap-2">
+                Share Media names
+                <select
+                  className="border border-zinc-600"
+                  value={sharing.scope}
+                  disabled={task.isPending || sharing.pending || !id}
+                  onChange={(e) => {
+                    setConfirming(false);
+                    sharing.change(e.target.value);
+                  }}
+                >
+                  <option value="off">Off</option>
+                  <option value="once">This request only</option>
+                  <option value="project">Always for this project</option>
+                </select>
+              </label>
+              <div className="mt-2 text-[12px] text-zinc-400">
+                This covers all project assets. “Always” includes future additions and applies to
+                both remote providers on this device.
+              </div>
+              {sharing.error && (
+                <div role="alert">
+                  Couldn’t confirm the saved preference. Check it again before reopening this
+                  project.
+                  <button
+                    type="button"
+                    className="soft"
+                    disabled={sharing.pending}
+                    onClick={sharing.retry}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {shareNames && (
+                <div
+                  className="mt-2 max-h-24 overflow-auto rounded bg-zinc-950/50 p-2 wrap-anywhere select-text"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Media names to share"
+                >
+                  {project.assets.map((asset) => asset.name).join(", ")}
+                </div>
+              )}
+            </div>
+            <div className="mt-5 flex justify-end">
+              <button type="button" className="primary" onClick={() => setSharingOpen(false)}>
+                Done
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {!remote && inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
           {webChoice && (
