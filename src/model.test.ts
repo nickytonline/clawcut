@@ -9,6 +9,9 @@ import {
   time,
   addClip,
   addCard,
+  projectAssets,
+  moveToGlobal,
+  releaseUnusedSources,
   removeAssets,
   renameAsset,
   removeClips,
@@ -25,6 +28,15 @@ describe("project operations", () => {
     expect(compile(next)).toEqual(compile(p));
     expect(() => renameAsset(first, "  ")).toThrow();
     expect(() => renameAsset(first, "x".repeat(256))).toThrow();
+  });
+  it("keeps moved sources only as long as their timeline clips need them", () => {
+    const p = sample();
+    const moved = projectSchema.parse(moveToGlobal(p, "a0"));
+    expect(projectAssets(moved)).toEqual(p.assets.slice(1));
+    expect(compile(moved)).toEqual(compile(p));
+    const unused = removeClips(moved, new Set(["c0"]));
+    expect(releaseUnusedSources(unused).assets).toEqual(p.assets.slice(1));
+    expect(moveToGlobal(removeClips(p, new Set(["c0"])), "a0").assets).toEqual(p.assets.slice(1));
   });
   it("removes all uses of one asset by ID and keeps pinned notes at their previous times", () => {
     const p = sample();

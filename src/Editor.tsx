@@ -45,6 +45,9 @@ import {
   compile,
   fps,
   noteFrame,
+  projectAssets,
+  moveToGlobal,
+  releaseUnusedSources,
   removeAssets,
   renameAsset,
   removeClips,
@@ -219,6 +222,7 @@ export function Editor() {
     queryFn: async () => z.array(assetSchema).parse(await desktop.invoke("globalAssets", { id })),
   });
   const targetAsset = (globalTab ? globals.data : p.assets)?.find((asset) => asset.id === assetId);
+  const inUse = targetAsset && p.clips.some((clip) => clip.asset === targetAsset.id);
   const removal =
     modal === "removeAllAssets" ? "all" : modal === "removeAsset" && !globalTab && targetAsset;
   const source = p.assets.find((a) => a.id === picked?.asset);
@@ -354,6 +358,7 @@ export function Editor() {
       if (busy && !fromImport) {
         return false;
       }
+      next = releaseUnusedSources(next);
       projectSchema.parse(next);
       stop();
       projectStore.getState().edit(next);
@@ -373,15 +378,23 @@ export function Editor() {
     networkMode: "always",
     mutationFn: async (
       change:
-        | { action: "promoteAsset"; asset: Asset }
+        | { action: "promoteAsset"; asset: Asset; move?: boolean }
         | { action: "renameGlobalAsset"; assetId: string; name: string }
-        | { action: "deleteGlobalAsset" | "importGlobalAsset"; assetId: string },
+        | { action: "importGlobalAsset"; assetId: string; move?: boolean }
+        | { action: "deleteGlobalAsset"; assetId: string },
     ) => {
-      const { action, ...data } = change;
+      const { action } = change;
       if (action === "importGlobalAsset" && p.assets.length >= 500) {
         throw Error("Remove an asset before adding more. Projects support up to 500 assets.");
       }
-      const result = await invoke(action, data);
+      const result = await invoke(
+        action,
+        action === "promoteAsset"
+          ? { asset: change.asset }
+          : action === "renameGlobalAsset"
+            ? { assetId: change.assetId, name: change.name }
+            : { assetId: change.assetId },
+      );
       return action === "deleteGlobalAsset" ? undefined : assetSchema.parse(result);
     },
     onMutate: () => {
@@ -395,13 +408,28 @@ export function Editor() {
         if (projectStore.getState().revision !== revision) {
           throw Error("Project changed. Add the global asset again.");
         }
-        if (edit({ ...p, assets: [...p.assets, asset] }, true)) {
-          changeTab("Media");
+        const next = { ...p, assets: [...p.assets, asset] };
+        if (!edit(next, true)) {
+          return;
         }
-      } else {
-        await client.invalidateQueries({ queryKey: globalKey });
-        changeTab("Global");
+        changeTab("Media");
+        if (change.move) {
+          // Only retire the global copy once the project manifest points to its own media.
+          await pendingSave();
+          await save(next);
+          await invoke("deleteGlobalAsset", { assetId: change.assetId });
+          await client.invalidateQueries({ queryKey: globalKey });
+        }
+        return;
       }
+      if (change.action === "promoteAsset" && change.move) {
+        if (projectStore.getState().revision !== revision) {
+          throw Error("Project changed. The global copy was added and the project asset was kept.");
+        }
+        edit(moveToGlobal(p, change.asset.id), true);
+      }
+      await client.invalidateQueries({ queryKey: globalKey });
+      changeTab("Global");
     },
     onError: (error) => fail(displayError(error)),
     onSettled: () => status(""),
@@ -749,7 +777,7 @@ export function Editor() {
   );
   function removalDialog(target: Asset | "all") {
     const all = target === "all";
-    const ids = new Set(all ? p.assets.map((asset) => asset.id) : [target.id]);
+    const ids = new Set(all ? projectAssets(p).map((asset) => asset.id) : [target.id]);
     const next = removeAssets(p, ids);
     const uses = p.clips.length - next.clips.length;
     const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
@@ -925,6 +953,14 @@ export function Editor() {
               ) : null
             }
             thumb={globalTab ? (a) => "cut://" + id + "/global/" + a.id + ".jpg" : thumb}
+            move={
+              id
+                ? (asset) => {
+                    setAssetId(asset.id);
+                    command("moveAsset");
+                  }
+                : undefined
+            }
             promote={
               id ? (asset) => globalEdit.mutate({ action: "promoteAsset", asset }) : undefined
             }
@@ -1093,7 +1129,7 @@ export function Editor() {
               if (projectStore.getState().revision !== revision || !edit(next)) {
                 return false;
               }
-              agentEdits.set(next, request);
+              agentEdits.set(projectStore.getState().project, request);
               record.mutate({ request, outcome: "applied" });
               return true;
             }}
@@ -1176,6 +1212,41 @@ export function Editor() {
                   })
             }
           />,
+        )}
+      {modal === "moveAsset" &&
+        targetAsset &&
+        dialog(
+          globalTab ? "Move to project?" : "Move to Global assets?",
+          <>
+            <p className="wrap-anywhere">
+              <strong>{targetAsset.name}</strong>
+            </p>
+            <p className="mt-2">
+              {globalTab
+                ? "Clawcut will save this project, including any unsaved edits, before deleting the global copy. Undo won’t restore the global copy."
+                : inUse
+                  ? "This asset will move from Assets to Global assets. Existing clips will keep playing from the media saved in this project."
+                  : "This asset will move from Assets to Global assets, where you can use it in any project on this device."}
+            </p>
+            <div className="mt-5 flex justify-end gap-3">
+              <button type="button" className="soft" onClick={() => show("")}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() =>
+                  globalEdit.mutate(
+                    globalTab
+                      ? { action: "importGlobalAsset", assetId: targetAsset.id, move: true }
+                      : { action: "promoteAsset", asset: targetAsset, move: true },
+                  )
+                }
+              >
+                {globalTab ? "Save and move" : "Move to Global assets"}
+              </button>
+            </div>
+          </>,
         )}
       {globalTab &&
         modal === "removeAsset" &&
@@ -1295,7 +1366,8 @@ export function Editor() {
           "Keyboard shortcuts",
           Object.entries({
             ...keys,
-            "Shift + F10": "timeline menu",
+            "Shift + F10": "asset or timeline menu",
+            F2: "rename focused asset",
             "↑ / ↓": "agent prompt history (start empty)",
             "⌘ / Ctrl Z": "undo",
             "⇧ ⌘ / Ctrl Z": "redo",

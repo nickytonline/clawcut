@@ -29,6 +29,7 @@ import {
   animationIntent,
   projectSchema,
   assetSchema,
+  projectAssets,
   mediaJob,
   compile,
   fps,
@@ -1269,7 +1270,7 @@ export function Agent({
           </Menu.Root>
           {id && (
             <AssetPicker
-              assets={project.assets}
+              assets={projectAssets(project)}
               id={id}
               attach={attach}
               composer={composer}

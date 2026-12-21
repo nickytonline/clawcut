@@ -19,6 +19,8 @@ export const assetSchema = z
     id,
     name: assetName,
     originalName: assetName.optional(),
+    // A moved asset can still supply media to clips in a portable project.
+    timelineOnly: z.literal(true).optional(),
     path: z.string().regex(/^media\/[a-zA-Z0-9_-]+\.[a-z0-9]{1,8}$/),
     kind: z.enum(["video", "image", "audio"]),
     frames: length,
@@ -190,6 +192,25 @@ export function renameAsset(asset: Asset, value: string): Asset {
   const originalName = asset.originalName ?? asset.name;
   return { ...asset, name, originalName: name === originalName ? undefined : originalName };
 }
+export function projectAssets(p: Project) {
+  return p.assets.filter((a) => !a.timelineOnly);
+}
+
+export function moveToGlobal(p: Project, assetId: string): Project {
+  const inUse = p.clips.some((clip) => clip.asset === assetId);
+  return {
+    ...p,
+    assets: inUse
+      ? p.assets.map((a) => (a.id === assetId ? { ...a, timelineOnly: true } : a))
+      : p.assets.filter((a) => a.id !== assetId),
+  };
+}
+
+export function releaseUnusedSources(p: Project): Project {
+  const assets = p.assets.filter((a) => !a.timelineOnly || p.clips.some((c) => c.asset === a.id));
+  return assets.length === p.assets.length ? p : { ...p, assets };
+}
+
 export function removeAssets(p: Project, assetIds: Set<string>): Project {
   const uses = p.clips.filter((clip) => clip.asset && assetIds.has(clip.asset));
   return {

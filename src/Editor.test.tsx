@@ -183,6 +183,69 @@ it("renames an asset and its timeline labels in one undoable edit", async () => 
   }
 });
 
+async function assetMenu(target: HTMLElement, label: string, keyboard = false) {
+  await act(async () => {
+    target.focus();
+    target.dispatchEvent(
+      keyboard
+        ? new KeyboardEvent("keydown", {
+            key: "F10",
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        : new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }),
+    );
+  });
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[aria-label="Asset actions"] [role=menuitem]'),
+  ).find((entry) => entry.textContent?.includes(label));
+  expect(item).toBeTruthy();
+  await act(async () => item!.click());
+}
+
+it("places a selected asset by dragging to a track without a click edit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const data = new Map<string, string>();
+  const drag = (target: Element, type: string) =>
+    act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 20 });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { setData: data.set.bind(data), getData: data.get.bind(data) },
+      });
+      target.dispatchEvent(event);
+    });
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    const thumbnail = el.querySelector<HTMLButtonElement>('[aria-label="Select Projects.mov"]')!;
+    await act(async () => thumbnail.click());
+    await drag(thumbnail, "dragstart");
+    expect(data.get("asset")).toBe("a1");
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    vi.spyOn(el.querySelector(".canvas")!, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 1080, 240),
+    );
+    await drag(el.querySelector(".canvas .lane.video")!, "drop");
+    expect(el.querySelectorAll(".clip")).toHaveLength(7);
+    expect(el.querySelector(".canvas .lane.video .clip")?.getAttribute("aria-label")).toContain(
+      "Projects.mov",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("confirms asset removal and undoes all timeline uses together", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
@@ -190,7 +253,7 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
   const root = createRoot(el);
   const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
   const click = (selector: string) => act(async () => button(selector).click());
-  const add = '[aria-label="Add Projects.mov to timeline"]';
+  const add = '[aria-label="Select Projects.mov"]';
   const remove = '[aria-label="Remove Projects.mov from project"]';
   try {
     await act(async () => {
@@ -209,6 +272,11 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
     await click("dialog .soft");
     expect(el.querySelectorAll(".clip")).toHaveLength(6);
     await click(add);
+    expect(button(add).getAttribute("aria-pressed")).toBe("true");
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    expect(button('[aria-label^="Undo"]').disabled).toBe(true);
+    expect(button(".asset-action").textContent).toContain("Append to timeline");
+    await click(".asset-action");
     await click(remove);
     expect(el.querySelector("dialog")?.textContent).toContain("2 timeline clips");
     await click("dialog .primary");
@@ -243,7 +311,7 @@ it("confirms deleting even hidden assets and restores them and their clips in on
         </QueryClientProvider>,
       ),
     );
-    await click('[aria-label="Add Projects.mov to timeline"]');
+    await assetMenu(button('[aria-label="Select Projects.mov"]'), "Append to timeline", true);
     const input = el.querySelector<HTMLInputElement>('[aria-label="Search media"]')!;
     const search = (value: string) =>
       act(async () => {
@@ -337,7 +405,11 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
     );
     await settle();
     expect(invoke).not.toHaveBeenCalledWith("globalAssets", expect.anything());
-    await click('[aria-label="Promote Dashboard.mov to Global assets"]');
+    await assetMenu(
+      el.querySelector<HTMLElement>('[aria-label="Select Dashboard.mov"]')!,
+      "Copy to Global assets",
+    );
+    await settle();
     expect(invoke).toHaveBeenCalledWith("promoteAsset", { id: "demo", asset: source });
     expect(el.querySelector(".tabs [aria-pressed=true]")?.textContent).toBe("Global assets");
     expect(el.querySelector(".thumbnail img")?.getAttribute("src")).toBe(
@@ -357,7 +429,9 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
       name: "Intro",
     });
     expect(el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')?.disabled).toBe(true);
-    await click('[aria-label="Add Intro to project"]');
+    await click('[aria-label="Select Intro"]');
+    expect(invoke).not.toHaveBeenCalledWith("importGlobalAsset", expect.anything());
+    await click(".asset-action");
     expect(invoke).toHaveBeenCalledWith("importGlobalAsset", { id: "demo", assetId: "global" });
     expect(el.querySelectorAll(".asset")).toHaveLength(7);
     expect(el.querySelectorAll(".clip")).toHaveLength(6);
@@ -373,8 +447,8 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
     expect(invoke).toHaveBeenCalledWith("deleteGlobalAsset", { id: "demo", assetId: "global" });
     expect(el.querySelectorAll(".asset")).toHaveLength(0);
     await click(".tabs button:first-child");
-    expect(el.querySelector('[aria-label="Add Dashboard.mov to timeline"]')).toBeTruthy();
-    expect(el.querySelector('[aria-label="Add Intro to timeline"]')).toBeTruthy();
+    expect(el.querySelector('[aria-label="Select Dashboard.mov"]')).toBeTruthy();
+    expect(el.querySelector('[aria-label="Select Intro"]')).toBeTruthy();
     await click('[aria-label^="Undo"]');
     expect(el.querySelectorAll(".asset")).toHaveLength(6);
   } finally {
@@ -384,6 +458,93 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
     vi.unstubAllGlobals();
   }
 });
+
+it.each([false, true])(
+  "moves a used asset without changing clips and saves before retiring a global asset (save fails: %s)",
+  async (failSave) => {
+    const { sample } = await import("./sample");
+    const project = sample();
+    const source = project.assets[1];
+    const global = { ...source, id: "shared", path: "media/shared.mov" };
+    const copy = { ...source, id: "returned", path: "media/returned.mov" };
+    const invoke = vi.fn(async (action: string) => {
+      switch (action) {
+        case "bootstrap":
+          return { id: "demo", project };
+        case "settings":
+          return { autosave: false };
+        case "preview":
+          return "preview.mp4";
+        case "changed":
+          return false;
+        case "promoteAsset":
+          return global;
+        case "globalAssets":
+          return [global];
+        case "importGlobalAsset":
+          return copy;
+        case "save":
+          if (failSave) {
+            throw Error("Could not save");
+          }
+          return undefined;
+        default:
+          return [];
+      }
+    });
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
+    const click = async (selector: string) => {
+      await act(async () => button(selector).click());
+      await settle();
+    };
+    try {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <Editor />
+          </QueryClientProvider>,
+        ),
+      );
+      await settle();
+      await assetMenu(button('[aria-label="Select Projects.mov"]'), "Move to Global assets");
+      expect(button("dialog .primary").textContent).toBe("Move to Global assets");
+      expect(el.querySelector("dialog")?.textContent).toContain("Existing clips will keep playing");
+      await click("dialog .primary");
+      expect(invoke).toHaveBeenCalledWith("promoteAsset", { id: "demo", asset: source });
+      await click(".tabs button:first-child");
+      expect(el.querySelectorAll(".asset")).toHaveLength(5);
+      expect(el.querySelectorAll(".clip")).toHaveLength(6);
+      expect(el.querySelector('.clip[aria-label^="Projects.mov"]')).toBeTruthy();
+      await click('[aria-label^="Undo"]');
+      expect(el.querySelectorAll(".asset")).toHaveLength(6);
+      await click('[aria-label^="Redo"]');
+      await click(".tabs button:nth-child(2)");
+      await assetMenu(button('[aria-label="Select Projects.mov"]'), "Move to project");
+      await click("dialog .primary");
+      const actions = invoke.mock.calls.map(([action]) => action);
+      expect(actions).toContain("save");
+      if (failSave) {
+        expect(actions).not.toContain("deleteGlobalAsset");
+        expect(el.textContent).toContain("Could not save");
+      } else {
+        expect(actions.indexOf("deleteGlobalAsset")).toBeGreaterThan(actions.indexOf("save"));
+      }
+      expect(el.querySelectorAll(".clip")).toHaveLength(6);
+      expect(el.querySelectorAll(".asset")).toHaveLength(6);
+    } finally {
+      await act(async () => root.unmount());
+      el.remove();
+      pause.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("exports from the toolbar and File menu without opening a dialog in the editor", async () => {
   const { sample } = await import("./sample");

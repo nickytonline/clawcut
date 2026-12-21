@@ -1,8 +1,11 @@
 import { Activity, useEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
+import { ContextMenu } from "@base-ui/react/context-menu";
 import { Menu } from "@base-ui/react/menu";
 import {
   BookPlus,
+  ArrowRightLeft,
+  Copy,
   Check,
   Funnel,
   X,
@@ -19,7 +22,7 @@ import {
   FileText,
   Trash2,
 } from "lucide-react";
-import { time, noteFrame, friendlyName } from "./model";
+import { time, noteFrame, friendlyName, projectAssets } from "./model";
 import type { Project, Note, Asset, Clip } from "./model";
 import { Button, Divider, Wave } from "./ui";
 
@@ -266,6 +269,7 @@ export function Library({
   globalAssets,
   globalStatus,
   promote,
+  move,
   add,
   remove,
   rename,
@@ -287,6 +291,7 @@ export function Library({
   globalAssets?: Array<Asset>;
   globalStatus?: ReactNode;
   promote?: (a: Asset) => void;
+  move?: (a: Asset) => void;
   add: (a: Asset, t?: Clip["track"]) => void;
   remove: (a: Asset) => void;
   rename: (a: Asset) => void;
@@ -332,13 +337,14 @@ export function Library({
           <AssetGrid
             key={global ? "global" : "project"}
             global={global}
-            items={global ? (globalAssets ?? []) : p.assets}
+            items={global ? (globalAssets ?? []) : projectAssets(p)}
             command={command}
             thumb={thumb}
             add={add}
             remove={remove}
             rename={rename}
             promote={promote}
+            move={move}
           />
         ))}
       <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
@@ -390,6 +396,10 @@ export function Library({
   );
 }
 
+function isElement(target: EventTarget | null): target is Element {
+  return !!target && "nodeType" in target && target.nodeType === Node.ELEMENT_NODE;
+}
+
 function AssetGrid({
   items,
   global,
@@ -399,13 +409,15 @@ function AssetGrid({
   remove,
   rename,
   promote,
+  move,
 }: Pick<
   ComponentProps<typeof Library>,
-  "command" | "thumb" | "add" | "remove" | "rename" | "promote"
+  "command" | "thumb" | "add" | "remove" | "rename" | "promote" | "move"
 > & {
   global: boolean;
   items: Array<Asset>;
 }) {
+  const [selected, select] = useState<string>();
   const [search, setSearch] = useState("");
   const [type, setType] = useState<MediaType>("all");
   const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
@@ -415,6 +427,12 @@ function AssetGrid({
       (type === "all" || a.kind === type) &&
       (a.name.toLowerCase().includes(query) || a.originalName?.toLowerCase().includes(query)),
   );
+  const current = assets.find((a) => a.id === selected);
+  const appendLabel = global
+    ? "Copy to project"
+    : current?.kind === "audio"
+      ? "Append to Voice"
+      : "Append to timeline";
   return (
     <>
       <div className="row p-3 gap-2">
@@ -452,81 +470,162 @@ function AssetGrid({
         </div>
       )}
       <div className="grow overflow-auto px-3">
-        <div className="assets">
-          {assets.map((a) => (
-            <div
-              className="asset relative"
-              key={a.id}
-              onKeyDown={(event) => {
-                if (event.key === "F2") {
-                  event.preventDefault();
-                  rename(a);
-                }
-                if (event.key === "Delete" || event.key === "Backspace") {
-                  event.preventDefault();
-                  remove(a);
-                }
-              }}
-            >
-              <button
-                type="button"
-                className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
-                draggable={!global}
-                onDragStart={
-                  global ? (e) => e.preventDefault() : (e) => e.dataTransfer.setData("asset", a.id)
-                }
-                title={"Add " + a.name + (global ? " to project" : " to timeline")}
-                aria-label={"Add " + a.name + (global ? " to project" : " to timeline")}
-                onClick={() => add(a)}
+        <ContextMenu.Root
+          onOpenChange={(open, details) => {
+            if (!open) {
+              return;
+            }
+            const target = details.event.target;
+            const id =
+              isElement(target) && target.closest<HTMLElement>("[data-asset-id]")?.dataset.assetId;
+            if (id) {
+              select(id);
+            } else {
+              details.cancel();
+            }
+          }}
+        >
+          <ContextMenu.Trigger className="assets">
+            {assets.map((a) => (
+              <div
+                className="asset relative"
+                key={a.id}
+                data-asset-id={a.id}
+                onKeyDown={(event) => {
+                  if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+                    event.preventDefault();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    event.currentTarget.dispatchEvent(
+                      new MouseEvent("contextmenu", {
+                        bubbles: true,
+                        cancelable: true,
+                        button: 2,
+                        clientX: rect.left + rect.width / 2,
+                        clientY: rect.top + rect.height / 2,
+                      }),
+                    );
+                  }
+                  if (event.key === "F2") {
+                    event.preventDefault();
+                    rename(a);
+                  }
+                  if (event.key === "Delete" || event.key === "Backspace") {
+                    event.preventDefault();
+                    remove(a);
+                  }
+                }}
               >
-                {a.kind === "audio" ? (
-                  <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
-                ) : (
-                  <img alt="" src={thumb(a)} />
-                )}
-                <span>{time(a.frames).slice(3, 8)}</span>
-              </button>
-              {!global && promote && (
-                <Button
-                  className="promote-asset"
-                  label={"Promote " + a.name + " to Global assets"}
-                  onClick={() => promote(a)}
-                >
-                  <BookPlus />
-                </Button>
-              )}
-              <Button
-                className="remove-asset"
-                label={
-                  global
-                    ? "Delete " + a.name + " from Global assets"
-                    : "Remove " + a.name + " from project"
-                }
-                onClick={() => remove(a)}
-              >
-                <Trash2 />
-              </Button>
-              <div className="filename">
-                {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
                 <button
                   type="button"
-                  className="asset-name"
-                  aria-label={"Rename " + a.name}
-                  title={"Rename " + a.name + " (F2)"}
-                  onClick={() => rename(a)}
+                  className={"thumbnail " + (a.kind === "audio" ? "audio" : "")}
+                  draggable={!global}
+                  onDragStart={
+                    global
+                      ? (e) => e.preventDefault()
+                      : (e) => e.dataTransfer.setData("asset", a.id)
+                  }
+                  title={
+                    a.name +
+                    (global
+                      ? " · Right-click for actions"
+                      : " · Drag to timeline or right-click for actions")
+                  }
+                  aria-label={"Select " + a.name}
+                  aria-pressed={selected === a.id}
+                  aria-haspopup="menu"
+                  aria-keyshortcuts="Shift+F10 F2"
+                  onClick={() => select(a.id)}
                 >
-                  <span>{a.name}</span>
-                  <Pencil />
+                  {a.kind === "audio" ? (
+                    <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
+                  ) : (
+                    <img alt="" src={thumb(a)} />
+                  )}
+                  <span>{time(a.frames).slice(3, 8)}</span>
                 </button>
-                {!global && a.kind === "audio" && (
-                  <Button label={"Add " + a.name + " as music"} onClick={() => add(a, "music")}>
-                    <Plus />
+                {!global && move && (
+                  <Button
+                    className="promote-asset"
+                    label={"Move " + a.name + " to Global assets"}
+                    onClick={() => move(a)}
+                  >
+                    <BookPlus />
                   </Button>
                 )}
+                <Button
+                  className="remove-asset"
+                  label={
+                    global
+                      ? "Delete " + a.name + " from Global assets"
+                      : "Remove " + a.name + " from project"
+                  }
+                  onClick={() => remove(a)}
+                >
+                  <Trash2 />
+                </Button>
+                <div className="filename">
+                  {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
+                  <button
+                    type="button"
+                    className="asset-name"
+                    aria-label={"Rename " + a.name}
+                    title={"Rename " + a.name + " (F2)"}
+                    onClick={() => rename(a)}
+                  >
+                    <span>{a.name}</span>
+                    <Pencil />
+                  </button>
+                  {!global && a.kind === "audio" && (
+                    <Button label={"Add " + a.name + " as music"} onClick={() => add(a, "music")}>
+                      <Plus />
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </ContextMenu.Trigger>
+          <ContextMenu.Portal>
+            <ContextMenu.Positioner className="timeline-menu-position" collisionPadding={8}>
+              <ContextMenu.Popup className="timeline-menu" aria-label="Asset actions">
+                {current && (
+                  <>
+                    {global && move && (
+                      <ContextMenu.Item onClick={() => move(current)}>
+                        <ArrowRightLeft /> Move to project…
+                      </ContextMenu.Item>
+                    )}
+                    <ContextMenu.Item onClick={() => add(current)}>
+                      {global ? <Copy /> : <Plus />} {appendLabel}
+                    </ContextMenu.Item>
+                    {!global && current.kind === "audio" && (
+                      <ContextMenu.Item onClick={() => add(current, "music")}>
+                        <Music2 /> Append to Music
+                      </ContextMenu.Item>
+                    )}
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item onClick={() => rename(current)}>
+                      <Pencil /> Rename <kbd aria-hidden="true">F2</kbd>
+                    </ContextMenu.Item>
+                    {!global && move && (
+                      <ContextMenu.Item onClick={() => move(current)}>
+                        <ArrowRightLeft /> Move to Global assets…
+                      </ContextMenu.Item>
+                    )}
+                    {!global && promote && (
+                      <ContextMenu.Item onClick={() => promote(current)}>
+                        <BookPlus /> Copy to Global assets
+                      </ContextMenu.Item>
+                    )}
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item onClick={() => remove(current)}>
+                      <Trash2 /> {global ? "Delete global asset…" : "Remove from project…"}
+                    </ContextMenu.Item>
+                  </>
+                )}
+              </ContextMenu.Popup>
+            </ContextMenu.Positioner>
+          </ContextMenu.Portal>
+        </ContextMenu.Root>
         {items.length > 0 && !assets.length && (
           <div className="grid justify-items-center gap-2 py-6 text-(--dim)">
             <p role="status">No matching media</p>
@@ -549,10 +648,17 @@ function AssetGrid({
           </button>
         )}
       </div>
+      {current && (
+        <div className="px-3 py-2">
+          <button type="button" className="soft w-full asset-action" onClick={() => add(current)}>
+            {global ? <Copy /> : <Plus />} {appendLabel}
+          </button>
+        </div>
+      )}
       {global ? (
         <p className="p-3 text-(--dim) text-[12px] border-t border-(--line)">
           {items.length
-            ? "Click a thumbnail to copy it into this project."
+            ? "Select an asset to copy it, or right-click for more actions."
             : "Promote an item from Assets to reuse it in any project on this device."}
         </p>
       ) : (

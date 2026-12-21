@@ -326,6 +326,9 @@ textarea::placeholder {
   cursor: grab;
   box-shadow: 0 0 0 1px #ffffff0c;
 }
+.thumbnail[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--focus);
+}
 .thumbnail:hover {
   outline: 1px solid var(--focus);
 }

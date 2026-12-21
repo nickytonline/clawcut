@@ -38,15 +38,17 @@ last until you close or reload the page.
    Change the projects folder in Settings. Use **File → New Project** to pick
    another folder, or **Open Project** for an existing project.
 2. Import recordings, images, voiceover and music. Clawcut copies originals
-   into `media/` and prepares thumbnails and waveforms. Click to append,
-   or drag an asset to its track. Audio defaults to Voice. The plus next to
-   an audio filename adds it as Music. In **Assets**, click a name or press
-   F2 to rename it. You can still search for the original filename.
+   into `media/` and prepares thumbnails and waveforms. Click a thumbnail
+   to select it. Drag it to the timeline or choose **Append to timeline**.
+   Audio can go to Voice or Music. Click a name or press F2 to rename it.
+   You can still search for the original filename.
 
-   To reuse an asset, click the book-plus icon on its thumbnail. **Global assets**
-   keeps a separate copy on this device. Click its thumbnail there to copy it
-   into the current project, then use it as usual from **Assets**. Renaming or
-   deleting a global asset leaves all project copies intact.
+   Right-click an asset or press Shift+F10 for more actions. **Move to Global
+   assets** makes it available in every project on this device. Existing
+   clips keep their project media. **Copy to Global assets** also keeps it
+   listed in **Assets**. From **Global assets**, copy or move an item into a
+   project to use it. Moving it back saves the project before deleting the
+   global copy. Other projects keep their own copies.
 
    Deleting a timeline clip keeps the asset in **Assets**. To remove the asset,
    click its trash icon there. Clawcut shows how many timeline clips will
