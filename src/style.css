@@ -1329,7 +1329,7 @@ dialog:has(.folder-setting) {
   user-select: text;
 }
 dialog:has(.project-settings) {
-  width: min(520px, 96vw);
+  width: min(600px, 96vw);
 }
 .project-settings {
   display: flex;

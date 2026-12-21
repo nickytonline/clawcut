@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { ProjectSkills } from "./ProjectSkills";
 import { AgentModels } from "./AgentModels";
-import { Globe, Plus, BookOpen, Cpu, X } from "lucide-react";
+import { Globe, Plus, BookOpen, Cpu, X, FolderLock } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
 import type { DomainRule } from "./domains";
@@ -40,23 +40,7 @@ export default function ProjectSettings({
   const { folder } = current.data;
   return (
     <section className="project-settings">
-      {view !== "projectSettings" ? (
-        <div className="mb-3 text-zinc-300">
-          <p>
-            The agent can access this project and browse Global assets. Copying an asset into the
-            project requires your approval.
-          </p>
-          <details className="mt-2">
-            <summary className="cursor-pointer">Show folders</summary>
-            <dl className="mt-2 max-h-28 overflow-y-auto text-sm wrap-anywhere select-text">
-              <dt className="font-semibold">Project folder</dt>
-              <dd>{folder}</dd>
-              <dt className="mt-2 font-semibold">Global assets folder · read-only</dt>
-              <dd>{current.data.globalAssetsDirectory}</dd>
-            </dl>
-          </details>
-        </div>
-      ) : (
+      {view === "projectSettings" && (
         <>
           <label>
             Project folder
@@ -84,6 +68,9 @@ export default function ProjectSettings({
           <Tabs.Tab value="skills">
             <BookOpen /> Skills
           </Tabs.Tab>
+          <Tabs.Tab value="files">
+            <FolderLock /> File access
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="models" keepMounted className="px-1 pt-4 pb-1">
           {modelsOpened && <AgentModels id={id} choice={choice} onChoose={onChoose} />}
@@ -93,6 +80,28 @@ export default function ProjectSettings({
         </Tabs.Panel>
         <Tabs.Panel value="skills" keepMounted className="overflow-y-auto px-1 pt-5 pb-1">
           <ProjectSkills id={id} />
+        </Tabs.Panel>
+        <Tabs.Panel value="files" className="overflow-y-auto px-1 pt-5 pb-1">
+          <div className="folder-setting">
+            <label htmlFor="project-access" className="font-semibold">
+              Project folder
+            </label>
+            <textarea id="project-access" readOnly rows={1} value={folder} />
+          </div>
+          <div className="folder-setting">
+            <label htmlFor="global-access" className="font-semibold">
+              Global assets folder
+            </label>
+            <textarea
+              id="global-access"
+              readOnly
+              rows={1}
+              value={current.data.globalAssetsDirectory}
+            />
+            <p className="mt-2 text-zinc-300">
+              Read-only. The agent can browse assets and propose a copy for your approval.
+            </p>
+          </div>
         </Tabs.Panel>
       </Tabs.Root>
     </section>

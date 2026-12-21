@@ -927,21 +927,28 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     const agentSettings = el.querySelector('dialog[aria-label="Agent Settings"]')!;
     expect(agentSettings.querySelector("h3")?.textContent).not.toBe("Agent");
     expect(agentSettings.querySelector("input[readonly]")).toBeNull();
-    expect(agentSettings.textContent).toContain("access this project and browse Global assets");
-    const folders = agentSettings.querySelector<HTMLDetailsElement>("details")!;
-    expect(folders.open).toBe(false);
-    await act(async () => folders.querySelector("summary")!.click());
-    expect(folders.open).toBe(true);
-    expect(folders.textContent).toContain("/demo");
-    expect(folders.textContent).toContain("/library");
-    expect(folders.textContent).toContain("read-only");
-    const tabs = agentSettings.querySelectorAll('[aria-label="Agent settings"] [role="tab"]');
+    const tabs = agentSettings.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="Agent settings"] [role="tab"]',
+    );
     expect(Array.from(tabs, (tab) => tab.textContent?.trim())).toEqual([
       "Models",
       "Network",
       "Skills",
+      "File access",
     ]);
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    await act(async () => tabs[3].click());
+    expect(tabs[3].getAttribute("aria-selected")).toBe("true");
+    const access = document.getElementById(tabs[3].getAttribute("aria-controls")!)!;
+    expect(access.hidden).toBe(false);
+    expect(
+      Array.from(
+        access.querySelectorAll<HTMLTextAreaElement>("textarea[readonly]"),
+        (field) => field.value,
+      ),
+    ).toEqual(["/demo", "/library"]);
+    expect(access.querySelector("button")).toBeNull();
+    expect(agentSettings.textContent).not.toContain("Show folders");
     await act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
     await act(async () => dispatch("projectSettings"));
     await settle();

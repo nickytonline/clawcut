@@ -65,7 +65,7 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
       input.setRangeText("assets.example.org");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click('[role="tab"]:last-of-type');
+    await click('[role="tab"]:nth-of-type(3)');
     expect(el.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
       "Skills",
     );
@@ -163,7 +163,7 @@ it("adds, enables and removes a skill without saving network settings", async ()
       ),
     );
     const skills = el.querySelector<HTMLButtonElement>(
-      '[aria-label="Agent settings"] [role="tab"]:last-of-type',
+      '[aria-label="Agent settings"] [role="tab"]:nth-of-type(3)',
     );
     expect(skills?.textContent?.trim()).toBe("Skills");
     await act(async () => skills?.click());

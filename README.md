@@ -140,8 +140,8 @@ timing and shutdown.
 
 ### Project settings
 
-The gear in the agent panel opens **Agent Settings → Models**. Expand
-**Show folders** to check the current project and the shared library.
+The gear in the agent panel opens **Agent Settings → Models**. Open
+**File access** to check the current project and the shared library.
 Every OpenShell session can browse global asset metadata through the broker
 and propose a project copy. Try “Import my stinger from Global assets.”
 Review the preview and choose **Add to assets** to make an undoable copy.
