@@ -35,6 +35,7 @@ a silent Orbit tour with illustrations and example waveforms. Browser edits
 last until you close or reload the page.
 
 1. On first launch, Clawcut opens a saved demo project in `Documents/Clawcut`.
+   Later launches reopen your last project, falling back to the demo if needed.
    Change the projects folder in Settings. Use **File → New Project** to pick
    another folder, or **Open Project** for an existing project.
 2. Import recordings, images, voiceover and music. Clawcut copies originals
@@ -49,6 +50,10 @@ last until you close or reload the page.
    listed in **Assets**. From **Global assets**, copy or move an item into a
    project to use it. Moving it back saves the project before deleting the
    global copy. Other projects keep their own copies.
+
+   **Settings → Global assets folder** defaults to `Documents/Clawcut/global-assets`.
+   Choose an empty folder or an existing library to switch all projects on this
+   device. The previous library stays in place. Choose it again to switch back.
 
    Deleting a timeline clip keeps the asset in **Assets**. To remove the asset,
    click its trash icon there. Clawcut shows how many timeline clips will

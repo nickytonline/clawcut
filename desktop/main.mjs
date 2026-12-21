@@ -99,6 +99,7 @@ async function showLogDirectory() {
   }
 }
 const defaultProjectsDirectory = () => path.join(app.getPath("documents"), "Clawcut");
+const defaultGlobalAssetsDirectory = () => path.join(defaultProjectsDirectory(), "global-assets");
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 protocol.registerSchemesAsPrivileged([
   {
@@ -286,6 +287,10 @@ async function readSettings() {
     return {
       projectsDirectory: path.resolve(settings.projectsDirectory),
       lastProject: projectPath.safeParse(settings.lastProject).data,
+      globalAssetsDirectory: z
+        .string()
+        .refine(path.isAbsolute)
+        .safeParse(settings.globalAssetsDirectory).data,
       autosave: settings.autosave !== false,
       mcpAlways: settings.mcpAlways === true,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
@@ -524,7 +529,17 @@ function worker(s, job, signal) {
     child.stdin.end(JSON.stringify(job));
   });
 }
-const globals = globalAssets(() => app.getPath("userData"), inside, prepareCopy);
+async function globalDirectory() {
+  const { globalAssetsDirectory } = await readSettings();
+  if (globalAssetsDirectory) {
+    return globalAssetsDirectory;
+  }
+  const folder = defaultGlobalAssetsDirectory();
+  await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+  return inside(await fs.realpath(path.dirname(folder)), "global-assets");
+}
+
+const globals = globalAssets(globalDirectory, inside, prepareCopy);
 
 async function prepareCopy(root, file, name, originalName) {
   const id = randomUUID();
@@ -1098,7 +1113,12 @@ async function request(event, action, data) {
     throw Error("Invalid sender");
   }
   if (action === "settings") {
-    return { ...(await readSettings()), logging: loggingSettings() };
+    const settings = await readSettings();
+    return {
+      ...settings,
+      globalAssetsDirectory: settings.globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
+      logging: loggingSettings(),
+    };
   }
   if (action === "setAutosave") {
     return (await updateSettings({ autosave: z.boolean().parse(data?.enabled) })).autosave;
@@ -1111,6 +1131,35 @@ async function request(event, action, data) {
     await updateSettings({ logLevel: level });
     files.logger.level = level;
     return loggingSettings();
+  }
+  if (action === "chooseGlobalAssetsDirectory") {
+    const current = (await readSettings()).globalAssetsDirectory ?? defaultGlobalAssetsDirectory();
+    const result = await dialog.showOpenDialog(win, {
+      title: "Choose an empty folder or a Clawcut global assets library",
+      defaultPath: current,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled) {
+      return current;
+    }
+    const folder = await fs.realpath(result.filePaths[0]);
+    const entries = await fs.readdir(folder);
+    if (
+      entries.some(
+        (entry) =>
+          ![".DS_Store", "media", ".clawcut", "exports"].includes(entry) &&
+          !(entry.endsWith(".json") && z.uuid().safeParse(entry.slice(0, -5)).success),
+      )
+    ) {
+      throw Error("Choose an empty folder or an existing Clawcut global assets library.");
+    }
+    for (const dir of ["media", ".clawcut", "exports"]) {
+      if (entries.includes(dir)) {
+        await inside(folder, dir);
+      }
+    }
+    await updateSettings({ globalAssetsDirectory: folder });
+    return folder;
   }
   if (action === "chooseProjectsDirectory") {
     const current = await readSettings();

@@ -38,8 +38,11 @@ async function workspace(autosave = true, changed = false) {
           return {
             autosave,
             projectsDirectory: "/demo",
+            globalAssetsDirectory: "/demo/global-assets",
             logging: { level: "info", overridden: false },
           };
+        case "chooseGlobalAssetsDirectory":
+          return "/shared";
         case "setAutosave":
           autosave = preference(data.enabled);
           return autosave;
@@ -112,6 +115,21 @@ it("debounces committed edits without saving or postponing for playhead changes"
   await command("undo");
   await advance(2100);
   expect(save.mock.calls[1][0].portrait).toBe(true);
+});
+
+it("shows and switches the global library in device settings without editing the cut", async () => {
+  const { el, save, click, command } = await workspace();
+  await command("settings");
+  const folder = el.querySelector<HTMLTextAreaElement>('[aria-label="Global assets folder"]')!;
+  expect(el.querySelectorAll(".folder-setting textarea[readonly]")).toHaveLength(2);
+  expect(el.querySelector<HTMLTextAreaElement>('[aria-label="Projects folder"]')?.value).toBe(
+    "/demo",
+  );
+  expect(folder.value).toBe("/demo/global-assets");
+  await click('[aria-label="Choose global assets folder"]');
+  expect(folder.value).toBe("/shared");
+  await advance(3000);
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("cancels a pending save when disabled and resumes with the current edit when enabled", async () => {

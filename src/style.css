@@ -1307,6 +1307,27 @@ main > .error,
   }
 }
 
+dialog:has(.folder-setting) {
+  width: min(680px, 96vw);
+  overflow-y: auto;
+}
+.folder-setting + .folder-setting {
+  margin-top: 16px;
+}
+.folder-setting textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  field-sizing: content;
+  resize: none;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid #393a41;
+  border-radius: 6px;
+  background: #141518;
+  user-select: text;
+}
 dialog:has(.project-settings) {
   width: min(520px, 96vw);
 }

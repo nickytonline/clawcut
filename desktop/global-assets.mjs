@@ -6,13 +6,12 @@ import { assetSchema, renameAsset } from "../out/model.js";
 
 // Each library entry owns its media, thumbnail and small JSON manifest. Publish
 // the manifest last so an interrupted copy never appears as an available asset.
-export function globalAssets(getUserData, inside, prepareCopy) {
+export function globalAssets(getDirectory, inside, prepareCopy) {
   async function library() {
-    const userData = getUserData();
-    await fs.mkdir(userData, { recursive: true });
-    const parent = await fs.realpath(userData);
-    await fs.mkdir(path.join(parent, "global-assets"), { recursive: true, mode: 0o700 });
-    const root = await inside(parent, "global-assets");
+    const root = await getDirectory();
+    if ((await fs.realpath(root)) !== root) {
+      throw Error("Global assets folder changed. Choose it again in Settings.");
+    }
     for (const dir of ["media", ".clawcut"]) {
       await fs.mkdir(path.join(root, dir), { recursive: true });
       await inside(root, dir);

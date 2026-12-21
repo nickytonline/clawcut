@@ -145,6 +145,7 @@ export function Editor() {
     [busy, status] = useState("");
   const [tab, changeTab] = useState("Media");
   const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
+  const [globalFolder, setGlobalFolder] = useState("");
   const [logging, setLogging] = useState<z.infer<typeof loggingSettings>>();
   const library = useSidebar(272);
   const agent = useSidebar(312);
@@ -488,11 +489,25 @@ export function Editor() {
     }
     if (action === "settings") {
       const settings = z
-        .object({ projectsDirectory: z.string(), logging: loggingSettings })
+        .object({
+          projectsDirectory: z.string(),
+          globalAssetsDirectory: z.string(),
+          logging: loggingSettings,
+        })
         .parse(await desktop.invoke("settings"));
       setProjectsDirectory(settings.projectsDirectory);
+      setGlobalFolder(settings.globalAssetsDirectory);
       setLogging(settings.logging);
       show("settings");
+      return;
+    }
+    if (action === "chooseGlobalAssetsDirectory") {
+      fail("");
+      const folder = z.string().parse(await desktop.invoke(action));
+      if (folder !== globalFolder) {
+        setGlobalFolder(folder);
+        await client.resetQueries({ queryKey: ["globalAssets"] });
+      }
       return;
     }
     if (action === "chooseProjectsDirectory") {
@@ -1303,17 +1318,47 @@ export function Editor() {
         dialog(
           "Settings",
           <>
-            <label>
-              Projects folder
-              <input aria-label="Projects folder" readOnly value={projectsDirectory} />
-            </label>
-            <button
-              type="button"
-              className="soft"
-              onClick={() => void files("chooseProjectsDirectory")}
-            >
-              Choose folder…
-            </button>
+            {[
+              {
+                label: "Projects folder",
+                path: projectsDirectory,
+                action: "chooseProjectsDirectory",
+              },
+              {
+                label: "Global assets folder",
+                path: globalFolder,
+                action: "chooseGlobalAssetsDirectory",
+              },
+            ].map(({ label, path, action }) => (
+              <section className="folder-setting" key={action}>
+                <div className="row">
+                  <label className="font-semibold" htmlFor={action}>
+                    {label}
+                  </label>
+                  <button
+                    type="button"
+                    className="soft"
+                    aria-label={"Choose " + label.toLowerCase()}
+                    disabled={
+                      action === "chooseGlobalAssetsDirectory" &&
+                      (!!agentRequest || !!proposal || !!busy)
+                    }
+                    onClick={() =>
+                      void files(action).catch((error_: unknown) => fail(displayError(error_)))
+                    }
+                  >
+                    <FolderOpen /> Choose folder…
+                  </button>
+                </div>
+                <textarea id={action} aria-label={label} readOnly rows={1} value={path} />
+                {action === "chooseGlobalAssetsDirectory" && (
+                  <p className="mt-2 text-zinc-300">
+                    All projects and their agents use this library. Switching folders leaves
+                    existing files in place.
+                  </p>
+                )}
+              </section>
+            ))}
             <section className="mt-5 border-t border-zinc-700 pt-4">
               <label className="flex items-center gap-2 font-semibold">
                 <input

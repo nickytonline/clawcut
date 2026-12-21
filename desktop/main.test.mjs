@@ -769,7 +769,21 @@ it("keeps independent global assets across projects and restricts access to mana
     await expect(request("globalAssets", { id })).rejects.toThrow();
     expect(await request("globalAssets", { id: next.id })).toEqual([global]);
     const target = { id: next.id, assetId: global.id };
-    const library = path.join(dir, "userData", "global-assets");
+    const library = path.join(dir, "documents", "Clawcut", "global-assets");
+    expect((await request("settings")).globalAssetsDirectory).toBe(library);
+    const other = path.join(dir, "shared");
+    await fs.mkdir(other);
+    shell.dialog
+      .mockResolvedValueOnce({ filePaths: [second] })
+      .mockResolvedValueOnce({ filePaths: [other] })
+      .mockResolvedValueOnce({ canceled: true })
+      .mockResolvedValueOnce({ filePaths: [library] });
+    await expect(request("chooseGlobalAssetsDirectory")).rejects.toThrow("empty folder");
+    expect(await request("chooseGlobalAssetsDirectory")).toBe(await fs.realpath(other));
+    expect(await request("globalAssets", { id: next.id })).toEqual([]);
+    expect(await request("chooseGlobalAssetsDirectory")).toBe(await fs.realpath(other));
+    await request("chooseGlobalAssetsDirectory");
+    expect(await request("globalAssets", { id: next.id })).toEqual([global]);
     const thumb = path.join(library, ".clawcut", global.id + ".jpg");
     await shell.media({ url: "cut://" + next.id + "/global/" + global.id + ".jpg" });
     expect(shell.fetch).toHaveBeenLastCalledWith(
@@ -1071,6 +1085,7 @@ it("remembers explicit provider choices independently of the project and project
     await request("chooseProjectsDirectory");
     expect(await request("settings")).toEqual({
       projectsDirectory: await fs.realpath(dir),
+      globalAssetsDirectory: path.join(app.getPath("documents"), "Clawcut", "global-assets"),
       lastProject: await fs.realpath(path.join(dir, "project")),
       autosave: false,
       modelChoice: "@chatgpt/gpt-5.5",
