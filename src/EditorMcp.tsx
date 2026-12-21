@@ -63,7 +63,10 @@ const packet = z.strictObject({
 type Review = {
   revision: string;
   request: string;
-  call: Exclude<z.infer<typeof packet>["call"], { name: "get_editor_state" }>;
+  call: Exclude<
+    z.infer<typeof packet>["call"],
+    { name: "get_editor_state" | "create_project" | "open_project" }
+  >;
   next?: Project;
 };
 
@@ -76,10 +79,10 @@ type Access = keyof typeof access;
 
 const scope = (
   <p className="mt-2 text-xs text-zinc-300">
-    All local MCP clients on your account can open saved projects by path, edit, save, run commands
-    and allow network domains without review. This session ends when you reopen or switch projects.
-    Always allow covers every project on this Mac across restarts. Choose Review in the MCP toolbar
-    menu to turn it off.
+    Local MCP clients on this account can create and open projects by path in every mode when the
+    current project is saved. Direct access also lets them edit, save, run commands and allow
+    network domains without review. This session ends when you reopen or switch projects. Always
+    allow covers every project on this Mac across restarts. Choose Review to revoke direct access.
   </p>
 );
 
@@ -92,8 +95,7 @@ export function EditorMcp({
   busy,
   edit,
   run,
-  openByPath,
-  newProject,
+  switchByPath,
   unsaved,
 }: {
   session: string;
@@ -104,8 +106,7 @@ export function EditorMcp({
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
-  openByPath: (path: string) => Promise<string>;
-  newProject: () => void;
+  switchByPath: (path: string, action: "open" | "create") => Promise<string>;
   unsaved: boolean;
 }) {
   const client = useQueryClient();
@@ -357,50 +358,28 @@ export function EditorMcp({
           }
           next = proposal.next;
           call.arguments.edits = proposal.response.edits.filter((e) => e.op !== "insert");
-        } else if (call.name === "open_project") {
+        } else if (call.name === "open_project" || call.name === "create_project") {
           if (unsaved) {
             respond({ error: "unsaved" });
             return;
           }
-          if (direct) {
-            occupied.current = true;
-            void openByPath(call.arguments.path)
-              .then(
-                (id) =>
-                  window.desktop.invoke("editorResult", {
-                    id,
-                    request,
-                    value: { status: "opened" },
-                  }),
-                () => respond({ error: "open" }),
-              )
-              .catch(() => {})
-              .finally(() => {
-                occupied.current = false;
-              });
-            return;
-          }
-        } else if (call.name === "create_project") {
-          if (direct) {
-            // Reply in the current session before a picker can switch projects.
-            occupied.current = true;
-            void window.desktop
-              .invoke("editorResult", {
-                id: session,
-                request,
-                value: { status: "dispatched" },
-              })
-              .then(() => {
-                if (current.current === revision) {
-                  newProject();
-                }
-              })
-              .catch(() => {})
-              .finally(() => {
-                occupied.current = false;
-              });
-            return;
-          }
+          const action = call.name === "open_project" ? "open" : "create";
+          occupied.current = true;
+          void switchByPath(call.arguments.path, action)
+            .then(
+              (id) =>
+                window.desktop.invoke("editorResult", {
+                  id,
+                  request,
+                  value: { status: "opened" },
+                }),
+              () => respond({ error: action }),
+            )
+            .catch(() => {})
+            .finally(() => {
+              occupied.current = false;
+            });
+          return;
         } else if (call.name === "clear_annotations") {
           if (!project.notes.length && !project.markers.length) {
             respond({ error: true });
@@ -455,7 +434,7 @@ export function EditorMcp({
         {toggle}
         {choosing && (
           <Modal title="Local MCP access" close={dismiss}>
-            <p>Review each request or give local clients direct control.</p>
+            <p>Review edits and commands or give local clients direct control.</p>
             {scope}
             {error && <p role="alert">{error}</p>}
             <div className="row mt-4">
@@ -479,74 +458,6 @@ export function EditorMcp({
   }
   const { call } = pending;
   const stale = busy || revision !== pending.revision;
-  if (call.name === "open_project") {
-    return (
-      <>
-        {toggle}
-        <Modal title="Open project?" close={dismiss}>
-          <p>A local MCP client wants to switch to this project folder.</p>
-          <p className="my-2 break-all">{call.arguments.path}</p>
-          {stale && <p role="alert">The editor changed or is busy. Request a fresh review.</p>}
-          {error && <p role="alert">{error}</p>}
-          <div className="row mt-4 justify-end">
-            <button type="button" className="soft" disabled={working} onClick={dismiss}>
-              Dismiss
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={stale || working || unsaved}
-              onClick={() => {
-                setWorking(true);
-                void openByPath(call.arguments.path).catch(() => {
-                  setError("Could not open this project. Check the folder and project.json.");
-                  setWorking(false);
-                });
-              }}
-            >
-              Open project
-            </button>
-          </div>
-        </Modal>
-      </>
-    );
-  }
-  if (call.name === "create_project") {
-    return (
-      <>
-        {toggle}
-        <Modal title="Create a new project?" close={dismiss}>
-          <p>
-            A local MCP client requested a new project. Choose or create an empty folder. Its name
-            becomes the project name.
-          </p>
-          {unsaved && (
-            <p className="mt-2">
-              You’ll be asked whether to save changes to <strong>{project.name}</strong> before
-              choosing a folder.
-            </p>
-          )}
-          {stale && <p role="alert">The editor changed or is busy. Request a fresh review.</p>}
-          <div className="row mt-4 justify-end">
-            <button type="button" className="soft" onClick={dismiss}>
-              Dismiss
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={stale}
-              onClick={() => {
-                dismiss();
-                newProject();
-              }}
-            >
-              {unsaved ? "Continue…" : "Choose folder…"}
-            </button>
-          </div>
-        </Modal>
-      </>
-    );
-  }
   const disabled = stale || working || !!error;
   async function approve(next: Access, replace?: boolean) {
     if (!pending || disabled) {

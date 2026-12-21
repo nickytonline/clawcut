@@ -136,7 +136,7 @@ export function catalog(local = false) {
       {
         name: "open_project",
         description:
-          "Open an existing Clawcut project by absolute folder path without a folder picker. Read the current revision first. Unsaved changes block opening. After opened or approval, read the new editor state.",
+          "Open a saved project by absolute or ~/ folder path without dialogs in any access mode. Requires a fresh revision and a saved, idle editor. After opened, read the new editor state.",
         inputSchema: z.toJSONSchema(openProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
@@ -145,11 +145,11 @@ export function catalog(local = false) {
       {
         name: "create_project",
         description:
-          "Request a new empty project. Read the current revision first. The person chooses or creates an empty folder in Clawcut and its name becomes the project name. Dispatched means the UI was asked, not that a project was created. Wait for the person and read the new state before editing.",
+          "Create and open an empty project without dialogs in any access mode. Supply an absolute or ~/ folder path with an existing parent. The folder must be new or empty. Its name becomes the project name. Requires a fresh revision and a saved, idle editor. After opened, read the new editor state.",
         inputSchema: z.toJSONSchema(createProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false },
       },
       {
         name: "allow_domain",
@@ -212,7 +212,7 @@ export function publicState(value) {
 // Never forward exceptions from IPC, filesystem operations or schema validation.
 class EditorError extends Error {}
 
-// Each request targets the active renderer. Only open_project can complete in a new session.
+// Only an explicit project switch can complete in a new renderer session.
 export function editorBridge(active, send, inspect, web) {
   const pending = new Map();
   // One decode or review at a time across all local clients. Chat has a
@@ -334,17 +334,15 @@ export function editorBridge(active, send, inspect, web) {
       let reviewingUpload = false;
       const gate = Promise.withResolvers();
       const cancel = () => gate.reject(new EditorError("The editor request expired."));
-      const timeout = setTimeout(
-        cancel,
-        call.name === "allow_domain" || call.name === "open_project" ? 30_000 : 5000,
-      );
-      pending.set(request, { session, gate, opening: call.name === "open_project" });
+      const opening = call.name === "open_project" || call.name === "create_project";
+      const timeout = setTimeout(cancel, call.name === "allow_domain" || opening ? 30_000 : 5000);
+      pending.set(request, { session, gate, opening });
       signal?.addEventListener("abort", cancel, { once: true });
       try {
         signal?.throwIfAborted();
         send({ session: session.id, request, revision: version, call });
         const response = await gate.promise;
-        if (call.name === "open_project" && response?.status === "opened" && active() !== session) {
+        if (opening && response?.status === "opened" && active() !== session) {
           return { status: "opened" };
         }
         if (active() !== session) {
@@ -363,10 +361,18 @@ export function editorBridge(active, send, inspect, web) {
             "Save the current project or discard unsaved changes in Clawcut before opening another project.",
           );
         }
+        if (response?.error === "create") {
+          throw new EditorError(
+            "Could not create the project. Choose a new or empty folder in an existing writable directory, then read the editor state again.",
+          );
+        }
         if (response?.error === "open") {
           throw new EditorError(
-            "Could not open the project. Check the absolute folder path and project.json, then read the editor state again.",
+            "Could not open the project. Check the folder path and project.json, then read the editor state again.",
           );
+        }
+        if (opening) {
+          throw new EditorError("The project did not switch. Read the current editor state again.");
         }
         if (response?.error === "network") {
           throw new EditorError(
@@ -403,9 +409,7 @@ export function editorBridge(active, send, inspect, web) {
           .strictObject({
             status: z.enum([
               "pending_review",
-              call.name === "request_action" || call.name === "create_project"
-                ? "dispatched"
-                : "applied",
+              call.name === "request_action" ? "dispatched" : "applied",
             ]),
           })
           .parse(response);

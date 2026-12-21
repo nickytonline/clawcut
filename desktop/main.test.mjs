@@ -1495,6 +1495,65 @@ it.each([false, true])(
   },
 );
 
+it("creates and opens a new or empty destination by path without native dialogs", async () => {
+  await import("./main.mjs");
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-create-")));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    const first = path.join(root, "Original");
+    const target = path.join(root, "New demo");
+    const blank = path.join(root, "Blank");
+    const link = path.join(root, "Link");
+    await fs.mkdir(first);
+    await fs.mkdir(blank);
+    await fs.symlink(blank, link);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [first] });
+    const { id } = await request("new");
+    const dialogs = shell.dialog.mock.calls.length;
+    const prompts = shell.remote.mock.calls.length;
+    const create = (path) => request("createProjectPath", { id, path });
+    const manifest = path.join(first, "project.json");
+    const original = await fs.readFile(manifest, "utf8");
+    for (const invalid of [
+      "relative",
+      root,
+      first,
+      link,
+      manifest,
+      target + "/nested",
+      root + "/../x",
+    ]) {
+      await expect(create(invalid)).rejects.toThrow();
+    }
+    expect(await fs.readdir(blank)).toEqual([]);
+    expect(await fs.readFile(manifest, "utf8")).toBe(original);
+    await request("dirty", { id, value: true });
+    await expect(create(target)).rejects.toThrow("changed");
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await request("agentStatus", { id })).toBe("ready");
+    await request("dirty", { id, value: false });
+    const next = await create(target);
+    expect(next.id).not.toBe(id);
+    expect(next.project).toMatchObject({ name: "New demo", assets: [], clips: [] });
+    expect(JSON.parse(await fs.readFile(path.join(target, "project.json"), "utf8"))).toEqual(
+      next.project,
+    );
+    expect(shell.start.mock.lastCall[0]).toBe(target);
+    await expect(create(blank)).rejects.toThrow("Open a project");
+    await request("dirty", { id: next.id, value: true });
+    await expect(
+      request("createProjectPath", { id: next.id, path: blank, discard: true }),
+    ).rejects.toThrow("changed");
+    await request("dirty", { id: next.id, value: false });
+    const last = await request("createProjectPath", { id: next.id, path: blank + "/" });
+    expect(last.project.name).toBe("Blank");
+    expect(shell.dialog).toHaveBeenCalledTimes(dialogs);
+    expect(shell.remote).toHaveBeenCalledTimes(prompts);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it("opens a saved folder by path without a picker, preserving the current project on failure", async () => {
   await import("./main.mjs");
   const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-open-")));

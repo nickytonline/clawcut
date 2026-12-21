@@ -30,7 +30,7 @@ import {
 } from "../out/model.js";
 import { sequenceIntent } from "../out/composition.js";
 import { renderComposition, installComposition } from "./composition.mjs";
-import { openProject, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
+import { projectPath, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
@@ -185,7 +185,12 @@ function syncSkills(s, items) {
 function checkSwitch(expected) {
   if (
     expected &&
-    (session !== expected || dirty || expected.asking || expected.saving || expected.clipJob)
+    (session !== expected ||
+      dirty ||
+      expected.asking ||
+      expected.saving ||
+      expected.clipJob ||
+      expected.restarting)
   ) {
     throw Error("The project changed or is busy.");
   }
@@ -232,6 +237,17 @@ async function choose(create) {
   return loadProject(result.filePaths[0], create);
 }
 async function loadProject(folder, create, expected) {
+  if (create && expected) {
+    // Create only the requested leaf. Never follow a destination symlink.
+    projectSchema.shape.name.parse(path.basename(folder));
+    try {
+      await fs.mkdir(folder);
+    } catch (error) {
+      if (error.code !== "EEXIST" || !(await fs.lstat(folder)).isDirectory()) {
+        throw error;
+      }
+    }
+  }
   const root = await fs.realpath(folder);
   if (!create && !(await fs.stat(await inside(root, "project.json"))).isFile()) {
     throw Error("Invalid project manifest");
@@ -1046,10 +1062,15 @@ async function request(event, action, data) {
     throw Error("Open a project folder first");
   }
   switch (action) {
-    case "openProjectPath": {
+    case "openProjectPath":
+    case "createProjectPath": {
+      const create = action === "createProjectPath";
       checkSwitch(s);
-      const { path: folder } = openProject.shape.arguments.parse({ path: data.path });
-      return loadProject(folder, false, s);
+      const folder = projectPath.parse(data.path).replace(/\/$/, "");
+      const destination = folder.startsWith("~/")
+        ? path.join(app.getPath("home"), folder.slice(2))
+        : folder;
+      return loadProject(destination, create, s);
     }
     case "beforeNewProject": {
       const { response } = await dialog.showMessageBox(win, {

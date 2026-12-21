@@ -61,6 +61,7 @@ it("restricts socket access and refuses to replace an active endpoint or unrelat
 it.each([
   ["get_editor_state", { project: "/tmp/example" }],
   ["open_project", {}],
+  ["create_project", { path: "/tmp/example" }],
   ["request_action", { action: "open" }],
   ["request_action", { action: "approve" }],
   ["request_action", { action: "import", path: "file.mov" }],

@@ -508,19 +508,22 @@ absolute path to `desktop/mcp-stdio.mjs`. See [setup and tools](docs/editor-mcp.
 Clients on your macOS account can read the live cut, including filenames,
 notes and markers. Check what your client sends to remote models.
 
-**Review** asks before edits and commands. The toolbar also offers **This
-session** and **Always allow** for all local clients on your account. The
-latter persists across projects and restarts. Return to **Review** to revoke
-direct access. Use `open_project` with an absolute folder path and the current
-revision to open a saved project without a picker. Unsaved edits block the
-switch. Direct clients can also add read-only HTTPS domains to the
+All local MCP clients can use `create_project` and `open_project` without
+dialogs, even in **Review**. Both require a fresh revision, a saved, idle
+editor and a `path` such as `~/Documents/Clawcut/testing`. Create uses a
+new or empty folder under an existing parent and opens it immediately.
+Open requires a saved project. Unsaved changes block either request.
+File → New Project still uses the macOS folder picker.
+
+**Review** asks before edits and other commands. The toolbar also offers
+**This session** and **Always allow** for all local clients on your account.
+The latter persists across projects and restarts. Return to **Review** to
+revoke direct access. Direct clients can add read-only HTTPS domains to the
 current project with `allow_domain`. Exact hosts are the default. Revoke
 these separately in **Project Settings → Network**. OpenClaw proposals
 still require approval.
 
-Save writes to the existing folder. New Project asks what to do with
-unsaved changes before you choose an empty folder. Its name becomes the
-project name. Use `import_media` for video and audio or `import_image` for
+Use `import_media` for video and audio or `import_image` for
 stills. Send a filename and base64 bytes for files up to 8 MiB. Clawcut
 keeps the name in Media and makes a project copy without a file picker.
 Use `clear_annotations` to remove all notes and markers in one undoable edit.

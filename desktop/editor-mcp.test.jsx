@@ -54,6 +54,7 @@ it(
     const beforeNew = vi.fn();
     const save = vi.fn();
     const newFolder = vi.fn();
+    const createAt = vi.fn();
     const web = vi.fn();
     const bridge = editorBridge(
       () => session,
@@ -119,8 +120,9 @@ it(
             return beforeNew();
           case "save":
             return save(data.project);
+          case "createProjectPath":
           case "new": {
-            const name = newFolder();
+            const name = action === "new" ? newFolder() : createAt(data.path);
             if (!name) {
               return null;
             }
@@ -234,6 +236,9 @@ it(
         "web_search",
       ]);
       expect(tools[1].inputSchema.required).toContain("revision");
+      const creation = tools.find((tool) => tool.name === "create_project").inputSchema;
+      expect(creation.required).toEqual(expect.arrayContaining(["revision", "path"]));
+      expect(creation.properties.path.type).toBe("string");
       expect((await call("get_editor_state")).content[0].text).toContain("Open a project");
       await act(async () =>
         root.render(
@@ -278,9 +283,14 @@ it(
         host: "example.com",
         includeSubdomains: false,
       });
-      const create = async () => call("create_project", { revision: (await read()).revision });
+      const create = async (path) =>
+        call("create_project", { revision: (await read()).revision, path });
       for (const injected of [
-        { path: "/tmp/other" },
+        {},
+        { path: "relative" },
+        { path: "/tmp/../other" },
+        { path: "/tmp/other", discard: true },
+        { path: "~/bad\nname" },
         { name: "other" },
         { discard: true },
         { allow: true },
@@ -289,16 +299,9 @@ it(
           call("create_project", { revision: initial.revision, ...injected }),
         ).rejects.toThrow("Invalid editor tool");
       }
-      pending(await create());
+      expect(document.querySelector("dialog")).toBeNull();
       expect(newFolder).not.toHaveBeenCalled();
-      await click("dialog .soft");
       expect(await read()).toEqual(initial);
-      pending(await create());
-      await click("dialog .primary");
-      expect(newFolder).toHaveBeenCalledOnce();
-      expect(beforeNew).not.toHaveBeenCalled();
-      expect(await read()).toEqual(initial);
-      newFolder.mockClear();
       expect((await propose(randomUUID())).isError).toBe(true);
       pending(await propose(initial.revision));
       expect(document.querySelector("dialog").textContent).toContain("Demo");
@@ -721,22 +724,30 @@ it(
       expect(blocked.isError).toBe(true);
       expect(blocked.content[0].text).toContain("unsaved");
       expect(await read()).toEqual(dirty);
+      const target = path.join(home, "Testing");
+      const blockedCreate = await create(target);
+      expect(blockedCreate.isError).toBe(true);
+      expect(blockedCreate.content[0].text).toContain("unsaved");
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(createAt).not.toHaveBeenCalled();
+      expect(beforeNew).not.toHaveBeenCalled();
+      expect(await read()).toEqual(dirty);
       beforeNew.mockReturnValueOnce("cancel");
-      expect(JSON.parse((await create()).content[0].text)).toEqual({ status: "dispatched" });
+      await send("new");
       await settle();
       expect(beforeNew).toHaveBeenCalledOnce();
       expect(newFolder).not.toHaveBeenCalled();
       expect(save).not.toHaveBeenCalled();
       expect(await read()).toEqual(dirty);
       beforeNew.mockReturnValueOnce("discard");
-      await create();
+      await send("new");
       await settle();
       expect(newFolder).toHaveBeenCalledOnce();
       expect(save).not.toHaveBeenCalled();
       expect(await read()).toEqual(dirty);
       beforeNew.mockReturnValueOnce("save");
       save.mockRejectedValueOnce(Error("Project changed on disk"));
-      await create();
+      await send("new");
       await settle();
       expect(save).toHaveBeenCalledOnce();
       expect(newFolder).toHaveBeenCalledOnce();
@@ -744,7 +755,7 @@ it(
       beforeNew.mockReturnValueOnce("save");
       const writing = Promise.withResolvers();
       save.mockReturnValueOnce(writing.promise);
-      await create();
+      await send("new");
       await settle();
       expect(newFolder).toHaveBeenCalledOnce();
       expect(save.mock.lastCall[0].clips[0].card).toBe("Demo");
@@ -755,7 +766,7 @@ it(
       const previous = await read();
       beforeNew.mockReturnValueOnce("discard");
       newFolder.mockReturnValueOnce("New demo");
-      await create();
+      await send("new");
       await settle();
       expect(save).toHaveBeenCalledTimes(2);
       expect(document.querySelector(".project").textContent).toContain("New demo");
@@ -770,9 +781,7 @@ it(
       const blank = await read();
       await expect(openFolder(blank.revision, "relative")).rejects.toThrow("Invalid editor tool");
       expect((await openFolder(previous.revision)).isError).toBe(true);
-      pending(await openFolder(blank.revision));
-      await click("dialog .soft");
-      await access(2);
+      expect(blank.direct).toBe(false);
       const opened = await openFolder((await read()).revision);
       expect(JSON.parse(opened.content[0].text)).toEqual({ status: "opened" });
       const current = await read();
@@ -780,6 +789,47 @@ it(
       expect(current.unsaved).toBe(false);
       expect(current.name).toBe("Second");
       expect(current.direct).toBe(false);
+
+      const pickerCount = newFolder.mock.calls.length;
+      const promptCount = beforeNew.mock.calls.length;
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(createAt).not.toHaveBeenCalled();
+      createAt.mockReturnValueOnce("Testing");
+      expect(JSON.parse((await create(target)).content[0].text)).toEqual({ status: "opened" });
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(createAt).toHaveBeenCalledWith(target);
+      expect(await read()).toMatchObject({ name: "Testing", unsaved: false, clips: [] });
+      await access(2);
+      const clean = await read();
+      createAt.mockImplementationOnce(() => {
+        throw Error("private destination");
+      });
+      const failed = await create(target);
+      expect(failed.isError).toBe(true);
+      expect(failed.content[0].text).toContain("new or empty folder");
+      expect(failed.content[0].text).not.toContain("private destination");
+      expect(await read()).toEqual(clean);
+      createAt.mockReturnValueOnce("Fresh");
+      const created = await create("~/Documents/Clawcut/Fresh");
+      expect(JSON.parse(created.content[0].text)).toEqual({ status: "opened" });
+      const fresh = await read();
+      expect(fresh).toMatchObject({ name: "Fresh", direct: false, unsaved: false, clips: [] });
+      expect(fresh.revision).not.toBe(clean.revision);
+      expect(
+        (await call("create_project", { revision: clean.revision, path: target })).isError,
+      ).toBe(true);
+      pending(await propose(fresh.revision));
+      expect((await create(target)).isError).toBe(true);
+      await click("dialog .primary");
+      const edited = await read();
+      expect(edited.unsaved).toBe(true);
+      expect((await create(target)).isError).toBe(true);
+      expect((await openFolder((await read()).revision)).isError).toBe(true);
+      expect(await read()).toEqual(edited);
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(createAt).toHaveBeenCalledTimes(3);
+      expect(newFolder).toHaveBeenCalledTimes(pickerCount);
+      expect(beforeNew).toHaveBeenCalledTimes(promptCount);
     } finally {
       await client.close();
       stop();

@@ -43,22 +43,20 @@ export const clearAnnotations = z.strictObject({
   arguments: z.strictObject({}),
 });
 
-// Only the person using Electron can supply the destination folder.
 // Only the local editor MCP can switch the active project.
+export const projectPath = z
+  .string()
+  .max(4096)
+  .regex(/^~?\/[^/\p{Cc}\p{Cf}]+(?:\/[^/\p{Cc}\p{Cf}]+)*\/?$/u)
+  .refine((value) => !value.split("/").some((part) => part === "." || part === ".."));
+const projectDestination = z.strictObject({ path: projectPath });
 export const openProject = z.strictObject({
   name: z.literal("open_project"),
-  arguments: z.strictObject({
-    path: z
-      .string()
-      .min(2)
-      .max(4096)
-      .regex(/^\/(?!\/).+$/)
-      .refine((value) => !/\p{Cc}/u.test(value)),
-  }),
+  arguments: projectDestination,
 });
 export const createProject = z.strictObject({
   name: z.literal("create_project"),
-  arguments: z.strictObject({}),
+  arguments: projectDestination,
 });
 
 // This capability is only exposed on the local socket. An OpenClaw turn

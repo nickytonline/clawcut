@@ -19,7 +19,7 @@ Configure a stdio server in your client. Replace both paths with absolute paths 
 
 Each adapter connects to `~/.clawcut-mcp/editor.sock`. The directory has mode 0700 and the socket has mode 0600. Quit the first editor before starting another. Reconnect your client after restarting Electron.
 
-**Any process running as your macOS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can request a known project folder by absolute path. They cannot enumerate projects, read arbitrary files or change their own review mode.
+**Any process running as your macOS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can create or open a project by path without a prompt, even in Review. They cannot enumerate projects, read arbitrary files or change their own review mode.
 
 ## Choose how to review requests
 
@@ -27,11 +27,11 @@ Use the MCP button in the toolbar. Edit requests also offer approval just once o
 
 | Choice | Effect |
 | --- | --- |
-| Review | Inspect each change or command before it runs. This is the default. |
+| Review | Inspect edits and commands except project creation and opening. This is the default. |
 | This session | All local clients on this account can edit, save, allow network domains and run commands directly until the project switches, the window reloads or the app quits. |
 | Always allow | The same direct access applies across projects and restarts on this Mac. Clawcut stores the choice in device settings. |
 
-Choose **Review** to revoke direct access. New projects still use the folder picker and unsaved changes prompt. Custom MCP renders still require review. In-app agent approvals are independent.
+Choose **Review** to revoke direct access. Unsaved changes block MCP project switches in every mode. Custom MCP renders still require review. In-app agent approvals are independent.
 
 ## Shared skill discovery
 
@@ -66,8 +66,8 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | `import_web_asset` | Supply a direct media `url`. Uses the same review and undo as an upload. Returns `pending_review` or `applied` with `assetId` and `name`. |
 | `web_search` | Supply a public `query` of up to 300 characters. Requires `html.duckduckgo.com`. Returns up to ten HTTPS results without visiting them. |
 | `allow_domain` | Allow read-only HTTPS for one `host` in this project. Set `includeSubdomains` to `true` only to include all levels below it. The default is exact host only. |
-| `open_project` | Open a saved project by absolute folder `path` without a folder picker. Requires a clean, idle editor. Review mode shows the path for approval. |
-| `create_project` | Request File → New Project. The person picks or creates an empty folder in Clawcut. Its name becomes the project name. Only the revision is accepted. |
+| `open_project` | Open a saved project by folder `path`. Requires a valid project manifest. |
+| `create_project` | Create and open an empty project by folder `path`. Requires a new or empty folder. |
 
 For a three-second opening card at 30 fps, pass these arguments to `propose_edits` with the live revision.
 
@@ -83,10 +83,21 @@ The other operations are `retitle`, `place`, `move`, `split`, `trim`, `remove`, 
 - `pending_review` means the editor is waiting for a person. Dismissal leaves the project unchanged.
 - `applied` means the in-memory edit succeeded. A direct import returns `assetId` and `name`. After manual approval, read the asset list again.
 - `dispatched` means a command was sent to the UI. Wait for the operation to finish and inspect the result before continuing.
+- `opened` means the editor has switched projects. A session-only access grant ends on switch. Read `get_editor_state` again to check the name and get a fresh revision.
 
-**Open Project** accepts a folder containing a valid `project.json`. For example, call `open_project` with `{"revision":"<current revision>","path":"/Users/me/Documents/Clawcut/demo"}`. Unsaved changes block the switch. A direct call returns `opened` after the editor switches. Review mode returns `pending_review`. Read `get_editor_state` again to check the name and get a fresh revision. A session-only access grant ends on switch.
+**Project switches** require an absolute or `~/` folder path and a saved, idle editor. Both commands run without native dialogs or in-app approval, including in Review. A missing path, unsaved changes or a busy editor returns an error and leaves the current cut in place.
 
-**Save** writes the current cut to the open folder’s `project.json`. Check that the same revision now has `unsaved: false`. An external change on disk can prevent a save. **New Project** asks the person to Save, Discard or Cancel when the current cut has changes. Save must succeed before the folder picker opens. Discard takes effect only when the new project opens. Cancelling the picker keeps the current project. Wait for the new revision and empty timeline before sending edits. The new project has its own undo history.
+**Open Project** accepts a folder containing a valid `project.json`. For example, call `open_project` with `{"revision":"<current revision>","path":"~/Documents/Clawcut/demo"}`.
+
+**New Project** takes its name from the folder. For example, after reading the editor state, call `create_project` with these arguments.
+
+```json
+{ "revision": "<current revision>", "path": "~/Documents/Clawcut/testing" }
+```
+
+Clawcut creates the final folder if needed and opens a saved project named `testing`. The parent must exist. Choose a new or empty directory. A file, a symlink at the destination or a folder containing a project or other files is rejected. Use `open_project` for an existing project.
+
+**Save** writes the current cut to the open folder’s `project.json`. Check that the same revision now has `unsaved: false` before switching. An external change on disk can prevent a save. File → New Project still offers Save, Discard or Cancel and a native picker.
 
 ### Repair the opening of a video clip
 

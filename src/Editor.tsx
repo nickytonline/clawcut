@@ -385,7 +385,7 @@ export function Editor() {
     refresh((g) => g + 1);
     render.reset();
   }
-  async function openByPath(path: string) {
+  async function switchByPath(path: string, action: "open" | "create") {
     if (busy || p !== saved || render.isPending || projectStore.getState().revision !== revision) {
       throw Error("The project changed or is busy.");
     }
@@ -393,7 +393,7 @@ export function Editor() {
     try {
       const result = z
         .object({ id: z.string(), project: projectSchema })
-        .parse(await invoke("openProjectPath", { path }));
+        .parse(await invoke(action === "open" ? "openProjectPath" : "createProjectPath", { path }));
       // Install the new MCP listener before acknowledging the project switch.
       flushSync(() => reset(result.project, result.id));
       return result.id;
@@ -766,8 +766,7 @@ export function Editor() {
               edit={edit}
               run={runCommand}
               unsaved={p !== saved}
-              openByPath={openByPath}
-              newProject={() => command("new")}
+              switchByPath={switchByPath}
             />
           )}
           <Button label="Undo (⌘Z)" disabled={!canUndo} onClick={() => command("undo")}>
