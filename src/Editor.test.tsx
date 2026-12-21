@@ -181,6 +181,56 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
   }
 });
 
+it("confirms deleting even hidden assets and restores them and their clips in one undo", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
+  const click = (selector: string) => act(async () => button(selector).click());
+  const removeAll = '[aria-label="Delete all assets"]';
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await click('[aria-label="Add Projects.mov to timeline"]');
+    const input = el.querySelector<HTMLInputElement>('[aria-label="Search media"]')!;
+    const search = (value: string) =>
+      act(async () => {
+        input.setRangeText(value, 0, input.value.length);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await search("Projects");
+    expect(el.querySelectorAll(".asset")).toHaveLength(1);
+    await click(removeAll);
+    expect(el.querySelector("dialog")?.textContent).toContain("6 assets and 7 timeline clips");
+    await click("dialog .soft");
+    expect(el.querySelector("dialog")).toBeNull();
+    expect(el.querySelectorAll(".clip")).toHaveLength(7);
+    await click(removeAll);
+    await click("dialog .primary");
+    expect(button(removeAll).disabled).toBe(true);
+    expect(el.querySelectorAll(".clip")).toHaveLength(0);
+    await search("");
+    expect(el.querySelectorAll(".asset")).toHaveLength(0);
+    await click('[aria-label^="Undo"]');
+    expect(el.querySelectorAll(".asset")).toHaveLength(6);
+    expect(el.querySelectorAll(".clip")).toHaveLength(7);
+    expect(button(removeAll).disabled).toBe(false);
+    await click('[aria-label^="Redo"]');
+    expect(el.querySelectorAll(".asset")).toHaveLength(0);
+    expect(el.querySelectorAll(".clip")).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 const settle = () =>
   act(async () => {
     await new Promise((resolve) => {

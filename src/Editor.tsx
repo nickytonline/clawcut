@@ -45,7 +45,7 @@ import {
   compile,
   fps,
   noteFrame,
-  removeAsset,
+  removeAssets,
   removeClips,
   reorder,
   split,
@@ -208,8 +208,10 @@ export function Editor() {
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
   const picked = p.clips.find((c) => c.id === selected);
-  const removal = modal === "removeAsset" && p.assets.find((asset) => asset.id === removalId);
-  const uses = removal ? p.clips.filter((clip) => clip.asset === removal.id).length : 0;
+  const removal =
+    modal === "removeAllAssets"
+      ? "all"
+      : modal === "removeAsset" && p.assets.find((asset) => asset.id === removalId);
   const source = p.assets.find((a) => a.id === picked?.asset);
   const thumb = (a: Asset) =>
     id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
@@ -695,6 +697,43 @@ export function Editor() {
       {content}
     </Modal>
   );
+  function removalDialog(target: Asset | "all") {
+    const all = target === "all";
+    const ids = new Set(all ? p.assets.map((asset) => asset.id) : [target.id]);
+    const next = removeAssets(p, ids);
+    const uses = p.clips.length - next.clips.length;
+    const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
+    return dialog(
+      all ? "Delete all assets?" : "Remove from project?",
+      <>
+        {all ? (
+          <p>
+            This will remove {ids.size} {ids.size === 1 ? "asset" : "assets"} and {clips} from this
+            project, including media hidden by filters.
+          </p>
+        ) : (
+          <>
+            <p className="wrap-anywhere">
+              <strong>{target.name}</strong>{" "}
+              {uses === 0 ? "isn’t used on the timeline." : `will be removed along with ${clips}.`}
+            </p>
+            {uses > 0 && target.kind !== "audio" && (
+              <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
+            )}
+          </>
+        )}
+        <p className="mt-2">Files on disk will stay intact. You can undo this change.</p>
+        <div className="mt-5 flex justify-end gap-3">
+          <button type="button" className="soft" onClick={() => show("")}>
+            Cancel
+          </button>
+          <button type="button" className="primary" onClick={() => edit(next)}>
+            {all ? "Delete all assets" : "Remove from project"}
+          </button>
+        </div>
+      </>,
+    );
+  }
   const fileButtons = (
     <div className="stack">
       {[
@@ -1029,34 +1068,7 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
-      {removal &&
-        dialog(
-          "Remove from project?",
-          <>
-            <p className="wrap-anywhere">
-              <strong>{removal.name}</strong>{" "}
-              {uses === 0
-                ? "isn’t used on the timeline."
-                : `will be removed along with ${uses} timeline ${uses === 1 ? "clip" : "clips"}.`}
-            </p>
-            {uses > 0 && removal.kind !== "audio" && (
-              <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
-            )}
-            <p className="mt-2">Files on disk will stay intact. You can undo this change.</p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button type="button" className="soft" onClick={() => show("")}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => edit(removeAsset(p, removal.id))}
-              >
-                Remove from project
-              </button>
-            </div>
-          </>,
-        )}
+      {removal && removalDialog(removal)}
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(

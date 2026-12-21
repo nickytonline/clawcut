@@ -381,8 +381,9 @@ textarea::placeholder {
   color: #b79cff;
 }
 .library-foot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 12px;
-  justify-content: space-around;
   color: #c1c3cc;
   font-size: 12px;
   border-top: 1px solid var(--line);

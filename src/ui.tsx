@@ -1,4 +1,4 @@
-import { useRef, useEffect } from "react";
+import { useRef, useLayoutEffect } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { createMachine, createActor } from "xstate";
@@ -21,8 +21,11 @@ export function Modal({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    // Close before unmount so the browser can return focus to the trigger.
+    return () => dialog?.close?.();
   }, []);
   return (
     <dialog aria-label={title} ref={ref} onCancel={close}>

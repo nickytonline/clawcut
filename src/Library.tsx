@@ -379,6 +379,15 @@ export function Library({
               <FileText />
               Transcript
             </button>
+            <Button
+              className="col-span-2"
+              label="Delete all assets"
+              disabled={!p.assets.length}
+              onClick={() => command("removeAllAssets")}
+            >
+              <Trash2 />
+              Delete all assets
+            </Button>
           </div>
         </>
       )}

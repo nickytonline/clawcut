@@ -182,11 +182,11 @@ export function removeClips(p: Project, ids: Set<string>): Project {
     }),
   };
 }
-export function removeAsset(p: Project, assetId: string): Project {
-  const uses = p.clips.filter((clip) => clip.asset === assetId);
+export function removeAssets(p: Project, assetIds: Set<string>): Project {
+  const uses = p.clips.filter((clip) => clip.asset && assetIds.has(clip.asset));
   return {
     ...removeClips(p, new Set(uses.map((clip) => clip.id))),
-    assets: p.assets.filter((asset) => asset.id !== assetId),
+    assets: p.assets.filter((asset) => !assetIds.has(asset.id)),
   };
 }
 export function addClip(

@@ -8,7 +8,8 @@ import {
   split,
   time,
   addClip,
-  removeAsset,
+  addCard,
+  removeAssets,
   removeClips,
 } from "./model";
 import { sample } from "./sample";
@@ -19,7 +20,7 @@ describe("project operations", () => {
     p.notes[0].clip = "c1";
     p.notes[1].clip = "c2";
     const repeated = addClip(p, p.assets[1], "video");
-    const next = projectSchema.parse(removeAsset(repeated, "a1"));
+    const next = projectSchema.parse(removeAssets(repeated, new Set(["a1"])));
     expect(next.assets.map((a) => a.id)).toEqual(["a0", "a2", "a3", "a4", "a5"]);
     expect(next.clips.map((c) => c.id)).toEqual(["c0", "c2", "c3", "c4", "c5"]);
     expect(next.notes[0].clip).toBeUndefined();
@@ -32,14 +33,27 @@ describe("project operations", () => {
   it("removes matching audio from both tracks without shifting other clips", () => {
     const p = sample();
     p.clips[5].start = 30;
-    const next = removeAsset(addClip(p, p.assets[4], "music"), "a4");
+    const next = removeAssets(addClip(p, p.assets[4], "music"), new Set(["a4"]));
     expect(next.clips).toEqual(p.clips.filter((c) => c.id !== "c4"));
   });
   it("keeps media after deleting one clip and lets unused media be removed separately", () => {
     const p = sample();
     const next = removeClips(p, new Set(["c0"]));
     expect(next.assets).toEqual(p.assets);
-    expect(removeAsset(next, "a0")).toEqual({ ...next, assets: p.assets.slice(1) });
+    expect(removeAssets(next, new Set(["a0"]))).toEqual({ ...next, assets: p.assets.slice(1) });
+  });
+  it("removes all media together while keeping cards, markers and original note times", () => {
+    const p = addCard(sample(), "End", "end");
+    const card = p.clips.at(-1)!;
+    p.notes[0].clip = "c2";
+    p.notes[1].clip = card.id;
+    const next = projectSchema.parse(removeAssets(p, new Set(p.assets.map((asset) => asset.id))));
+    expect(next.assets).toEqual([]);
+    expect(next.clips).toEqual([card]);
+    expect(next.markers).toEqual(p.markers);
+    expect(next.notes[0].clip).toBeUndefined();
+    expect(next.notes[0].at).toBe(noteFrame(p, p.notes[0]));
+    expect(next.notes[1]).toEqual(p.notes[1]);
   });
   it("keeps a split frame exact and source aligned", () => {
     const p = sample(),
