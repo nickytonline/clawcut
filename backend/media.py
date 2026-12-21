@@ -213,6 +213,37 @@ def picture(c, w, h):
             f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}")
 
 
+def inspect_clip(root, job):
+    from PIL import Image
+    if __package__:
+        from .vision import summarize
+    else:
+        from vision import summarize
+
+    clip = job["clip"]
+    count = clip["frames"]
+    if clip["kind"] not in ("video", "image") or not 1 <= count <= 300:
+        raise ValueError("Select a visual clip up to ten seconds")
+    w, h = (720, 1280) if job["portrait"] else (1280, 720)
+    path = source(root, clip["path"])
+    args = list(input_options(path))
+    if clip["kind"] == "image":
+        args += ["-loop", "1", "-framerate", "30"]
+    points = sorted({0, min(8,count-1), count//4, count//2, 3*count//4, count-1})
+    if clip["kind"] == "image" and not clip["fade"]:
+        points = [0]
+    select = "+".join(f"eq(n\\,{i})" for i in points)
+    data = ff(*args, "-i", path, "-map", "0:V:0", "-vf", picture(clip,w,h)+",select="+select,
+              "-fps_mode", "passthrough", "-frames:v", len(points), "-pix_fmt", "rgb24",
+              "-f", "rawvideo", "-")
+    stride = w*h*3
+    if len(data) != len(points)*stride:
+        raise ValueError("Incomplete picture samples")
+    frames = [(at, Image.frombytes("RGB",(w,h),data[i*stride:(i+1)*stride]))
+              for i, at in enumerate(points)]
+    return summarize(frames, job["question"], job["filename"], root)
+
+
 def compare_opening(root, job):
     c, hold = job["clip"], job["frames"]
     if (c["kind"] != "video" or type(hold) is not int or
@@ -335,6 +366,8 @@ def process(root, job):
         directory.mkdir(exist_ok=True)
     if job["op"] == "inspect-image":
         return inspect_image(job["data"])
+    if job["op"] == "inspect-clip":
+        return inspect_clip(root, job)
     if job["op"] == "compare-clip":
         return compare_clip(root, job)
     if job["op"] == "compare-opening":

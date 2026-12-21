@@ -1227,6 +1227,13 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
       prompt: context(p, question, 0, "c1"),
     });
     expect(result.animation.replaceClip).toBe("c1");
+    const inspected = JSON.parse(shell.ask.mock.calls.at(-1)[0]);
+    expect(inspected.inspection).toMatchObject({
+      width: 1280,
+      height: 720,
+      samples: [0, 3, 7, 8, 11, 14],
+    });
+    expect(JSON.stringify(inspected.inspection)).not.toContain(p.assets[1].name);
     const external = {
       request: crypto.randomUUID(),
       edit: {
@@ -1251,6 +1258,49 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     await expect(request("addAnimation")).rejects.toThrow("expired");
   } finally {
     render.mockRestore();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("inspects a selected clip locally even with a disconnected remote provider and never applies an edit", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-inspection-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    project.clips[1].frames = 15;
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=navy:s=320x180:r=30:d=0.5",
+      path.join(folder, project.assets[1].path),
+    ]);
+    const question = "Inspect this clip.";
+    shell.ask.mockClear();
+    const response = await shell.request(shell.event, "ask", {
+      id,
+      project,
+      question,
+      selected: "c1",
+      at: 0,
+      chatId: "legacy",
+      request: "check",
+      model: "missing",
+      remote: true,
+      provider: "chatgpt",
+      prompt: context(project, question, 0, "c1"),
+    });
+    expect(response.edits).toEqual([]);
+    expect(response.answer).toContain("Checked 6 frames locally");
+    expect(shell.ask).not.toHaveBeenCalled();
+    expect((await shell.request(shell.event, "conversation", { id })).at(-1).model).toBe(
+      "Local inspection",
+    );
+  } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }
 });

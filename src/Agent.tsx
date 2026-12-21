@@ -9,6 +9,7 @@ import {
   Clock,
   ListVideo,
   MessageSquareText,
+  ScanSearch,
   Scissors,
   Square,
   Settings,
@@ -22,6 +23,7 @@ import {
   applyRenderedClip,
   visualRecipe,
   videoEditIntent,
+  inspectClipIntent,
   apply,
   context,
   editorReply,
@@ -238,7 +240,10 @@ export function Agent({
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
     ...(asset && asset.kind !== "audio"
-      ? [{ Icon: Clock, label: "Custom visual edit", prompt: "Edit: " }]
+      ? [
+          { Icon: ScanSearch, label: "Inspect clip", prompt: "Inspect this clip." },
+          { Icon: Clock, label: "Custom visual edit", prompt: "Edit: " },
+        ]
       : []),
     ...(asset?.kind === "video"
       ? [
@@ -431,6 +436,8 @@ export function Agent({
     explicit,
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
+  const inspecting = !explicit && inspectClipIntent(question);
+  const localOnly = inspecting || !!activeSkill?.recipe;
   const customEdit = videoEditIntent(question);
   const animationMode = !customEdit && animationIntent(question, memory);
   const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
@@ -459,7 +466,7 @@ export function Agent({
   const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
     (!!referenceId && !reference) ||
-    (unavailable && !activeSkill?.recipe) ||
+    (unavailable && !localOnly) ||
     unknownSkill ||
     addMedia.isPending ||
     inProgress ||
@@ -474,7 +481,7 @@ export function Agent({
     if (!text.trim() || waiting || sending.current) {
       return;
     }
-    if (!activeSkill?.recipe && remote && !directSend && !(confirmed && confirming)) {
+    if (!localOnly && remote && !directSend && !(confirmed && confirming)) {
       setConfirming(true);
       return;
     }
@@ -896,7 +903,7 @@ export function Agent({
             ChatGPT unavailable · Reconnect
           </button>
         )}
-        {remote && !activeSkill?.recipe && !unavailable && (
+        {remote && !localOnly && !unavailable && (
           <div className="mb-2 border-b border-zinc-700 pb-2 text-[12px] text-zinc-300">
             <strong className="text-zinc-100">{destination}</strong> requests include your message,
             clip timings, settings and notes{memory && ", recent chat and edit outcomes"}
@@ -936,11 +943,17 @@ export function Agent({
             disabled={task.isPending}
           />
         )}
+        {inspecting && (
+          <p role="status" className="mb-2 text-xs text-zinc-300">
+            Inspect locally · Samples the selected clip for text and changes in brightness. No model
+            request or timeline changes.
+          </p>
+        )}
         {customEdit && (
           <p role="status" className="mb-2 text-xs text-zinc-300">
-            Custom edit · Select an image or video clip up to 10 seconds. Describe the area to
-            change. The model writes a script from text. OpenShell processes the frames offline at
-            720p.
+            Custom edit · Up to 10 seconds. Clawcut checks frames locally and sends the model text
+            positions, match flags, colors and motion estimates. Images and recognized words stay
+            local. OpenShell renders a 720p preview offline.
           </p>
         )}
         {animationMode && (
@@ -1075,7 +1088,10 @@ export function Agent({
                   {clipPrompts.map(({ Icon, label, prompt }) => (
                     <Menu.Item
                       key={label}
-                      disabled={(!canTrim && prompt !== "Edit: ") || prompt.length > remaining}
+                      disabled={
+                        (!canTrim && prompt !== "Edit: " && !inspectClipIntent(prompt)) ||
+                        prompt.length > remaining
+                      }
                       onClick={() => insertPrompt(prompt)}
                     >
                       <Icon /> {label}
@@ -1095,7 +1111,7 @@ export function Agent({
             />
           )}
         </div>
-        {remote && inspect && (
+        {remote && inspect && !localOnly && (
           <>
             {selected && clip && (
               <div className="my-1 truncate text-[11px] text-zinc-300">
@@ -1172,7 +1188,7 @@ export function Agent({
               <Button
                 label={
                   id
-                    ? remote && !directSend
+                    ? remote && !localOnly && !directSend
                       ? "Review request"
                       : "Send request"
                     : "Choose a project folder to ask the agent"
@@ -1306,9 +1322,11 @@ export function Agent({
             </p>
           )}
           <p>
-            {activeSkill
-              ? "OpenClaw sends the text below, including skill instructions, to Ollama."
-              : "Clawcut handles simple duration trims and asset placements locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
+            {inspecting
+              ? "This inspection stays on this device."
+              : activeSkill
+                ? "OpenClaw sends the text below, including skill instructions, to Ollama."
+                : "Clawcut handles simple duration trims and asset placements locally. For other requests, OpenClaw sends the text below to Ollama."}{" "}
             Clawcut saves the last 100 exchanges in this project.
           </p>
           {memory ? (
@@ -1322,6 +1340,12 @@ export function Agent({
             </>
           ) : (
             <p>This chat has no previous messages.</p>
+          )}
+          {customEdit && (
+            <p>
+              When you send, local inspection adds estimated text boxes, match flags, colors and
+              motion to this request.
+            </p>
           )}
           <h3>Current request and timeline</h3>
           <pre>

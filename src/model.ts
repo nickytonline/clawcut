@@ -354,6 +354,12 @@ function directAnimation(text: string) {
   );
 }
 
+export function inspectClipIntent(question = "") {
+  return /^(?:(?:inspect|analy[sz]e|scan) (?:the |this |my |that |selected |first )*(?:clip|video|picture|image|frame)(?: for text)?|where (?:is|does) .{1,80} (?:appear |show up )?(?:in|on) (?:this |the |my |that |first |selected )*(?:clip|image|video|picture))[?.!]*$/i.test(
+    commandText(question),
+  );
+}
+
 export function videoEditIntent(question = "") {
   const text = commandText(question);
   // The explicit prefix accepts any brief. These verbs only route a request

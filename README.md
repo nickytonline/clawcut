@@ -85,9 +85,17 @@ Select a video clip and use **Agent → Prompts → Fix clipped opening**. You c
 
 The repair holds the whole picture, including any background motion. A three-frame hold replaces frames 0–2 with frame 3. Sound and duration are unchanged. The local broker suggests a tenth of a second for an unspecified clipped opening. Check the comparison to decide whether that frame works. Clawcut does not automatically detect missing lettering or reconstruct text.
 
+### Inspect a clip locally
+
+Select an image or video clip up to ten seconds long and choose **Agent → Prompts → Inspect clip**. Send the prompt to check up to six frames with the timeline crop, offset, opening hold and fade applied. Clawcut reports the area with the greatest brightness change and likely text positions. This read-only command works without a model and leaves the timeline untouched.
+
+For English text recognition, install Tesseract with `brew install tesseract` and make it available on Clawcut’s PATH. Without it, color and brightness analysis still work. Small, stylized or fast-moving text can be missed. A filename match is a hint about the lettering, not an identity check.
+
 ### Make a one-off visual edit
 
-Select a timeline image or video up to ten seconds long. Choose **Agent → Prompts → Custom visual edit** or type “Edit: Blur the address in the top right corner for the first second.” Describe where the edit belongs and what should stay untouched. The model works from text and can ask for clarification. It cannot inspect the footage.
+Select a timeline image or video up to ten seconds long. Choose **Agent → Prompts → Custom visual edit** or type “Edit: Blur the address in the top right corner for the first second.” Clawcut automatically inspects the clip first. Try “Remove my name from the clip.” The model can use prominent lettering that matches words in the filename. It may ask for clarification if several areas fit or if detection fails.
+
+The selected provider receives numeric text bounds, sample indices, word-match flags, approximate colors and brightness changes in addition to the usual timeline context. The analysis keeps images, audio, filenames and recognized text on your device. Words you type yourself are part of your message.
 
 Clawcut runs the proposed Python function in a disposable offline OpenShell sandbox. Compare synchronized frames and move through the clip one second at a time. **Keep editing** brings the brief back for revision. **Apply change** adds a 720p MP4 to Media and replaces just this timeline instance. The original asset stays available and Undo restores the prior cut. Existing layout, fades and opening holds are baked into the new picture. Longer shots need to be split first.
 

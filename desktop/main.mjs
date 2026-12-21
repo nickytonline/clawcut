@@ -23,6 +23,7 @@ import {
   empty,
   projectSchema,
   videoEditIntent,
+  inspectClipIntent,
   visualRecipe,
   reportSchema,
 } from "../out/model.js";
@@ -39,6 +40,7 @@ import { animationTarget, makeAnimation } from "./animation.mjs";
 import { createProjectAgent, localModels, resolveOpenShell } from "./openclaw.mjs";
 import { clarifyEdit, requestedEdits, requestedAction } from "./edit-intent.mjs";
 import { visualTarget, localVisual } from "./visual-edit.mjs";
+import { inspectClip, inspectionSummary, inspectionContext } from "./clip-inspection.mjs";
 import { openingRepair } from "./opening-hold.mjs";
 import { assetInsert } from "./asset-insert.mjs";
 import { directTrim } from "./direct-trim.mjs";
@@ -1248,17 +1250,24 @@ async function request(event, action, data) {
         throw Error("Timeline context changed; send the request again");
       }
       const drafting = requestsSkill(question);
+      const inspecting = !explicit && inspectClipIntent(question);
       const repair =
+        !inspecting &&
         !drafting &&
         (localVisual(p, question, selected, at, reference, activeSkill) ||
           (!activeSkill && openingRepair(p, question, selected, at, reference)));
       const custom = !repair && !drafting && videoEditIntent(question);
-      const video = custom && visualTarget(p, question, selected, at, reference);
+      const video = (custom || inspecting) && visualTarget(p, question, selected, at, reference);
       if (custom && (!video || video.frames > 300)) {
         throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
       }
-      const still = !repair && !custom && animationTarget(p, requestPrompt);
-      if (!repair && remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
+      const still = !inspecting && !repair && !custom && animationTarget(p, requestPrompt);
+      if (
+        !inspecting &&
+        !repair &&
+        remote === "chatgpt" &&
+        !(await chatgptModels(s.root)).includes(model)
+      ) {
         throw Error("Connect ChatGPT in Settings and select an available model.");
       }
       if (session !== s) {
@@ -1266,9 +1275,11 @@ async function request(event, action, data) {
       }
       controller.signal.throwIfAborted();
       s.pendingImage = undefined;
-      const placement = !custom && !drafting && !activeSkill && assetInsert(p, question, reference);
+      const placement =
+        !inspecting && !custom && !drafting && !activeSkill && assetInsert(p, question, reference);
       s.pendingAnimation = undefined;
       const direct =
+        !inspecting &&
         !custom &&
         !drafting &&
         !still &&
@@ -1283,8 +1294,12 @@ async function request(event, action, data) {
           selected,
           recentTurns(exchanges).findLast((m) => m.review)?.review,
         );
-      const localLabel = activeSkill?.recipe ? "Local skill" : "Local opening repair";
-      if (repair) {
+      const localLabel = inspecting
+        ? "Local inspection"
+        : activeSkill?.recipe
+          ? "Local skill"
+          : "Local opening repair";
+      if (repair || inspecting) {
         s.asking.label = localLabel;
       } else if (placement) {
         s.asking.label = "Local asset";
@@ -1294,7 +1309,7 @@ async function request(event, action, data) {
       log.record(
         "Clawcut",
         "request.started",
-        repair
+        repair || inspecting
           ? localLabel + " requested"
           : placement
             ? "Asset placement requested"
@@ -1376,12 +1391,54 @@ async function request(event, action, data) {
           win.webContents.send("media-job", mediaJob.parse({ ...job, session: s.id, request }));
         },
       };
+      let inspection;
+      if (inspecting || custom) {
+        const label = s.asking.label;
+        s.asking.label = "Inspecting clip locally";
+        try {
+          inspection = await inspectClip(
+            p,
+            video,
+            question,
+            (job, signal) => worker(s, job, signal),
+            controller.signal,
+          );
+        } catch {
+          controller.signal.throwIfAborted();
+          if (inspecting) {
+            throw Error(
+              "Could not inspect the picture. Choose an available image or video clip up to ten seconds.",
+            );
+          }
+          log.record(
+            "Broker",
+            "inspection.failed",
+            "Local inspection unavailable. Using the text brief only.",
+            {},
+            "warn",
+          );
+        } finally {
+          s.asking.label = label;
+        }
+        controller.signal.throwIfAborted();
+        if (session !== s) {
+          throw Error("Project changed.");
+        }
+      }
+      const modelPrompt =
+        custom && inspection
+          ? JSON.stringify({
+              ...JSON.parse(requestPrompt),
+              inspection: inspectionContext(question, inspection),
+            })
+          : requestPrompt;
       const result =
+        (inspecting && { answer: inspectionSummary(inspection), edits: [] }) ||
         repair ||
         placement ||
         (direct
           ? await runTrim(options, direct)
-          : await s.agent.ask(requestPrompt, remote, model, options));
+          : await s.agent.ask(modelPrompt, remote, model, options));
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
       }
@@ -1423,7 +1480,11 @@ async function request(event, action, data) {
                 : "Preview the video before adding it to Media. The original stays in your project.",
               edits: [],
             }
-          : !repair && !placement && !direct && !requestedEdits(options, result.edits)
+          : !inspecting &&
+              !repair &&
+              !placement &&
+              !direct &&
+              !requestedEdits(options, result.edits)
             ? clarifyEdit()
             : result;
       const { response, changes } = prepareReply(p, proposal, memory?.revision);
@@ -1475,15 +1536,16 @@ async function request(event, action, data) {
           animationSource: still && !animation ? still.id : undefined,
           skillDraft: draft,
           answer: response.answer,
-          model: repair
-            ? localLabel
-            : placement
-              ? "Local asset"
-              : direct
-                ? "Local trim"
-                : remote === "chatgpt"
-                  ? "ChatGPT · " + model
-                  : model,
+          model:
+            repair || inspecting
+              ? localLabel
+              : placement
+                ? "Local asset"
+                : direct
+                  ? "Local trim"
+                  : remote === "chatgpt"
+                    ? "ChatGPT · " + model
+                    : model,
           review: changes.length
             ? {
                 request,

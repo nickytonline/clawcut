@@ -247,14 +247,14 @@ export function startSandbox(cli, config, port, log, domains = []) {
     },
     check: (events, domain) => check(events, domain),
     download: (events, image) => check(events, image.hostname, image),
-    async run(hostPort, requestSignal) {
+    async run(hostPort, requestSignal, timeout = 135_000) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();
       if (active) {
         throw Error("Wait for the current request");
       }
       const turn = randomUUID();
-      const timer = setTimeout(() => stop(Error("OpenClaw request timed out.")), 135_000);
+      const timer = setTimeout(() => stop(Error("OpenClaw request timed out.")), timeout);
       requestSignal.addEventListener("abort", cancel, { once: true });
       active = {
         ...Promise.withResolvers(),

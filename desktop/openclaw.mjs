@@ -1,5 +1,5 @@
 import { videoEditIntent } from "../out/model.js";
-import { videoPrompt, videoDecision, videoResponse } from "./visual-edit.mjs";
+import { videoPrompt, videoDecision, videoResponse, inspectionHint } from "./visual-edit.mjs";
 import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
 import { animationPrompt, renderResponse, animationDecision, mediaCatalog } from "./animation.mjs";
 import { createMachine, createActor } from "xstate";
@@ -163,7 +163,9 @@ export function modelRequest(prompt, model, remote = false) {
         content: draft
           ? draftPrompt
           : video
-            ? videoPrompt + (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
+            ? videoPrompt +
+              inspectionHint(input.inspection) +
+              (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
             : intent
               ? animationPrompt + (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
               : system,
@@ -506,7 +508,13 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
     await new Promise((resolve, reject) => {
       server.once("error", reject).listen(0, "127.0.0.1", resolve);
     });
-    const content = await sandbox.run(server.address().port, signal);
+    // The outer deadline must allow the local code-writing model to finish.
+    const extended = !remote && prompt && videoEditIntent(JSON.parse(prompt).question);
+    const content = await sandbox.run(
+      server.address().port,
+      signal,
+      extended ? 210_000 : undefined,
+    );
     if (media?.result) {
       return media.result;
     }
