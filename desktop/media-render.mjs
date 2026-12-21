@@ -1,3 +1,4 @@
+import { openShellEndpoint, mediaImage } from "./openshell-config.mjs";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -59,10 +60,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
   ) {
     throw Error("Invalid render canvas");
   }
-  const endpoint = process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670";
-  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint)) {
-    throw Error("Use a local OpenShell gateway.");
-  }
+  const endpoint = openShellEndpoint();
   const name = "cc-" + randomUUID().replaceAll("-", "").slice(0, 16);
   const args = ["--gateway-endpoint", endpoint];
   const base = {
@@ -100,7 +98,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
       "--memory",
       "2Gi",
       "--from",
-      "clawcut-media:3",
+      mediaImage,
       "--policy",
       policy,
       "--",

@@ -289,7 +289,7 @@ Allow a person to extract or detach audio embedded in a video clip into its own 
 
 ## First implementation decisions
 
-The first milestone uses a project-local Vite+ install, an Electron main process with a sandboxed preload, Zod schemas, and a Python worker. The development toolchain uses mise with Node 26 and Python 3.15. Distribution packaging remains open.
+The first milestone uses a project-local Vite+ install, an Electron main process with a sandboxed preload, Zod schemas, and a Python worker. The development toolchain uses mise with Node 26 and Python 3.15. Distribution packaging remains open. Check the local OpenShell gateway and sandbox images once for development. A developer can skip agent setup and continue editing. Require a successful sandbox startup before every desktop build. Keep system installation out of npm install and explain the Homebrew service before offering it.
 
 The project format is version 1 of `project.json`. Imports copy originals under `media/`. Cuts use integer frames at 30 fps. The first outputs are landscape and portrait MP4 at 1920 × 1080 or 1080 × 1920, with H.264 video and AAC stereo audio. Preview uses the same plan at half resolution. Exports have numbered directories, immutable-by-convention project snapshots, technical checks and story-beat frames. The editor keeps the current undo stack in memory. Electron opens a saved demo project under the default `Documents/Clawcut` projects folder on first launch. Settings let the person choose a different projects folder. The demo includes local generated media so the agent can work as soon as the app opens.
 

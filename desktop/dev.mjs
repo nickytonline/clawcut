@@ -40,7 +40,7 @@ const server = await createServer({
         ) {
           rebuildModel = true;
         } else if (
-          !/^desktop\/(main\.mjs|preview\.mjs|animation\.mjs|composition\.mjs|media-render\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell\.mjs|project-log\.mjs|project-network\.mjs|project-skills\.mjs|project-files\.mjs|asset-insert\.mjs|opening-hold\.mjs|skill-mcp\.mjs|visual-edit\.mjs|clip-inspection\.mjs|edit-intent\.mjs|python\.mjs|web\.mjs|sandbox\/web-request\.cjs|image-import\.mjs|editor-uploads\.mjs|log-files\.mjs|media-mcp\.mjs|editor-mcp\.mjs|mcp-socket\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
+          !/^desktop\/(main\.mjs|preview\.mjs|animation\.mjs|composition\.mjs|media-render\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell(-config)?\.mjs|project-log\.mjs|project-network\.mjs|project-skills\.mjs|project-files\.mjs|asset-insert\.mjs|opening-hold\.mjs|skill-mcp\.mjs|visual-edit\.mjs|clip-inspection\.mjs|edit-intent\.mjs|python\.mjs|web\.mjs|sandbox\/web-request\.cjs|image-import\.mjs|editor-uploads\.mjs|log-files\.mjs|media-mcp\.mjs|editor-mcp\.mjs|mcp-socket\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
             name,
           )
         ) {

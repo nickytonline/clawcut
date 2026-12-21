@@ -11,6 +11,8 @@
     "#hooks/*": "./src/hooks/*.ts"
   },
   "scripts": {
+    "predev": "node desktop/install-openclaw.mjs --dev",
+    "prebuild": "node desktop/install-openclaw.mjs --build",
     "setup:chatgpt": "node desktop/install-openclaw.mjs --chatgpt-only",
     "setup:openclaw": "node desktop/install-openclaw.mjs",
     "dev": "npm run build:model && node desktop/dev.mjs",

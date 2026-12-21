@@ -6,7 +6,7 @@ Clawcut is a local desktop editor for narrated software demos. See the
 ## Set up on macOS
 
 Install [mise](https://mise.jdx.dev/) and FFmpeg if you need them. With
-Homebrew, run `brew install mise ffmpeg`. From the repository root, run
+Homebrew, run `brew install mise ffmpeg`. Start Docker, then run this from the repository root.
 
 ```sh
 ./setup
@@ -22,8 +22,10 @@ runs `npm ci` before building and opening Electron. Rerunning setup replaces
 `node_modules` and reuses a compatible `.venv`. Use `./setup --no-launch`
 to install and build without opening a window.
 
-You can edit and export with the Agent panel showing **Unavailable**.
-[Set up the local agent](#openshell-setup) separately when you want it.
+The desktop build requires Docker, [OpenShell and both sandbox images](#openshell-setup).
+On Apple Silicon, accept the setup prompt to install missing components.
+For development without Docker, use `./setup --dev` and then `npm run dev`.
+Editing and export still work with the Agent panel showing **Unavailable**.
 For hot reload, tests and debugging, see [Development](#development).
 
 ## Editing a demo
@@ -318,44 +320,47 @@ video has no embedded audio.
 
 ### OpenShell setup
 
-Run the [editor setup](#set-up-on-macos) first. If mise is inactive, prefix
-the npm commands below with `mise exec --`.
+Start Docker before [editor setup](#set-up-on-macos). If you already ran
+`npm install`, use `npm run setup:openclaw` to set up or repair the agent.
+Prefix npm commands with `mise exec --` if mise is inactive.
 
-OpenClaw plans the edit. NVIDIA OpenShell isolates the process. Electron
-controls which project the agent can use. You can import a recording from
-anywhere through the file picker. The editor copies it into the project's
-`media/` folder and keeps the original untouched.
+- `npm install` installs JavaScript dependencies only.
+- `npm run dev` checks once per checkout through `predev`. You can decline
+  setup and keep editing. A successful check or skip is remembered in
+  `.clawcut/runtime/agent-setup-checked`. Failed checks retry on the next run.
+- `npm run build` always runs `prebuild`, including through `npm start` and
+  `./setup`. It checks Docker, the local gateway and both image tags, then
+  starts a disposable sandbox with the agent policy. If anything is missing,
+  accept the terminal setup offer or run `npm run setup:openclaw` first.
+  Unattended builds fail if the prerequisites are missing.
+- `npm run setup:openclaw` installs a missing CLI on Apple Silicon with the
+  checksum-verified [OpenShell 0.1.12 installer](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12).
+  Homebrew starts the gateway as a background service. Other platforms
+  require an existing OpenShell installation with the Docker driver.
+  The command rebuilds both the [OpenClaw image](desktop/sandbox/Dockerfile)
+  and [offline media image](desktop/media-sandbox/Dockerfile). Use the same
+  Docker engine as the gateway. No host OpenClaw installation is needed.
 
-1. Start Docker. On Apple Silicon with OrbStack, we verified
-   [OpenShell 0.1.12](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12).
-   Its installer includes the Docker driver. The 0.1.13 Homebrew installation
-   alone left the gateway without that driver. For a fresh install, download
-   and review the versioned installer, then run it with the matching tag.
+Check `docker info`, `openshell status` and `openshell sandbox list` if setup
+fails. Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
+`.env.local` for a custom CLI. The gateway defaults to `https://localhost:17670`.
+Set `CLAWCUT_OPENSHELL_GATEWAY` in the environment for another localhost or
+127.0.0.1 port.
 
-   ```sh
-   installer=$(mktemp)
-   curl -fsSL https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.12/install.sh -o "$installer"
-   less "$installer"
-   OPENSHELL_VERSION=v0.1.12 sh "$installer"
-   ```
+On Docker Desktop, a new Homebrew gateway uses
+[bridge mode](desktop/openshell-docker-desktop.toml) for the supervisor.
+The workload still runs with networking disabled by default. If an existing
+Homebrew gateway lists sandboxes but the supervisor cannot connect, review
+the [Docker driver settings](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/sandboxes/runtimes).
+For the default Homebrew configuration, copy the bridge file into
+`$(brew --prefix)/var/openshell/gateway.d/` and restart the service with
+`brew services restart nvidia/openshell/openshell` when no sandboxes are active.
+Setup leaves existing gateway configurations alone.
 
-   Confirm `openshell status` reports a connected gateway and
-   `openshell sandbox list` succeeds. The desktop defaults to
-   `https://localhost:17670`. If needed, set `CLAWCUT_OPENSHELL_GATEWAY` in
-   the app environment to your local gateway URL (localhost or 127.0.0.1).
-   Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
-   `.env.local` if the CLI is outside PATH.
-
-2. Run `npm run setup:openclaw` with the same Docker engine the gateway uses.
-   Rebuild after updating Node to 26.15.1 so the agent uses the patched runtime.
-   This builds the OpenClaw 2026.12.14 image with its
-   [bridge](desktop/sandbox/bridge.mjs) and a separate
-   [offline media image](desktop/media-sandbox/Dockerfile).
-   No host OpenClaw install or external project mount is needed.
-3. For local models, start [Ollama](https://ollama.com/) and run
-   `ollama pull qwen2.5:7b` or choose another installed model. You can
-   skip Ollama if you use a [ChatGPT plan](#optional-chatgpt-plan).
-   Start Clawcut with `npm start` and open a saved project.
+For local models, start [Ollama](https://ollama.com/) and run
+`ollama pull qwen2.5:7b` or choose another installed model. You can
+skip Ollama if you use a [ChatGPT plan](#optional-chatgpt-plan).
+Start Clawcut with `npm start` and open a saved project.
 
 To reproduce the isolation check, generate a two-second test recording
 outside the project, import it, and place it on the voice track.
@@ -519,7 +524,7 @@ Use `clear_annotations` to remove all notes and markers in one undoable edit.
 
 ## Development
 
-Run `./setup --no-launch` once, then activate mise in your shell
+Run `./setup --dev` to start development or `./setup --no-launch` for a full build. Activate mise in your shell
 (`eval "$(mise activate zsh)"` for zsh) or prefix npm commands with
 `mise exec --`. Clawcut and its tests use the repository's `.venv`.
 If Pillow is missing, rerun setup. For FFmpeg, check that `ffprobe` is on
@@ -536,7 +541,7 @@ and `aac` for the demo, preview and export.
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
 | `npm run format`         | Format the renderer and desktop sources.                                 |
-| `npm run setup:openclaw` | Rebuild the sandbox image after changing OpenClaw or the bridge.         |
+| `npm run setup:openclaw` | Set up OpenShell, rebuild both images and verify sandbox startup.         |
 | `npm run test:openshell` | Run the [live sandbox tests](#openshell-integration-tests).              |
 
 ### Desktop workflow

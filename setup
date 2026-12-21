@@ -7,8 +7,8 @@ fail() {
   exit 1
 }
 
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--no-launch" ]; }; then
-  fail "Usage: ./setup [--no-launch]"
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--no-launch" ] && [ "$1" != "--dev" ]; }; then
+  fail "Usage: ./setup [--no-launch | --dev]"
 fi
 
 for tool in mise ffmpeg ffprobe; do
@@ -55,6 +55,9 @@ fi
 printf '%s\n' 'Installing editor dependencies…'
 npm ci --include=dev || fail "npm ci failed. Check the error above and rerun ./setup."
 node_modules/.bin/install-electron || fail "Electron download failed. Check your connection and rerun ./setup."
+if [ "${1:-}" = "--dev" ]; then
+  exec npm run dev
+fi
 npm run build
 if [ "$#" -eq 0 ]; then
   exec node_modules/.bin/electron .

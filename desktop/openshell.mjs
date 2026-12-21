@@ -1,3 +1,4 @@
+import { openShellEndpoint, agentImage } from "./openshell-config.mjs";
 import { watchDenials } from "./project-log.mjs";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -84,10 +85,7 @@ async function forward(message, port, signal) {
 // The bridge has one active turn. A late packet must never reach a later
 // turn's listener, even when the OS reuses the same host port.
 export function startSandbox(cli, config, port, log, domains = []) {
-  const endpoint = process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670";
-  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(endpoint)) {
-    throw Error("CLAWCUT_OPENSHELL_GATEWAY must point to localhost or 127.0.0.1.");
-  }
+  const endpoint = openShellEndpoint();
   const name = "clawcut-" + randomUUID().replaceAll("-", "").slice(0, 11);
   const args = ["--gateway-endpoint", endpoint, "sandbox"];
   const options = {
@@ -159,7 +157,7 @@ export function startSandbox(cli, config, port, log, domains = []) {
             "--no-keep",
             "--no-auto-providers",
             "--from",
-            "clawcut-agent:2026.12.14-node26.15.1",
+            agentImage,
             "--policy",
             file,
             "--",

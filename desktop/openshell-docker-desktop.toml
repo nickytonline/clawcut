@@ -1,0 +1,6 @@
+[openshell]
+version = 2
+
+# The supervisor can reach the local gateway without Docker Desktop host networking.
+[openshell.drivers.docker]
+supervisor_network_mode = "bridge"
