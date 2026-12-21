@@ -31,8 +31,9 @@ done
 node_path=$(mise which node)
 python_path=$(mise which python)
 export PATH="${node_path%/*}:${python_path%/*}:$PATH"
-node -e 'process.exit(process.versions.node.split(".")[0] === "26" ? 0 : 1)' ||
-  fail "Expected Node 26. Check 'mise ls --current'."
+node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number);
+  process.exit(major === 26 && (minor > 15 || (minor === 15 && patch >= 1)) ? 0 : 1)' ||
+  fail "Expected Node 26.15.1 or later on the 26.x line. Check 'mise ls --current'."
 npm --version >/dev/null || fail "Install Node 26 with its bundled npm."
 
 printf '%s\n' 'Preparing the local media worker…'

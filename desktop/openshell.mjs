@@ -159,7 +159,7 @@ export function startSandbox(cli, config, port, log, domains = []) {
             "--no-keep",
             "--no-auto-providers",
             "--from",
-            "clawcut-agent:2026.12.14-skills",
+            "clawcut-agent:2026.12.14-node26.15.1",
             "--policy",
             file,
             "--",

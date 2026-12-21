@@ -17,7 +17,7 @@ Space to play it, or choose **File → Open Project** to open your own folder.
 To launch again, run `mise exec -- npm start`.
 
 The [setup script](setup) checks FFmpeg and ffprobe, uses [mise.toml](mise.toml)
-to find or install Node 26 and Python 3.15, installs Pillow in `.venv`, and
+to find or install Node 26.15.1 and Python 3.15, installs Pillow in `.venv`, and
 runs `npm ci` before building and opening Electron. Rerunning setup replaces
 `node_modules` and reuses a compatible `.venv`. Use `./setup --no-launch`
 to install and build without opening a window.
@@ -338,6 +338,7 @@ anywhere through the file picker. The editor copies it into the project's
    `.env.local` if the CLI is outside PATH.
 
 2. Run `npm run setup:openclaw` with the same Docker engine the gateway uses.
+   Rebuild after updating Node to 26.15.1 so the agent uses the patched runtime.
    This builds the OpenClaw 2026.12.14 image with its
    [bridge](desktop/sandbox/bridge.mjs) and a separate
    [offline media image](desktop/media-sandbox/Dockerfile).

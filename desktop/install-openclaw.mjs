@@ -13,7 +13,7 @@ if (!process.argv.includes("--chatgpt-only")) {
     [
       "build",
       "--tag",
-      "clawcut-agent:2026.12.14-skills",
+      "clawcut-agent:2026.12.14-node26.15.1",
       path.join(import.meta.dirname, "sandbox"),
     ],
     { stdio: "inherit" },

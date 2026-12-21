@@ -1,4 +1,4 @@
-FROM node:26-bookworm-slim
+FROM node:26.15.1-bookworm-slim
 RUN npm install --global --install-strategy=nested --no-audit --no-fund openclaw@2026.12.14 \
     && npm cache clean --force \
     && mkdir -p /sandbox && chown node:node /sandbox \

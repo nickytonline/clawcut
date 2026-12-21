@@ -21,6 +21,6 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
+          node-version: "26.15.1"
       - run: npm ci --ignore-scripts
       - run: npm run test:conversation
