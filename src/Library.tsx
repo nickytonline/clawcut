@@ -557,7 +557,7 @@ function AssetGrid({
                   label={
                     global
                       ? "Delete " + a.name + " from Global assets"
-                      : "Remove " + a.name + " from project"
+                      : "Delete " + a.name + " from project"
                   }
                   onClick={() => remove(a)}
                 >
@@ -618,7 +618,7 @@ function AssetGrid({
                     )}
                     <ContextMenu.Separator />
                     <ContextMenu.Item onClick={() => remove(current)}>
-                      <Trash2 /> {global ? "Delete global asset…" : "Remove from project…"}
+                      <Trash2 /> {global ? "Delete global asset…" : "Delete asset…"}
                     </ContextMenu.Item>
                   </>
                 )}

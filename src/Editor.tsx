@@ -782,7 +782,7 @@ export function Editor() {
     const uses = p.clips.length - next.clips.length;
     const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
     return dialog(
-      all ? "Delete all assets?" : "Remove from project?",
+      all ? "Delete all assets?" : "Delete asset?",
       <>
         {all ? (
           <p>
@@ -793,7 +793,9 @@ export function Editor() {
           <>
             <p className="wrap-anywhere">
               <strong>{target.name}</strong>{" "}
-              {uses === 0 ? "isn’t used on the timeline." : `will be removed along with ${clips}.`}
+              {uses === 0
+                ? "will be deleted from this project. It isn’t on the timeline."
+                : `will be deleted from this project along with ${clips}.`}
             </p>
             {uses > 0 && target.kind !== "audio" && (
               <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
@@ -806,7 +808,7 @@ export function Editor() {
             Cancel
           </button>
           <button type="button" className="primary" onClick={() => edit(next)}>
-            {all ? "Delete all assets" : "Remove from project"}
+            {all ? "Delete all assets" : "Delete asset"}
           </button>
         </div>
       </>,

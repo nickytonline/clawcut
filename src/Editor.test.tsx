@@ -254,7 +254,6 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
   const button = (selector: string) => el.querySelector<HTMLButtonElement>(selector)!;
   const click = (selector: string) => act(async () => button(selector).click());
   const add = '[aria-label="Select Projects.mov"]';
-  const remove = '[aria-label="Remove Projects.mov from project"]';
   try {
     await act(async () => {
       root.render(
@@ -277,7 +276,9 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
     expect(button('[aria-label^="Undo"]').disabled).toBe(true);
     expect(button(".asset-action").textContent).toContain("Append to timeline");
     await click(".asset-action");
-    await click(remove);
+    await assetMenu(button(add), "Delete asset");
+    expect(button("dialog .primary").textContent).toBe("Delete asset");
+    expect(el.querySelector("dialog")?.getAttribute("aria-label")).toBe("Delete asset?");
     expect(el.querySelector("dialog")?.textContent).toContain("2 timeline clips");
     await click("dialog .primary");
     expect(button(add)).toBeNull();
