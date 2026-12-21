@@ -22,8 +22,7 @@ const scene = z.strictObject({
   frames: z.int().min(1).max(300),
 });
 
-// Only a reviewed local MCP proposal can select existing Media. Keep the
-// model-authored composition schema separate, including for automatic appends.
+// Only reviewed proposals may select Media. Keep automatic appends separate.
 const mediaScene = scene
   .extend({
     assetId: z
@@ -47,9 +46,26 @@ export const composition = z.strictObject({
   script: z.string().trim().min(1).max(10_500),
 });
 export const mediaComposition = composition.extend({ scenes: scenes(mediaScene) });
-export const compositionPreview = mediaComposition
-  .omit({ script: true })
-  .extend({ token: z.uuid() });
+export const compositionPreview = z.union([
+  mediaComposition
+    .omit({ script: true })
+    .extend({ token: z.uuid(), reviewOnly: z.literal(true).optional() }),
+  z.strictObject({
+    token: z.uuid(),
+    reviewOnly: z.literal(true),
+    editable: z.literal(true),
+    scenes: z
+      .array(mediaScene)
+      .min(1)
+      .max(24)
+      .refine((list) => list.reduce((n, s) => n + s.frames, 0) <= 1800),
+    musicId: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+      .optional(),
+    audio: z.boolean(),
+  }),
+]);
 export type CompositionPreview = z.infer<typeof compositionPreview>;
 
 export function validSceneSources(
@@ -57,7 +73,9 @@ export function validSceneSources(
   assets: ReadonlyArray<{ id: string; kind: string; frames: number }>,
 ) {
   return scenes.every(({ assetId, offset, frames }) => {
-    if (!assetId) return offset === undefined;
+    if (!assetId) {
+      return offset === undefined;
+    }
     const asset = assets.find((a) => a.id === assetId);
     return asset?.kind === "image"
       ? offset === undefined

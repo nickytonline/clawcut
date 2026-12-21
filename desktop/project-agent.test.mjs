@@ -46,6 +46,11 @@ function fixture() {
               { name: "fetch_webpage" },
               { name: "discover_web_assets" },
               { name: "import_web_asset" },
+              { name: "list_media" },
+              { name: "inspect_clip" },
+              { name: "propose_clip_edit" },
+              { name: "propose_composition" },
+              { name: "propose_sequence" },
             ],
           },
         });

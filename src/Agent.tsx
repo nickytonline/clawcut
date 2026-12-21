@@ -115,9 +115,11 @@ export function Agent({
   });
   const [confirming, setConfirming] = useState(false);
   // A context preview or send confirmation belongs to the model it named.
+  const [shareNames, setShareNames] = useState(false);
   const [previousChoice, setPreviousChoice] = useState(choice);
   if (previousChoice !== choice) {
     setPreviousChoice(choice);
+    setShareNames(false);
     setInspect(false);
     setConfirming(false);
   }
@@ -293,6 +295,7 @@ export function Agent({
       selected: requestSelected,
       referenceId: requestReference,
       prompt: requestPrompt,
+      names,
       history,
     }: {
       request: string;
@@ -304,6 +307,7 @@ export function Agent({
       selected?: string;
       referenceId?: string;
       prompt: string;
+      names?: Array<string>;
       history?: ReturnType<typeof chatContext>;
     }) => {
       if (!id) {
@@ -321,6 +325,7 @@ export function Agent({
           selected: requestSelected,
           referenceId: requestReference,
           prompt: requestPrompt,
+          names,
           remote,
           provider,
           model,
@@ -357,7 +362,8 @@ export function Agent({
       }
       await prior.refetch();
       setReferenceId(undefined);
-      const placement = proposal?.composition && sequenceIntent(v.question);
+      const placement =
+        proposal?.composition && !proposal.composition.reviewOnly && sequenceIntent(v.question);
       if (placement === "append" || placement === "replace") {
         const current = () => review.getState().request === v.request && isCurrent(v.revision);
         if (!current()) {
@@ -428,6 +434,7 @@ export function Agent({
       return;
     }
     dismiss();
+    setShareNames(false);
     setReferenceId(undefined);
     changeDraft("");
     setError("");
@@ -531,8 +538,11 @@ export function Agent({
       selected,
       referenceId,
       prompt,
+      names:
+        remote && shareNames && !localOnly ? project.assets.map((asset) => asset.name) : undefined,
       history: memory,
     });
+    setShareNames(false);
     changeDraft("");
   }
   return (
@@ -681,7 +691,9 @@ export function Agent({
                   : job?.phase === "succeeded"
                     ? "Preparing proposal…"
                     : activeRequest
-                      ? activeRequest.label + " is working…"
+                      ? activeRequest.label.startsWith("Step ")
+                        ? activeRequest.label + "…"
+                        : activeRequest.label + " is working…"
                       : status === "starting"
                         ? "Starting OpenClaw…"
                         : "Reviewing timeline…"}
@@ -1034,6 +1046,31 @@ export function Agent({
               />
               Send without asking
             </label>
+            <details className="mt-1">
+              <summary>Agent tools · sharing details</summary>
+              Up to eight steps can share Media IDs, types, timing, dimensions, audio flags, matches
+              to your words, numeric frame checks and tool results with {destination}. Footage, OCR
+              text and paths stay local.
+              {project.assets.length > 0 && (
+                <label className="mt-1 flex gap-2">
+                  <input
+                    type="checkbox"
+                    checked={shareNames}
+                    disabled={task.isPending}
+                    onChange={(e) => {
+                      setConfirming(false);
+                      setShareNames(e.target.checked);
+                    }}
+                  />
+                  Include Media names for this request
+                </label>
+              )}
+            </details>
+            {shareNames && (
+              <div className="max-h-20 overflow-auto break-all">
+                Names available to {destination} · {project.assets.map((a) => a.name).join(", ")}
+              </div>
+            )}
           </div>
         )}
         {id && !remote && (missingLocal || models.isError || models.data?.length === 0) && (
@@ -1076,12 +1113,12 @@ export function Agent({
         )}
         {composing && (
           <p role="status" className="mb-2 text-xs text-zinc-300">
-            The agent writes a custom video program for a blank canvas. OpenShell renders up to 60
-            seconds offline.{" "}
+            OpenShell can render up to 60 seconds offline from a blank canvas or Media. Sequences
+            using Media require review.{" "}
             {placement === "replace"
-              ? "This replaces the entire timeline when ready. You can undo it."
+              ? "New footage replaces the timeline when ready. You can undo it."
               : placement === "append"
-                ? "This adds the video to the end of your timeline. You can undo it."
+                ? "New footage appends to the timeline. You can undo it."
                 : "Review before changing your timeline."}
           </p>
         )}

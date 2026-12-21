@@ -30,6 +30,7 @@ import {
 } from "../out/model.js";
 import { editorTools } from "../out/editor-tools.js";
 import { catalog } from "./editor-mcp.mjs";
+import { agentTools, agentCall } from "./agent-tools.mjs";
 import { agentWebDecision, agentWebTools } from "./web.mjs";
 
 export const trim = z.strictObject({
@@ -87,7 +88,8 @@ export const toolDecision = z.discriminatedUnion("tool", [
   z.strictObject({ tool: z.literal(networkToolName), arguments: networkArguments }),
 ]);
 
-const tools = [tool, network, imageTool, ...catalog(), ...agentWebTools];
+const tools = [tool, network, imageTool, ...catalog(), ...agentWebTools, ...agentTools];
+export const planningDecision = z.union([agentCall, toolDecision]);
 export const allowedTools = tools.map(({ name }) => "media__" + name);
 
 // The one-shot Gateway receives only the timeline fields already approved for
@@ -335,7 +337,11 @@ export async function readJson(req, limit) {
 // No GET event stream, server-initiated requests, resources or write tools.
 export function mediaServer(options, token = randomUUID(), log) {
   const { project, question, selected, memory } = options ?? {};
-  const decisionSchema = options?.webChoice ? agentWebDecision : toolDecision;
+  const decisionSchema = options?.webChoice
+    ? agentWebDecision
+    : options?.planner
+      ? planningDecision
+      : toolDecision;
   const matches = options?.reference
     ? project.clips.filter((clip) => clip.asset === options.reference.id).map((clip) => clip.id)
     : project
@@ -352,6 +358,7 @@ export function mediaServer(options, token = randomUUID(), log) {
     result,
     discovered = false;
   return {
+    planner: options?.planner === true,
     config: (port) => ({
       servers: {
         media: {
@@ -369,6 +376,18 @@ export function mediaServer(options, token = randomUUID(), log) {
       return discovered;
     },
     authorize(decision) {
+      if (
+        options?.planner &&
+        options.context?.composition &&
+        !["media__list_media", "media__propose_composition", "media__propose_sequence"].includes(
+          decision.tool,
+        )
+      ) {
+        throw Error("A creative brief can only produce a new sequence.");
+      }
+      if (options?.remote && [imageToolName, networkToolName].includes(decision.tool)) {
+        throw Error("Use the dedicated web workflow for remote requests.");
+      }
       if (options?.webDeclined && [imageToolName, networkToolName].includes(decision.tool)) {
         throw Error("This turn declined web access.");
       }
@@ -419,6 +438,20 @@ export function mediaServer(options, token = randomUUID(), log) {
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;
+        if (
+          options?.planner &&
+          (agentCall.safeParse(parsed.data).success ||
+            parsed.data.tool === stateToolName ||
+            parsed.data.tool === editsToolName ||
+            parsed.data.tool === actionToolName)
+        ) {
+          // Dispatch on the host only after the Gateway has released the turn.
+          result = { agentCall: parsed.data };
+          log?.record("Broker", "tool.called", "OpenClaw selected an editor tool", {
+            operation: parsed.data.tool,
+          });
+          return { content: [{ type: "text", text: '{"status":"accepted"}' }] };
+        }
         if (options.webChoice) {
           result = { webTool: params.name };
           log?.record("Broker", "tool.called", "OpenClaw selected a web tool", {

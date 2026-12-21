@@ -443,7 +443,7 @@ choice. Clawcut never switches from your plan to API billing automatically.
 - The bridge passes requests over OpenShell's standard input and output.
   The desktop accepts only the designated local routes and checks a
   fresh turn ID and separate model and MCP credentials. The model relay
-  sends a fixed instruction and the previewed context. Electron closes the
+  sends the current task, approved context and checked tool results. Electron closes the
   listener after each turn and deletes the sandbox when the project closes.
 
 - Choose a saved project first. The panel queries the local Ollama model list
@@ -481,9 +481,11 @@ choice. Clawcut never switches from your plan to API billing automatically.
   attaches media, file paths or transcript phrases. Check any text you type
   into questions and notes, including earlier discussion in the active chat.
 - Every request uses the live timeline and up to three recent turns in this
-  chat. **Timeline context** shows discussion separately from edit outcomes.
+  chat, plus up to twelve earlier applied change descriptions. **Timeline context** shows discussion separately from edit outcomes.
   The original commands stay visible in chat. Only the latest message can
   request an edit. If a request is unclear, name the change and its target.
+- Try “Build a showcase from Media with chapter cards and a separate music track. Preview it first.” The agent can read your Media inventory, inspect clips and assemble a reviewable cut. **Agent tools · sharing details** lets you include asset names in one remote request. By default IDs and technical metadata are available without names. The [editor loop](docs/agent-lifecycle.md#how-the-agent-works-through-an-edit) explains the tool limits.
+- Select a short clip and ask “Find Projects in this clip and change it to Tutorials.” Check the before and after comparison, especially the fades. Local OCR samples a few frames and can miss lettering.
 - Try “Cut five seconds from the beginning of the selected clip.” Apply the
   proposal and ask “How long is it now?” On a 20-second clip, the answer
   should be 15 seconds. “Actually, make that three seconds” proposes restoring

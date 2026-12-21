@@ -30,7 +30,11 @@ export function CompositionReview({
       <p className="my-2 text-sm">
         {Number((frames / fps).toFixed(2))}s · {preview.scenes.length}{" "}
         {preview.scenes.length === 1 ? "clip" : "clips"} ·{" "}
-        {preview.audio ? "Embedded audio" : "Silent"}
+        {"musicId" in preview && preview.musicId
+          ? "Music track · " + project.assets.find((a) => a.id === preview.musicId)?.name
+          : preview.audio
+            ? "Embedded audio"
+            : "Silent"}
       </p>
       <ol className="mb-3 text-xs text-zinc-300">
         {preview.scenes.map((scene, i) => (
@@ -49,7 +53,10 @@ export function CompositionReview({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        {project.clips.length + preview.scenes.length <= 500 && (
+        {project.clips.length +
+          preview.scenes.length +
+          Number("musicId" in preview && !!preview.musicId) <=
+          500 && (
           <button
             type="button"
             className="primary"

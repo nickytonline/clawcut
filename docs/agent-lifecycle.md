@@ -2,13 +2,24 @@
 
 The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA OpenShell sandbox. The local OpenShell service, the Ollama server and the editor have separate lifetimes. Closing a project removes its sandbox and leaves those services alone.
 
+## How the agent works through an edit
+
+[The editor loop](../desktop/agent-loop.mjs) keeps the latest request and project snapshot fixed. Each decision starts a fresh authenticated Gateway turn. The model can return an answer or request one tool. The broker validates the tool name and arguments, checks the matching MCP call, then closes the turn before running longer jobs. Only broker-built observations go into the next model request. A single request can use up to eight decisions. Stop covers model calls, local analysis and offline rendering.
+
+- `list_media` returns 40 assets per page with IDs, dimensions, durations, audio flags, terms already in the request and referencing clips. Remote requests omit names unless the person chooses to share them on that send. `get_editor_state` provides clip associations.
+- `inspect_clip` samples a timeline clip. `propose_clip_edit` uses an offline Python function. When the model supplies a source and replacement word from the current request, the broker compares OCR matches across samples and can request one revision. A successful sample check cannot guarantee every frame.
+- `propose_sequence` assembles up to 24 editable shots and fading cards, optionally with a music asset covering the whole draft. FFmpeg renders the review copy from the project compiler. Append offsets the score by the current video duration. Overlapping music is rejected. Replace preserves the originals in Media.
+- `propose_composition` generates up to ten scenes with optional image or video sources. Source audio stays out of the render. An approved website brief can inform a sequence. Authoring has no web permissions. The agent may list Media and propose a sequence. It cannot follow instructions from a site to change settings or inspect unrelated clips.
+
+Review outcomes provide context across requests. An applied operation already appears in the current timeline. Its original command and render script do not become new instructions. The agent can propose a different change to that clip from the latest message. A stale proposal cannot be applied.
+
 ## Creating a sequence
 
-A direct request such as “Make a video about my work” renders and appends a sequence. “Start over and make a video about my work” replaces the timeline after a successful render. The current message controls placement. An intervening edit prevents automatic insertion.
+For new footage without Media sources, a direct request such as “Make a video about my work” renders and appends a sequence. “Start over and make a video about my work” replaces the timeline after a successful render. The current message controls placement. An intervening edit prevents automatic insertion.
 
-For a preview, use **Prompts → New video sequence** or type `Compose:` followed by a creative brief. After a video proposal in the same chat, an explicit follow-up such as “implement it” gives the selected model the full creative request and answer, up to 1,500 and 4,000 characters respectively, plus the canvas settings. The authoring turn has no network or editing tools. The agent provides a temporary program or asks for clarification. Clawcut runs each scene separately in verified offline OpenShell. Stop cancels the work. A failed or dismissed draft leaves the timeline and Media unchanged.
+For a preview, use **Prompts → New video sequence** or type `Compose:` followed by a creative brief. After a video proposal in the same chat, an explicit follow-up such as “implement it” gives the selected model the full creative request and answer, up to 1,500 and 4,000 characters respectively, plus the canvas settings. The authoring turn has no network access. Existing Media requires preview approval. The agent provides a temporary program or asks for clarification. Clawcut runs each scene separately in verified offline OpenShell. Stop cancels the work. A failed or dismissed draft leaves the timeline and Media unchanged.
 
-The preview uses the project compiler. Choose **Append to timeline** to keep existing clips, or **Replace timeline** to clear video, voice, music, notes and markers. Each scene becomes an editable clip with embedded sound. Original files stay available. Undo restores the previous cut.
+The preview uses the project compiler. Choose **Append to timeline** to keep existing clips, or **Replace timeline** to clear video, voice, music, notes and markers. Each generated scene becomes an editable clip with any generated sound embedded. Original files stay available. Undo restores the previous cut.
 
 ## Opening a project
 
@@ -56,7 +67,7 @@ For page questions and creative briefs, the provider receives a question and a t
 ## One question
 
 1. Electron validates the current timeline snapshot and the text shown in **Timeline context**. A clear local duration trim without a skill goes directly to the [media broker](media-jobs.md), even during startup. An explicit image or video placement at the start or end also runs locally without a skill. Electron resolves the asset from the project and builds the proposed insertion. Models cannot issue insert operations.
-2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. Each request includes up to three turns from the selected chat. Discussion uses short excerpts. Turns with proposals contribute only edit outcomes. New chat starts empty. The last 100 completed exchanges live in `.clawcut/conversation.json`.
+2. Model requests use a fresh [Gateway chat completion](https://docs.openclaw.ai/gateway/openai-http-api) without a persistent user or session key. Ordinary requests include up to three turns from the selected chat and up to twelve earlier applied change descriptions. Discussion uses short excerpts. Turns with proposals contribute only edit outcomes. New chat starts empty. The last 100 completed exchanges live in `.clawcut/conversation.json`.
 3. OpenClaw can refresh its tool list. Electron owns the provider credentials and verifies the submitted timeline text against the rebuilt context. Selecting a ChatGPT plan or OpenAI API model opts into that route. Desktop settings restore the last explicit choice across restarts. If unavailable, it stays selected with sending paused. The composer sends directly by default and offers optional inline review. This preference does not affect OpenShell permissions. The [ChatGPT provider helper](../README.md#optional-chatgpt-plan) uses its own host-side OpenClaw login. Ollama can also request a trim, network diagnostic or direct image download through the local media tools. The sandbox has no mount of the project or Desktop.
 4. The temporary listener closes. Proposals need review. Direct sequence creation uses the placement shown in the composer and records one undoable edit. A failed request is never replayed automatically.
 

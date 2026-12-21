@@ -320,6 +320,11 @@ function commandText(question: string) {
 // Only direct user commands grant permission. Never scan assistant text,
 // notes or a skill for a request to run code.
 function directAnimation(text: string) {
+  // A sequence made from footage belongs to the editor, even when the
+  // request starts with "make a ...". It does not require a selected still.
+  if (/\b(?:footage|media library|existing assets?|project media)\b/.test(text)) {
+    return false;
+  }
   if (/\bskills?\b|^make (?:it|that) (?:slower|faster|shorter|longer)\b/.test(text)) {
     return false;
   }
@@ -720,9 +725,11 @@ export function context(
     fps,
     duration: plan.duration,
     portrait: p.portrait,
+    mediaCount: p.assets.length,
     clips: plan.clips.map(
-      ({ id, start, frames, offset, track, muted, layout, kind, fade, openingHold }) => ({
+      ({ id, start, frames, offset, track, muted, layout, kind, audio, fade, openingHold }) => ({
         openingHold,
+        audio: !!audio,
         id,
         start,
         frames,
@@ -887,6 +894,17 @@ export function chatContext(p: Project, messages: Conversation, question = "") {
       ? info
       : undefined;
   return {
+    // Preserve older outcomes for orientation only. Never restore executable
+    // operations, selection, or trim authority from older turns.
+    earlierOutcomes: messages
+      .slice(0, -recent.length)
+      .flatMap(({ review }) =>
+        review?.outcome === "applied"
+          ? review.changes.map(({ clipId, description }) => ({ clipId, description }))
+          : [],
+      )
+      .filter((c) => !c.clipId || p.clips.some((item) => item.id === c.clipId))
+      .slice(-12),
     previousActions,
     conversation: dialogue,
     brief: compositionBrief(question, recent),

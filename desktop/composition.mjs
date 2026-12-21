@@ -6,6 +6,7 @@ import { z } from "zod";
 import { composition, mediaComposition, validSceneSources } from "../out/composition.js";
 import { assetSchema, compile, empty, projectSchema, reply } from "../out/model.js";
 import { makeAnimation } from "./animation.mjs";
+import { assembly } from "./agent-tools.mjs";
 
 export const compositionResponse = z.union([
   composition,
@@ -220,6 +221,9 @@ export async function renderComposition(
 }
 
 export async function installComposition(pending, project, replace, destination) {
+  if (pending.sequence) {
+    return assembleSequence(project, pending.sequence, z.boolean().parse(replace));
+  }
   const next = assemble(project, pending.assets, z.boolean().parse(replace));
   const created = [];
   try {
@@ -238,4 +242,75 @@ export async function installComposition(pending, project, replace, destination)
     await Promise.allSettled(created.map((file) => fs.unlink(file)));
     throw error;
   }
+}
+
+// A cut of existing Media uses original sources, editable titles and an
+// independent score. No program runs and no derived files enter Media.
+export function assembleSequence(project, value, replace) {
+  const { shots, musicId } = assembly.parse(value);
+  const clips = shots.map((shot) => ({
+    id: randomUUID(),
+    track: "video",
+    start: 0,
+    layout: "fit",
+    frames: shot.frames,
+    offset: shot.offset ?? 0,
+    fade: shot.fade ?? !!shot.card,
+    muted: shot.muted ?? false,
+    ...(shot.card ? { card: shot.card } : { asset: shot.assetId }),
+  }));
+  if (musicId) {
+    const music = project.assets.find((a) => a.id === musicId);
+    const frames = shots.reduce((n, s) => n + s.frames, 0);
+    if (music?.kind !== "audio" || !music.audio || music.frames < frames) {
+      throw Error("Choose a music asset covering the entire sequence.");
+    }
+    clips.push({
+      id: randomUUID(),
+      asset: musicId,
+      track: "music",
+      start: replace ? 0 : compile(project).duration,
+      frames,
+      offset: 0,
+      layout: "fit",
+      fade: false,
+      muted: false,
+    });
+  }
+  return projectSchema.parse({
+    ...project,
+    clips: replace ? clips : [...project.clips, ...clips],
+    notes: replace ? [] : project.notes,
+    markers: replace ? [] : project.markers,
+  });
+}
+
+export async function previewSequence(project, request, sequence, render) {
+  const draft = assembleSequence(project, sequence, true);
+  const plan = compile(draft);
+  const bytes = await render(plan);
+  const scenes = sequence.shots.map(({ assetId, frames, card }) => ({
+    frames,
+    assetId,
+    name:
+      (card ?? project.assets.find((a) => a.id === assetId).name)
+        .replaceAll(/[/\\\p{Cc}\p{Cf}]/gu, " ")
+        .trim()
+        .slice(0, 80) || "Clip",
+  }));
+  return {
+    request,
+    base: JSON.stringify(project),
+    assets: [],
+    sequence,
+    bytes,
+    preview: {
+      token: randomUUID(),
+      reviewOnly: true,
+      editable: true,
+      scenes,
+      musicId: sequence.musicId,
+      audio: plan.clips.some((c) => c.audio),
+    },
+  };
 }

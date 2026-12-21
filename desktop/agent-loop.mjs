@@ -1,0 +1,299 @@
+import { compile, prepareReply, validAction } from "../out/model.js";
+import { validSceneSources } from "../out/composition.js";
+import { requestedAction, requestedEdits, clarifyEdit } from "./edit-intent.mjs";
+import { visualTarget } from "./visual-edit.mjs";
+import { planningDecision } from "./media-mcp.mjs";
+
+const steps = 8;
+const answer = (text) => ({ answer: text, edits: [] });
+const wordIn = (question, word) =>
+  question
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu)
+    ?.includes(word.toLowerCase());
+const seen = (inspection) => [
+  ...new Set(inspection.regions.filter((r) => r.requestMatch).flatMap((r) => r.seen)),
+];
+
+// Read-only questions may inspect evidence. A prior proposal or skill cannot
+// grant permission to render or write. Fresh proposals always require review.
+export function allowsPreview(question) {
+  const text = question.trim().toLowerCase().replaceAll("’", "'");
+  return (
+    !!text &&
+    !/\b(?:do not|don't|never|what if|no edits|no changes|without (?:editing|rendering|making)|read.only|just explain|only explain)\b/.test(
+      text,
+    ) &&
+    !/^(?:how|what|why|where|when|who|which|is|are|does|did|has|have|explain|summarize|describe|review|would it|should|tell me|can you (?:tell|explain|describe|summarize)|can you\s*\?$)\b/.test(
+      text,
+    )
+  );
+}
+
+function mediaPage(project, offset, labels, question) {
+  const clips = compile(project).clips;
+  const assets = project.assets
+    .slice(offset, offset + 40)
+    .map(({ id, name, kind, frames, audio, width, height }) => ({
+      id,
+      kind,
+      frames,
+      audio,
+      width,
+      height,
+      ...(labels ? { name } : null),
+      // Confirm only terms the user already supplied, never disclose other filename tokens.
+      matches: [...new Set(question.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
+        .filter((word) => wordIn(name, word))
+        .slice(0, 6),
+      usedBy: clips.filter((c) => c.asset === id).map((c) => c.id),
+    }));
+  return {
+    assets,
+    total: project.assets.length,
+    next: offset + assets.length < project.assets.length ? offset + assets.length : undefined,
+  };
+}
+
+export function replacementCheck(before, after, updated) {
+  const original = seen(before),
+    remaining = seen(after),
+    replacement = seen(updated);
+  const missed = original.filter((i) => !replacement.includes(i));
+  const passed =
+    before.ocr &&
+    after.ocr &&
+    updated.ocr &&
+    original.length > 0 &&
+    !remaining.length &&
+    !missed.length;
+  return { original, remaining, replacement, missed, passed };
+}
+
+const labels = {
+  list_media: "Reading Media",
+  get_editor_state: "Checking the timeline",
+  inspect_clip: "Inspecting frames locally",
+  propose_clip_edit: "Rendering the clip offline",
+  propose_composition: "Rendering scenes offline",
+  propose_sequence: "Previewing the cut",
+  propose_edits: "Checking proposed edits",
+  request_action: "Checking the command",
+};
+
+// One immutable editor snapshot per request. Never replay raw Gateway messages,
+// file names (unless explicitly enabled), OCR text, or worker errors to a provider.
+export async function runEditorAgent(
+  prompt,
+  options,
+  { ask, inspect, render, verify, status, labelsAllowed = false },
+) {
+  const { project, signal, question, selected, reference } = options;
+  const input = JSON.parse(prompt);
+  const plan = compile(project);
+  const target = visualTarget(project, question, selected, input.playhead, reference);
+  const observations = [];
+  const inspections = new Map();
+  const mediaIds = new Set();
+  const remember = (tool, data) => observations.push({ tool, result: data });
+  let attempts = 0,
+    previous,
+    lastIssue;
+  const authorized = allowsPreview(question);
+  const read = async (clip, word) => {
+    const key = clip.id + "|" + (word ?? "");
+    if (!inspections.has(key)) {
+      inspections.set(key, await inspect(clip, word ?? question));
+    }
+    return inspections.get(key);
+  };
+  for (let step = 1; step <= steps; step++) {
+    signal.throwIfAborted();
+    if (step > 1) {
+      status("Step " + step + " · Planning with results");
+    }
+    const next =
+      step === 1 ? prompt : JSON.stringify({ ...input, observations, stepsLeft: steps - step + 1 });
+    if (next.length > 180_000) {
+      break;
+    }
+    const decision = await ask(next);
+    signal.throwIfAborted();
+    if (decision.invalidDecision) {
+      lastIssue = "The model returned an invalid tool call.";
+      remember(
+        "validation",
+        "Invalid JSON or arguments. Retry with one exact tool and its required fields or return an answer with edits: [].",
+      );
+      continue;
+    }
+    if (input.composition && decision.edits?.length) {
+      return clarifyEdit();
+    }
+    if (!decision.agentCall && decision.edits?.length && !requestedEdits(options, decision.edits)) {
+      return clarifyEdit();
+    }
+    if (!decision.agentCall) {
+      return decision;
+    }
+    const { tool, arguments: args } = planningDecision.parse(decision.agentCall);
+    const name = tool.slice("media__".length);
+    if (previous && (name !== "propose_clip_edit" || !args.replace)) {
+      return previous;
+    }
+    status("Step " + step + " · " + labels[name]);
+    if (name === "get_editor_state") {
+      remember(name, {
+        selected,
+        playhead: input.playhead,
+        duration: plan.duration,
+        assetCount: project.assets.length,
+        clips: plan.clips.map(({ id, asset, audio, kind, start, frames }) => ({
+          id,
+          asset,
+          audio: !!audio,
+          kind: kind ?? "card",
+          start,
+          frames,
+        })),
+      });
+      continue;
+    }
+    if (name === "list_media") {
+      const page = mediaPage(project, args.offset ?? 0, labelsAllowed, question);
+      for (const asset of page.assets) {
+        mediaIds.add(asset.id);
+      }
+      remember(name, page);
+      continue;
+    }
+    if (name === "inspect_clip") {
+      const clip = plan.clips.find((c) => c.id === args.clipId);
+      if (
+        !clip ||
+        (args.clipId !== target?.id && /\b(?:this|selected) (?:video )?clip\b/i.test(question)) ||
+        clip.frames > 300 ||
+        !["video", "image"].includes(clip.kind) ||
+        (args.word && !wordIn(question, args.word))
+      ) {
+        remember(
+          name,
+          "Choose an image or video timeline ID up to 300 frames. Use a word from this request only.",
+        );
+        continue;
+      }
+      const evidence = await read(clip, args.word);
+      remember(name, { clipId: clip.id, word: args.word, ...evidence });
+      continue;
+    }
+    if (name === "request_action") {
+      if (!requestedAction(question, args.action) || !validAction(project, args)) {
+        return clarifyEdit();
+      }
+      return { ...answer("Review this command before running it."), command: args };
+    }
+    if (name === "propose_edits") {
+      if (!requestedEdits(options, args.edits)) {
+        return clarifyEdit();
+      }
+      try {
+        return prepareReply(
+          project,
+          { answer: "Review the proposed timeline changes.", edits: args.edits },
+          options.memory?.revision,
+        ).response;
+      } catch {
+        remember(name, "Invalid edit for this cut. Check targets, ranges and overlaps.");
+        continue;
+      }
+    }
+    if (!authorized) {
+      return clarifyEdit();
+    }
+    if (name === "propose_clip_edit") {
+      if (!target || target.id !== args.clipId || target.frames > 300) {
+        return answer("Select the image or video to edit, up to ten seconds.");
+      }
+      if (
+        args.replace &&
+        (!wordIn(question, args.replace.from) || !wordIn(question, args.replace.to))
+      ) {
+        return clarifyEdit();
+      }
+      const word = args.replace?.from;
+      if (!inspections.has(target.id + "|" + (word ?? ""))) {
+        status("Checking the original clip");
+        const evidence = await read(target, word);
+        remember("inspect_clip", { clipId: target.id, word, ...evidence });
+        continue;
+      }
+    } else if (name === "propose_sequence" || name === "propose_composition") {
+      const ids = (args.shots ?? args.scenes)
+        .map((s) => s.assetId)
+        .concat(args.musicId)
+        .filter(Boolean);
+      if (ids.some((id) => !mediaIds.has(id))) {
+        remember(name, "Call list_media first. Use only IDs returned by it.");
+        continue;
+      }
+      if (args.scenes && !validSceneSources(args.scenes, project.assets)) {
+        remember(name, "Invalid Media range. Check the offset, type and available source frames.");
+        continue;
+      }
+    } else {
+      throw Error("Unknown agent operation.");
+    }
+    if (attempts >= 2) {
+      break;
+    }
+    attempts++;
+    let pending;
+    try {
+      pending = await render(name, args, target);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (/isolation|verify the offline|OpenShell|sandbox policy/i.test(error.message)) {
+        throw error;
+      }
+      if (attempts === 2) {
+        throw error;
+      }
+      lastIssue = "The draft could not be rendered.";
+      remember(name, {
+        error:
+          "Render failed. Check valid ranges, audio duration and script. Simplify and try once more.",
+        proposal: args,
+      });
+      continue;
+    }
+    signal.throwIfAborted();
+    if (name !== "propose_clip_edit") {
+      return { pending };
+    }
+    let check;
+    if (args.replace) {
+      status("Checking the rendered lettering");
+      const { from, to } = args.replace;
+      const before = await read(target, from);
+      const [after, updated] = await verify(pending, target, from, to);
+      check = replacementCheck(before, after, updated);
+      if (!check.passed && attempts < 2 && step < steps) {
+        previous = { pending, video: target, check };
+        remember(name, {
+          check,
+          proposal: args,
+          feedback:
+            "The replacement was not confirmed on every matching sample. Correct it and resubmit with the same replace fields. Preserve fades.",
+        });
+        continue;
+      }
+    }
+    return { pending, video: target, check };
+  }
+  return (
+    previous ??
+    answer(
+      (lastIssue ?? "I reached the tool limit.") + " No changes were applied. Try a smaller task.",
+    )
+  );
+}

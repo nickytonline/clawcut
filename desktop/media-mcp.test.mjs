@@ -165,6 +165,27 @@ async function withMediaServer(media, checkCalls) {
   }
 }
 
+it("accepts only the current planner step once and keeps inspection on the host", async () => {
+  const options = { project: sample(), question: "Find Projects in this clip", selected: "c1" };
+  const decision = { tool: "media__inspect_clip", arguments: { clipId: "c1", word: "Projects" } };
+  expect(() => mediaServer(options).authorize(decision)).toThrow();
+  const media = mediaServer({ ...options, planner: true, remote: true });
+  expect(() => media.authorize({ tool: networkToolName, arguments: {} })).toThrow();
+  await withMediaServer(media, async (call) => {
+    const inspect = (args = decision.arguments) =>
+      call("tools/call", { name: "inspect_clip", arguments: args });
+    expect(await inspect()).toHaveProperty("error");
+    media.authorize(decision);
+    expect(await inspect({ ...decision.arguments, clipId: "c2" })).toHaveProperty("error");
+    expect(media.result).toBeUndefined();
+    expect((await inspect()).result.content).toEqual([
+      { type: "text", text: '{"status":"accepted"}' },
+    ]);
+    expect(media.result).toEqual({ agentCall: decision });
+    expect(await inspect()).toHaveProperty("error");
+  });
+});
+
 it("accepts only a matching, address-free web tool once and isolates editor access", async () => {
   const media = mediaServer({ webChoice: true });
   const decision = { tool: "media__discover_web_assets", arguments: {} };

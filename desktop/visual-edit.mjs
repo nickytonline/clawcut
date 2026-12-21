@@ -2,10 +2,14 @@ import { videoProgram } from "../out/editor-tools.js";
 import { z } from "zod";
 import { recipeEdits } from "../out/skills.js";
 import { compile, namedClips, videoEditIntent } from "../out/model.js";
+import { refersToSelection } from "./edit-intent.mjs";
 
 const clarify = (answer) => ({ answer, edits: [] });
 export function visualTarget(project, question, selected, at, reference) {
   const clips = compile(project).clips.filter((c) => c.kind === "video" || c.kind === "image");
+  if (!reference && refersToSelection(question)) {
+    return clips.find((c) => c.id === selected);
+  }
   const names = namedClips(project, question);
   if (reference || names.length) {
     const matches = clips.filter((c) =>

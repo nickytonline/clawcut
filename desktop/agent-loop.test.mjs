@@ -1,0 +1,176 @@
+import { it, expect, vi } from "vite-plus/test";
+import { sample } from "../src/sample";
+import {
+  context,
+  chatContext,
+  apply,
+  prepareReply,
+  compile,
+  animationIntent,
+} from "../out/model.js";
+import { compositionPreview } from "../out/composition.js";
+import { runEditorAgent } from "./agent-loop.mjs";
+import { assembleSequence, previewSequence, installComposition } from "./composition.mjs";
+import { visualTarget } from "./visual-edit.mjs";
+import { agentCall } from "./agent-tools.mjs";
+
+const call = (name, args = {}) => ({ agentCall: { tool: "media__" + name, arguments: args } });
+const pending = { preview: { token: "preview" } };
+const evidence = (seen) => ({
+  ocr: true,
+  regions: seen.length ? [{ requestMatch: true, seen }] : [],
+});
+function fixture(question, responses, project = sample(), history = []) {
+  const controller = new AbortController();
+  const selected = "c1";
+  const memory = chatContext(project, history, question);
+  const prompt = context(project, question, 0, selected, memory);
+  const tools = {
+    ask: vi.fn(async () => responses.shift()),
+    inspect: vi.fn(async () => evidence([8, 16, 24])),
+    verify: vi.fn(async () => [evidence([]), evidence([8, 16, 24])]),
+    render: vi.fn(async () => pending),
+    status: vi.fn(),
+  };
+  return {
+    ...tools,
+    controller,
+    run: () =>
+      runEditorAgent(
+        prompt,
+        { question, selected, signal: controller.signal, memory, project },
+        tools,
+      ),
+  };
+}
+const question = "Look for the word Projects in this clip and change it to Tutorials.";
+const inspect = call("inspect_clip", { clipId: "c1", word: "Projects" });
+const edit = call("propose_clip_edit", {
+  clipId: "c1",
+  description: "Update lettering",
+  script: "def edit(image, i): return image",
+  replace: { from: "Projects", to: "Tutorials" },
+});
+it("inspects and retries on a missed transition frame with only broker feedback", async () => {
+  const f = fixture(question, [inspect, edit, edit]);
+  f.verify.mockResolvedValueOnce([evidence([8]), evidence([16, 24])]);
+  expect((await f.run()).check.passed).toBe(true);
+  expect(f.render).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(f.ask.mock.calls[2][0]).observations.at(-1).result.check.missed).toEqual([8]);
+  expect(f.inspect).toHaveBeenCalledOnce();
+});
+it("resolves this clip before incidental file name matches", () => {
+  const project = sample();
+  expect(visualTarget(project, question, "c2", 0).id).toBe("c2");
+  expect(visualTarget(project, question, undefined, 0)).toBeUndefined();
+});
+it("limits render retries and reports uncertain checks", async () => {
+  const f = fixture(question, [inspect, edit, edit, edit]);
+  f.verify.mockResolvedValue([evidence([8]), evidence([])]);
+  expect((await f.run()).check.passed).toBe(false);
+  expect(f.render).toHaveBeenCalledTimes(2);
+});
+it("keeps an authorized clip operation bound to its selected target and current words", async () => {
+  for (const patch of [{ clipId: "c2" }, { replace: { from: "Projects", to: "Secret" } }]) {
+    const f = fixture(question, [
+      call("propose_clip_edit", { ...edit.agentCall.arguments, ...patch }),
+    ]);
+    await f.run();
+    expect(f.render).not.toHaveBeenCalled();
+  }
+});
+it.each(["applied", "undone", "dismissed", "unapplied"])(
+  "does not replay a %s trim while discussing or editing the same clip",
+  async (outcome) => {
+    const original = sample();
+    const trim = { op: "trim", id: "c1", offset: 15, frames: 225 };
+    const first = prepareReply(original, { answer: "Trim", edits: [trim] });
+    const history = [
+      {
+        question: "Remove 15 frames from the start.",
+        answer: "Trim",
+        review: { outcome, changes: first.changes },
+      },
+    ];
+    const project = outcome === "applied" ? first.next : original;
+    const mute = { op: "mute", id: "c1", muted: true };
+    for (const replay of [
+      call("propose_edits", { edits: [trim] }),
+      { answer: "OK", edits: [trim] },
+      edit,
+    ]) {
+      const f = fixture("How long is this clip?", [replay], project, history);
+      expect((await f.run()).edits).toEqual([]);
+      expect(f.render).not.toHaveBeenCalled();
+    }
+    const f = fixture(
+      "Mute this clip.",
+      [call("propose_edits", { edits: [mute] })],
+      project,
+      history,
+    );
+    const result = await f.run();
+    expect(result.edits).toEqual([mute]);
+    expect(apply(project, result.edits).clips[1]).toEqual({ ...project.clips[1], muted: true });
+    expect(f.ask.mock.calls[0][0]).not.toContain(history[0].question);
+  },
+);
+const sequence = {
+  shots: [
+    { assetId: "a0", offset: 60, frames: 300 },
+    { card: "Projects", frames: 60 },
+    { assetId: "a1", frames: 200 },
+  ],
+  musicId: "a5",
+};
+it("builds a source-backed sequence with separate music, requiring discovery first", async () => {
+  const proposal = call("propose_sequence", sequence);
+  const f = fixture("Build a video from my Media library.", [
+    proposal,
+    call("list_media"),
+    proposal,
+  ]);
+  expect((await f.run()).pending).toBe(pending);
+  expect(f.render).toHaveBeenCalledOnce();
+  const step = f.ask.mock.calls.at(-1)[0];
+  expect(step).not.toMatch(/\.mov|\.mp3|media\/|peaks/);
+  expect(JSON.parse(step).observations.at(-1).result.assets).toHaveLength(6);
+  expect(animationIntent("Make a video using existing footage")).toBe(false);
+  const p = sample();
+  const preview = await previewSequence(p, "test", sequence, async (plan) => {
+    expect(plan.duration).toBe(560);
+    return Buffer.alloc(5);
+  });
+  expect(compositionPreview.parse(preview.preview).reviewOnly).toBe(true);
+  const next = await installComposition(preview, p, true);
+  expect(next.assets).toEqual(p.assets);
+  expect(next.clips[1]).toMatchObject({ card: "Projects", fade: true });
+  expect(next.clips.at(-1)).toMatchObject({ track: "music", frames: 560, start: 0 });
+  const appended = assembleSequence(p, sequence, false);
+  expect(appended.clips.at(-1).start).toBe(compile(p).duration);
+  expect(appended.notes).toEqual(p.notes);
+  expect(() => assembleSequence(p, { ...sequence, musicId: "a1" }, true)).toThrow();
+  expect(() =>
+    assembleSequence(p, { shots: [{ assetId: "a0", frames: 60, offset: 350 }] }, true),
+  ).toThrow();
+});
+it("cannot turn a failed render into a sandbox bypass or disclose diagnostics", async () => {
+  const f = fixture(question, [inspect, edit, edit]);
+  f.render.mockRejectedValueOnce(Error("Could not verify the offline media sandbox"));
+  await expect(f.run()).rejects.toThrow("verify");
+  expect(f.render).toHaveBeenCalledOnce();
+  expect(() => agentCall.parse(call("allow_domain").agentCall)).toThrow();
+  expect(() => agentCall.parse(call("list_media", { path: "/" }).agentCall)).toThrow();
+});
+it("bounds tool calls and respects cancellation between steps", async () => {
+  const f = fixture("Show me the cut", Array(20).fill(call("get_editor_state")));
+  expect((await f.run()).answer).toMatch(/limit/);
+  expect(f.ask).toHaveBeenCalledTimes(8);
+  const stop = fixture(question, [inspect, edit]);
+  stop.inspect.mockImplementationOnce(async () => {
+    stop.controller.abort();
+    return evidence([]);
+  });
+  await expect(stop.run()).rejects.toThrow();
+  expect(stop.render).not.toHaveBeenCalled();
+});

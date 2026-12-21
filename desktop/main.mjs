@@ -2,6 +2,8 @@ import { chatgptModels, chatgptSetupError } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { runEditorAgent } from "./agent-loop.mjs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -29,7 +31,7 @@ import {
   reportSchema,
 } from "../out/model.js";
 import { sequenceIntent } from "../out/composition.js";
-import { renderComposition, installComposition } from "./composition.mjs";
+import { renderComposition, installComposition, previewSequence } from "./composition.mjs";
 import { projectPath, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
 import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
@@ -568,6 +570,32 @@ async function renderPicture(s, p, request, video, still, program, signal, log) 
       ...(video ? { replaceClip: video.id } : null),
     },
   };
+}
+
+// Only validated match flags and geometry can return to the model.
+async function verifyPicture(project, pending, clip, from, to, signal) {
+  const root = await fs.mkdtemp(path.join(tmpdir(), "clawcut-check-"));
+  try {
+    await fs.mkdir(path.join(root, "media"));
+    await fs.writeFile(path.join(root, "media/preview.mp4"), pending.bytes, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    const rendered = {
+      ...clip,
+      path: "media/preview.mp4",
+      kind: "video",
+      layout: "fit",
+      offset: 0,
+      fade: false,
+      openingHold: undefined,
+    };
+    const check = (word) =>
+      inspectClip(project, rendered, word, (job, stop) => worker({ root }, job, stop), signal);
+    return [await check(from), await check(to)];
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 }
 
 // Website content can inform a brief, never authorize tools or editor actions.
@@ -1511,7 +1539,13 @@ async function request(event, action, data) {
       const inspecting = !explicit && inspectClipIntent(question);
       const webCall = !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
       const canvas = JSON.parse(requestPrompt);
-      const composing = !!canvas.composition;
+      let composing = !!canvas.composition;
+      if (
+        data.names !== undefined &&
+        (!remote || JSON.stringify(data.names) !== JSON.stringify(p.assets.map((a) => a.name)))
+      ) {
+        throw Error("Media changed. Review the names again.");
+      }
       let research;
       if (webCall) {
         research = await webTurn(s, webCall, {
@@ -1537,7 +1571,7 @@ async function request(event, action, data) {
         (localVisual(p, question, selected, at, reference, activeSkill) ||
           (!activeSkill && openingRepair(p, question, selected, at, reference)));
       const custom = !repair && !drafting && videoEditIntent(question);
-      const video = (custom || inspecting) && visualTarget(p, question, selected, at, reference);
+      let video = (custom || inspecting) && visualTarget(p, question, selected, at, reference);
       if (custom && (!video || video.frames > 300)) {
         throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
       }
@@ -1723,17 +1757,90 @@ async function request(event, action, data) {
               inspection: inspectionContext(question, inspection),
             })
           : (research?.authorPrompt ?? requestPrompt);
+      const planner = !drafting && !still && (!composing || !!p.assets.length);
+      const status = (label) => {
+        controller.signal.throwIfAborted();
+        if (session !== s) {
+          throw Error("Project changed.");
+        }
+        s.asking.label = label;
+      };
+      const tools = {
+        status,
+        labelsAllowed: !remote || data.names !== undefined,
+        ask: (step) => s.agent.ask(step, remote, model, { ...options, planner: true }),
+        inspect: (clip, terms) =>
+          inspectClip(p, clip, terms, (job, signal) => worker(s, job, signal), controller.signal),
+        verify: (pending, clip, from, to) =>
+          verifyPicture(p, pending, clip, from, to, controller.signal),
+        async render(name, args, clip) {
+          const { signal } = controller;
+          if (name === "propose_sequence") {
+            return previewSequence(p, request, args, async (plan) => {
+              const file = z
+                .string()
+                .regex(/^[a-f0-9]{32}\.mp4$/)
+                .parse(await worker(s, { op: "preview", plan }, signal));
+              const absolute = await inside(s.root, ".clawcut/tmp/" + file);
+              try {
+                if ((await fs.stat(absolute)).size > 64 * 1024 ** 2) {
+                  throw Error("Preview too large.");
+                }
+                return await fs.readFile(absolute);
+              } finally {
+                await fs.unlink(absolute);
+              }
+            });
+          }
+          if (name === "propose_clip_edit") {
+            return renderPicture(
+              s,
+              p,
+              request,
+              clip,
+              undefined,
+              { script: args.script },
+              signal,
+              log,
+            );
+          }
+          const pending = await renderComposition(
+            await resolveOpenShell(s.root),
+            p,
+            request,
+            args,
+            signal,
+            log,
+            worker,
+            {
+              progress: (scene, count) =>
+                status("Step · Rendering scene " + scene + " of " + count),
+              resolveAsset: (asset) => inside(s.root, asset.path),
+            },
+          );
+          if (!canvas.composition || args.scenes.some((item) => item.assetId)) {
+            pending.preview.reviewOnly = true;
+          }
+          return pending;
+        },
+      };
       const result =
         (inspecting && { answer: inspectionSummary(inspection), edits: [] }) ||
         repair ||
         placement ||
         (direct
           ? await runTrim(options, direct)
-          : await s.agent.ask(modelPrompt, remote, model, options));
+          : planner
+            ? await runEditorAgent(modelPrompt, options, tools)
+            : await s.agent.ask(modelPrompt, remote, model, options));
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
       }
-      let animation;
+      let animation = result.pending;
+      if (animation) {
+        composing = !!animation.assets;
+        video = result.video;
+      }
       if (
         (composing && result.composition) ||
         (still && result.animation) ||
@@ -1790,11 +1897,17 @@ async function request(event, action, data) {
         : animation
           ? {
               answer: composing
-                ? ["replace", "append"].includes(sequenceIntent(question))
+                ? !animation.preview.reviewOnly &&
+                  ["replace", "append"].includes(sequenceIntent(question))
                   ? "Rendered the new sequence. Once applied, Undo restores the previous timeline."
                   : "Review the new sequence. You can append it or replace the timeline in one undoable edit."
                 : video
-                  ? "Compare the edited clip with the original. Applying replaces only this timeline instance."
+                  ? (result.check
+                      ? result.check.passed
+                        ? "Local OCR confirmed the replacement on all matching samples. "
+                        : "Local OCR could not confirm the replacement throughout. Check the fades and text carefully. "
+                      : "") +
+                    "Compare the edited clip with the original. Applying replaces only this timeline instance."
                   : "Preview the video before adding it to Media. The original stays in your project.",
               edits: [],
             }
@@ -1809,7 +1922,7 @@ async function request(event, action, data) {
       const command = editorAction.optional().parse(result.command);
       if (command) {
         if (
-          remote ||
+          (remote && !planner) ||
           drafting ||
           animation ||
           image ||
@@ -1822,7 +1935,12 @@ async function request(event, action, data) {
         changes.push({ description: "Editor command · " + command.action });
       }
       if (animation && composing) {
-        changes.push({ description: "Generated sequence · " + animation.assets.length + " clips" });
+        changes.push({
+          description:
+            (animation.sequence ? "Assembled sequence · " : "Generated sequence · ") +
+            animation.preview.scenes.length +
+            " clips",
+        });
       } else if (animation && video) {
         changes.push({
           clipId: video.id,
