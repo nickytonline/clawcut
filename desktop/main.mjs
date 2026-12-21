@@ -268,6 +268,10 @@ async function loadProject(folder, create, expected) {
     await save(next, p);
   }
   await activate(next, expected);
+  // A settings write failure must not leave the renderer on the previous project.
+  await updateSettings({ lastProject: root }).catch(() => {
+    next.log.record("Clawcut", "settings.failed", "Could not remember the last project");
+  });
   return { project: p, id: next.id };
 }
 const preferredModel = z.union([
@@ -280,6 +284,7 @@ async function readSettings() {
     const settings = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
     return {
       projectsDirectory: path.resolve(settings.projectsDirectory),
+      lastProject: projectPath.safeParse(settings.lastProject).data,
       autosave: settings.autosave !== false,
       mcpAlways: settings.mcpAlways === true,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
@@ -435,6 +440,17 @@ async function createStarter(root) {
 }
 async function openStarter() {
   const settings = await readSettings();
+  const { lastProject } = settings;
+  if (lastProject && path.isAbsolute(lastProject)) {
+    try {
+      // Only reopen the canonical folder we remembered, never a replacement symlink.
+      if ((await fs.realpath(lastProject)) === lastProject) {
+        return await loadProject(lastProject, false);
+      }
+    } catch {
+      // Keep the preference if the project is temporarily unavailable.
+    }
+  }
   await fs.mkdir(settings.projectsDirectory, { recursive: true });
   const root = path.join(settings.projectsDirectory, "Clawcut demo");
   try {

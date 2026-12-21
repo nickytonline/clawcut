@@ -714,6 +714,56 @@ it("creates demo media on first launch and reopens saved edits without a model",
   }
 }, 30_000);
 
+it("resumes the last successful project and falls back to the demo while it is unavailable", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-resume-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    const folder = path.join(dir, "First");
+    await fs.mkdir(folder);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const first = await request("new");
+    const edited = { ...first.project, portrait: true };
+    await request("save", { id: first.id, project: edited });
+    expect((await request("bootstrap")).project).toEqual(edited);
+
+    const second = path.join(dir, "Second");
+    const demo = path.join(dir, "documents", "Clawcut", "Clawcut demo");
+    for (const root of [second, demo]) {
+      await fs.mkdir(root, { recursive: true });
+      await fs.writeFile(
+        path.join(root, "project.json"),
+        JSON.stringify({ ...edited, name: path.basename(root) }),
+      );
+    }
+    shell.dialog.mockResolvedValueOnce({ filePaths: [second] });
+    const opened = await request("open");
+    await request("setAutosave", { enabled: false });
+    shell.dialog.mockResolvedValueOnce({ filePaths: [dir] });
+    await expect(request("open")).rejects.toThrow();
+    const resumed = await request("bootstrap");
+    expect(resumed.id).not.toBe(opened.id);
+    expect(resumed.project.name).toBe("Second");
+    expect(shell.start).toHaveBeenLastCalledWith(await fs.realpath(second), expect.anything(), []);
+
+    await fs.rename(second, second + "-offline");
+    expect((await request("bootstrap")).project.name).toBe("Clawcut demo");
+    await fs.symlink(folder, second, "dir");
+    expect((await request("bootstrap")).project.name).toBe("Clawcut demo");
+    await fs.unlink(second);
+    await fs.rename(second + "-offline", second);
+    expect((await request("bootstrap")).project.name).toBe("Second");
+    await fs.writeFile(path.join(second, "project.json"), "invalid");
+    expect((await request("bootstrap")).project.name).toBe("Clawcut demo");
+    expect(await fs.readFile(path.join(second, "project.json"), "utf8")).toBe("invalid");
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("limits dev IPC to the active Vite page and asks before a restart discards edits", async () => {
   vi.resetModules();
   const { app } = await import("electron");
@@ -932,6 +982,7 @@ it("remembers explicit provider choices independently of the project and project
     await request("chooseProjectsDirectory");
     expect(await request("settings")).toEqual({
       projectsDirectory: await fs.realpath(dir),
+      lastProject: await fs.realpath(path.join(dir, "project")),
       autosave: false,
       modelChoice: "@chatgpt/gpt-5.5",
       mcpAlways: true,
