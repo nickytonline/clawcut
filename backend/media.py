@@ -316,7 +316,10 @@ def render(root, plan, folder, preview):
                          f"end_sample={1600*(c['offset']+length)},asetpts=PTS-STARTPTS,"
                          f"volume={volume},adelay={1600*c['start']}S:all=1[a{i}]")
             audio.append(f"[a{i}]")
-    graph.append("".join(video)+f"concat=n={len(video)}:v=1:a=0[out]")
+    # Some encoders inherit unknown primaries and transfer from the frames
+    # even when the output options specify BT.709.
+    graph.append("".join(video)+f"concat=n={len(video)}:v=1:a=0,"
+                 "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709[out]")
     graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={1600*total}[silent]")
     graph.append("[silent]"+"".join(audio)+f"amix=inputs={len(audio)+1}:duration=first:normalize=0[sound]")
     out = folder / "video.mp4"

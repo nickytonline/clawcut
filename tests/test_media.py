@@ -1,7 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from backend.media import process, ff, probe
+from backend.media import process, ff, probe, run
 
 
 class MediaTest(TestCase):
@@ -25,10 +25,15 @@ class MediaTest(TestCase):
         plan = dict(width=640, height=360, duration=30, clips=[clip, card, voice, dict(voice,track="music")])
         name = process(self.root,dict(op="preview", plan=plan))
         self.assertEqual(probe(self.root/".clawcut/tmp"/name)["frames"],30)
+        colors = run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                     "stream=color_space,color_transfer,color_primaries", "-of", "csv=p=0",
+                     self.root/".clawcut/tmp"/name)
+        self.assertEqual(colors.strip(), b"bt709,bt709,bt709")
         for i in (1,2):
             report = process(self.root,dict(op="export", plan=plan, project=dict(markers=[dict(kind="beat",at=8)])))
             self.assertEqual(report["version"],f"v{i:03}")
             self.assertTrue((self.root/"exports"/report["version"]/"beat-0.jpg").is_file())
+            self.assertIn("BT.709", report["checks"])
             self.assertIn("LUFS",report["checks"][3])
 
     def test_media_upload(self):
