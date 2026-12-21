@@ -47,9 +47,7 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     expect(folder?.closest('[role="tabpanel"]')).toBeNull();
     expect(folder?.parentElement?.nextElementSibling?.textContent).toBe("Agent");
     const tablist = el.querySelector('[role="tablist"]');
-    expect(tablist?.getAttribute("aria-labelledby")).toBe(
-      folder?.parentElement?.nextElementSibling?.id,
-    );
+    expect(tablist?.getAttribute("aria-label")).toBe("Agent settings");
     expect(el.querySelector("form footer button.soft")?.textContent).toBe("Clear list");
     expect(el.querySelector("form footer button.primary")?.textContent).toBe("Save");
     expect(el.querySelector("form .overflow-y-auto footer")).toBeNull();
@@ -148,14 +146,14 @@ it("adds, enables and removes a skill without saving network settings", async ()
     await act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <ProjectSettings id="demo" initialTab="skills" />
+          <ProjectSettings id="demo" view="agentSettings" />
         </QueryClientProvider>,
       ),
     );
     await click("Add a skill");
-    expect(el.querySelector("summary")).toBeNull();
+    expect(el.querySelector("li summary")).toBeNull();
     await click("Add a skill");
-    expect(el.querySelector("summary")?.textContent).toBe("/pacing");
+    expect(el.querySelector("li summary")?.textContent).toBe("/pacing");
     await click("Use /pacing automatically");
     expect(
       el.querySelector<HTMLInputElement>('[aria-label="Use /pacing automatically"]')?.checked,
@@ -165,7 +163,7 @@ it("adds, enables and removes a skill without saving network settings", async ()
       el.querySelector<HTMLInputElement>('[aria-label="Share /pacing over MCP"]')?.checked,
     ).toBe(true);
     await click("Remove /pacing");
-    expect(el.querySelector("summary")).toBeNull();
+    expect(el.querySelector("li summary")).toBeNull();
     expect(invoke.mock.calls).toEqual([
       ["updateSkills", { id: "demo", change: { action: "add" } }],
       ["updateSkills", { id: "demo", change: { action: "add" } }],

@@ -1057,13 +1057,9 @@ export function Editor() {
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(
-          "Project Settings",
-          <Suspense fallback={<p role="status">Loading project settings…</p>}>
-            <ProjectSettings
-              key={id}
-              id={id}
-              initialTab={modal === "agentSettings" ? "skills" : "network"}
-            />
+          modal === "agentSettings" ? "Agent Settings" : "Project Settings",
+          <Suspense fallback={<p role="status">Loading settings…</p>}>
+            <ProjectSettings key={id} id={id} view={modal} />
           </Suspense>,
         )}
       {modal === "settings" &&

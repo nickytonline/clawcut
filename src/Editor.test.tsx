@@ -518,10 +518,25 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
       await settle();
       expect(el.querySelector("dialog .project-settings")).toBeTruthy();
     });
-    expect(el.querySelector('dialog[aria-label="Project Settings"]')).toBeTruthy();
+    const agentSettings = el.querySelector('dialog[aria-label="Agent Settings"]')!;
+    expect(agentSettings.querySelector("h3")?.textContent).not.toBe("Agent");
+    expect(agentSettings.querySelector("input[readonly]")).toBeNull();
+    expect(agentSettings.querySelector(".project-settings > details")).toBeNull();
+    expect(agentSettings.textContent).toContain(
+      "The agent’s file access is limited to this folder.",
+    );
+    expect(agentSettings.textContent).toContain("/demo");
     expect(el.querySelector('dialog [role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(
       "Skills",
     );
+    await act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
+    await act(async () => dispatch("projectSettings"));
+    await settle();
+    const projectSettings = el.querySelector('dialog[aria-label="Project Settings"]')!;
+    expect(projectSettings.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe("/demo");
+    expect(
+      projectSettings.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim(),
+    ).toBe("Network");
     await act(async () => el.querySelector<HTMLButtonElement>("dialog .btn")!.click());
     expect(el.textContent).not.toContain("Single request");
     expect(el.querySelector(".composer [type=radio]")).toBeNull();

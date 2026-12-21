@@ -15,10 +15,10 @@ const settings = z.strictObject({
 
 export default function ProjectSettings({
   id,
-  initialTab = "network",
+  view = "projectSettings",
 }: {
   id: string;
-  initialTab?: "skills" | "network";
+  view?: "agentSettings" | "projectSettings";
 }) {
   const current = useQuery({
     queryKey: ["projectSettings", id],
@@ -27,26 +27,33 @@ export default function ProjectSettings({
   });
   if (!current.data) {
     return (
-      <p role="status">
-        {current.isError ? "Could not load project settings." : "Loading project settings…"}
-      </p>
+      <p role="status">{current.isError ? "Could not load settings." : "Loading settings…"}</p>
     );
   }
   const { folder } = current.data;
   return (
     <section className="project-settings">
-      <label>
-        Project folder
-        <input readOnly value={folder} title={folder} />
-      </label>
-      <h3 id="agent-settings-heading" className="mt-5 mb-2 border-t border-zinc-700 pt-4">
-        Agent
-      </h3>
-      <Tabs.Root defaultValue={initialTab} className="flex min-h-0 grow flex-col">
-        <Tabs.List
-          aria-labelledby="agent-settings-heading"
-          className="flex gap-2 border-b border-zinc-700"
-        >
+      {view === "agentSettings" ? (
+        <div className="mb-3 text-zinc-300">
+          <p>The agent’s file access is limited to this folder.</p>
+          <p className="mt-1 max-h-16 overflow-y-auto text-sm wrap-anywhere select-text">
+            {folder}
+          </p>
+        </div>
+      ) : (
+        <>
+          <label>
+            Project folder
+            <input readOnly value={folder} title={folder} />
+          </label>
+          <h3 className="mt-5 mb-2 border-t border-zinc-700 pt-4">Agent</h3>
+        </>
+      )}
+      <Tabs.Root
+        defaultValue={view === "agentSettings" ? "skills" : "network"}
+        className="flex min-h-0 grow flex-col"
+      >
+        <Tabs.List aria-label="Agent settings" className="flex gap-2 border-b border-zinc-700">
           <Tabs.Tab value="skills">
             <BookOpen /> Skills
           </Tabs.Tab>

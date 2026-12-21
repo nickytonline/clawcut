@@ -31,7 +31,7 @@ New Project uses the same unsaved changes prompt and folder picker as the File m
 
 ## Project skills
 
-The agent gear opens **Project Settings → Agent → Skills**. Imports write a project copy to `skills/<name>/SKILL.md`. The desktop checks the current Markdown against a locally approved digest tied to this project. A shared or modified skill stays inactive until the editor reviews it and chooses **Enable on this computer**. Scripts and supporting files are never executed or sent to a model.
+The agent gear opens **Agent Settings → Skills**. Imports write a project copy to `skills/<name>/SKILL.md`. The desktop checks the current Markdown against a locally approved digest tied to this project. A shared or modified skill stays inactive until the editor reviews it and chooses **Enable on this computer**. Scripts and supporting files are never executed or sent to a model.
 
 Clawcut sets the OpenClaw workspace to `/sandbox`. After verifying isolation and before starting the Gateway, the bridge writes approved instructions to [OpenClaw’s workspace skills directory](https://docs.openclaw.ai/tools/skills) at `/sandbox/skills/<name>/SKILL.md`. The project folder on the Mac stays unmounted. Changes travel over the existing private bridge. The next turn waits for queued writes. Checking settings or sending a request refreshes the list, including removal of changed or revoked skills. A fresh sandbox repopulates it from the project and the app.
 

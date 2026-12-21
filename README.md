@@ -121,8 +121,10 @@ timing and shutdown.
 
 ### Project settings
 
-The project folder stays above the **Agent** tabs. The gear in the agent
-panel opens **Skills**. **File → Project Settings…** opens **Network**.
+The gear in the agent panel opens **Agent Settings → Skills**. The path above
+the tabs shows which project folder the agent can access.
+**File → Project Settings…** opens **Network**. Both dialogs manage the same project’s skills and
+network permissions.
 
 #### Skills
 
