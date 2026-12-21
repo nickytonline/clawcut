@@ -104,95 +104,97 @@ export function OpeningComparison({
             ? "Hold frame " + frames + " for " + Number((frames / fps).toFixed(3)) + " s"
             : "Restore original opening"}
       </p>
-      {preview.isError ? (
-        <p role="alert">
-          Couldn’t render the comparison.{" "}
-          <button type="button" className="soft" onClick={() => void preview.refetch()}>
-            Retry
+      <div className="grid grid-cols-2 text-center text-sm font-semibold">
+        <span>Before</span>
+        <span className="text-[#ffac9f]">After</span>
+      </div>
+      <div
+        className="relative my-2 grid max-h-[45vh] w-full place-items-center bg-black"
+        // Each comparison frame contains two project-sized images side by side.
+        style={{ aspectRatio: project.portrait ? "9 / 8" : "32 / 9" }}
+      >
+        {preview.isError ? (
+          <p role="alert">
+            Couldn’t render the comparison.{" "}
+            <button type="button" className="soft" onClick={() => void preview.refetch()}>
+              Retry
+            </button>
+          </p>
+        ) : !preview.data ? (
+          <p role="status">Preparing both versions…</p>
+        ) : (
+          <img
+            className="absolute inset-0 h-full w-full object-contain"
+            alt={"Before and after at clip frame " + (start + index)}
+            src={"data:image/jpeg;base64," + preview.data[index]}
+          />
+        )}
+      </div>
+      <fieldset disabled={!count} className="flex min-w-0 flex-wrap items-center gap-2">
+        <Button
+          label="Previous comparison frame"
+          onClick={() => seek(Math.max(index - 1, 0))}
+          disabled={!index}
+        >
+          <StepBack />
+        </Button>
+        <Button
+          label={playing ? "Pause comparison" : "Play comparison"}
+          onClick={() => setPlaying(!playing)}
+        >
+          {playing ? <Pause /> : <Play />}
+        </Button>
+        <Button
+          label="Next comparison frame"
+          onClick={() => seek(Math.min(index + 1, count - 1))}
+          disabled={index + 1 >= count}
+        >
+          <StepForward />
+        </Button>
+        <input
+          className="min-w-16 flex-1 accent-[#ff806f]"
+          type="range"
+          aria-label="Comparison frame"
+          min={0}
+          max={Math.max(0, count - 1)}
+          value={index}
+          onChange={(e) => seek(Number(e.target.value))}
+        />
+        <output className="font-mono text-xs">{time(start + index)}</output>
+        <select
+          aria-label="Comparison speed"
+          value={speed}
+          onChange={(e) => setSpeed(Number(e.target.value))}
+        >
+          {[0.25, 0.5, 1].map((n) => (
+            <option key={n} value={n}>
+              {n}×
+            </option>
+          ))}
+        </select>
+      </fieldset>
+      {frames === undefined && clip && clip.frames > fps && (
+        <div className="mt-3 flex items-center justify-between gap-2 text-sm">
+          <button
+            type="button"
+            className="soft"
+            disabled={!count || !start}
+            onClick={() => page(Math.max(0, start - fps))}
+          >
+            Previous second
           </button>
-        </p>
-      ) : !preview.data ? (
-        <p role="status">Preparing both versions…</p>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 text-center text-sm font-semibold">
-            <span>Before</span>
-            <span className="text-[#ffac9f]">After</span>
-          </div>
-          <div className="my-2 grid place-items-center bg-black">
-            <img
-              className="max-h-[45vh] w-full object-contain"
-              alt={"Before and after at clip frame " + (start + index)}
-              src={"data:image/jpeg;base64," + preview.data[index]}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              label="Previous comparison frame"
-              onClick={() => seek(Math.max(index - 1, 0))}
-              disabled={!index}
-            >
-              <StepBack />
-            </Button>
-            <Button
-              label={playing ? "Pause comparison" : "Play comparison"}
-              onClick={() => setPlaying(!playing)}
-            >
-              {playing ? <Pause /> : <Play />}
-            </Button>
-            <Button
-              label="Next comparison frame"
-              onClick={() => seek(Math.min(index + 1, count - 1))}
-              disabled={index === count - 1}
-            >
-              <StepForward />
-            </Button>
-            <input
-              className="min-w-16 flex-1 accent-[#ff806f]"
-              type="range"
-              aria-label="Comparison frame"
-              min={0}
-              max={count - 1}
-              value={index}
-              onChange={(e) => seek(Number(e.target.value))}
-            />
-            <output className="font-mono text-xs">{time(start + index)}</output>
-            <select
-              aria-label="Comparison speed"
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
-            >
-              {[0.25, 0.5, 1].map((n) => (
-                <option key={n} value={n}>
-                  {n}×
-                </option>
-              ))}
-            </select>
-          </div>
-          {frames === undefined && clip && (start > 0 || count < clip.frames) && (
-            <div className="mt-3 flex items-center justify-between gap-2 text-sm">
-              <button
-                type="button"
-                className="soft"
-                disabled={!start}
-                onClick={() => page(Math.max(0, start - 30))}
-              >
-                Previous second
-              </button>
-              <span>
-                Frames {start}–{start + count - 1} of {clip.frames}
-              </span>
-              <button
-                type="button"
-                className="soft"
-                disabled={start + count >= clip.frames}
-                onClick={() => page(start + 30)}
-              >
-                Next second
-              </button>
-            </div>
-          )}
-        </>
+          <span>
+            Frames {start}–{Math.min(start + fps, clip.frames) - 1} of {clip.frames}
+          </span>
+          <button
+            type="button"
+            className="soft"
+            disabled={!count || start + fps >= clip.frames}
+            onClick={() => page(start + fps)}
+          >
+            Next second
+          </button>
+        </div>
       )}
       <p className="mt-2 text-xs text-zinc-400">
         Silent preview · The original sound and clip duration stay unchanged.
