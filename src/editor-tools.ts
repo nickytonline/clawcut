@@ -13,7 +13,7 @@ export const editorTools = {
   },
   propose_edits: {
     description:
-      "Propose up to 10 undoable edits for review. A card is text on the video track. Use 90 frames for a three-second title. Set card position to start or end. Use place for an existing asset. Video snaps to the nearest clip boundary. Split at an absolute timeline frame. Batch order matters. No edits are applied until the editor approves.",
+      "Propose up to 10 undoable edits for review. A card is text on the video track. Use 90 frames for a three-second title. Set card position to start or end. Use place for an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold. Video snaps to the nearest clip boundary. Split at an absolute timeline frame. Batch order matters. No edits are applied until the editor approves.",
     input: z.strictObject({ edits: reply.shape.edits.min(1) }),
   },
   request_action: {

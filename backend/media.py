@@ -189,6 +189,51 @@ def card(path, text, w, h):
     image.save(path)
 
 
+def picture(c, w, h):
+    """Shared 30 fps clip filters for comparison, preview and export."""
+    length = c["frames"]
+    hold = c.get("openingHold", 0)
+    if type(hold) is not int or not 0 <= hold <= 30:
+        raise ValueError("Invalid opening hold")
+    fill = c["layout"] == "fill"
+    sw, sh = (w//20*18, h//20*18) if c["layout"] == "inset" else (w, h)
+    scale = f"scale={sw}:{sh}:force_original_aspect_ratio={'increase' if fill else 'decrease'}:force_divisible_by=2"
+    box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
+    fade = ""
+    if c["fade"] and length >= 4:
+        count = min(9, length//2)
+        fade = f",fade=in:s=0:n={count},fade=out:s={length-count}:n={count}"
+    # Only the picture moves its in-point. Keep audio sample offsets intact.
+    # A split within a hold can leave just one held frame on the left.
+    first = c["offset"] + hold
+    end = max(c["offset"] + length, first + 1)
+    pad = f"tpad=start_mode=clone:start={hold}," if hold else ""
+    return (f"fps=30,trim=start_frame={first}:end_frame={end},"
+            f"setpts=PTS-STARTPTS,{scale},{box},setsar=1,format=yuv420p,{pad}"
+            f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}")
+
+
+def compare_opening(root, job):
+    c, hold = job["clip"], job["frames"]
+    if (c["kind"] != "video" or type(hold) is not int or
+            not 0 <= hold < min(31, c["frames"])):
+        raise ValueError("Choose an opening frame within a video clip")
+    path = source(root, c["path"])
+    w, h = (288, 512) if job["portrait"] else (512, 288)
+    count = min(c["frames"], max(30, hold + 10, c.get("openingHold", 0) + 10))
+    after = dict(c, openingHold=hold)
+    # One image per pair keeps stepping and slow playback frame-synchronous.
+    graph = (f"[0:V]split[a][b];[a]{picture(c, w, h)}[before];"
+             f"[b]{picture(after, w, h)}[after];[before][after]hstack[pair]")
+    with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as tmp:
+        ff(*safe, "-i", path, "-filter_complex", graph, "-map", "[pair]",
+           "-frames:v", count, "-q:v", 3, Path(tmp) / "%02d.jpg")
+        frames = sorted(Path(tmp).glob("*.jpg"))
+        if len(frames) != count:
+            raise ValueError("Opening comparison unavailable")
+        return [base64.b64encode(f.read_bytes()).decode("ascii") for f in frames]
+
+
 def render(root, plan, folder, preview):
     w, h = plan["width"], plan["height"]
     if preview:
@@ -210,17 +255,7 @@ def render(root, plan, folder, preview):
             inputs.extend(["-loop", "1", "-framerate", 30])
         inputs.extend(["-i", path])
         if c["track"] == "video":
-            fill = c["layout"] == "fill"
-            sw, sh = (w//20*18, h//20*18) if c["layout"] == "inset" else (w, h)
-            scale = f"scale={sw}:{sh}:force_original_aspect_ratio={'increase' if fill else 'decrease'}:force_divisible_by=2"
-            box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
-            fade = ""
-            if c["fade"] and length >= 4:
-                count = min(9, length//2)
-                fade = f",fade=in:s=0:n={count},fade=out:s={length-count}:n={count}"
-            graph.append(f"[{i}:V]fps=30,trim=start_frame={c['offset']}:end_frame={c['offset']+length},"
-                         f"setpts=PTS-STARTPTS,{scale},{box},setsar=1,format=yuv420p,"
-                         f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}[v{i}]")
+            graph.append(f"[{i}:V]{picture(c, w, h)}[v{i}]")
             video.append(f"[v{i}]")
         if c.get("audio"):
             volume = 0.18 if c["track"] == "music" else 1
@@ -278,6 +313,8 @@ def process(root, job):
         directory.mkdir(exist_ok=True)
     if job["op"] == "inspect-image":
         return inspect_image(job["data"])
+    if job["op"] == "compare-opening":
+        return compare_opening(root, job)
     if job["op"] == "inspect-media":
         return prepare(root, job["path"], upload=True)
     if job["op"] == "prepare":

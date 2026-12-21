@@ -35,6 +35,7 @@ import { Button, Modal } from "./ui";
 import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
 import { AssetPicker, AssetReference } from "./AgentAsset";
+import { OpeningComparison } from "./OpeningComparison";
 import { ChatPicker } from "./ChatPicker";
 
 const starters = [
@@ -64,6 +65,7 @@ export function Agent({
   updatingHistory,
   dismissed,
   togglePreview,
+  pausePlayback,
   project,
   revision,
   run,
@@ -86,6 +88,7 @@ export function Agent({
   dismissed: (request: string) => void;
   review: MediaStore;
   togglePreview: () => void;
+  pausePlayback: () => void;
   save: () => void;
 }) {
   const [choice, choose] = useState(""),
@@ -175,6 +178,15 @@ export function Agent({
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
+    ...(asset?.kind === "video"
+      ? [
+          {
+            Icon: Clock,
+            label: "Fix clipped opening",
+            prompt: `Fix the clipped opening of ${target}. Hold frame 3 at the start.`,
+          },
+        ]
+      : []),
     {
       Icon: Clock,
       label: "Keep the first 5 seconds",
@@ -206,6 +218,11 @@ export function Agent({
     review.reset();
   }
   const [error, setError] = useState("");
+  const [comparison, compare] = useState<string>();
+  const opening =
+    proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening"
+      ? proposal.edits[0]
+      : undefined;
   const task = useMutation({
     mutationFn: async ({
       request,
@@ -267,6 +284,10 @@ export function Agent({
       await prior.refetch();
       setReferenceId(undefined);
       review.finish(v.request, proposal);
+      if (proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening") {
+        pausePlayback();
+        compare(v.request);
+      }
     },
     onError: (e, v) => {
       review.finish(v.request);
@@ -578,6 +599,21 @@ export function Agent({
             {proposal.edits.map((e, i) => {
               const c = compile(proposal.p).clips.findIndex((c) => "id" in e && e.id === c.id);
               const clip = proposal.p.clips[c];
+              if (e.op === "holdOpening") {
+                return (
+                  <div key={i} className="trim-detail">
+                    <strong className="break-all">
+                      {proposal.p.assets.find((a) => a.id === clip?.asset)?.name}
+                    </strong>
+                    <b>
+                      {e.frames
+                        ? "Hold frame " + e.frames + " · " + seconds(e.frames)
+                        : "Restore original opening"}
+                    </b>
+                    <small>Picture only. Audio and duration stay unchanged.</small>
+                  </div>
+                );
+              }
               if (e.op === "insert") {
                 const source = proposal.p.assets.find((a) => a.id === e.asset);
                 return (
@@ -662,6 +698,17 @@ export function Agent({
               )}
             {proposal.revision !== revision ? (
               <p>Timeline changed. Ask again to refresh.</p>
+            ) : opening ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  pausePlayback();
+                  compare(proposal.request);
+                }}
+              >
+                Compare opening
+              </button>
             ) : proposal.command ? (
               <button
                 type="button"
@@ -920,6 +967,44 @@ export function Agent({
           </Button>
         </div>
       </div>
+      {id &&
+        opening &&
+        proposal &&
+        proposal.request === comparison &&
+        proposal.revision === revision && (
+          <Modal title="Compare opening" close={() => compare(undefined)}>
+            <OpeningComparison
+              session={id}
+              project={proposal.p}
+              clipId={opening.id}
+              frames={opening.frames}
+            />
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                className="soft"
+                onClick={() => {
+                  compare(undefined);
+                  composer.current?.focus();
+                }}
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  if (edit(proposal.next, proposal.request)) {
+                    compare(undefined);
+                    review.reset();
+                  }
+                }}
+              >
+                Apply change
+              </button>
+            </div>
+          </Modal>
+        )}
       {inspect && (
         <Modal title="Timeline context" close={() => setInspect(false)}>
           {selected && clip && (

@@ -961,3 +961,46 @@ it("keeps the current project until an empty folder is chosen and initialized", 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it("keeps opening fixes and frame comparisons local with a remote model selected", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-opening-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const question = "The bottom of the word Nick is cut off in the initial frames of the clip";
+    shell.ask.mockClear();
+    const result = await shell.request(shell.event, "ask", {
+      id,
+      project,
+      question,
+      selected: "c0",
+      request: "opening",
+      chatId: "legacy",
+      at: 0,
+      model: "gpt-test",
+      remote: true,
+      provider: "chatgpt",
+      prompt: context(project, question, 0, "c0"),
+    });
+    expect(result.edits).toEqual([{ op: "holdOpening", id: "c0", frames: 3 }]);
+    expect(shell.ask).not.toHaveBeenCalled();
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=320x180:r=30:d=1",
+      path.join(folder, project.assets[0].path),
+    ]);
+    const compare = (clipId, frames) =>
+      shell.request(shell.event, "compareOpening", { id, project, clipId, frames });
+    await expect(compare("c4", 3)).rejects.toThrow();
+    await expect(compare("c0", 31)).rejects.toThrow();
+    expect(await compare("c0", 3)).toHaveLength(30);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});

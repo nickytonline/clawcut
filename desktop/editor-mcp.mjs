@@ -53,7 +53,7 @@ export function catalog(local = false) {
       description:
         local && name !== "get_editor_state"
           ? (name === "propose_edits"
-              ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset."
+              ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
               : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
             " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review."
           : description,

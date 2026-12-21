@@ -51,6 +51,37 @@ class MediaTest(TestCase):
         with self.assertRaisesRegex(ValueError, "duration"):
             inspect("long.wav")
 
+    def test_opening_compare_and_render_keep_audio_and_timing(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image, ImageChops, ImageStat
+        import subprocess
+        ff("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2",
+           "-f", "lavfi", "-i", "sine=duration=2", self.root/"media/take.mp4")
+        c = dict(track="video", kind="video", path="media/take.mp4", audio=True,
+                 start=0, offset=5, frames=40, layout="fit", fade=False)
+        pairs = process(self.root, dict(op="compare-opening", clip=c, frames=3, portrait=False))
+        self.assertEqual(len(pairs), 30)
+        def half(index, side):
+            image = Image.open(BytesIO(b64decode(pairs[index])))
+            return image.crop((side*512, 0, (side+1)*512, 288))
+        # JPEG chroma subsampling blends a few pixels along the shared edge.
+        def difference(before, after):
+            diff = ImageChops.difference(half(before, 0), half(after, 1))
+            return max(ImageStat.Stat(diff).mean)
+        self.assertGreater(difference(0, 0), 5)
+        for i in range(30):
+            self.assertLess(difference(max(3, i), i), 1)
+        self.assertFalse(list((self.root/".clawcut/tmp").iterdir()))
+        def preview(clip):
+            plan = dict(width=640, height=360, duration=40, clips=[clip])
+            file = self.root/".clawcut/tmp"/process(self.root,dict(op="preview",plan=plan))
+            self.assertEqual(probe(file)["frames"],40)
+            return subprocess.check_output(["ffmpeg","-v","error","-i",str(file),"-vn","-f","s16le","-"])
+        self.assertEqual(preview(c),preview(dict(c,openingHold=3)))
+        with self.assertRaises(ValueError):
+            process(self.root, dict(op="compare-opening", clip=c, frames=31, portrait=False))
+
     def test_escape(self):
         (self.root/"media/link.mp4").symlink_to(__file__)
         for path in ["../secret", "media/link.mp4", "https://example.org/a.mp4"]:

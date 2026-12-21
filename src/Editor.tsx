@@ -443,7 +443,9 @@ export function Editor() {
             {
               ...p,
               assets: [...p.assets, a],
-              clips: p.clips.map((c) => (c === picked ? { ...c, asset: a.id, offset, frames } : c)),
+              clips: p.clips.map((c) =>
+                c === picked ? { ...c, asset: a.id, offset, frames, openingHold: undefined } : c,
+              ),
             },
             true,
           );
@@ -882,6 +884,7 @@ export function Editor() {
             updatingHistory={updatingHistory}
             dismissed={(request) => record.mutate({ request, outcome: "dismissed" })}
             togglePreview={togglePreview}
+            pausePlayback={stop}
             key={id}
             project={p}
             revision={revision}
@@ -1121,6 +1124,7 @@ export function Editor() {
                 layout: (data.get("layout") ?? "fit") as Clip["layout"],
                 muted: data.has("muted"),
                 fade: data.has("fade"),
+                openingHold: Number(data.get("openingHold")) || undefined,
                 ...(picked.card ? { card: String(data.get("card")) } : {}),
                 ...(picked.track !== "video" ? { track: data.get("track") as Clip["track"] } : {}),
               });
@@ -1142,6 +1146,21 @@ export function Editor() {
               Duration (frames at 30 fps)
               <input name="frames" required type="number" min="1" defaultValue={picked.frames} />
             </label>
+            {source?.kind === "video" && (
+              <label>
+                Opening hold (frames)
+                <input
+                  name="openingHold"
+                  type="number"
+                  min="0"
+                  max={fps}
+                  defaultValue={picked.openingHold ?? 0}
+                />
+                <small>
+                  Show this frame from the start. Zero restores the original. Sound stays in sync.
+                </small>
+              </label>
+            )}
             {picked.track === "video" ? (
               <>
                 <label>

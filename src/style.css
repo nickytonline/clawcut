@@ -1304,3 +1304,12 @@ dialog:has(.project-settings) {
   width: auto;
   accent-color: var(--focus);
 }
+
+dialog:has(.opening-comparison) {
+  width: min(1080px, 94vw);
+  max-height: 94vh;
+  overflow-y: auto;
+}
+.opening-comparison {
+  margin-top: 12px;
+}

@@ -35,6 +35,7 @@ const clipSchema = z.strictObject({
   layout,
   muted: z.boolean(),
   fade: z.boolean(),
+  openingHold: z.int().min(1).max(fps).optional(),
 });
 const status = z.enum(["open", "addressed", "accepted"]);
 const noteSchema = z.strictObject({
@@ -75,6 +76,10 @@ export const projectSchema = z
           : !a || (a.kind === "audio") !== (c.track !== "video")
       ) {
         error("Use an asset on a compatible track");
+      }
+      // A split inside a hold may leave a short clip showing just the held frame.
+      if (c.openingHold && (a?.kind !== "video" || c.offset + c.openingHold >= a.frames)) {
+        error("Choose a hold frame within the video source");
       }
       if (a && a.kind !== "image" && c.offset + c.frames > a.frames) {
         error("Trim exceeds source duration");
@@ -220,6 +225,11 @@ export function reorder(p: Project, target: string, index: number) {
   clips.splice(index, 0, ...clips.splice(from, 1));
   return { ...p, clips: [...clips, ...p.clips.filter((c) => c.track !== "video")] };
 }
+// Trimming past a hold removes it. Splitting inside it keeps the same source
+// frame on both sides of the cut. Extending earlier reveals the original video.
+export function shiftedHold(c: Clip, delta: number) {
+  return c.openingHold && delta >= 0 && delta < c.openingHold ? c.openingHold - delta : undefined;
+}
 export function split(p: Project, target: string, at: number) {
   const clips = p.clips.flatMap((c) => {
     if (c.id !== target) {
@@ -238,6 +248,7 @@ export function split(p: Project, target: string, at: number) {
         id: uid(),
         start: c.track === "video" ? 0 : at,
         offset: still ? 0 : c.offset + frames,
+        openingHold: shiftedHold(c, frames),
         frames: c.frames - frames,
       },
     ];
@@ -252,6 +263,7 @@ const modelOperation = z.discriminatedUnion("op", [
     frames: length,
   }),
   z.strictObject({ op: z.literal("retitle"), id, text: clipSchema.shape.card.unwrap() }),
+  z.strictObject({ op: z.literal("holdOpening"), id, frames: z.int().min(0).max(fps) }),
   z.strictObject({ op: z.literal("fade"), id, fade: z.boolean() }),
   z.strictObject({ op: z.literal("split"), id, at: frame }),
   z.strictObject({ op: z.literal("remove"), id }),
@@ -499,6 +511,15 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
           throw Error("Choose a title card.");
         }
         p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, card: e.text } : d)) };
+      } else if (e.op === "holdOpening") {
+        const asset = p.assets.find((a) => a.id === c.asset);
+        if (asset?.kind !== "video" || e.frames >= c.frames) {
+          throw Error("Choose an opening frame within a video clip.");
+        }
+        p = {
+          ...p,
+          clips: p.clips.map((d) => (d === c ? { ...c, openingHold: e.frames || undefined } : d)),
+        };
       } else if (e.op === "move") {
         p = reorder(p, e.id, e.index);
       } else {
@@ -518,7 +539,11 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
           throw Error("Choose a video clip for layout changes");
         }
         const { op: _op, ...change } = e;
-        p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, ...change } : d)) };
+        const hold =
+          e.op === "trim" && c.openingHold
+            ? { openingHold: shiftedHold(c, e.offset - c.offset) }
+            : {};
+        p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, ...change, ...hold } : d)) };
       }
     }
   }
@@ -586,17 +611,20 @@ export function context(
     fps,
     duration: plan.duration,
     portrait: p.portrait,
-    clips: plan.clips.map(({ id, start, frames, offset, track, muted, layout, kind, fade }) => ({
-      id,
-      start,
-      frames,
-      offset,
-      track,
-      muted,
-      layout,
-      kind: kind ?? "card",
-      fade,
-    })),
+    clips: plan.clips.map(
+      ({ id, start, frames, offset, track, muted, layout, kind, fade, openingHold }) => ({
+        openingHold,
+        id,
+        start,
+        frames,
+        offset,
+        track,
+        muted,
+        layout,
+        kind: kind ?? "card",
+        fade,
+      }),
+    ),
     notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
@@ -810,6 +838,17 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
       return { clipId, description: "Split clip at frame " + e.at };
     case "retitle":
       return clip.card === e.text ? undefined : { clipId, description: "Edit title card" };
+    case "holdOpening":
+      return (clip.openingHold ?? 0) === e.frames
+        ? undefined
+        : {
+            clipId,
+            description: e.frames
+              ? "Hold frame " +
+                e.frames +
+                " over the opening video. Audio and duration stay unchanged."
+              : "Restore original opening frames",
+          };
     case "fade":
       return clip.fade === e.fade
         ? undefined

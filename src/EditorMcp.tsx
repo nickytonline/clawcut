@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { allowDomain, clearAnnotations, createProject, editorCall } from "./editor-tools";
 import { assetSchema, imagePreview, fps, prepareReply, validAction } from "./model";
 import type { Project, EditorAction } from "./model";
+import { OpeningComparison } from "./OpeningComparison";
 import { Modal } from "./ui";
 
 const packet = z.strictObject({
@@ -371,6 +372,12 @@ export function EditorMcp({
       </>
     );
   }
+  const opening =
+    call.name === "propose_edits" &&
+    call.arguments.edits.length === 1 &&
+    call.arguments.edits[0].op === "holdOpening"
+      ? call.arguments.edits[0]
+      : undefined;
   const disabled = stale || working || !!error;
   async function approve(next: Access) {
     if (!pending || disabled) {
@@ -395,7 +402,14 @@ export function EditorMcp({
         <p>
           A local client requested this change to <strong>{project.name}</strong>.
         </p>
-        {call.name === "allow_domain" ? (
+        {opening && !stale ? (
+          <OpeningComparison
+            session={session}
+            project={project}
+            clipId={opening.id}
+            frames={opening.frames}
+          />
+        ) : call.name === "allow_domain" ? (
           <p className="my-3 break-words">
             Allow the project agent to read HTTPS content from{" "}
             <strong>{call.arguments.host}</strong>

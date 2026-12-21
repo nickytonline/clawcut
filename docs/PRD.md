@@ -132,6 +132,8 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Provide a small set of reliable layouts for common demo recordings and aspect ratios.
 - Include title and end cards, with transitions that do not expose missing footage.
 - Keep preview timing consistent with the final render.
+- Repair short glitches in the first second of a video clip by holding a later frame over its opening picture. Keep sound, duration and the source file unchanged. Use the same filters in the frame comparison, preview and export. Accept the edit from Clip settings, Agent and local MCP.
+- For a single opening repair from Agent, show a synchronized Before and After dialog with frame stepping and slow playback. Apply creates one undoable change. Keep editing returns to the proposal without changing the timeline. Reject stale approvals. Keep comparison frames local and out of model context.
 
 #### OpenClaw agent panel
 

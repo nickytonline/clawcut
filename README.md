@@ -77,6 +77,14 @@ Keep the other project files together when moving a project.
 
 ## OpenClaw
 
+### Repair a clipped opening
+
+Select a video clip and use **Agent → Prompts → Fix clipped opening**. You can also ask “Hold frame 3 at the start of the first clip.” Clawcut shows the opening side by side, paused at frame zero. Step through the frames or loop at quarter, half or normal speed.
+
+**Apply change** updates the timeline in one undoable edit. **Keep editing** leaves the cut alone. Reopen **Compare opening** or ask for another frame. In Clip settings, **Opening hold** accepts up to 30 frames. Set it to zero to restore the original.
+
+The repair holds the whole picture, including any background motion. A three-frame hold replaces frames 0–2 with frame 3. Sound and duration are unchanged. The local broker suggests a tenth of a second for an unspecified clipped opening. Check the comparison to decide whether that frame works. Clawcut does not automatically detect missing lettering or reconstruct text.
+
 ### Animate a still image
 
 Select a still on the timeline and ask “Animate this image with a slow zoom in

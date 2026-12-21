@@ -65,6 +65,21 @@ The other operations are `retitle`, `place`, `move`, `split`, `trim`, `remove`, 
 
 **Save** writes the current cut to the open folder’s `project.json`. Check that the same revision now has `unsaved: false`. An external change on disk can prevent a save. **New Project** asks the person to Save, Discard or Cancel when the current cut has changes. Save must succeed before the folder picker opens. Discard takes effect only when the new project opens. Cancelling the picker keeps the current project. Wait for the new revision and empty timeline before sending edits. The new project has its own undo history.
 
+### Repair the opening of a video clip
+
+Use `propose_edits` with the current revision and the video clip ID from `get_editor_state`.
+
+```json
+{
+  "revision": "<current revision>",
+  "edits": [{ "op": "holdOpening", "id": "<video clip ID>", "frames": 3 }]
+}
+```
+
+Frames are zero-based relative to the clip’s in-point. This example shows frame 3 in place of frames 0–2 and continues in sync. The entire picture holds for 100 ms at 30 fps. The source file, audio, duration and following cuts stay unchanged. Use a whole number from 1 through 30 within the clip, or 0 to clear. Active holds appear as `openingHold` on clips.
+
+Send this as a single edit in **Review** to show a local Before and After comparison. Direct access applies it immediately. The in-app Agent offers a separate review even when the local MCP has direct access. Comparison images stay inside Clawcut.
+
 ### Import without the file picker
 
 Pass a filename and up to 8 MiB of decoded bytes. The tool accepts a basename without path separators, colons or control characters. For example, a local Node SDK client with access to a file can send it directly.

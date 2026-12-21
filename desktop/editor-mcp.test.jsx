@@ -19,6 +19,7 @@ import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 
 import { setTimeout as delay } from "node:timers/promises";
 import { createProjectAgent } from "./openclaw.mjs";
+import { openingRepair } from "./opening-hold.mjs";
 import { projectLog } from "./project-log.mjs";
 
 const adapter = path.join(import.meta.dirname, "mcp-stdio.mjs");
@@ -148,7 +149,12 @@ it(
             return [model];
           case "agentStatus":
             return agent?.status() ?? "ready";
+          case "compareOpening":
+            return ["YQ==", "Yg=="];
           case "ask":
+            if (data.question === "Fix the clipped opening of the first clip") {
+              return openingRepair(data.project, data.question, data.selected, data.at);
+            }
             return agent.ask(data.prompt, false, model, {
               ...data,
               editorRevision: data.revision,
@@ -299,6 +305,36 @@ it(
         (await propose((await read()).revision, [title, { op: "split", id: "missing", at: 10 }]))
           .isError,
       ).toBe(true);
+      expect((await read()).clips).toEqual(initial.clips);
+      const hold = { op: "holdOpening", id: "c0", frames: 3 };
+      pending(await propose((await read()).revision, [hold]));
+      await vi.waitFor(async () => {
+        await settle();
+        expect(document.querySelector("dialog .opening-comparison img")).toBeTruthy();
+      });
+      await click('dialog [aria-label="Next comparison frame"]');
+      expect(document.querySelector("dialog output").textContent).toBe("00:00:00:01");
+      await click("dialog .primary");
+      expect((await read()).clips[0].openingHold).toBe(3);
+      await send("undo");
+      expect((await read()).clips).toEqual(initial.clips);
+      const box = document.querySelector(".agent textarea");
+      await act(async () => {
+        box.setRangeText("Fix the clipped opening of the first clip");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(".agent .send");
+      await vi.waitFor(async () => {
+        await settle();
+        expect(document.querySelector('dialog[aria-label="Compare opening"] img')).toBeTruthy();
+      });
+      await click("dialog .soft");
+      expect((await read()).clips).toEqual(initial.clips);
+      expect(document.querySelector("dialog")).toBeNull();
+      await click(".proposal .primary");
+      await click("dialog .primary");
+      expect((await read()).clips[0].openingHold).toBe(3);
+      await send("undo");
       expect((await read()).clips).toEqual(initial.clips);
       const seek = async () =>
         call("request_action", { revision: (await read()).revision, action: "seek", frame: 42 });

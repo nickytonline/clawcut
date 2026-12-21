@@ -17,7 +17,7 @@ import {
   SlidersHorizontal,
   Diamond,
 } from "lucide-react";
-import { compile, fps, noteFrame, time, reorder } from "./model";
+import { compile, fps, noteFrame, time, reorder, shiftedHold } from "./model";
 import type { Project, Clip, Asset } from "./model";
 import { Button, Wave } from "./ui";
 export function Timeline({
@@ -129,6 +129,7 @@ export function Timeline({
               start: c.track === "video" ? 0 : change.from,
               offset: c.card || c.kind === "image" ? 0 : item.offset + change.from - c.start,
               frames: change.to - change.from,
+              openingHold: shiftedHold(item, change.from - c.start),
             }
           : item,
       ),

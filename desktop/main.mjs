@@ -35,6 +35,7 @@ import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
 import { createProjectAgent, localModels, resolveOpenShell } from "./openclaw.mjs";
 import { clarifyEdit, requestedEdits, requestedAction } from "./edit-intent.mjs";
+import { openingRepair } from "./opening-hold.mjs";
 import { assetInsert } from "./asset-insert.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
@@ -1032,6 +1033,27 @@ async function request(event, action, data) {
       return;
   }
   const p = projectSchema.parse(data.project);
+  if (action === "compareOpening") {
+    const clip = compile(p).clips.find((item) => item.id === data.clipId);
+    const frames = z.int().min(0).max(30).parse(data.frames);
+    if (!clip || clip.kind !== "video" || frames >= clip.frames || s.comparing) {
+      throw Error("Choose an available opening frame on a video clip.");
+    }
+    s.comparing = true;
+    try {
+      const result = await worker(
+        s,
+        { op: "compare-opening", clip, frames, portrait: p.portrait },
+        AbortSignal.timeout(15_000),
+      );
+      if (session !== s) {
+        throw Error("Project changed.");
+      }
+      return result;
+    } finally {
+      s.comparing = false;
+    }
+  }
   if (action === "save") {
     await save(s, p);
     s.log.record("Clawcut", "project.saved", "Project saved");
@@ -1061,11 +1083,12 @@ async function request(event, action, data) {
     const model = remote === true ? "gpt-4.1-mini" : modelName.parse(data.model);
     const drafting = requestsSkill(question);
     const still = animationTarget(p, requestPrompt);
-    if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
+    const repair = !drafting && !activeSkill && openingRepair(p, question, selected, at, reference);
+    if (!repair && remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
       throw Error("Connect ChatGPT in Settings and select an available model.");
     }
     const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
-    if (remote && !placement) {
+    if (remote && !repair && !placement) {
       const result = await dialog.showMessageBox(win, {
         message:
           remote === "chatgpt"
@@ -1111,11 +1134,13 @@ async function request(event, action, data) {
       log.record(
         "Clawcut",
         "request.started",
-        placement
-          ? "Asset placement requested"
-          : direct
-            ? "Local trim requested"
-            : "Agent prompt received",
+        repair
+          ? "Opening repair requested"
+          : placement
+            ? "Asset placement requested"
+            : direct
+              ? "Local trim requested"
+              : "Agent prompt received",
         {},
         "info",
         { prompt: message },
@@ -1192,6 +1217,7 @@ async function request(event, action, data) {
         },
       };
       const result =
+        repair ||
         placement ||
         (direct
           ? await runTrim(options, direct)
@@ -1246,7 +1272,7 @@ async function request(event, action, data) {
                 "Preview the video before adding it to Media. The original stays in your project.",
               edits: [],
             }
-          : !placement && !direct && !requestedEdits(options, result.edits)
+          : !repair && !placement && !direct && !requestedEdits(options, result.edits)
             ? clarifyEdit()
             : result;
       const { response, changes } = prepareReply(p, proposal, memory?.revision);
@@ -1293,13 +1319,15 @@ async function request(event, action, data) {
           animationSource: still && !animation ? still.id : undefined,
           skillDraft: draft,
           answer: response.answer,
-          model: placement
-            ? "Local asset"
-            : direct
-              ? "Local trim"
-              : remote === "chatgpt"
-                ? "ChatGPT · " + model
-                : model,
+          model: repair
+            ? "Local opening repair"
+            : placement
+              ? "Local asset"
+              : direct
+                ? "Local trim"
+                : remote === "chatgpt"
+                  ? "ChatGPT · " + model
+                  : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);
