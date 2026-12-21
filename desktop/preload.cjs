@@ -1,3 +1,5 @@
+// Sandboxed Electron preloads must load the bridge synchronously via CommonJS.
+// oxlint-disable-next-line typescript/no-require-imports
 const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktop", {
   invoke: (action, data) => ipcRenderer.invoke("editor", action, data),

@@ -4,6 +4,9 @@ import { X } from "lucide-react";
 import { createMachine, createActor } from "xstate";
 import { Button } from "./components/ui/button";
 export { Button };
+export function isElement(target: EventTarget | null): target is Element {
+  return !!target && "nodeType" in target && target.nodeType === Node.ELEMENT_NODE;
+}
 export const playback = () =>
   createActor(
     createMachine({

@@ -104,9 +104,8 @@ describe("project operations", () => {
   });
   it("rejects arbitrary tools, unknown targets, expansion, invalid media and overlapping audio", () => {
     const p = sample();
-    expect(() =>
-      apply(p, [{ op: "mute", id: "c0", muted: true, shell: "run" } as never]),
-    ).toThrow();
+    const invalidEdit = { op: "mute", id: "c0", muted: true, shell: "run" } as const;
+    expect(() => apply(p, [invalidEdit])).toThrow();
     expect(() => apply(p, [{ op: "mute", id: "c99", muted: true }])).toThrow();
     expect(() => apply(p, [{ op: "trim", id: "c0", offset: 1, frames: 360 }])).toThrow();
     expect(() => addClip(p, p.assets[4], "voice", 1)).toThrow();

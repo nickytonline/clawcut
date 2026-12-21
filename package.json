@@ -11,6 +11,7 @@
     "#hooks/*": "./src/hooks/*.ts"
   },
   "scripts": {
+    "prepare": "vp config --no-agent",
     "predev": "node desktop/install-openclaw.mjs --dev",
     "prebuild": "node desktop/install-openclaw.mjs --build",
     "setup:chatgpt": "node desktop/install-openclaw.mjs --chatgpt-only",

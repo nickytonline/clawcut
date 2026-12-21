@@ -349,7 +349,7 @@ Start Docker before [editor setup](#set-up-on-macos). If you already ran
 `npm install`, use `npm run setup:openclaw` to set up or repair the agent.
 Prefix npm commands with `mise exec --` if mise is inactive.
 
-- `npm install` installs JavaScript dependencies only.
+- `npm install` installs JavaScript dependencies and sets up the Git hook. It skips OpenShell setup.
 - `npm run dev` checks once per checkout through `predev`. You can decline
   setup and keep editing. A successful check or skip is remembered in
   `.clawcut/runtime/agent-setup-checked`. Failed checks retry on the next run.
@@ -563,6 +563,10 @@ Run `./setup --dev` to start development or `./setup --no-launch` for a full bui
 If Pillow is missing, rerun setup. For FFmpeg, check that `ffprobe` is on
 PATH and `ffmpeg -hide_banner -encoders` lists `libx264`, `libmp3lame`
 and `aac` for the demo, preview and export.
+
+The Vite+ pre-commit hook checks staged files in `src/` and `desktop/` for
+lint and formatting errors without rewriting them. `npm install` and `npm ci`
+set it up automatically. Run `npm run prepare` in an existing checkout.
 
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |

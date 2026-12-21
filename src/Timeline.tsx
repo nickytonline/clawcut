@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { compile, fps, noteFrame, time, reorder, shiftedHold } from "./model";
 import type { Project, Clip, Asset } from "./model";
-import { Button, Wave } from "./ui";
+import { Button, Wave, isElement } from "./ui";
 export function Timeline({
   p,
   proposed,
@@ -82,17 +82,17 @@ export function Timeline({
   }
   const picked = plan.clips.find((c) => c.id === selected);
   const keyboardMenu = useRef<MouseEvent | null>(null);
-  function targetMenu(event: Event) {
-    if (!(event.target instanceof Element)) {
+  function targetMenu(event: ContextMenu.Root.ChangeEventDetails["event"]) {
+    if (!isElement(event.target)) {
       return;
     }
     const target = event.target.closest<HTMLElement>("[data-clip],[data-frame]");
     const clip = plan.clips.find((c) => c.id === target?.dataset.clip);
     const x =
-      event instanceof MouseEvent
+      "clientX" in event
         ? event.clientX
         : "touches" in event
-          ? (event as TouchEvent).touches[0]?.clientX
+          ? event.touches[0]?.clientX
           : undefined;
     const frame = event === keyboardMenu.current || x === undefined ? at : position(x);
     const marker = target?.dataset.frame;
@@ -238,7 +238,7 @@ export function Timeline({
                 if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) {
                   return;
                 }
-                if (!(e.target instanceof HTMLElement)) {
+                if (!isElement(e.target)) {
                   return;
                 }
                 e.preventDefault();
@@ -292,6 +292,7 @@ export function Timeline({
                 </div>
                 {p.markers.map((m) => (
                   <button
+                    type="button"
                     key={m.id}
                     data-frame={m.at}
                     title={m.text}
@@ -305,6 +306,7 @@ export function Timeline({
                 ))}
                 {p.notes.map((n) => (
                   <button
+                    type="button"
                     key={n.id}
                     className="pin"
                     data-frame={noteFrame(p, n)}
@@ -369,6 +371,7 @@ export function Timeline({
                       const still = !a || a.kind === "image";
                       return (
                         <button
+                          type="button"
                           key={c.id}
                           data-clip={c.id}
                           aria-haspopup="menu"

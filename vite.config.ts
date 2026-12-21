@@ -4,6 +4,10 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   base: "./",
+  staged: {
+    "{src,desktop}/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "vp lint -c vite.lint.config.ts",
+    "{src,desktop}/**/*": "vp fmt --check --no-error-on-unmatched-pattern",
+  },
   test: { exclude: [...configDefaults.exclude, "**/.clawcut/**"] },
   build: {
     rolldownOptions: {

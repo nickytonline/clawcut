@@ -347,7 +347,7 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
   const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
   let failure;
   let modelTimeout = 90_000;
-  const server = createServer(async (req, res) => {
+  async function handleRequest(req, res) {
     if (req.url === "/mcp") {
       try {
         await broker.handle(req, res);
@@ -563,6 +563,9 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
         res.writeHead(502).end("Check provider, credentials and installed model");
       }
     }
+  }
+  const server = createServer((req, res) => {
+    void handleRequest(req, res).catch(() => res.destroy());
   });
   return {
     server,

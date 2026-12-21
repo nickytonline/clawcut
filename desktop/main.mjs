@@ -2172,6 +2172,14 @@ async function request(event, action, data) {
   }
   throw Error("Unknown action");
 }
+function item(label, key, action) {
+  return {
+    label,
+    accelerator: "CmdOrCtrl+" + key,
+    click: () => command(action),
+  };
+}
+
 function command(name) {
   win.webContents.send("command", name);
 }
@@ -2266,13 +2274,6 @@ app
         }
       });
     }
-    function item(label, key, action) {
-      return {
-        label,
-        accelerator: "CmdOrCtrl+" + key,
-        click: () => command(action),
-      };
-    }
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
         ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
@@ -2308,10 +2309,12 @@ app
     );
     return win.loadURL(page);
   })
-  .catch((error) => {
-    dialog.showErrorBox("Clawcut", String(error));
-    app.quit();
-  });
+  .catch(
+    /** @param {unknown} error */ (error) => {
+      dialog.showErrorBox("Clawcut", String(error));
+      app.quit();
+    },
+  );
 app.on("will-quit", (event) => {
   if (session || retiring.size) {
     event.preventDefault();

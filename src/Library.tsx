@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { time, noteFrame, friendlyName, projectAssets } from "./model";
 import type { Project, Note, Asset, Clip } from "./model";
-import { Button, Divider, Wave } from "./ui";
+import { Button, Divider, Wave, isElement } from "./ui";
 
 type MediaType = "all" | Asset["kind"];
 const mediaTypes = [
@@ -394,10 +394,6 @@ export function Library({
       />
     </aside>
   );
-}
-
-function isElement(target: EventTarget | null): target is Element {
-  return !!target && "nodeType" in target && target.nodeType === Node.ELEMENT_NODE;
 }
 
 function AssetGrid({

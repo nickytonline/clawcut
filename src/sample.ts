@@ -59,37 +59,38 @@ export function sample(): Project {
   };
 }
 
+const label = (x: number, y: number, t: string, size = 14, color = "#73798a", weight = 500) =>
+  '<text x="' +
+  x +
+  '" y="' +
+  y +
+  '" font-family="Arial,sans-serif" font-size="' +
+  size +
+  '" fill="' +
+  color +
+  '" font-weight="' +
+  weight +
+  '">' +
+  t +
+  "</text>";
+const rect = (x: number, y: number, w: number, h: number, r: number, color: string) =>
+  '<rect x="' +
+  x +
+  '" y="' +
+  y +
+  '" width="' +
+  w +
+  '" height="' +
+  h +
+  '" rx="' +
+  r +
+  '" fill="' +
+  color +
+  '"/>';
+
 function screen(i: number) {
   const title = ["Overview", "Projects", "Insights", "Settings"][i];
   const accent = ["#6454ef", "#07968b", "#eb6952", "#735bd6"][i];
-  const label = (x: number, y: number, t: string, size = 14, color = "#73798a", weight = 500) =>
-    '<text x="' +
-    x +
-    '" y="' +
-    y +
-    '" font-family="Arial,sans-serif" font-size="' +
-    size +
-    '" fill="' +
-    color +
-    '" font-weight="' +
-    weight +
-    '">' +
-    t +
-    "</text>";
-  const rect = (x: number, y: number, w: number, h: number, r: number, color: string) =>
-    '<rect x="' +
-    x +
-    '" y="' +
-    y +
-    '" width="' +
-    w +
-    '" height="' +
-    h +
-    '" rx="' +
-    r +
-    '" fill="' +
-    color +
-    '"/>';
   const line =
     "M393 475 Q409 452 428 462 T470 450 T512 453 T553 423 T591 426 T640 402 T689 405 T737 374 T790 381 T839 360 T883 363 T936 338 T970 344 T1018 318 T1088 300";
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">

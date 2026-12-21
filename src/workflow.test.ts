@@ -7,13 +7,18 @@ import { compile, empty, apply, addClip, projectSchema, assetSchema, reportSchem
 
 it("renders a reviewed trim from the shared plan and keeps the original export", () => {
   const root = mkdtempSync(join(tmpdir(), "clawcut-"));
-  const worker = (job: object): Record<string, unknown> =>
-    JSON.parse(
+  const worker = (job: object): object => {
+    const result: unknown = JSON.parse(
       execFileSync("python3", ["backend/media.py", root], {
         input: JSON.stringify(job),
         encoding: "utf8",
       }),
     );
+    if (!result || typeof result !== "object" || Array.isArray(result)) {
+      throw Error("Expected a media worker response object");
+    }
+    return result;
+  };
   try {
     mkdirSync(join(root, "media"));
     const path = "media/test.mp4";

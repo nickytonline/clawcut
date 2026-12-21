@@ -15,17 +15,18 @@ beforeEach(() => {
   };
 });
 
+const key = (key: string, ctrlKey = false) =>
+  act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey }));
+  });
+
 it("edits, undoes, adds a note and inspects local context in the sample workspace", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  const key = (key: string, ctrlKey = false) =>
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey }));
-    });
   const click = (selector: string) =>
-    act(() => {
+    act(async () => {
       el.querySelector<HTMLButtonElement>(selector)!.click();
     });
   try {
@@ -892,7 +893,7 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
         return null;
     }
   });
-  let dispatch: (action: string) => void = () => {};
+  let dispatch!: (action: string) => void;
   vi.stubGlobal("desktop", {
     invoke,
     listen: (fn: typeof dispatch) => {
@@ -975,20 +976,20 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     expect(el.querySelector("dialog")?.textContent).toContain("This chat has no previous messages");
     expect(el.querySelector("dialog")?.textContent).not.toContain("Recent question");
     await close();
-    await act(() => {
+    await act(async () => {
       el.querySelector<HTMLButtonElement>(".suggest")!.click();
     });
-    await act(() => {
+    await act(async () => {
       el.querySelector<HTMLButtonElement>(".send")!.click();
     });
     await settle();
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:36:00");
     expect(el.textContent).toContain("Apply edits");
-    await act(() => {
+    await act(async () => {
       el.querySelector<HTMLButtonElement>(".proposal .primary")!.click();
     });
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:35:00");
-    await act(() => dispatch("undo"));
+    await act(async () => dispatch("undo"));
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:36:00");
     await act(async () => el.querySelector<HTMLButtonElement>(".ruler .pin")!.click());
     await act(async () => {
@@ -1118,12 +1119,13 @@ it("shares inline note selection with timeline flags and saves text and status i
   }
 });
 
+const items = () => Array.from(document.querySelectorAll<HTMLElement>("[role=menuitem]"));
+
 it("targets the clicked clip and frame, and opens the keyboard menu at the playhead", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  const items = () => Array.from(document.querySelectorAll<HTMLElement>("[role=menuitem]"));
   try {
     await act(async () =>
       root.render(
@@ -1156,7 +1158,7 @@ it("targets the clicked clip and frame, and opens the keyboard menu at the playh
     );
     expect(el.querySelector("dialog")?.textContent).toContain("frame 450");
     el.querySelector<HTMLTextAreaElement>("dialog textarea")!.value = "New flag";
-    await act(() => el.querySelector<HTMLButtonElement>("dialog .primary")!.click());
+    await act(async () => el.querySelector<HTMLButtonElement>("dialog .primary")!.click());
     expect(el.querySelector('.pin[aria-label="New flag"]')?.getAttribute("data-frame")).toBe("450");
     const ruler = canvas.querySelector<HTMLElement>("[role=slider]")!;
     await act(async () => {

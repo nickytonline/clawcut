@@ -1,4 +1,13 @@
-import { lazy, Suspense, useState, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useEffectEvent,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
@@ -57,7 +66,7 @@ import {
   uid,
 } from "./model";
 import type { Project, Clip, Asset, EditorAction } from "./model";
-import { Button, Modal, Divider, playback } from "./ui";
+import { Button, Modal, Divider, playback, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library, RenameAssetForm } from "./Library";
@@ -121,8 +130,13 @@ const keys: Record<string, string> = {
   End: "end",
   "?": "shortcuts",
 };
-function displayError(e: unknown) {
-  return e instanceof z.ZodError ? e.issues[0].message : e instanceof Error ? e.message : String(e);
+const errorDetails = z.object({
+  message: z.string(),
+  issues: z.array(z.object({ message: z.string() })).optional(),
+});
+function displayError(error: unknown) {
+  const details = errorDetails.safeParse(error).data;
+  return details?.issues?.[0]?.message ?? details?.message ?? String(error);
 }
 export function Editor() {
   const desktop = window.desktop;
@@ -280,10 +294,10 @@ export function Editor() {
     return () => clearTimeout(timer);
   }, [exported, resetExport]);
   const startFrame = useRef(at);
-  function stop() {
+  const stop = useCallback(() => {
     actor.send({ type: "STOP" });
     player.current?.pause();
-  }
+  }, [actor]);
   function seek(frame: number) {
     stop();
     const next = Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame)));
@@ -317,7 +331,7 @@ export function Editor() {
     startFrame.current = at >= duration - 1 ? 0 : at;
     if (player.current) {
       player.current.currentTime = startFrame.current / fps;
-      void player.current.play().catch((error_) => {
+      void player.current.play().catch((error_: unknown) => {
         stop();
         fail(displayError(error_));
       });
@@ -343,7 +357,7 @@ export function Editor() {
     }
     handle = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(handle);
-  }, [playing, duration]);
+  }, [playing, duration, stop]);
   function applyProject(next: Project) {
     setAt(Math.max(0, Math.min(at, compile(next).duration - 1)));
     if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
@@ -443,9 +457,6 @@ export function Editor() {
     } catch (error_) {
       fail(displayError(error_));
     }
-  }
-  function updateClip(changes: Partial<Clip>) {
-    edit({ ...p, clips: p.clips.map((c) => (c.id === selected ? { ...c, ...changes } : c)) });
   }
   function reset(project: Project, key: string) {
     review.reset();
@@ -670,7 +681,7 @@ export function Editor() {
           "chooseProjectsDirectory",
         ].includes(action)
       ) {
-        void files(action).catch((error_) => fail(displayError(error_)));
+        void files(action).catch((error_: unknown) => fail(displayError(error_)));
         return;
       }
       if (action === "undo" || action === "redo") {
@@ -719,14 +730,17 @@ export function Editor() {
       fail(displayError(error_));
     }
   }
+  const onCommand = useEffectEvent(command);
+  const bootstrap = useEffectEvent(() => {
+    void files("bootstrap").catch((error_: unknown) => fail(displayError(error_)));
+  });
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      const target = isElement(e.target) ? e.target : null;
       if (
         e.defaultPrevented ||
-        (e.target instanceof Element && e.target.closest('dialog, [role="menu"]')) ||
         modal ||
-        (e.target instanceof HTMLElement &&
-          e.target.closest("input,textarea,select,[contenteditable=true]"))
+        target?.closest('dialog, [role="menu"], input, textarea, select, [contenteditable=true]')
       ) {
         return;
       }
@@ -734,7 +748,7 @@ export function Editor() {
         expand(false);
         return;
       }
-      if (e.target instanceof HTMLButtonElement && [" ", "Enter"].includes(e.key)) {
+      if (target?.matches("button") && [" ", "Enter"].includes(e.key)) {
         return;
       }
       const action =
@@ -747,27 +761,29 @@ export function Editor() {
           : keys[e.key];
       if (action) {
         e.preventDefault();
-        command(action);
+        onCommand(action);
       }
     }
     window.addEventListener("keydown", key);
-    const cleanup = desktop?.listen(command);
+    const cleanup = desktop?.listen(onCommand);
     if (desktop && !bootstrapped.current) {
       bootstrapped.current = true;
-      void files("bootstrap").catch((error_) => fail(displayError(error_)));
+      bootstrap();
     }
     return () => {
       window.removeEventListener("keydown", key);
       cleanup?.();
     };
-  });
-  const order = p.clips.filter((c) => c.track === "video").findIndex((c) => c === picked);
+  }, [desktop, modal]);
+  const videoClips = p.clips.filter((c) => c.track === "video");
+  const order = picked ? videoClips.indexOf(picked) : -1;
   const problem =
     error || preview.error?.message || external.error?.message || reports.error?.message;
   const errorBox = problem && (
     <div role="alert" className="error">
       {problem}
       <button
+        type="button"
         onClick={() => {
           fail("");
           if (preview.error) {
@@ -843,7 +859,7 @@ export function Editor() {
         [Logs, "Project logs", "logs"],
         [ShieldCheck, "OpenShell logs", "openShellLogs"],
       ].map(([Icon, label, k]) => (
-        <button key={String(k)} onClick={() => command(String(k))}>
+        <button type="button" key={String(k)} onClick={() => command(String(k))}>
           <Icon />
           {String(label)}
         </button>
@@ -863,7 +879,12 @@ export function Editor() {
             Clawcut
           </div>
           <i />
-          <button className="project" title="Project menu" onClick={() => show("file")}>
+          <button
+            type="button"
+            className="project"
+            title="Project menu"
+            onClick={() => show("file")}
+          >
             <FolderOpen />
             {p.name}
             <ChevronDown />
@@ -872,6 +893,7 @@ export function Editor() {
             <Settings />
           </Button>
           <button
+            type="button"
             className="saved"
             aria-live="polite"
             title="Save project"
@@ -1017,6 +1039,7 @@ export function Editor() {
             </div>
             <div className="flex gap-2 items-center">
               <button
+                type="button"
                 className="ratio"
                 title="Switch aspect ratio"
                 onClick={() => edit({ ...p, portrait: !p.portrait })}
@@ -1033,7 +1056,7 @@ export function Editor() {
           </div>
           <div className="stage" aria-label="Video preview">
             {duration === 0 ? (
-              <button className="empty" onClick={() => command("import")}>
+              <button type="button" className="empty" onClick={() => command("import")}>
                 <Film />
                 Add media to the timeline to preview
               </button>
@@ -1208,7 +1231,7 @@ export function Editor() {
         </Modal>
       )}
       {external.data && (
-        <button className="notice" onClick={() => command("reload")}>
+        <button type="button" className="notice" onClick={() => command("reload")}>
           Project changed on disk · Reload
         </button>
       )}
@@ -1397,8 +1420,12 @@ export function Editor() {
           <>
             <p>This sample is temporary. Create or open a project to work with your own media.</p>
             <div className="stack">
-              <button onClick={() => command("new")}>New project</button>
-              <button onClick={() => command("open")}>Open project</button>
+              <button type="button" onClick={() => command("new")}>
+                New project
+              </button>
+              <button type="button" onClick={() => command("open")}>
+                Open project
+              </button>
             </div>
           </>,
         )}
@@ -1427,17 +1454,23 @@ export function Editor() {
             onSubmit={(e) => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
-              updateClip({
+              const clip = projectSchema.shape.clips.element.safeParse({
+                ...picked,
                 frames: Number(data.get("frames")),
                 offset: Number(data.get("offset")),
                 start: Number(data.get("start")),
-                layout: (data.get("layout") ?? "fit") as Clip["layout"],
+                layout: data.get("layout") ?? "fit",
                 muted: data.has("muted"),
                 fade: data.has("fade"),
                 openingHold: Number(data.get("openingHold")) || undefined,
-                ...(picked.card ? { card: String(data.get("card")) } : {}),
-                ...(picked.track !== "video" ? { track: data.get("track") as Clip["track"] } : {}),
+                ...(picked.card ? { card: String(data.get("card")) } : null),
+                track: picked.track === "video" ? "video" : data.get("track"),
               });
+              if (!clip.success) {
+                fail(displayError(clip.error));
+                return;
+              }
+              edit({ ...p, clips: p.clips.map((c) => (c === picked ? clip.data : c)) });
             }}
           >
             {picked.card && (
@@ -1494,7 +1527,7 @@ export function Editor() {
                   </Button>
                   <Button
                     label="Move later"
-                    disabled={order >= p.clips.filter((c) => c.track === "video").length - 1}
+                    disabled={order >= videoClips.length - 1}
                     onClick={() => edit(reorder(p, picked.id, order + 1))}
                   >
                     Later <ArrowRight />
@@ -1525,7 +1558,9 @@ export function Editor() {
                   Replace take
                 </Button>
               )}
-              <button className="primary">Apply</button>
+              <button type="submit" className="primary">
+                Apply
+              </button>
             </div>
           </form>,
         )}
@@ -1605,7 +1640,7 @@ export function Editor() {
                         .then((value) => {
                           field.value = value;
                         })
-                        .catch((e) => fail(displayError(e)));
+                        .catch((error_: unknown) => fail(displayError(error_)));
                     }
                   }}
                 />
@@ -1636,7 +1671,9 @@ export function Editor() {
                 <input type="checkbox" name="begin" /> Insert at beginning
               </label>
             )}
-            <button className="primary">Add</button>
+            <button type="submit" className="primary">
+              Add
+            </button>
           </form>,
         )}
       {modal === "history" &&
@@ -1649,7 +1686,9 @@ export function Editor() {
             id={id}
             p={p}
             reveal={(v) =>
-              void invoke("show", { version: v }).catch((error_) => fail(displayError(error_)))
+              void invoke("show", { version: v }).catch((error_: unknown) =>
+                fail(displayError(error_)),
+              )
             }
           />,
         )}
