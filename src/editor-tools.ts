@@ -1,0 +1,58 @@
+import { z } from "zod";
+import { domainRule } from "./domains.js";
+import { reply, editorAction } from "./model.js";
+
+// The same typed editor operations are advertised on both transports.
+// Only the local stdio client has to echo a revision. Gateway turns already
+// carry a specific, verified session and editor snapshot.
+export const editorTools = {
+  get_editor_state: {
+    description:
+      "Inspect the current unsaved cut, Media metadata, playhead, selection, notes and markers. Times are frames. Read before proposing work.",
+    input: z.strictObject({}),
+  },
+  propose_edits: {
+    description:
+      "Propose up to 10 undoable edits for review. A card is text on the video track. Use 90 frames for a three-second title. Set card position to start or end. Use place for an existing asset. Video snaps to the nearest clip boundary. Split at an absolute timeline frame. Batch order matters. No edits are applied until the editor approves.",
+    input: z.strictObject({ edits: reply.shape.edits.min(1) }),
+  },
+  request_action: {
+    description:
+      "Ask the editor to run a UI command after confirmation. Seek uses a frame. Select uses a clip ID. Import opens the native file picker. Cannot switch projects or approve proposals.",
+    input: editorAction,
+  },
+};
+export const editorCall = z.discriminatedUnion("name", [
+  z.strictObject({
+    name: z.literal("get_editor_state"),
+    arguments: editorTools.get_editor_state.input,
+  }),
+  z.strictObject({ name: z.literal("propose_edits"), arguments: editorTools.propose_edits.input }),
+  z.strictObject({
+    name: z.literal("request_action"),
+    arguments: editorTools.request_action.input,
+  }),
+]);
+export type EditorCall = z.infer<typeof editorCall>;
+
+// Clearing review context is a distinct, local-only edit. Keep it out of
+// the model's operation list and the authenticated OpenClaw tool catalog.
+export const clearAnnotations = z.strictObject({
+  name: z.literal("clear_annotations"),
+  arguments: z.strictObject({}),
+});
+
+// Only the person using Electron can supply the destination folder.
+export const createProject = z.strictObject({
+  name: z.literal("create_project"),
+  arguments: z.strictObject({}),
+});
+
+// This capability is only exposed on the local socket. An OpenClaw turn
+// cannot widen its own sandbox policy.
+export const allowDomain = z.strictObject({
+  name: z.literal("allow_domain"),
+  arguments: z
+    .strictObject({ ...domainRule.shape, includeSubdomains: z.boolean().default(false) })
+    .refine((rule) => domainRule.safeParse(rule).success),
+});

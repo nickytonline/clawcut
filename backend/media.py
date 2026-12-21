@@ -42,8 +42,26 @@ formats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,ogg,flac,aac,png_pi
 safe = ["-protocol_whitelist", "file", "-format_whitelist", formats]
 
 
-def probe(path):
-    data = json.loads(run("ffprobe", "-v", "error", *safe, "-show_streams",
+def input_options(path, *, validate=False):
+    if path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+        return safe
+    # FFmpeg can pick the image2 sequence reader for a single JPEG. Identify
+    # the actual encoding from the bytes and keep sequence inputs disabled.
+    from PIL import Image
+    readers = {"JPEG": "jpeg_pipe", "PNG": "png_pipe", "WEBP": "webp_pipe"}
+    try:
+        with Image.open(path, formats=list(readers)) as image:
+            if validate:
+                image.load()
+            return [*safe, "-f", readers[image.format]]
+    except (OSError, ValueError, SyntaxError) as exc:
+        raise ValueError("Could not decode this image. Choose a valid JPEG, PNG or WebP file.") from exc
+
+
+def probe(path, options=None):
+    if options is None:
+        options = input_options(path)
+    data = json.loads(run("ffprobe", "-v", "error", *options, "-show_streams",
                           "-show_format", "-of", "json", path))
     video = next((s for s in data["streams"] if s["codec_type"] == "video"
                   and not s["disposition"]["attached_pic"]), {})
@@ -88,14 +106,32 @@ def inspect_image(data):
                 thumbnail=base64.b64encode(thumb.getvalue()).decode("ascii"))
 
 
-def prepare(root, relative):
+# Restrict uploaded bytes to a matching local container before decoding.
+upload_formats = {
+    **dict.fromkeys(("mp4", "m4v", "mov", "m4a"), "mov,mp4,m4a,3gp,3g2,mj2"),
+    **dict.fromkeys(("webm", "mkv"), "matroska,webm"),
+    **{ext: ext for ext in ("wav", "mp3", "aac", "flac", "ogg", "avi")},
+}
+
+
+def prepare(root, relative, *, upload=False):
     path = source(root, relative)
-    meta = probe(path)
+    if upload:
+        container = upload_formats.get(path.suffix[1:])
+        if not container or path.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError("Unsupported upload")
+        options = ["-protocol_whitelist", "file", "-format_whitelist", container]
+    else:
+        options = input_options(path, validate=True)
+    meta = probe(path, options)
+    if upload and (meta["frames"] > 300 * 30 or meta["width"] * meta["height"] > 16_000_000):
+        raise ValueError("Upload exceeds duration or size limit")
     if meta["kind"] != "audio":
-        ff(*safe, "-i", path, "-vf", "scale=320:180:force_original_aspect_ratio=decrease",
+        ff(*options, "-i", path, "-vf", "scale=320:180:force_original_aspect_ratio=decrease",
            "-frames:v", 1, root / ".clawcut" / (path.stem + ".jpg"))
     if meta["audio"]:
-        raw = run("ffmpeg", "-v", "error", *safe, "-i", path, "-vn", "-ac", 1,
+        limit = ["-t", 300] if upload else []
+        raw = run("ffmpeg", "-v", "error", *options, "-i", path, *limit, "-vn", "-ac", 1,
                   "-ar", 800, "-f", "u8", "pipe:1")
         step = max(1, math.ceil(len(raw) / 600))
         for i in range(0, len(raw), step):
@@ -169,7 +205,7 @@ def render(root, plan, folder, preview):
         else:
             path = source(root, c["path"])
         still = "card" in c or c["kind"] == "image"
-        inputs.extend(safe)
+        inputs.extend(input_options(path))
         if still:
             inputs.extend(["-loop", "1", "-framerate", 30])
         inputs.extend(["-i", path])
@@ -242,6 +278,8 @@ def process(root, job):
         directory.mkdir(exist_ok=True)
     if job["op"] == "inspect-image":
         return inspect_image(job["data"])
+    if job["op"] == "inspect-media":
+        return prepare(root, job["path"], upload=True)
     if job["op"] == "prepare":
         return prepare(root, job["path"])
     if job["op"] == "edge-silence":

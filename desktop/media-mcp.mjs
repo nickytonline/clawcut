@@ -10,9 +10,26 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { imageURL } from "./image-import.mjs";
-import { clarifyEdit, correction, requestedClip, requestedEdit } from "./edit-intent.mjs";
+import {
+  clarifyEdit,
+  correction,
+  requestedClip,
+  requestedEdit,
+  requestedEdits,
+  requestedAction,
+} from "./edit-intent.mjs";
 import { domainName } from "../out/domains.js";
-import { apply, fps, mediaJob, namedClips, reply } from "../out/model.js";
+import {
+  apply,
+  fps,
+  mediaJob,
+  namedClips,
+  reply,
+  prepareReply,
+  validAction,
+} from "../out/model.js";
+import { editorTools } from "../out/editor-tools.js";
+import { catalog } from "./editor-mcp.mjs";
 
 export const trim = z.strictObject({
   clipId: mediaJob.shape.clipId,
@@ -57,11 +74,84 @@ const imageTool = {
 };
 export const imageToolName = "media__" + imageTool.name;
 export const networkToolName = "media__" + network.name;
+export const stateToolName = "media__get_editor_state";
+export const editsToolName = "media__propose_edits";
+export const actionToolName = "media__request_action";
 export const toolDecision = z.discriminatedUnion("tool", [
+  z.strictObject({ tool: z.literal(stateToolName), arguments: editorTools.get_editor_state.input }),
+  z.strictObject({ tool: z.literal(editsToolName), arguments: editorTools.propose_edits.input }),
+  z.strictObject({ tool: z.literal(actionToolName), arguments: editorTools.request_action.input }),
   z.strictObject({ tool: z.literal(toolName), arguments: trim }),
   z.strictObject({ tool: z.literal(imageToolName), arguments: noArgs }),
   z.strictObject({ tool: z.literal(networkToolName), arguments: networkArguments }),
 ]);
+
+const tools = [tool, network, imageTool, ...catalog()];
+export const allowedTools = tools.map(({ name }) => "media__" + name);
+
+// The one-shot Gateway receives only the timeline fields already approved for
+// this turn. In particular, the trim history's "revision" is not a cut revision.
+function editorResult(options, { tool, arguments: args }) {
+  const { project, question, memory } = options;
+  if (tool === stateToolName) {
+    const { fps, duration, portrait, playhead, selected, clips, notes, beats, reference } =
+      options.context;
+    const state = {
+      revision: options.editorRevision ?? randomUUID(),
+      fps,
+      duration,
+      portrait,
+      playhead,
+      selected,
+      clips,
+      notes,
+      beats,
+      assets: reference ? [reference] : [],
+    };
+    return {
+      output: state,
+      reply: explain(
+        "The cut has " +
+          clips.length +
+          " clips and lasts " +
+          duration +
+          " frames at " +
+          fps +
+          " fps. The playhead is at frame " +
+          playhead +
+          ".",
+      ),
+    };
+  }
+  if (tool === actionToolName) {
+    if (requestedAction(question, args.action) && validAction(project, args)) {
+      return {
+        reply: { ...explain("Review this command before running it."), command: args },
+        output: { status: "pending_review" },
+      };
+    }
+  } else if (requestedEdits(options, args.edits)) {
+    if (
+      args.edits.some((edit) => edit.op === "trim") &&
+      /\b(dead air|dead sound|silence|silent|quiet edges)\b/i.test(question)
+    ) {
+      return { reply: explain("Quiet edges must be measured by the local audio analysis tool.") };
+    }
+    try {
+      const { response, changes } = prepareReply(
+        project,
+        { answer: "Review the proposed changes before applying them.", edits: args.edits },
+        memory?.revision,
+      );
+      return { reply: response, output: changes.length ? { status: "pending_review" } : response };
+    } catch {
+      return {
+        reply: explain("The proposed batch is invalid for this cut. Check the targets and frames."),
+      };
+    }
+  }
+  return { reply: clarifyEdit() };
+}
 
 const edges = z.union([
   z.strictObject({ leading: z.int().nonnegative(), trailing: z.int().nonnegative() }),
@@ -244,7 +334,11 @@ export async function readJson(req, limit) {
 // No GET event stream, server-initiated requests, resources or write tools.
 export function mediaServer(options, token = randomUUID(), log) {
   const { project, question, selected, memory } = options ?? {};
-  const matches = options ? namedClips(project, question) : [];
+  const matches = options?.reference
+    ? project.clips.filter((clip) => clip.asset === options.reference.id).map((clip) => clip.id)
+    : options
+      ? namedClips(project, question)
+      : [];
   const target =
     matches.length === 1
       ? matches[0]
@@ -300,7 +394,7 @@ export function mediaServer(options, token = randomUUID(), log) {
       );
       server.setRequestHandler(ListToolsRequestSchema, () => {
         discovered = true;
-        return { tools: [tool, network, imageTool] };
+        return { tools };
       });
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         const parsed = toolDecision.safeParse({
@@ -309,6 +403,7 @@ export function mediaServer(options, token = randomUUID(), log) {
         });
         if (
           !options ||
+          options.signal?.aborted ||
           !discovered ||
           started ||
           !expected ||
@@ -319,6 +414,14 @@ export function mediaServer(options, token = randomUUID(), log) {
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
         started = true;
+        if ([stateToolName, editsToolName, actionToolName].includes(parsed.data.tool)) {
+          const { reply, output } = editorResult(options, parsed.data);
+          result = reply;
+          log?.record("Broker", "tool.called", "OpenClaw requested an editor operation", {
+            operation: parsed.data.tool,
+          });
+          return { content: [{ type: "text", text: JSON.stringify(output ?? result) }] };
+        }
         if (
           parsed.data.tool !== networkToolName &&
           !requestedEdit(question, parsed.data.tool === imageToolName ? "image" : "trim")

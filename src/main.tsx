@@ -15,6 +15,7 @@ declare global {
   interface Window {
     desktop: {
       invoke: (action: string, data?: object) => Promise<DesktopResult>;
+      onEditorCall?: (fn: (value: unknown) => void) => () => void;
       onMediaJob?: (fn: (job: unknown) => void) => () => void;
       listen: (fn: (event: string) => void) => () => void;
     };

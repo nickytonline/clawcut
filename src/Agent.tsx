@@ -28,12 +28,13 @@ import {
   time,
   uid,
 } from "./model";
-import type { Project } from "./model";
+import type { Asset, Project, EditorAction } from "./model";
 import { useStore } from "zustand";
 import type { MediaStore } from "./media-store";
 import { Button, Modal } from "./ui";
 import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
+import { AssetPicker, AssetReference } from "./AgentAsset";
 import { ChatPicker } from "./ChatPicker";
 
 const starters = [
@@ -64,6 +65,8 @@ export function Agent({
   dismissed,
   togglePreview,
   project,
+  revision,
+  run,
   at,
   selected,
   id,
@@ -73,6 +76,8 @@ export function Agent({
   sidebarTrigger: ReactNode;
   openSettings: () => void;
   project: Project;
+  revision: string;
+  run: (action: EditorAction, request: string) => boolean;
   at: number;
   selected?: string;
   id?: string;
@@ -125,6 +130,13 @@ export function Agent({
         : available[0];
   const list = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const [referenceId, setReferenceId] = useState<string>();
+  const reference = project.assets.find((a) => a.id === referenceId);
+  const [dragging, setDragging] = useState(false);
+  function attach(asset?: Asset) {
+    setReferenceId(asset?.id);
+    composer.current?.focus();
+  }
   const historyIndex = useRef<number | undefined>(undefined);
   const prefix = text.trim() ? text + "\n" : "";
   const remaining = promptLimit - prefix.length;
@@ -200,8 +212,10 @@ export function Agent({
       chatId,
       question,
       base,
+      revision: requestRevision,
       at: requestAt,
       selected: requestSelected,
+      referenceId: requestReference,
       prompt: requestPrompt,
       history,
     }: {
@@ -209,8 +223,10 @@ export function Agent({
       chatId: string;
       question: string;
       base: Project;
+      revision: string;
       at: number;
       selected?: string;
+      referenceId?: string;
       prompt: string;
       history?: ReturnType<typeof chatContext>;
     }) => {
@@ -222,18 +238,22 @@ export function Agent({
           request,
           chatId,
           project: base,
+          revision: requestRevision,
           id,
           question,
           at: requestAt,
           selected: requestSelected,
+          referenceId: requestReference,
           prompt: requestPrompt,
           remote,
           provider: subscription ? "chatgpt" : undefined,
           model,
         }),
       );
-      return response.edits.length || response.image || response.animation
+      return response.edits.length || response.image || response.animation || response.command
         ? {
+            revision: requestRevision,
+            command: response.command,
             image: response.image,
             animation: response.animation,
             request,
@@ -245,6 +265,7 @@ export function Agent({
     },
     onSuccess: async (proposal, v) => {
       await prior.refetch();
+      setReferenceId(undefined);
       review.finish(v.request, proposal);
     },
     onError: (e, v) => {
@@ -263,6 +284,7 @@ export function Agent({
       return;
     }
     dismiss();
+    setReferenceId(undefined);
     changeDraft("");
     setError("");
     chooseChat(chat);
@@ -276,7 +298,7 @@ export function Agent({
     question,
   } = resolveSkill(skills.data ?? [], text.trim());
   const animationMode = animationIntent(question, memory);
-  const prompt = context(project, question, at, selected, memory, activeSkill);
+  const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
   const addMedia = useMutation({
     mutationFn: async (request: string) =>
       assetSchema.parse(
@@ -285,7 +307,7 @@ export function Agent({
           : await window.desktop.invoke("addImage", { id, request }),
       ),
     onSuccess: (asset, request) => {
-      if (review.getState().proposal?.request !== request || proposal?.p !== project) {
+      if (review.getState().proposal?.request !== request || proposal?.revision !== revision) {
         setError("Project changed. Ask again to refresh.");
         return;
       }
@@ -297,6 +319,7 @@ export function Agent({
   });
   const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
+    (!!referenceId && !reference) ||
     unknownSkill ||
     addMedia.isPending ||
     task.isPending ||
@@ -325,15 +348,53 @@ export function Agent({
       chatId,
       question: text.trim(),
       base: project,
+      revision,
       at,
       selected,
+      referenceId,
       prompt,
       history: memory,
     });
     changeDraft("");
   }
   return (
-    <aside className="agent pane overflow-y-auto">
+    <aside
+      className="agent pane relative overflow-y-auto"
+      onDragOver={(event) => {
+        if (id && !task.isPending && event.dataTransfer.types.includes("asset")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX <= left ||
+          event.clientX >= right ||
+          event.clientY <= top ||
+          event.clientY >= bottom
+        ) {
+          setDragging(false);
+        }
+      }}
+      onDrop={(event) => {
+        setDragging(false);
+        if (!event.dataTransfer.types.includes("asset")) {
+          return;
+        }
+        event.preventDefault();
+        const dropped = project.assets.find((a) => a.id === event.dataTransfer.getData("asset"));
+        if (id && dropped && !task.isPending) {
+          attach(dropped);
+        }
+      }}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-900/90 text-sm font-semibold">
+          Drop to reference in chat
+        </div>
+      )}
       <div className="panel-title row">
         {sidebarTrigger}
         <h2 className="mr-auto">Agent</h2>
@@ -507,9 +568,39 @@ export function Agent({
                 </p>
               </>
             )}
+            {proposal.command && (
+              <p className="break-words">
+                {proposal.command.action}
+                {proposal.command.frame !== undefined && " · frame " + proposal.command.frame}
+                {proposal.command.clipId && " · clip " + proposal.command.clipId}
+              </p>
+            )}
             {proposal.edits.map((e, i) => {
               const c = compile(proposal.p).clips.findIndex((c) => "id" in e && e.id === c.id);
               const clip = proposal.p.clips[c];
+              if (e.op === "insert") {
+                const source = proposal.p.assets.find((a) => a.id === e.asset);
+                return (
+                  <div key={i} className="trim-detail">
+                    <strong className="break-all">{source?.name}</strong>
+                    <b>
+                      Insert at {e.position} · {seconds(e.frames)}
+                    </b>
+                    <small>Existing clips are kept. Voice and music stay in place.</small>
+                  </div>
+                );
+              }
+              if (e.op === "card") {
+                return (
+                  <div key={i} className="trim-detail">
+                    <strong className="break-words">{e.text}</strong>
+                    <b>
+                      Title card at {e.position} · {seconds(e.frames)}
+                    </b>
+                    <small>Existing video shifts. Voice and music stay in place.</small>
+                  </div>
+                );
+              }
               if (e.op === "trim" && clip) {
                 const asset = proposal.p.assets.find((a) => a.id === clip.asset);
                 return (
@@ -550,18 +641,39 @@ export function Agent({
                 </p>
               );
             })}
-            {proposal.p === project && proposal.edits.some((e) => e.op === "trim") && (
+            {proposal.revision === revision &&
+              proposal.edits.some(
+                (e) => e.op === "trim" || e.op === "card" || e.op === "insert",
+              ) && (
+                <button
+                  type="button"
+                  className="soft"
+                  aria-pressed={previewing}
+                  onClick={togglePreview}
+                >
+                  {previewing
+                    ? "Show original"
+                    : proposal.edits.some((e) => e.op === "insert")
+                      ? "Preview insertion"
+                      : proposal.edits.some((e) => e.op === "card")
+                        ? "Preview title card"
+                        : "Preview trim"}
+                </button>
+              )}
+            {proposal.revision !== revision ? (
+              <p>Timeline changed. Ask again to refresh.</p>
+            ) : proposal.command ? (
               <button
                 type="button"
-                className="soft"
-                aria-pressed={previewing}
-                onClick={togglePreview}
+                className="primary"
+                onClick={() => {
+                  if (proposal.command && run(proposal.command, proposal.request)) {
+                    review.reset();
+                  }
+                }}
               >
-                {previewing ? "Show original" : "Preview trim"}
+                Run command
               </button>
-            )}
-            {proposal.p !== project ? (
-              <p>Timeline changed. Ask again to refresh.</p>
             ) : proposal.image || proposal.animation ? (
               <button
                 className="primary"
@@ -618,6 +730,14 @@ export function Agent({
           <button type="button" className="context" onClick={() => void models.refetch()}>
             Ollama unavailable · Retry
           </button>
+        )}
+        {id && referenceId && (
+          <AssetReference
+            id={id}
+            asset={reference}
+            remove={() => attach()}
+            disabled={task.isPending}
+          />
         )}
         {animationMode && (
           <p role="status" className="mb-2 text-xs text-zinc-300">
@@ -745,6 +865,15 @@ export function Agent({
               </Menu.Positioner>
             </Menu.Portal>
           </Menu.Root>
+          {id && (
+            <AssetPicker
+              assets={project.assets}
+              id={id}
+              attach={attach}
+              composer={composer}
+              disabled={task.isPending}
+            />
+          )}
         </div>
         <div className="row mt-2">
           <div className="provider">

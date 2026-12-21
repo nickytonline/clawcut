@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   chatId,
+  editorAction,
+  validAction,
   chatContext,
   recentTurns,
   conversation,
@@ -16,8 +18,6 @@ import {
   mediaJob,
   modelName,
   assetSchema,
-  imagePreview,
-  fps,
   compile,
   context,
   empty,
@@ -28,14 +28,18 @@ import { python } from "./python.mjs";
 import { previewResponse } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
 import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
+import { domainRule } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
 import { createProjectAgent, localModels, resolveOpenShell } from "./openclaw.mjs";
-import { clarifyEdit, requestedClip, requestedEdit } from "./edit-intent.mjs";
+import { clarifyEdit, requestedEdits, requestedAction } from "./edit-intent.mjs";
+import { assetInsert } from "./asset-insert.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
+import { inspectUpload, preparedImage, writeUpload } from "./editor-uploads.mjs";
+import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
 app.setName("Clawcut");
@@ -47,6 +51,12 @@ const page = development
 let win,
   session,
   dirty = false;
+const bridge = editorBridge(
+  () => session,
+  (message) => win.webContents.send("editor-call", message),
+  (s, data, signal, extension) => inspectUpload(s, data, signal, extension, worker, inside),
+);
+let stopMcp;
 const logWindows = new Map();
 const logDirectory = path.join(app.getPath("userData"), "logs");
 const files = logFiles(logDirectory);
@@ -119,6 +129,7 @@ function retire() {
   }
   const previous = session;
   session = undefined;
+  bridge.clearUpload(previous);
   previous.log.record("Clawcut", "project.closed", "Project closed");
   previous.asking?.controller.abort();
   const cleanup = previous.agent.close();
@@ -168,6 +179,7 @@ async function activate(next) {
   dirty = false;
 }
 async function shutdown(code) {
+  stopMcp?.();
   retire();
   await Promise.allSettled(retiring);
   await files.flush();
@@ -203,10 +215,26 @@ async function choose(create) {
 async function readSettings() {
   try {
     const settings = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
-    return { projectsDirectory: path.resolve(settings.projectsDirectory) };
+    return {
+      projectsDirectory: path.resolve(settings.projectsDirectory),
+      mcpAlways: settings.mcpAlways === true,
+    };
   } catch {
     return { projectsDirectory: defaultProjectsDirectory() };
   }
+}
+let settingsWrite = Promise.resolve();
+function updateSettings(change) {
+  const pending = settingsWrite.then(async () => {
+    const settings = { ...(await readSettings()), ...change };
+    await writeSettings(settings);
+    return settings;
+  });
+  settingsWrite = pending.then(
+    () => {},
+    () => {},
+  );
+  return pending;
 }
 async function writeSettings(settings) {
   await fs.mkdir(path.dirname(settingsFile()), { recursive: true });
@@ -460,37 +488,7 @@ async function addImage(s, request) {
     throw Error("Image proposal expired. Ask again to refresh.");
   }
   s.pendingImage = undefined;
-  const { preview, extension, bytes, name, log } = image;
-  const id = randomUUID();
-  const relative = "media/" + id + "." + extension;
-  const asset = assetSchema.parse({
-    id,
-    name,
-    path: relative,
-    kind: "image",
-    frames: 5 * fps,
-    audio: false,
-    width: preview.width,
-    height: preview.height,
-    peaks: [],
-  });
-  const media = await inside(s.root, "media");
-  const cache = await inside(s.root, ".clawcut");
-  if (session !== s) {
-    throw Error("Project changed.");
-  }
-  const file = path.join(media, id + "." + extension);
-  await fs.writeFile(file, bytes, { flag: "wx" });
-  try {
-    await fs.writeFile(path.join(cache, id + ".jpg"), Buffer.from(preview.thumbnail, "base64"), {
-      flag: "wx",
-    });
-  } catch (error) {
-    await fs.unlink(file).catch(() => {});
-    throw error;
-  }
-  log.record("Clawcut", "import.completed", "Image added to project media");
-  return asset;
+  return writeUpload(s, image, inside, () => session === s);
 }
 
 async function addAnimation(s, data) {
@@ -780,9 +778,7 @@ async function request(event, action, data) {
     if (result.canceled) {
       return current;
     }
-    const settings = { projectsDirectory: await fs.realpath(result.filePaths[0]) };
-    await writeSettings(settings);
-    return settings;
+    return updateSettings({ projectsDirectory: await fs.realpath(result.filePaths[0]) });
   }
   if (action === "bootstrap") {
     return openStarter();
@@ -795,6 +791,32 @@ async function request(event, action, data) {
     throw Error("Open a project folder first");
   }
   switch (action) {
+    case "beforeNewProject": {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        message: "Save changes before creating a new project?",
+        detail: "If you discard changes, they will be lost when the new project opens.",
+        buttons: ["Save", "Cancel", "Discard"],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (session !== s) {
+        return "cancel";
+      }
+      return response === 0 ? "save" : response === 2 ? "discard" : "cancel";
+    }
+    case "setMcpAlways":
+      return (await updateSettings({ mcpAlways: z.boolean().parse(data.allow) })).mcpAlways;
+    case "dismissMcpUpload":
+      bridge.clearUpload(s, z.uuid().parse(data.request));
+      return;
+    case "addMcpUpload": {
+      const upload = bridge.takeUpload(s, data.request, data.revision);
+      return writeUpload(s, upload, inside, () => session === s);
+    }
+    case "editorResult":
+      bridge.reply(s, data.request, data.value);
+      return;
     case "cancelAsk":
       if (s.asking && s.asking.request === data.request) {
         s.asking.controller.abort();
@@ -874,13 +896,37 @@ async function request(event, action, data) {
     }
     case "projectSettings":
       return { folder: s.root, ...s.network };
+    case "allowDomain":
     case "saveProjectSettings": {
       if (s.asking || s.restarting) {
         throw Error("Wait for the current agent request to finish.");
       }
       s.restarting = true;
       try {
-        const network = await saveNetwork(s.root, app.getPath("userData"), data.domains);
+        const userData = app.getPath("userData");
+        let domains = data.domains;
+        if (action === "allowDomain") {
+          const rule = domainRule.parse(data.rule);
+          const current = await projectNetwork(s.root, userData);
+          if (
+            session !== s ||
+            !s.network.approved ||
+            !current.approved ||
+            JSON.stringify(current.domains) !== JSON.stringify(s.network.domains)
+          ) {
+            throw Error("Review changed network permissions in Project Settings.");
+          }
+          const covered = current.domains.some((entry) =>
+            entry.host === rule.host
+              ? entry.includeSubdomains || !rule.includeSubdomains
+              : entry.includeSubdomains && rule.host.endsWith("." + entry.host),
+          );
+          if (covered) {
+            return "already_allowed";
+          }
+          domains = [...current.domains.filter((entry) => entry.host !== rule.host), rule];
+        }
+        const network = await saveNetwork(s.root, userData, domains);
         if (s !== session) {
           throw Error("Project changed.");
         }
@@ -897,7 +943,7 @@ async function request(event, action, data) {
           throw Error("Project changed.");
         }
         startAgent(s);
-        return { folder: s.root, ...network };
+        return action === "allowDomain" ? "applied" : { folder: s.root, ...network };
       } finally {
         s.restarting = false;
       }
@@ -1004,7 +1050,9 @@ async function request(event, action, data) {
     const memory = chatContext(p, exchanges);
     const at = z.int().nonnegative().parse(data.at);
     const selected = z.string().max(64).optional().parse(data.selected);
-    const prompt = context(p, question, at, selected, memory, activeSkill);
+    const referenceId = assetSchema.shape.id.optional().parse(data.referenceId);
+    const reference = p.assets.find((asset) => asset.id === referenceId);
+    const prompt = context(p, question, at, selected, memory, activeSkill, referenceId);
     const requestPrompt = z.string().max(100_000).parse(data.prompt);
     if (requestPrompt !== prompt) {
       throw Error("Timeline context changed; send the request again");
@@ -1016,7 +1064,8 @@ async function request(event, action, data) {
     if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
       throw Error("Connect ChatGPT in Settings and select an available model.");
     }
-    if (remote) {
+    const placement = !drafting && !activeSkill && assetInsert(p, question, reference);
+    if (remote && !placement) {
       const result = await dialog.showMessageBox(win, {
         message:
           remote === "chatgpt"
@@ -1048,6 +1097,8 @@ async function request(event, action, data) {
       const direct =
         !drafting &&
         !still &&
+        !placement &&
+        !reference &&
         !remote &&
         !activeSkill &&
         directTrim(
@@ -1060,7 +1111,11 @@ async function request(event, action, data) {
       log.record(
         "Clawcut",
         "request.started",
-        direct ? "Local trim requested" : "Agent prompt received",
+        placement
+          ? "Asset placement requested"
+          : direct
+            ? "Local trim requested"
+            : "Agent prompt received",
         {},
         "info",
         { prompt: message },
@@ -1073,7 +1128,9 @@ async function request(event, action, data) {
       const options = {
         log,
         project: p,
+        editorRevision: z.uuid().optional().parse(data.revision),
         question,
+        reference,
         memory,
         selected,
         signal: controller.signal,
@@ -1096,23 +1153,12 @@ async function request(event, action, data) {
             if (meta.error === "dimensions") {
               return imageFailure("dimensions", "Choose a still image up to 16 megapixels.");
             }
-            const { extension, ...preview } = imagePreview
-              .extend({
-                extension: z.enum(["png", "jpg", "webp"]),
-              })
-              .parse(meta);
             const basename = path.basename(url.pathname);
             const stem = /^[a-z0-9_-]{1,120}\.(png|jpe?g|webp)$/i.test(basename)
               ? path.parse(basename).name
               : url.hostname.slice(0, 120);
-            image = {
-              request,
-              preview,
-              extension,
-              name: stem + "." + extension,
-              bytes: Buffer.from(data, "base64"),
-              log,
-            };
+            image = { request, ...preparedImage(meta, data, stem, log) };
+            const { extension } = image;
             const mime = extension === "jpg" ? "image/jpeg" : "image/" + extension;
             log.record("Broker", "image.validated", "Image ready for review · " + mime);
             return true;
@@ -1145,9 +1191,11 @@ async function request(event, action, data) {
           win.webContents.send("media-job", mediaJob.parse({ ...job, session: s.id, request }));
         },
       };
-      const result = direct
-        ? await runTrim(options, direct)
-        : await s.agent.ask(requestPrompt, remote, model, options);
+      const result =
+        placement ||
+        (direct
+          ? await runTrim(options, direct)
+          : await s.agent.ask(requestPrompt, remote, model, options));
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
       }
@@ -1188,22 +1236,35 @@ async function request(event, action, data) {
       }
       const draft = drafting ? skillDraft.parse(result.skillDraft) : undefined;
       const proposal = draft
-        ? { answer: "Review the instructions below before saving /" + draft.name + ".", edits: [] }
+        ? {
+            answer: "Review the instructions below before saving /" + draft.name + ".",
+            edits: [],
+          }
         : animation
           ? {
               answer:
                 "Preview the video before adding it to Media. The original stays in your project.",
               edits: [],
             }
-          : !direct &&
-              result.edits.some(
-                (edit) =>
-                  !requestedEdit(question, edit.op) ||
-                  (edit.op !== "note" && edit.op !== "comment" && !requestedClip(options, edit.id)),
-              )
+          : !placement && !direct && !requestedEdits(options, result.edits)
             ? clarifyEdit()
             : result;
       const { response, changes } = prepareReply(p, proposal, memory?.revision);
+      const command = editorAction.optional().parse(result.command);
+      if (command) {
+        if (
+          remote ||
+          drafting ||
+          animation ||
+          image ||
+          result.edits.length ||
+          !requestedAction(question, command.action) ||
+          !validAction(p, command)
+        ) {
+          throw Error("Invalid editor command.");
+        }
+        changes.push({ description: "Editor command · " + command.action });
+      }
       if (animation) {
         const { animationContext, animationSource } = JSON.parse(requestPrompt);
         const previousBrief =
@@ -1232,7 +1293,13 @@ async function request(event, action, data) {
           animationSource: still && !animation ? still.id : undefined,
           skillDraft: draft,
           answer: response.answer,
-          model: direct ? "Local trim" : remote === "chatgpt" ? "ChatGPT · " + model : model,
+          model: placement
+            ? "Local asset"
+            : direct
+              ? "Local trim"
+              : remote === "chatgpt"
+                ? "ChatGPT · " + model
+                : model,
           review: changes.length ? { request, outcome: "unapplied", changes } : undefined,
         },
       ]);
@@ -1260,7 +1327,7 @@ async function request(event, action, data) {
         s.pendingImage = image;
         return { ...response, image: image.preview };
       }
-      return response;
+      return command ? { ...response, command } : response;
     } catch (error) {
       if (controller.signal.aborted) {
         log.record("Clawcut", "request.cancelled", "Request cancelled");
@@ -1338,7 +1405,23 @@ app
       minWidth: 1050,
       minHeight: 700,
     });
+    if (process.platform === "darwin" && process.versions.electron) {
+      void listenEditor(bridge.call)
+        .then((close) => {
+          if (win.isDestroyed()) {
+            close();
+          } else {
+            stopMcp = close;
+          }
+        })
+        .catch(
+          /** @param {unknown} error */ (error) => {
+            process.stderr.write("Clawcut MCP unavailable. " + String(error) + "\n");
+          },
+        );
+    }
     win.on("closed", () => {
+      stopMcp?.();
       for (const window of logWindows.values()) {
         window.destroy();
       }
@@ -1358,6 +1441,12 @@ app
     if (development) {
       process.on("message", (message) => {
         // Only the dev launcher interprets this exit code as a restart.
+        if (message === "restart" && session?.asking) {
+          process.stderr.write(
+            "Skipping development restart during an active agent request. Save a desktop source file again when ready.\n",
+          );
+          return;
+        }
         if (message === "restart" && canClose()) {
           void shutdown(75);
         }

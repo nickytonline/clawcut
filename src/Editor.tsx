@@ -39,6 +39,7 @@ import {
   assetSchema,
   reportSchema,
   addClip,
+  addCard,
   compile,
   fps,
   noteFrame,
@@ -49,13 +50,14 @@ import {
   time,
   uid,
 } from "./model";
-import type { Project, Clip, Asset } from "./model";
+import type { Project, Clip, Asset, EditorAction } from "./model";
 import { Button, Modal, Divider, playback } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
 import { Agent, useChatGPTModels } from "./Agent";
+import { EditorMcp } from "./EditorMcp";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
@@ -84,6 +86,7 @@ export function Editor() {
   const desktop = window.desktop;
   const [projectStore] = useState(() => createProjectStore(sample()));
   const p = useStore(projectStore, (state) => state.project);
+  const revision = useStore(projectStore, (state) => state.revision);
   const canUndo = useStore(projectStore, (state) => state.past.length > 0);
   const canRedo = useStore(projectStore, (state) => state.future.length > 0);
   const [saved, save] = useState(p),
@@ -133,27 +136,37 @@ export function Editor() {
     onSuccess: () => client.invalidateQueries({ queryKey: ["conversation", id] }),
     onError: () => fail("Could not save the review outcome to chat history."),
   });
-  const { proposal, previewing, job } = useStore(review);
-  const pending = proposal?.p === p ? proposal : undefined;
+  const { proposal, previewing, job, request: agentRequest } = useStore(review);
+  const pending = proposal?.revision === revision ? proposal : undefined;
   const reviewing = !!pending && previewing;
   const shown = reviewing ? pending.next : p;
   const plan = compile(shown),
     duration = plan.duration;
   const beforePreview = useRef(0);
   function togglePreview() {
-    if (!pending) return;
+    if (!pending) {
+      return;
+    }
     stop();
-    if (!reviewing) beforePreview.current = at;
-    const trim = pending.edits.find((edit) => edit.op === "trim");
+    if (!reviewing) {
+      beforePreview.current = at;
+    }
+    const target = pending.edits.find(
+      (edit) => edit.op === "trim" || edit.op === "card" || edit.op === "insert",
+    );
     const next = compile(reviewing ? p : pending.next);
-    const frame = reviewing
-      ? beforePreview.current
-      : (next.clips.find((clip) => clip.id === trim?.id)?.start ?? 0);
+    const item =
+      target?.op === "card"
+        ? next.clips.find((c) => c.card && !p.clips.some((old) => old.id === c.id))
+        : next.clips.find((c) => c.id === target?.id);
+    const frame = reviewing ? beforePreview.current : (item?.start ?? 0);
     setAt(Math.max(0, Math.min(frame, next.duration - 1)));
     review.setState({ previewing: !reviewing });
   }
   useEffect(() => {
-    if (id) return desktop?.onMediaJob?.((value) => review.receive(id, value));
+    if (id) {
+      return desktop?.onMediaJob?.((value) => review.receive(id, value));
+    }
   }, [desktop, id, review]);
   const current = plan.clips.find(
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
@@ -287,7 +300,7 @@ export function Editor() {
   function edit(next: Project, fromImport = false) {
     try {
       if (reviewing && next !== pending.next) {
-        fail("Show the original or apply the proposed trim before editing.");
+        fail("Show the original or apply the proposed edit before editing.");
         return false;
       }
       if (busy && !fromImport) {
@@ -364,7 +377,7 @@ export function Editor() {
       return;
     }
     if (
-      ["new", "open", "reload"].includes(action) &&
+      ["open", "reload"].includes(action) &&
       p !== saved &&
       !confirm("Discard unsaved changes?")
     ) {
@@ -381,6 +394,24 @@ export function Editor() {
           : "Opening…",
     );
     try {
+      if (action === "new" && id && p !== saved) {
+        const choice = z
+          .enum(["save", "discard", "cancel"])
+          .parse(await invoke("beforeNewProject"));
+        if (choice === "cancel" || projectStore.getState().revision !== revision) {
+          return;
+        }
+        if (choice === "save") {
+          status("Saving…");
+          await invoke("save", { project: p });
+          save(p);
+          if (projectStore.getState().revision !== revision) {
+            return;
+          }
+          status("Opening…");
+        }
+        // Discard only takes effect when reset installs a new project.
+      }
       if (action === "new" || action === "open" || action === "bootstrap") {
         const result = z
           .object({ id: z.string(), project: projectSchema })
@@ -424,6 +455,21 @@ export function Editor() {
       status("");
     }
   }
+  function runCommand({ action, frame, clipId }: EditorAction) {
+    if (action === "seek" && frame !== undefined) {
+      seek(frame);
+    } else if (action === "select") {
+      select(clipId);
+    } else if (action === "pause") {
+      stop();
+    } else if (action === "play") {
+      if (!playing) {
+        play();
+      }
+    } else {
+      command(action);
+    }
+  }
   function command(action: string) {
     fail("");
     try {
@@ -456,7 +502,7 @@ export function Editor() {
         return;
       }
       if (reviewing && !logAction && !["shortcuts", "history"].includes(action)) {
-        fail("Show the original or apply the proposed trim first.");
+        fail("Show the original or apply the proposed edit first.");
         return;
       }
       stop();
@@ -526,7 +572,7 @@ export function Editor() {
     function key(e: KeyboardEvent) {
       if (
         e.defaultPrevented ||
-        (e.target instanceof Element && e.target.closest('[role="menu"]')) ||
+        (e.target instanceof Element && e.target.closest('dialog, [role="menu"]')) ||
         modal ||
         (e.target instanceof HTMLElement &&
           e.target.closest("input,textarea,select,[contenteditable=true]"))
@@ -653,6 +699,21 @@ export function Editor() {
           </button>
         </div>
         <div className="flex items-center gap-1">
+          {id && desktop?.onEditorCall && (
+            <EditorMcp
+              key={id}
+              session={id}
+              project={p}
+              at={at}
+              selected={picked?.id}
+              revision={revision}
+              busy={!!busy || !!modal || !!proposal || !!agentRequest || render.isPending}
+              edit={edit}
+              run={runCommand}
+              unsaved={p !== saved}
+              newProject={() => command("new")}
+            />
+          )}
           <Button label="Undo (⌘Z)" disabled={!canUndo} onClick={() => command("undo")}>
             <Undo2 />
           </Button>
@@ -823,11 +884,25 @@ export function Editor() {
             togglePreview={togglePreview}
             key={id}
             project={p}
+            revision={revision}
+            run={(action, request) => {
+              if (
+                busy ||
+                modal ||
+                render.isPending ||
+                projectStore.getState().revision !== revision
+              ) {
+                return false;
+              }
+              runCommand(action);
+              record.mutate({ request, outcome: "applied" });
+              return true;
+            }}
             selected={selected}
             at={at}
             id={id}
             edit={(next, request) => {
-              if (!edit(next)) {
+              if (projectStore.getState().revision !== revision || !edit(next)) {
                 return false;
               }
               agentEdits.set(next, request);
@@ -1162,18 +1237,7 @@ export function Editor() {
                   showNotes();
                 }
               } else if (modal === "card") {
-                const c: Clip = {
-                  id: uid(),
-                  card: text,
-                  start: 0,
-                  frames: 90,
-                  track: "video",
-                  offset: 0,
-                  layout: "fit",
-                  fade: true,
-                  muted: false,
-                };
-                edit({ ...p, clips: data.has("begin") ? [c, ...p.clips] : [...p.clips, c] });
+                edit(addCard(p, text, data.has("begin") ? "start" : "end"));
               } else if (modal === "beat") {
                 edit({ ...p, markers: [...p.markers, { id: uid(), text, at, kind: "beat" }] });
               } else {

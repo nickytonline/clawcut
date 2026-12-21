@@ -1,0 +1,651 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { it, expect, vi } from "vite-plus/test";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { python } from "./python.mjs";
+import { inspectUpload, writeUpload } from "./editor-uploads.mjs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Editor } from "../src/Editor";
+import { empty } from "../src/model";
+import { sample } from "../src/sample";
+import { editorBridge, listenEditor } from "./editor-mcp.mjs";
+
+import { setTimeout as delay } from "node:timers/promises";
+import { createProjectAgent } from "./openclaw.mjs";
+import { projectLog } from "./project-log.mjs";
+
+const adapter = path.join(import.meta.dirname, "mcp-stdio.mjs");
+const title = { op: "card", text: "Demo", frames: 90, position: "start" };
+const live = process.env.CLAWCUT_LIVE_EDITOR_MCP === "1";
+const model = "qwen3:14b";
+
+const pending = (result) =>
+  expect(JSON.parse(result.content[0].text)).toEqual({ status: "pending_review" });
+const click = async (selector) => act(async () => document.querySelector(selector).click());
+const settle = async () =>
+  act(async () => {
+    await delay(25);
+  });
+
+// Only the native window/IPC and unrelated desktop services are simulated.
+// The real SDK client spawns the adapter and talks to the React editor.
+it(
+  "reviews a live cut over stdio and invalidates stale revisions across undo and project switches",
+  async () => {
+    const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
+    const project = sample();
+    await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
+    const log = projectLog(randomUUID());
+    const agent = live ? createProjectAgent(home, log) : undefined;
+    let session, receive, command;
+    let mcpAlways = false;
+    await fs.mkdir(path.join(home, "media"));
+    await fs.mkdir(path.join(home, ".clawcut", "tmp"), { recursive: true });
+    const picker = vi.fn();
+    const allowDomain = vi.fn(() => "applied");
+    const beforeNew = vi.fn();
+    const save = vi.fn();
+    const newFolder = vi.fn();
+    const bridge = editorBridge(
+      () => session,
+      (packet) => receive(packet),
+      (s, data, signal, extension) =>
+        inspectUpload(
+          s,
+          data,
+          signal,
+          extension,
+          (s, job) =>
+            JSON.parse(
+              execFileSync(python, ["-B", "backend/media.py", s.root], {
+                input: JSON.stringify(job),
+                encoding: "utf8",
+              }),
+            ),
+          path.join,
+        ),
+    );
+    const stop = await listenEditor((...args) => bridge.call(...args), home);
+    const client = new Client({ name: "test", version: "1" });
+    const originalModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("desktop", {
+      onEditorCall(fn) {
+        receive = fn;
+        return () => {
+          receive = undefined;
+        };
+      },
+      listen(fn) {
+        command = fn;
+        return () => {
+          command = undefined;
+        };
+      },
+      async invoke(action, data) {
+        switch (action) {
+          case "bootstrap":
+          case "open": {
+            bridge.clearUpload(session);
+            session = {
+              log,
+              root: home,
+              id: randomUUID(),
+              project: JSON.parse(await fs.readFile(path.join(home, "project.json"), "utf8")),
+            };
+            return session;
+          }
+          case "allowDomain":
+            return allowDomain(data.rule);
+          case "beforeNewProject":
+            return beforeNew();
+          case "save":
+            return save(data.project);
+          case "new": {
+            const name = newFolder();
+            if (!name) {
+              return null;
+            }
+            bridge.clearUpload(session);
+            session = { id: randomUUID(), root: home, log, project: empty(name) };
+            return session;
+          }
+          case "dismissMcpUpload":
+            bridge.clearUpload(session, data.request);
+            return;
+          case "addMcpUpload": {
+            const image = bridge.takeUpload(session, data.request, data.revision);
+            expect(() => bridge.takeUpload(session, data.request, data.revision)).toThrow(
+              "expired",
+            );
+            return writeUpload(session, image, path.join, () => true);
+          }
+          case "setMcpAlways":
+            mcpAlways = data.allow;
+            return mcpAlways;
+          case "editorResult":
+            expect(data.id).toBe(session.id);
+            bridge.reply(session, data.request, data.value);
+            return;
+          case "import":
+          case "export":
+            picker(action, data);
+            return action === "import" ? [] : null;
+          case "settings":
+            return { modelChoice: model, mcpAlways };
+          case "models":
+            return [model];
+          case "agentStatus":
+            return agent?.status() ?? "ready";
+          case "ask":
+            return agent.ask(data.prompt, false, model, {
+              ...data,
+              editorRevision: data.revision,
+              signal: AbortSignal.timeout(150_000),
+            });
+          case "preview":
+            return "preview.mp4";
+          case "changed":
+            return false;
+          default:
+            return [];
+        }
+      },
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const call = async (name, args = {}) => {
+      let result;
+      await act(async () => {
+        result = await client.callTool({ name, arguments: args });
+      });
+      return result;
+    };
+    const read = async () => {
+      const result = await call("get_editor_state");
+      expect(result.isError).toBeFalsy();
+      return JSON.parse(result.content[0].text);
+    };
+    const propose = (revision, edits = [title]) => call("propose_edits", { revision, edits });
+    const send = async (action) => act(async () => command(action));
+    try {
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [adapter],
+          env: { HOME: home },
+        }),
+      );
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual([
+        "get_editor_state",
+        "propose_edits",
+        "request_action",
+        "import_image",
+        "import_media",
+        "clear_annotations",
+        "create_project",
+        "allow_domain",
+      ]);
+      expect(tools[1].inputSchema.required).toContain("revision");
+      expect((await call("get_editor_state")).content[0].text).toContain("Open a project");
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={cache}>
+            <Editor />
+          </QueryClientProvider>,
+        ),
+      );
+      await vi.waitFor(async () => {
+        await settle();
+        expect(receive).toBeTypeOf("function");
+      });
+      const initial = await read();
+      expect(initial).toMatchObject({
+        direct: false,
+        unsaved: false,
+        fps: 30,
+        duration: 1080,
+        playhead: 0,
+        notes: project.notes,
+        markers: project.markers,
+      });
+      expect(JSON.stringify(initial)).not.toMatch(/media\/|peaks|"path"|credentials/);
+      expect(initial.assets[0].name).toBe(project.assets[0].name);
+      const allow = async (entry) =>
+        call("allow_domain", { revision: (await read()).revision, ...entry });
+      for (const entry of [
+        { host: "*.example.com" },
+        { host: "https://example.com" },
+        { host: "co.uk", includeSubdomains: true },
+        { host: "example.com", allow: true },
+      ]) {
+        await expect(allow(entry)).rejects.toThrow("Invalid editor tool");
+      }
+      pending(await allow({ host: "example.com", includeSubdomains: true }));
+      expect(document.querySelector("dialog").textContent).toContain("all its subdomains");
+      await click("dialog .soft");
+      expect(allowDomain).not.toHaveBeenCalled();
+      pending(await allow({ host: "example.com" }));
+      await click("dialog .primary");
+      expect(allowDomain).toHaveBeenCalledExactlyOnceWith({
+        host: "example.com",
+        includeSubdomains: false,
+      });
+      const create = async () => call("create_project", { revision: (await read()).revision });
+      for (const injected of [
+        { path: "/tmp/other" },
+        { name: "other" },
+        { discard: true },
+        { allow: true },
+      ]) {
+        await expect(
+          call("create_project", { revision: initial.revision, ...injected }),
+        ).rejects.toThrow("Invalid editor tool");
+      }
+      pending(await create());
+      expect(newFolder).not.toHaveBeenCalled();
+      await click("dialog .soft");
+      expect(await read()).toEqual(initial);
+      pending(await create());
+      await click("dialog .primary");
+      expect(newFolder).toHaveBeenCalledOnce();
+      expect(beforeNew).not.toHaveBeenCalled();
+      expect(await read()).toEqual(initial);
+      newFolder.mockClear();
+      expect((await propose(randomUUID())).isError).toBe(true);
+      pending(await propose(initial.revision));
+      expect(document.querySelector("dialog").textContent).toContain("Demo");
+      expect(await read()).toEqual(initial);
+      expect((await propose(initial.revision)).isError).toBe(true);
+      await click("dialog .soft");
+      expect(await read()).toEqual(initial);
+      const edits = [title, { op: "fade", id: "c1", fade: true }];
+      pending(await propose(initial.revision, edits));
+      await click("dialog .primary");
+      const changed = await read();
+      expect(changed.unsaved).toBe(true);
+      expect(changed.clips[0]).toMatchObject({ card: "Demo", frames: 90 });
+      expect(changed.clips[1].start).toBe(90);
+      expect(changed.clips[2].fade).toBe(true);
+      expect(changed.clips.at(-1).start).toBe(0);
+      expect(JSON.parse(await fs.readFile(path.join(home, "project.json"), "utf8"))).toEqual(
+        project,
+      );
+      await send("undo");
+      expect((await propose(changed.revision)).isError).toBe(true);
+      const undone = await read();
+      expect(undone.clips).toEqual(initial.clips);
+      expect(undone.revision).not.toBe(initial.revision);
+      pending(await propose(undone.revision));
+      await send("redo");
+      await send("undo");
+      expect(document.querySelector("dialog .primary").disabled).toBe(true);
+      await click("dialog .soft");
+      expect(
+        (await propose((await read()).revision, [title, { op: "split", id: "missing", at: 10 }]))
+          .isError,
+      ).toBe(true);
+      expect((await read()).clips).toEqual(initial.clips);
+      const seek = async () =>
+        call("request_action", { revision: (await read()).revision, action: "seek", frame: 42 });
+      pending(await seek());
+      expect((await read()).playhead).toBe(0);
+      await click("dialog .primary");
+      expect((await read()).playhead).toBe(42);
+      for (const action of ["import", "export"]) {
+        pending(await call("request_action", { revision: (await read()).revision, action }));
+        expect(picker).not.toHaveBeenCalled();
+        await click("dialog .soft");
+        expect(picker).not.toHaveBeenCalled();
+        pending(await call("request_action", { revision: (await read()).revision, action }));
+        await click("dialog .primary");
+        await settle();
+        expect(picker).toHaveBeenCalledExactlyOnceWith(
+          action,
+          expect.objectContaining({ id: session.id }),
+        );
+        picker.mockClear();
+      }
+      pending(await call("clear_annotations", { revision: (await read()).revision }));
+      expect((await read()).notes).toEqual(initial.notes);
+      await click("dialog .primary");
+      expect(await read()).toMatchObject({
+        notes: [],
+        markers: [],
+        clips: initial.clips,
+        assets: initial.assets,
+      });
+      await send("undo");
+      expect(await read()).toMatchObject({ notes: initial.notes, markers: initial.markers });
+      const png = execFileSync("ffmpeg", [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=s=64x32",
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "png",
+        "pipe:1",
+      ]);
+      const upload = async (data = png.toString("base64"), name = "Demo.jpg") =>
+        call("import_image", { revision: (await read()).revision, name, data });
+      for (const [data, name] of [
+        ["YQ==", "../test.jpg"],
+        ["YQ==", "https://test.com"],
+        ["YQ==!", "test"],
+        ["YR==", "test"],
+      ]) {
+        await expect(upload(data, name)).rejects.toThrow("Invalid editor tool");
+      }
+      expect((await upload("bm90IGFuIGltYWdl")).isError).toBe(true);
+      pending(await upload());
+      expect(document.querySelector("dialog figcaption").textContent).toContain("Demo.png");
+      expect(document.querySelector("dialog img").src).toMatch(/^data:image\/jpeg;base64,/);
+      expect(await fs.readdir(path.join(home, "media"))).toEqual([]);
+      expect((await upload()).isError).toBe(true);
+      await click("dialog .soft");
+      pending(await upload());
+      await send("redo");
+      expect(document.querySelector("dialog .primary").disabled).toBe(true);
+      await click("dialog .soft");
+      await send("undo");
+      expect(await fs.readdir(path.join(home, "media"))).toEqual([]);
+      pending(await upload());
+      await click("dialog .primary");
+      await vi.waitFor(async () => {
+        await settle();
+        expect((await read()).assets.at(-1).name).toBe("Demo.png");
+      });
+      const imported = (await read()).assets.at(-1);
+      expect(await fs.readFile(path.join(home, "media", imported.id + ".png"))).toEqual(png);
+      await send("undo");
+      expect((await read()).assets).toEqual(initial.assets);
+      const wav = execFileSync("ffmpeg", [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=1",
+        "-f",
+        "wav",
+        "pipe:1",
+      ]);
+      const filename = "Nick’s take (2).WAV";
+      const audio = async (name = filename) =>
+        call("import_media", {
+          revision: (await read()).revision,
+          name,
+          data: wav.toString("base64"),
+        });
+      for (const invalid of [
+        "../test.wav",
+        "file:///test.wav",
+        String.raw`folder\name.wav`,
+        "name.txt",
+      ]) {
+        await expect(audio(invalid)).rejects.toThrow("Invalid editor tool");
+      }
+      expect((await audio("wrong.mp4")).isError).toBe(true);
+      pending(await audio());
+      expect(document.querySelector("dialog figcaption").textContent).toContain(filename);
+      expect(document.querySelector("dialog img")).toBeNull();
+      await click("dialog .soft");
+      expect((await read()).assets).toEqual(initial.assets);
+      expect(await fs.readdir(path.join(home, ".clawcut", "tmp"))).toEqual([]);
+      const videoPath = path.join(home, "demo.mp4");
+      execFileSync("ffmpeg", [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=64x32:r=30:d=1",
+        videoPath,
+      ]);
+      pending(
+        await call("import_media", {
+          revision: (await read()).revision,
+          name: "Demo.MP4",
+          data: await fs.readFile(videoPath, "base64"),
+        }),
+      );
+      expect(document.querySelector("dialog figcaption").textContent).toContain("Demo.MP4");
+      expect(document.querySelector("dialog img").src).toMatch(/^data:image\/jpeg;base64,/);
+      await click("dialog .primary");
+      await vi.waitFor(async () => {
+        await settle();
+        expect((await read()).assets.at(-1)).toMatchObject({
+          kind: "video",
+          name: "Demo.MP4",
+          frames: 30,
+        });
+      });
+      await send("undo");
+      // Only the editor can grant direct control. The same revision, validation
+      // and undo rules apply, even for two calls without a React render delay.
+      pending(await seek());
+      await click("dialog .soft.w-full");
+      expect((await read()).direct).toBe(true);
+      const copies = [];
+      for (let i = 0; i < 2; i++) {
+        const result = JSON.parse((await audio()).content[0].text);
+        const asset = (await read()).assets.at(-1);
+        expect(result).toEqual({ status: "applied", name: filename, assetId: asset.id });
+        expect(asset).toMatchObject({ kind: "audio", name: filename, frames: 30, audio: true });
+        expect(asset).not.toHaveProperty("path");
+        expect(await fs.readFile(path.join(home, "media", asset.id + ".wav"))).toEqual(wav);
+        copies.push(asset.id);
+      }
+      expect(copies[0]).not.toEqual(copies[1]);
+      await send("undo");
+      await send("undo");
+      expect((await read()).assets).toEqual(initial.assets);
+      const large = Buffer.alloc(8 * 1024 * 1024);
+      large.set(png);
+      const accepted = JSON.parse((await upload(large.toString("base64"))).content[0].text);
+      expect(accepted).toEqual({
+        status: "applied",
+        assetId: (await read()).assets.at(-1).id,
+        name: "Demo.png",
+      });
+      expect((await fs.stat(path.join(home, "media", accepted.assetId + ".png"))).size).toBe(
+        large.length,
+      );
+      await send("undo");
+      expect(
+        JSON.parse((await allow({ host: "example.com", includeSubdomains: true })).content[0].text),
+      ).toEqual({ status: "applied" });
+      expect(allowDomain).toHaveBeenLastCalledWith({
+        host: "example.com",
+        includeSubdomains: true,
+      });
+      const beforeDirect = await read();
+      const batch = [
+        title,
+        { op: "split", id: "c0", at: 120 },
+        { op: "place", asset: "a0", track: "video" },
+      ];
+      const directResult = await propose(beforeDirect.revision, batch);
+      expect(JSON.parse(directResult.content[0].text)).toEqual({ status: "applied" });
+      expect(document.querySelector("dialog")).toBeNull();
+      const afterDirect = await read();
+      expect(afterDirect.clips[0].card).toBe("Demo");
+      expect(afterDirect.clips[1].frames).toBe(30);
+      expect(afterDirect.clips).toHaveLength(initial.clips.length + 3);
+      expect((await propose(beforeDirect.revision)).isError).toBe(true);
+      const dispatched = await call("request_action", {
+        revision: afterDirect.revision,
+        action: "undo",
+      });
+      expect(JSON.parse(dispatched.content[0].text)).toEqual({ status: "dispatched" });
+      expect((await read()).clips).toEqual(initial.clips);
+      expect(document.querySelector("dialog")).toBeNull();
+      if (agent) {
+        const ask = async (text) => {
+          const completed = log.entries.filter((e) => e.event === "model.completed").length;
+          const box = document.querySelector(".agent textarea");
+          await act(async () => {
+            box.setRangeText(text);
+            box.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await click(".agent .send");
+          await vi.waitFor(
+            async () => {
+              await settle();
+              expect(log.entries.filter((e) => e.event === "model.completed").length).toBe(
+                completed + 1,
+              );
+            },
+            { timeout: 145_000, interval: 250 },
+          );
+          // A model reply can arrive before the broker and React finish the turn.
+          await vi.waitFor(
+            async () => {
+              await settle();
+              expect(document.querySelector(".agent textarea")?.readOnly).toBe(false);
+            },
+            { timeout: 10_000 },
+          );
+        };
+        await ask("Add a three-second opening title that says Demo");
+        expect(log.entries.some((e) => e.operation === "media__propose_edits")).toBe(true);
+        expect((await read()).clips).toEqual(initial.clips);
+        await click(".proposal .primary");
+        expect((await read()).clips[0]).toMatchObject({ card: "Demo", frames: 90 });
+        await send("undo");
+        await ask("What would happen if we added a second title?");
+        expect(document.querySelector(".proposal")).toBeNull();
+        expect((await read()).clips).toEqual(initial.clips);
+      }
+      const access = async (index) => {
+        await click('[title="Local MCP access"]');
+        await click("dialog button.soft:nth-child(" + index + ")");
+      };
+      await access(1);
+      expect((await read()).direct).toBe(false);
+      pending(await propose((await read()).revision));
+      const prior = await read();
+      await fs.writeFile(
+        path.join(home, "project.json"),
+        JSON.stringify({ ...project, name: "Second", portrait: true }),
+      );
+      await send("open");
+      await vi.waitFor(async () => {
+        await settle();
+        expect(document.querySelector(".project").textContent).toContain("Second");
+      });
+      expect(document.querySelector("dialog")).toBeNull();
+      expect((await propose(prior.revision)).isError).toBe(true);
+      expect((await read()).portrait).toBe(true);
+      await access(2);
+      expect((await read()).direct).toBe(true);
+      const second = session.id;
+      await send("open");
+      await vi.waitFor(async () => {
+        await settle();
+        expect(session.id).not.toBe(second);
+      });
+      expect((await read()).direct).toBe(false);
+      pending(await seek());
+      await click("dialog .soft.w-full:last-of-type");
+      expect(mcpAlways).toBe(true);
+      await send("open");
+      await settle();
+      expect((await read()).direct).toBe(true);
+      await access(1);
+      expect(mcpAlways).toBe(false);
+      expect((await read()).direct).toBe(false);
+      await access(3);
+      expect(mcpAlways).toBe(true);
+      await access(2);
+      expect(mcpAlways).toBe(false);
+
+      // Direct access never decides what to do with unsaved changes.
+      await propose((await read()).revision);
+      const dirty = await read();
+      expect(dirty.unsaved).toBe(true);
+      beforeNew.mockReturnValueOnce("cancel");
+      expect(JSON.parse((await create()).content[0].text)).toEqual({ status: "dispatched" });
+      await settle();
+      expect(beforeNew).toHaveBeenCalledOnce();
+      expect(newFolder).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(await read()).toEqual(dirty);
+      beforeNew.mockReturnValueOnce("discard");
+      await create();
+      await settle();
+      expect(newFolder).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+      expect(await read()).toEqual(dirty);
+      beforeNew.mockReturnValueOnce("save");
+      save.mockRejectedValueOnce(Error("Project changed on disk"));
+      await create();
+      await settle();
+      expect(save).toHaveBeenCalledOnce();
+      expect(newFolder).toHaveBeenCalledOnce();
+      expect(await read()).toEqual(dirty);
+      beforeNew.mockReturnValueOnce("save");
+      const writing = Promise.withResolvers();
+      save.mockReturnValueOnce(writing.promise);
+      await create();
+      await settle();
+      expect(newFolder).toHaveBeenCalledOnce();
+      expect(save.mock.lastCall[0].clips[0].card).toBe("Demo");
+      await act(async () => writing.resolve());
+      expect(newFolder).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual({ ...dirty, unsaved: false });
+      await send("undo");
+      const previous = await read();
+      beforeNew.mockReturnValueOnce("discard");
+      newFolder.mockReturnValueOnce("New demo");
+      await create();
+      await settle();
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(document.querySelector(".project").textContent).toContain("New demo");
+      expect(await read()).toMatchObject({
+        direct: false,
+        unsaved: false,
+        assets: [],
+        clips: [],
+        duration: 0,
+      });
+      expect((await propose(previous.revision)).isError).toBe(true);
+    } finally {
+      await client.close();
+      stop();
+      await act(async () => root.unmount());
+      container.remove();
+      cache.clear();
+      if (originalModal) {
+        Object.defineProperty(HTMLDialogElement.prototype, "showModal", originalModal);
+      } else {
+        Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+      }
+      pause.mockRestore();
+      vi.unstubAllGlobals();
+      await agent?.close();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  },
+  live ? 360_000 : 15_000,
+);

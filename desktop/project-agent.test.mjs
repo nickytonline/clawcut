@@ -37,6 +37,9 @@ function fixture() {
               { name: "propose_trim" },
               { name: "check_network_access" },
               { name: "import_image" },
+              { name: "get_editor_state" },
+              { name: "propose_edits" },
+              { name: "request_action" },
             ],
           },
         });

@@ -4,6 +4,8 @@ import type { MediaJob, Project, Reply, EditorReply } from "./model";
 
 type Proposal = {
   request: string;
+  revision: string;
+  command?: EditorReply["command"];
   p: Project;
   next: Project;
   edits: Reply["edits"];

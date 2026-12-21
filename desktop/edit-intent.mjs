@@ -3,6 +3,16 @@ import { namedClips } from "../out/model.js";
 // Only inspect the new message. A discussion about a previous edit must
 // never become permission for the model to run that edit again.
 const commands = {
+  card: /^(?:add|create|make|insert|append|prepend|put|place)\b.*\b(?:title(?:[ -]?card)?|card)\b/,
+  retitle: /^(?:rename|change|edit|update|retitle|set)\b.*\b(?:card|title)\b/,
+  split: /^split\b/,
+  remove:
+    /^(?:remove|delete) (?:the |this |that |selected |first |last |video |audio |title )*(?:clip|card)\b/,
+  fade: /^(?:fade|enable|disable|add|remove|turn|set)\b.*\bfades?\b|^fade\b/,
+  portrait: /^(?:switch|set|change|make)\b.*\b(?:portrait|landscape|aspect ratio)\b/,
+  beat: /^(?:add|insert|mark|create|place)\b.*\bbeat\b/,
+  place: /^(?:add|insert|place|append|prepend)\b.*\b(?:asset|video|clip|image|music|voice|audio)\b/,
+
   trim: /^(?:trim|cut|shorten|tighten|halve|extend|shave|suggest (?:tighter )?trims|propose (?:a )?trim)\b|^(?:keep|remove|reduce|restore|take|make)\b.*\b(?:shorter|longer|half|seconds?|secs?|\d+s|frames?|silence|dead air|pauses?|start|end|beginning|duration)\b/,
   mute: /^(?:mute|unmute|silence|turn (?:on|off) .*(?:sound|audio)|(?:enable|disable) .*(?:sound|audio))\b/,
   layout:
@@ -44,7 +54,7 @@ export function requestedEdit(question, op) {
     ) {
       return true;
     }
-    return commands[op].test(command);
+    return commands[op]?.test(command) ?? false;
   });
 }
 
@@ -56,13 +66,21 @@ export function refersToSelection(question) {
 }
 
 // An old clip reference must not override an explicit selection or filename.
-export function requestedClip({ project, question, selected, memory }, id) {
+export function requestedClip({ project, question, selected, memory, reference }, id) {
+  if (reference) {
+    const uses = project.clips.filter((clip) => clip.asset === reference.id);
+    if (!uses.some((clip) => clip.id === id) || (uses.length > 1 && selected !== id)) {
+      return false;
+    }
+  }
   const named = namedClips(project, question);
   if (named.length) {
     return named.includes(id);
   }
   if (refersToSelection(question)) {
-    return id === selected;
+    return reference && !/\bselected (?:video |audio )?clip\b/i.test(question)
+      ? true
+      : id === selected;
   }
   if (
     /^(?:actually,? make (?:that|it)|i mean|(?:take|cut|trim|remove) another)\b/i.test(question)
@@ -81,4 +99,51 @@ export function clarifyEdit() {
     answer: "Which change would you like me to propose? Please specify the action and target.",
     edits: [],
   };
+}
+
+// Apply this gate to direct responses as well as MCP calls. Asset IDs outside
+// the reference shown in the current context are not valid placement targets.
+export function requestedEdits(options, edits) {
+  return edits.every(
+    (edit) =>
+      edit.op !== "insert" &&
+      requestedEdit(options.question, edit.op) &&
+      (edit.op !== "place" || options.reference?.id === edit.asset) &&
+      (!("id" in edit) || edit.op === "note" || requestedClip(options, edit.id)),
+  );
+}
+
+export function requestedAction(question, action) {
+  const text = question
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:(?:can|could|would|will) you )?(?:please )?/, "");
+  if (/\b(?:without|never|not|don't|don’t|avoid|what if|unless|instead)\b/.test(text)) {
+    return false;
+  }
+  const verb = /^[a-z]+/.exec(text)?.[0];
+  if (action === "seek") {
+    return /^(?:seek|jump|go to)\b/.test(text);
+  }
+  if (action === "import") {
+    return /^import\b/.test(text) && !text.includes("://");
+  }
+  if (
+    [
+      "agentSettings",
+      "projectSettings",
+      "history",
+      "notes",
+      "shortcuts",
+      "card",
+      "beat",
+      "note",
+      "clip",
+      "transcript",
+    ].includes(action)
+  ) {
+    const label = action.replace("Settings", " settings").toLowerCase();
+    return ["show ", "open "].some((prefix) => text.startsWith(prefix + label));
+  }
+  return verb === action;
 }

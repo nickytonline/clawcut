@@ -1,8 +1,16 @@
 import { createServer } from "node:http";
 import { expect, it, vi } from "vite-plus/test";
 import { sample } from "../src/sample";
-import { empty } from "../out/model.js";
-import { mediaServer, networkToolName, requestedDomain, toolName } from "./media-mcp.mjs";
+import { empty, context as timelineContext } from "../out/model.js";
+import {
+  stateToolName,
+  editsToolName,
+  actionToolName,
+  mediaServer,
+  networkToolName,
+  requestedDomain,
+  toolName,
+} from "./media-mcp.mjs";
 
 it.each([
   [undefined, false, "unverified"],
@@ -156,3 +164,67 @@ async function withMediaServer(media, checkCalls) {
     server.close();
   }
 }
+
+it("shares only the requested turn's approved editor fields with the Gateway", async () => {
+  const project = sample();
+  const question = "Inspect editor state";
+  const context = JSON.parse(
+    timelineContext(project, question, 17, "c0", undefined, undefined, "a1"),
+  );
+  const media = mediaServer({ project, question, context, editorRevision: "current" });
+  await withMediaServer(media, async (call) => {
+    const request = () => call("tools/call", { name: "get_editor_state", arguments: {} });
+    expect(await request()).toHaveProperty("error");
+    media.authorize({ tool: stateToolName, arguments: {} });
+    const { result } = await request();
+    const state = JSON.parse(result.content[0].text);
+    expect(state).toMatchObject({
+      revision: "current",
+      playhead: 17,
+      selected: "c0",
+      assets: [{ id: "a1" }],
+      beats: [360, 600],
+    });
+    expect(JSON.stringify(state)).not.toMatch(
+      /\.mov|media\/|peaks|question|conversation|skill|path/i,
+    );
+    expect(await request()).toHaveProperty("error");
+  });
+});
+
+const card = { op: "card", text: "Demo", frames: 90, position: "start" };
+it.each([
+  ["Add a three-second opening title that says Demo", editsToolName, { edits: [card] }, true],
+  ["What if we added an opening title?", editsToolName, { edits: [card] }, false],
+  ["Add a title", editsToolName, { edits: [card, { op: "remove", id: "c0" }] }, false],
+  [
+    "Place this asset",
+    editsToolName,
+    { edits: [{ op: "place", asset: "a2", track: "video" }] },
+    false,
+  ],
+  ["Seek to frame 42", actionToolName, { action: "seek", frame: 42 }, true],
+  ["Discuss export", actionToolName, { action: "export" }, false],
+  ["Export this cut", actionToolName, { action: "import" }, false],
+])("checks one authorized editor operation against %s", async (question, tool, args, allowed) => {
+  const project = sample();
+  const media = mediaServer({ project, question, reference: project.assets[0] });
+  await withMediaServer(media, async (call) => {
+    const name = tool.slice("media__".length);
+    media.authorize({ tool, arguments: args });
+    const request = (input) => call("tools/call", { name, arguments: input });
+    expect(await request({ ...args, extra: "unexpected" })).toHaveProperty("error");
+    const { result } = await request(args);
+    const output = JSON.parse(result.content[0].text);
+    if (allowed) {
+      expect(output.status).toBe("pending_review");
+      expect(media.result).toMatchObject(args.edits ? args : { command: args });
+    } else {
+      expect(output.status).toBeUndefined();
+      expect(media.result.edits).toEqual([]);
+      expect(media.result.command).toBeUndefined();
+    }
+    expect(await request(args)).toHaveProperty("error");
+    expect(project).toEqual(sample());
+  });
+});

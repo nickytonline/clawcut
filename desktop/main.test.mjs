@@ -3,7 +3,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { expect, it, vi } from "vite-plus/test";
-import { addClip, apply, chatContext, context } from "../out/model.js";
+import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { sample } from "../src/sample";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
@@ -109,10 +109,22 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
       "testsrc2=s=320x180:r=30:d=0.4",
       take,
     ]);
-    const request = (action, data) => shell.request(shell.event, action, data);
+    const photo = path.join(dir, "Photo.JPEG");
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=teal:s=640x640",
+      "-frames:v",
+      "1",
+      photo,
+    ]);
+    const request = shell.request.bind(null, shell.event);
     shell.dialog
       .mockResolvedValueOnce({ filePaths: [folder] })
-      .mockResolvedValueOnce({ filePaths: [take] })
+      .mockResolvedValueOnce({ filePaths: [take, photo] })
       .mockResolvedValueOnce({ filePaths: [folder] });
     const { id, project: initial } = await request("new");
     expect(initial.name).toBe("Demo");
@@ -120,6 +132,16 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const agent = shell.start.mock.results.at(-1).value;
     expect(await request("agentStatus", { id })).toBe("ready");
     const assets = await request("import", { id });
+    expect(assets[1]).toMatchObject({
+      name: "Photo.JPEG",
+      path: expect.stringMatching(/\.jpeg$/),
+      kind: "image",
+      width: 640,
+      height: 640,
+      frames: 150,
+      audio: false,
+    });
+    expect(await fs.readFile(path.join(folder, assets[1].path))).toEqual(await fs.readFile(photo));
     const project = addClip({ ...initial, assets }, assets[0], "video");
     await request("save", { id, project });
     const preview = await request("preview", { id, project });
@@ -170,6 +192,25 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     expect(previous.close).toHaveBeenCalledOnce();
     expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), domains);
     expect(await request("projectSettings", active)).toEqual(saved);
+    const allow = (host, includeSubdomains = false) =>
+      request("allowDomain", { ...active, rule: { host, includeSubdomains } });
+    const starts = shell.start.mock.calls.length;
+    expect(await allow("assets.example.com")).toBe("already_allowed");
+    expect(shell.start).toHaveBeenCalledTimes(starts);
+    await expect(allow("*.example.org")).rejects.toThrow();
+    expect(await allow("example.org")).toBe("applied");
+    expect(await allow("example.org", true)).toBe("applied");
+    expect(await allow("example.org")).toBe("already_allowed");
+    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), [
+      ...domains,
+      { host: "example.org", includeSubdomains: true },
+    ]);
+    await fs.writeFile(
+      path.join(folder, ".clawcut/network.json"),
+      JSON.stringify({ allowedDomains: domains }),
+    );
+    await expect(allow("other.example.org")).rejects.toThrow("Review changed");
+    expect(shell.start).toHaveBeenCalledTimes(starts + 2);
     await request("saveProjectSettings", { ...active, domains: [] });
     expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), []);
     await request("showOpenShellLogs", active);
@@ -783,5 +824,140 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
     expect((await request("conversation"))[0].question).toBe(data.question);
   } finally {
     await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("persists and revokes direct MCP access independently of the projects directory", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-model-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [path.join(dir, "project")] });
+    await fs.mkdir(path.join(dir, "project"));
+    const { id } = await request("new");
+    await expect(request("setMcpAlways", { id, allow: "true" })).rejects.toThrow();
+    await expect(request("setMcpAlways", { id: "other", allow: true })).rejects.toThrow();
+    expect(await request("setMcpAlways", { id, allow: true })).toBe(true);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [dir] });
+    await request("chooseProjectsDirectory");
+    expect(await request("settings")).toEqual({
+      projectsDirectory: await fs.realpath(dir),
+      mcpAlways: true,
+    });
+    expect(await request("setMcpAlways", { id, allow: false })).toBe(false);
+    expect((await request("settings")).mcpAlways).toBe(false);
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("reviews a referenced stinger locally without sharing its filename or replacing the first clip", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-asset-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const asset = {
+      ...project.assets[0],
+      id: "portrait",
+      path: "media/portrait.jpeg",
+      name: "Private.JPEG",
+      kind: "image",
+      frames: 150,
+    };
+    project.assets.push(asset);
+    const question = "Add this to the beginning for 2 seconds";
+    const prompt = context(project, question, 0, undefined, undefined, undefined, asset.id);
+    expect(JSON.parse(prompt).reference).toEqual({
+      id: "portrait",
+      kind: "image",
+      frames: 150,
+      width: 1920,
+      height: 1080,
+      audio: false,
+      clipIds: [],
+    });
+    expect(prompt).not.toMatch(/Private|media\//);
+    const data = {
+      id,
+      project,
+      question,
+      at: 0,
+      prompt,
+      referenceId: asset.id,
+      request: "first",
+      chatId: "legacy",
+      model: "gpt-4.1-mini",
+      provider: "openai",
+      remote: true,
+    };
+    const ask = (overrides) => shell.request(shell.event, "ask", { ...data, ...overrides });
+    shell.ask.mockClear();
+    await expect(ask({ referenceId: "gone" })).rejects.toThrow("no longer in Media");
+    await expect(ask({ referenceId: "a1" })).rejects.toThrow("context changed");
+    const result = await ask();
+    expect(shell.ask).not.toHaveBeenCalled();
+    expect(reply.safeParse(result).success).toBe(false);
+    const next = apply(project, result.edits);
+    expect(next.clips[0]).toMatchObject({
+      asset: asset.id,
+      frames: 60,
+      track: "video",
+      id: result.edits[0].id,
+    });
+    expect(next.clips.slice(1)).toEqual(project.clips);
+    expect(await shell.request(shell.event, "conversation", { id })).toMatchObject([
+      { model: "Local asset", review: { outcome: "unapplied" } },
+    ]);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("keeps the current project until an empty folder is chosen and initialized", async () => {
+  await import("./main.mjs");
+  const root = await fs.mkdtemp(path.join(tmpdir(), "clawcut-new-"));
+  const request = shell.request.bind(null, shell.event);
+  const first = path.join(root, "First");
+  const next = path.join(root, "Next demo");
+  try {
+    await fs.mkdir(first);
+    await fs.mkdir(next);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [first] });
+    const { id } = await request("new");
+    for (const [response, expected] of [
+      [0, "save"],
+      [1, "cancel"],
+      [2, "discard"],
+      [-1, "cancel"],
+    ]) {
+      shell.remote.mockResolvedValueOnce({ response });
+      expect(await request("beforeNewProject", { id })).toBe(expected);
+    }
+    expect(shell.remote).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        buttons: ["Save", "Cancel", "Discard"],
+        cancelId: 1,
+      }),
+    );
+    shell.dialog.mockResolvedValueOnce({ canceled: true });
+    expect(await request("new", { id })).toBeNull();
+    shell.dialog.mockResolvedValueOnce({ filePaths: [first] });
+    await expect(request("new", { id })).rejects.toThrow("empty folder");
+    expect(await request("agentStatus", { id })).toBe("ready");
+    shell.dialog.mockResolvedValueOnce({ filePaths: [next] });
+    const result = await request("new", { id });
+    expect(result.project).toMatchObject({ name: "Next demo", clips: [], assets: [] });
+    expect(JSON.parse(await fs.readFile(path.join(next, "project.json"), "utf8"))).toEqual(
+      result.project,
+    );
+    await expect(request("beforeNewProject", { id })).rejects.toThrow();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

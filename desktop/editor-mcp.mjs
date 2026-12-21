@@ -1,0 +1,432 @@
+import fs from "node:fs/promises";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import {
+  ListToolsRequestSchema,
+  CallToolRequestSchema,
+  ErrorCode,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import {
+  allowDomain,
+  clearAnnotations,
+  createProject,
+  editorCall,
+  editorTools,
+} from "../out/editor-tools.js";
+import { compile, projectSchema } from "../out/model.js";
+import { imageData, imageLimit } from "./image-import.mjs";
+import { preparedImage, preparedMedia } from "./editor-uploads.mjs";
+import { connectSocket, socketPath } from "./mcp-socket.mjs";
+
+const revision = z.uuid();
+const filename = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[^/\\:\p{Cc}\p{Cf}]+$/u);
+const imageInput = z.strictObject({
+  name: filename.max(250),
+  data: imageData,
+});
+const mediaInput = imageInput.extend({
+  name: filename.regex(/^.+\.(mp4|m4v|mov|m4a|webm|mkv|wav|mp3|aac|flac|ogg|avi)$/iu),
+});
+const localImage = z.strictObject({ name: z.literal("import_image"), arguments: imageInput });
+const localCall = z.discriminatedUnion("name", [
+  editorCall,
+  localImage,
+  z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
+  clearAnnotations,
+  createProject,
+  allowDomain,
+]);
+export function catalog(local = false) {
+  const tools = Object.entries(editorTools).map(([name, { description, input }]) => {
+    const schema = local && name !== "get_editor_state" ? input.safeExtend({ revision }) : input;
+    return {
+      name,
+      description:
+        local && name !== "get_editor_state"
+          ? (name === "propose_edits"
+              ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset."
+              : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
+            " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review."
+          : description,
+      inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
+      annotations: { readOnlyHint: name === "get_editor_state", openWorldHint: false },
+    };
+  });
+  if (local) {
+    tools.push(
+      {
+        name: "import_image",
+        description:
+          "Add one still PNG, JPEG or WebP to Media. Supply a display name and canonical base64 data (8 MiB decoded, 16 megapixels). No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
+        inputSchema: z.toJSONSchema(imageInput.extend({ revision }), { target: "draft-7" }),
+        annotations: { readOnlyHint: false, openWorldHint: false },
+      },
+      {
+        name: "import_media",
+        description:
+          "Add a video or audio file to Media without a picker. Supply the original filename including extension and canonical base64 data (8 MiB decoded, five minutes, 16 megapixels). Supports MP4, M4V, MOV, M4A, WebM, MKV, WAV, MP3, AAC, FLAC, OGG and AVI. No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
+        inputSchema: z.toJSONSchema(mediaInput.extend({ revision }), { target: "draft-7" }),
+        annotations: { readOnlyHint: false, openWorldHint: false },
+      },
+      {
+        name: "clear_annotations",
+        description:
+          "Remove all notes and markers from the current cut in one undoable edit. Read the revision first. Leaves clips and Media unchanged.",
+        inputSchema: z.toJSONSchema(clearAnnotations.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+      },
+      {
+        name: "create_project",
+        description:
+          "Request a new empty project. Read the current revision first. The person chooses or creates an empty folder in Clawcut and its name becomes the project name. Dispatched means the UI was asked, not that a project was created. Wait for the person and read the new state before editing.",
+        inputSchema: z.toJSONSchema(createProject.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+      },
+      {
+        name: "allow_domain",
+        description:
+          "Add a read-only HTTPS host to the current project's OpenShell policy. Supply host without protocol, path, wildcard or port. Set includeSubdomains to true only for recursive access. Read the revision first. Applying a change restarts the project agent. Revoke access in Project Settings.",
+        inputSchema: z.toJSONSchema(allowDomain.shape.arguments.safeExtend({ revision }), {
+          target: "draft-7",
+          io: "input",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
+      },
+    );
+  }
+  return tools;
+}
+
+const state = z.strictObject({
+  revision,
+  direct: z.boolean(),
+  unsaved: z.boolean(),
+  project: projectSchema,
+  at: z.int().nonnegative(),
+  selected: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+    .optional(),
+});
+export function publicState(value) {
+  const { revision: version, project, at, selected, direct, unsaved } = state.parse(value);
+  const plan = compile(project);
+  return {
+    revision: version,
+    direct,
+    unsaved,
+    fps: plan.fps,
+    duration: plan.duration,
+    portrait: project.portrait,
+    playhead: at,
+    selected,
+    assets: project.assets.map(({ id, name, frames, kind, width, height, audio }) => ({
+      id,
+      name: name.split(/[\\/]/).at(-1),
+      frames,
+      kind,
+      width,
+      height,
+      audio,
+    })),
+    clips: plan.clips.map(({ path: _path, ...clip }) => clip),
+    notes: project.notes.map((note) => ({
+      ...note,
+      at: plan.clips.find((c) => c.id === note.clip)?.start ?? note.at,
+    })),
+    markers: project.markers,
+  };
+}
+
+// Never forward exceptions from IPC, filesystem operations or schema validation.
+class EditorError extends Error {}
+
+// One short-lived request to the active renderer. Never read project.json,
+// route to a previous window, or let a caller choose a project or file.
+export function editorBridge(active, send, inspect) {
+  const pending = new Map();
+  // One decode or review at a time across all local clients. Chat has a
+  // different slot and cannot consume this request.
+  let staged;
+  function clearUpload(session, request) {
+    if (staged && staged.session === session && (!request || request === staged.request)) {
+      clearTimeout(staged.timer);
+      staged.controller.abort();
+      staged = undefined;
+    }
+  }
+  return {
+    clearUpload,
+    takeUpload(session, request, version) {
+      if (
+        !staged?.upload ||
+        staged.session !== session ||
+        active() !== session ||
+        staged.request !== request ||
+        staged.version !== version ||
+        Date.now() >= staged.expires
+      ) {
+        throw Error("Media proposal expired.");
+      }
+      const { upload } = staged;
+      clearUpload(session, request);
+      return upload;
+    },
+    call: async (call, version, signal) => {
+      const session = active();
+      if (!session) {
+        throw new EditorError("Open a project in Clawcut first.");
+      }
+      if (pending.size >= 8) {
+        throw new EditorError("Editor busy. Try again.");
+      }
+      const request = randomUUID();
+      if (call.name === "import_image" || call.name === "import_media") {
+        if (staged) {
+          throw new EditorError("Finish the current media import first.");
+        }
+        const controller = new AbortController();
+        const slot = { session, request, version, controller };
+        staged = slot;
+        const stop = AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(15_000),
+          ...(signal ? [signal] : []),
+        ]);
+        try {
+          const { name, data } = call.arguments;
+          const extension =
+            call.name === "import_media" ? name.split(".").at(-1).toLowerCase() : undefined;
+          const meta = await inspect(session, data, stop, extension);
+          stop.throwIfAborted();
+          if (active() !== session || staged !== slot) {
+            throw new EditorError("The open project changed.");
+          }
+          if (meta.error === "missing_pillow") {
+            throw new EditorError("Install Pillow in the Clawcut Python environment.");
+          }
+          const stem = name.replace(/\.(?:png|jpe?g|webp)$/i, "");
+          const upload = extension
+            ? preparedMedia(meta, data, name, extension, session.log)
+            : preparedImage(meta, data, stem, session.log);
+          if (
+            !extension &&
+            name.toLowerCase().replace(/\.jpeg$/, ".jpg") === upload.name.toLowerCase()
+          ) {
+            upload.name = name;
+          }
+          slot.upload = upload;
+          slot.expires = Date.now() + 120_000;
+          slot.timer = setTimeout(() => clearUpload(session, request), 120_000);
+          call = {
+            name: "review_upload",
+            arguments: { name: upload.name, preview: upload.preview, expires: slot.expires },
+          };
+        } catch (error) {
+          clearUpload(session, request);
+          if (error instanceof EditorError) {
+            throw error;
+          }
+          if (call.name === "import_media") {
+            throw new EditorError(
+              "Check the file extension and media data. The limits are five minutes and 16 megapixels.",
+            );
+          }
+          throw new EditorError("Could not prepare a still PNG, JPEG or WebP up to 16 megapixels.");
+        }
+      }
+      let reviewingUpload = false;
+      const gate = Promise.withResolvers();
+      const cancel = () => gate.reject(new EditorError("The editor request expired."));
+      const timeout = setTimeout(cancel, call.name === "allow_domain" ? 30_000 : 5000);
+      pending.set(request, { session, gate });
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        signal?.throwIfAborted();
+        send({ session: session.id, request, revision: version, call });
+        const response = await gate.promise;
+        if (active() !== session) {
+          throw new EditorError("The open project changed.");
+        }
+        if (response?.error === "stale") {
+          throw new EditorError("Stale revision. Read the current editor state and retry.");
+        }
+        if (response?.error === "busy") {
+          throw new EditorError(
+            "Finish the current review or operation, then read the editor state again.",
+          );
+        }
+        if (response?.error === "network") {
+          throw new EditorError(
+            "Could not update network permissions. Finish active agent work and review Project Settings.",
+          );
+        }
+        if (response?.error) {
+          throw new EditorError(
+            "Invalid target, conflicting edits or no change to review. Read the current editor state and retry.",
+          );
+        }
+        if (call.name === "get_editor_state") {
+          return publicState(response);
+        }
+        if (call.name === "allow_domain") {
+          return z
+            .strictObject({ status: z.enum(["pending_review", "applied", "already_allowed"]) })
+            .parse(response);
+        }
+        if (call.name === "review_upload") {
+          if (response?.status === "pending_review") {
+            reviewingUpload = true;
+            return { status: "pending_review" };
+          }
+          const applied = z
+            .strictObject({ status: z.literal("applied"), assetId: z.uuid() })
+            .parse(response);
+          return { ...applied, name: call.arguments.name };
+        }
+        return z
+          .strictObject({
+            status: z.enum([
+              "pending_review",
+              call.name === "request_action" || call.name === "create_project"
+                ? "dispatched"
+                : "applied",
+            ]),
+          })
+          .parse(response);
+      } finally {
+        if (!reviewingUpload) {
+          clearUpload(session, request);
+        }
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", cancel);
+        pending.delete(request);
+      }
+    },
+    reply(session, request, value) {
+      const entry = pending.get(request);
+      if (entry && entry.session === session && active() === session) {
+        entry.gate.resolve(value);
+      }
+    },
+  };
+}
+
+function serve(socket, dispatch) {
+  const server = new Server(
+    { name: "clawcut-editor", version: "1.0.0" },
+    { capabilities: { tools: {} } },
+  );
+  let seen;
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: catalog(true) }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    const { revision: version, ...args } = params.arguments ?? {};
+    const parsed = localCall.safeParse({ name: params.name, arguments: args });
+    if (!parsed.success || (params.name === "get_editor_state" && version !== undefined)) {
+      throw new McpError(ErrorCode.InvalidParams, "Invalid editor tool or arguments");
+    }
+    try {
+      if (params.name !== "get_editor_state") {
+        if (!seen || version !== seen) {
+          throw new EditorError("Read the current editor state first.");
+        }
+        seen = undefined;
+      }
+      const result = await dispatch(parsed.data, version, signal);
+      if (params.name === "get_editor_state") {
+        seen = result.revision;
+      }
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    } catch (error) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text:
+              error instanceof EditorError
+                ? error.message
+                : "Editor unavailable. Read the current editor state and retry.",
+          },
+        ],
+      };
+    }
+  });
+  // Override the SDK's 10 MiB receive default for an 8 MiB base64 payload.
+  const transport = new StdioServerTransport(socket, socket, {
+    maxBufferSize: 4 * Math.ceil(imageLimit / 3) + 65_536,
+  });
+  server.onerror = () => socket.destroy();
+  socket.once("close", () => void server.close());
+  void server.connect(transport).catch(() => socket.destroy());
+}
+
+export async function listenEditor(dispatch, home) {
+  const file = await socketPath(home, true);
+  // Never unlink a live editor's socket or replace an unrelated file.
+  let old;
+  try {
+    old = await fs.lstat(file);
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  if (old) {
+    if (!old.isSocket() || old.uid !== process.getuid()) {
+      throw Error("Unsafe MCP socket.");
+    }
+    let previous;
+    try {
+      previous = await connectSocket(file);
+    } catch (error) {
+      if (error.code !== "ECONNREFUSED") {
+        throw error;
+      }
+    }
+    if (previous) {
+      previous.destroy();
+      throw Error("Another Clawcut editor owns the MCP socket.");
+    }
+    await fs.unlink(file);
+  }
+  const clients = new Set();
+  const listener = createServer((socket) => {
+    clients.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => clients.delete(socket));
+    serve(socket, dispatch);
+  });
+  listener.maxConnections = 4;
+  listener.listen(file);
+  await once(listener, "listening");
+  const close = () => {
+    if (!listener.listening) {
+      return;
+    }
+    for (const client of clients) {
+      client.destroy();
+    }
+    listener.close();
+  };
+  try {
+    await fs.chmod(file, 0o600);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return close;
+}

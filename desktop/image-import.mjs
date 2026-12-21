@@ -76,18 +76,17 @@ export const downloadScript =
   ")(" +
   imageLimit +
   ").then(r=>console.log(JSON.stringify(r))).catch(()=>{})";
+export const imageData = z
+  .string()
+  .min(4)
+  .max(4 * Math.ceil(imageLimit / 3))
+  .refine(
+    (text) =>
+      Buffer.byteLength(text, "base64") <= imageLimit &&
+      Buffer.from(text, "base64").toString("base64") === text,
+  );
 export const downloadResult = z.union([
-  z.strictObject({
-    data: z
-      .string()
-      .min(4)
-      .max(4 * Math.ceil(imageLimit / 3))
-      .refine(
-        (text) =>
-          Buffer.byteLength(text, "base64") <= imageLimit &&
-          Buffer.from(text, "base64").toString("base64") === text,
-      ),
-  }),
+  z.strictObject({ data: imageData }),
   z.strictObject({ error: z.enum(["empty", "size", "redirect"]) }),
   z.strictObject({ status: z.int().min(100).max(599) }),
 ]);

@@ -181,14 +181,20 @@ export function removeAsset(p: Project, assetId: string): Project {
     assets: p.assets.filter((asset) => asset.id !== assetId),
   };
 }
-export function addClip(p: Project, a: Asset, t: Clip["track"], at?: number): Project {
+export function addClip(
+  p: Project,
+  a: Asset,
+  t: Clip["track"],
+  at?: number,
+  clipId: string = uid(),
+): Project {
   const audio = a.kind === "audio";
   const lane = audio ? (t === "music" ? "music" : "voice") : "video";
   const start = audio
     ? (at ?? Math.max(0, ...p.clips.filter((c) => c.track === lane).map((c) => c.start + c.frames)))
     : 0;
   const clip: Clip = {
-    id: uid(),
+    id: clipId,
     asset: a.id,
     track: lane,
     start,
@@ -238,7 +244,20 @@ export function split(p: Project, target: string, at: number) {
   });
   return projectSchema.parse({ ...p, clips });
 }
-export const operation = z.discriminatedUnion("op", [
+const modelOperation = z.discriminatedUnion("op", [
+  z.strictObject({
+    op: z.literal("card"),
+    text: clipSchema.shape.card.unwrap(),
+    position: z.enum(["start", "end"]),
+    frames: length,
+  }),
+  z.strictObject({ op: z.literal("retitle"), id, text: clipSchema.shape.card.unwrap() }),
+  z.strictObject({ op: z.literal("fade"), id, fade: z.boolean() }),
+  z.strictObject({ op: z.literal("split"), id, at: frame }),
+  z.strictObject({ op: z.literal("remove"), id }),
+  z.strictObject({ op: z.literal("beat"), at: frame, text: marker.shape.text }),
+  z.strictObject({ op: z.literal("portrait"), portrait: z.boolean() }),
+  z.strictObject({ op: z.literal("place"), asset: id, track, at: frame.optional() }),
   z.strictObject({ op: z.literal("trim"), id, offset: frame, frames: length }),
   z.strictObject({ op: z.literal("mute"), id, muted: z.boolean() }),
   z.strictObject({ op: z.literal("layout"), id, layout }),
@@ -248,8 +267,20 @@ export const operation = z.discriminatedUnion("op", [
 ]);
 export const reply = z.strictObject({
   answer: z.string().min(1).max(4000),
-  edits: z.array(operation).max(10),
+  edits: z.array(modelOperation).max(10),
 });
+// The desktop assigns IDs for its direct asset-insertion shortcut.
+export const operation = z.union([
+  modelOperation,
+  z.strictObject({
+    op: z.literal("insert"),
+    id,
+    asset: id,
+    position: z.enum(["start", "end"]),
+    frames: length,
+  }),
+]);
+const proposalReply = reply.extend({ edits: z.array(operation).max(10) });
 const animationInfo = z.strictObject({
   source: id,
   mode: z.enum(["camera", "pixels"]),
@@ -335,7 +366,59 @@ export const imagePreview = z.strictObject({
   height: z.int().positive().max(16_000_000),
   thumbnail: z.string().max(200_000).base64(),
 });
-export const editorReply = reply.extend({
+// An action can only invoke a named UI command. Paths and approval controls
+// are intentionally absent, even for the import and export pickers.
+export const editorAction = z
+  .strictObject({
+    action: z.enum([
+      "seek",
+      "select",
+      "play",
+      "pause",
+      "home",
+      "end",
+      "back",
+      "forward",
+      "undo",
+      "redo",
+      "save",
+      "import",
+      "export",
+      "history",
+      "notes",
+      "card",
+      "beat",
+      "note",
+      "transcript",
+      "clip",
+      "shortcuts",
+      "agentSettings",
+      "projectSettings",
+    ]),
+    frame: frame.optional(),
+    clipId: id.optional(),
+  })
+  .refine(
+    ({ action, frame, clipId }) =>
+      (action === "seek") === (frame !== undefined) &&
+      (action === "select") === (clipId !== undefined),
+    "Only seek requires a frame and only select requires a clipId.",
+  );
+export type EditorAction = z.infer<typeof editorAction>;
+export function validAction(p: Project, command: EditorAction) {
+  if (command.action === "select") {
+    return p.clips.some((c) => c.id === command.clipId);
+  }
+  if (command.action === "seek") {
+    return command.frame !== undefined && command.frame < compile(p).duration;
+  }
+  if (command.action === "export" || command.action === "play") {
+    return compile(p).duration > 0;
+  }
+  return true;
+}
+export const editorReply = proposalReply.extend({
+  command: editorAction.optional(),
   image: imagePreview.optional(),
   animation: z
     .strictObject({
@@ -351,11 +434,51 @@ export const editorReply = reply.extend({
     .optional(),
 });
 export type EditorReply = z.infer<typeof editorReply>;
-export type Reply = z.infer<typeof reply>;
+export type Reply = z.infer<typeof proposalReply>;
 type Revision = { clipId: string; maxFrames: number; originalOffset?: number };
+export function addCard(p: Project, text: string, position: "start" | "end", frames = 3 * fps) {
+  const card: Clip = {
+    id: uid(),
+    card: text,
+    start: 0,
+    frames,
+    track: "video",
+    offset: 0,
+    layout: "fit",
+    fade: true,
+    muted: false,
+  };
+  const clips = position === "start" ? [card, ...p.clips] : [...p.clips, card];
+  return projectSchema.parse({ ...p, clips });
+}
+
 export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
   for (const e of z.array(operation).max(10).parse(edits)) {
-    if (e.op === "comment") {
+    if (e.op === "card") {
+      p = addCard(p, e.text, e.position, e.frames);
+    } else if (e.op === "beat") {
+      p = { ...p, markers: [...p.markers, { id: uid(), kind: "beat", at: e.at, text: e.text }] };
+    } else if (e.op === "portrait") {
+      p = { ...p, portrait: e.portrait };
+    } else if (e.op === "place") {
+      const asset = p.assets.find((a) => a.id === e.asset);
+      if (!asset || (asset.kind === "audio") !== (e.track !== "video")) {
+        throw Error("Choose an asset on a compatible track.");
+      }
+      p = addClip(p, asset, e.track, e.at);
+    } else if (e.op === "insert") {
+      const asset = p.assets.find((item) => item.id === e.asset);
+      if (!asset || asset.kind === "audio") {
+        throw Error("Choose an image or video from Media.");
+      }
+      p = addClip(
+        p,
+        { ...asset, frames: e.frames },
+        "video",
+        e.position === "start" ? 0 : undefined,
+        e.id,
+      );
+    } else if (e.op === "comment") {
       p = { ...p, notes: [...p.notes, { id: uid(), at: e.at, text: e.text, status: "open" }] };
     } else if (e.op === "note") {
       if (!p.notes.some((n) => n.id === e.id)) {
@@ -367,7 +490,16 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
       if (!c) {
         throw Error("Unknown clip");
       }
-      if (e.op === "move") {
+      if (e.op === "remove") {
+        p = removeClips(p, new Set([e.id]));
+      } else if (e.op === "split") {
+        p = split(p, e.id, e.at);
+      } else if (e.op === "retitle") {
+        if (!c.card) {
+          throw Error("Choose a title card.");
+        }
+        p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, card: e.text } : d)) };
+      } else if (e.op === "move") {
         p = reorder(p, e.id, e.index);
       } else {
         if (e.op === "trim") {
@@ -382,7 +514,7 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
             throw Error("Trim exceeds the available range for this edit");
           }
         }
-        if (e.op === "layout" && c.track !== "video") {
+        if ((e.op === "layout" || e.op === "fade") && c.track !== "video") {
           throw Error("Choose a video clip for layout changes");
         }
         const { op: _op, ...change } = e;
@@ -403,7 +535,7 @@ export const mediaJob = z.strictObject({
 export type MediaJob = z.infer<typeof mediaJob>;
 
 // Resolve user-supplied names locally, without including the asset list in a prompt.
-export function namedClips(p: Project, question: string) {
+export function namedAssets(p: Project, question: string) {
   const normalized = question.toLowerCase();
   const matches = (name: string) => {
     const escaped = name.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
@@ -413,9 +545,12 @@ export function namedClips(p: Project, question: string) {
     );
   };
   const exact = p.assets.filter((a) => matches(a.name.toLowerCase()));
-  const assets = exact.length
+  return exact.length
     ? exact
     : p.assets.filter((a) => matches(a.name.toLowerCase().replace(/\.[^.]+$/, "")));
+}
+export function namedClips(p: Project, question: string) {
+  const assets = namedAssets(p, question);
   return p.clips.filter((c) => assets.some((a) => c.asset === a.id)).map((c) => c.id);
 }
 export function context(
@@ -425,14 +560,28 @@ export function context(
   selected?: string,
   memory?: ChatContext,
   skill?: Skill,
+  referenceId?: string,
 ) {
   const followUp =
     animationIntent(question, memory) &&
     (!animationIntent(question) || /^(?:make (?:it|that)|give it)\b/i.test(question));
   const plan = compile(p);
+  const reference = p.assets.find((item) => item.id === referenceId);
+  if (referenceId !== undefined && !reference) {
+    throw Error("This asset is no longer in Media. Choose another asset.");
+  }
   return JSON.stringify({
     playhead,
     selected,
+    reference: reference && {
+      id: reference.id,
+      kind: reference.kind,
+      frames: reference.frames,
+      width: reference.width,
+      height: reference.height,
+      audio: reference.audio,
+      clipIds: p.clips.filter((clip) => clip.asset === reference.id).map((clip) => clip.id),
+    },
     namedClipIds: namedClips(p, question),
     fps,
     duration: plan.duration,
@@ -613,6 +762,26 @@ export function chatContext(p: Project, messages: Conversation) {
 type ChatContext = ReturnType<typeof chatContext>;
 
 function describe(p: Project, e: Reply["edits"][number], revision?: Revision): Change | undefined {
+  if (e.op === "card") {
+    return { description: "Insert a " + e.frames + "-frame title card at the " + e.position };
+  }
+  if (e.op === "beat") {
+    return { description: "Add a beat at frame " + e.at };
+  }
+  if (e.op === "portrait") {
+    return p.portrait === e.portrait
+      ? undefined
+      : { description: e.portrait ? "Switch to portrait" : "Switch to landscape" };
+  }
+  if (e.op === "place") {
+    return { description: "Place an asset on the " + e.track + " track" };
+  }
+  if (e.op === "insert") {
+    return {
+      clipId: e.id,
+      description: "Insert " + e.frames + " frames at the " + e.position + " of the video",
+    };
+  }
   if (e.op === "comment") {
     if (p.notes.some((n) => n.at === e.at && n.text.trim() === e.text)) {
       return;
@@ -635,6 +804,16 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
   }
   const clipId = clip.id;
   switch (e.op) {
+    case "remove":
+      return { clipId, description: "Remove clip" };
+    case "split":
+      return { clipId, description: "Split clip at frame " + e.at };
+    case "retitle":
+      return clip.card === e.text ? undefined : { clipId, description: "Edit title card" };
+    case "fade":
+      return clip.fade === e.fade
+        ? undefined
+        : { clipId, description: e.fade ? "Enable fade" : "Disable fade" };
     case "trim": {
       if (clip.frames === e.frames && clip.offset === e.offset) {
         return;
@@ -687,16 +866,15 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
 }
 
 export function prepareReply(p: Project, response: Reply, revision?: Revision) {
-  const base = p;
   const changes: Array<Change> = [];
   const edits: Reply["edits"] = [];
   const seen = new Set<string>();
-  for (const e of reply.parse(response).edits) {
+  for (const e of proposalReply.parse(response).edits) {
     const summary = describe(p, e, revision);
     if (!summary) {
       continue;
     }
-    const key = e.op === "comment" ? JSON.stringify(e) : e.op + ":" + e.id;
+    const key = "id" in e ? e.op + ":" + e.id : e.op === "portrait" ? e.op : JSON.stringify(e);
     if (seen.has(key)) {
       if (edits.some((item) => JSON.stringify(item) === JSON.stringify(e))) {
         continue;
@@ -706,16 +884,12 @@ export function prepareReply(p: Project, response: Reply, revision?: Revision) {
     seen.add(key);
     changes.push(summary);
     edits.push(e);
-    if (e.op === "move") {
-      p = reorder(p, e.id, e.index);
-    }
-  }
-  if (edits.length) {
-    apply(base, edits, revision);
+    // Interpret each operation against the cut produced by its predecessors.
+    p = apply(p, [e], revision);
   }
   const answer =
     response.edits.length && !edits.length
       ? "The timeline already matches those changes."
       : response.answer;
-  return { response: { answer, edits }, changes };
+  return { response: { answer, edits }, changes, next: p };
 }
