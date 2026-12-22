@@ -164,6 +164,7 @@ function retire() {
   previous.log.record("Clawcut", "project.closed", "Project closed");
   previous.asking?.controller.abort();
   previous.clipJob?.controller.abort();
+  previous.scrubAudio?.abort();
   previous.playback.close();
   previous.globalPlayback?.close();
   const cleanup = previous.agent.close();
@@ -1454,6 +1455,14 @@ async function request(event, action, data) {
       const project = projectSchema.parse(JSON.parse(raw));
       s.raw = raw;
       return project;
+    }
+    case "scrubAudio": {
+      const path = assetSchema.shape.path.parse(data.path);
+      const block = z.int().min(0).max(2159).parse(data.block);
+      s.scrubAudio ??= new AbortController();
+      const signal = AbortSignal.any([s.scrubAudio.signal, AbortSignal.timeout(3000)]);
+      const raw = await worker(s, { op: "scrub-audio", path, block }, signal);
+      return Buffer.from(z.string().max(320_000).parse(raw), "base64");
     }
     case "previewCard": {
       const text = projectSchema.shape.clips.element.shape.card.unwrap().parse(data.text);

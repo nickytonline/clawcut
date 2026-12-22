@@ -736,6 +736,28 @@ it("creates demo media on first launch and reopens saved edits without a model",
   }
 }, 30_000);
 
+it("decodes bounded scrub audio only from the active project's media", async () => {
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-scrub-"));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [dir] });
+    const { id } = await request("new");
+    const file = path.join(dir, "media", "tone.wav");
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=11", file]);
+    const audio = { id, path: "media/tone.wav", block: 0 };
+    const first = await request("scrubAudio", audio);
+    expect(first).toHaveLength(240_000);
+    expect(first.some((byte) => byte !== 0)).toBe(true);
+    expect(await request("scrubAudio", { ...audio, block: 1 })).toHaveLength(24_000);
+    for (const bad of [{ id: "other" }, { path: "../tone.wav" }, { block: -1 }, { block: 0.5 }]) {
+      await expect(request("scrubAudio", { ...audio, ...bad })).rejects.toThrow();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("streams only managed global audio for the current session without importing it", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");

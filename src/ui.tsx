@@ -11,7 +11,12 @@ export const playback = () =>
   createActor(
     createMachine({
       initial: "paused",
-      states: { paused: { on: { PLAY: "playing" } }, playing: { on: { STOP: "paused" } } },
+      states: {
+        paused: { on: { PLAY: "playing", SCRUB: "scrubbingPaused" } },
+        playing: { on: { STOP: "paused", SCRUB: "scrubbingPlaying" } },
+        scrubbingPaused: { on: { RELEASE: "paused", STOP: "paused" } },
+        scrubbingPlaying: { on: { RELEASE: "playing", STOP: "paused" } },
+      },
     }),
   ).start();
 export function Modal({

@@ -430,6 +430,15 @@ def process(root, job):
         directory.mkdir(exist_ok=True)
     if job["op"] == "proxy":
         return playback_proxy(root, job["path"])
+    if job["op"] == "scrub-audio":
+        path = source(root, job["path"])
+        block = job["block"]
+        if type(block) is not int or not 0 <= block < 2160:
+            raise ValueError("Invalid scrub audio position")
+        # Ten seconds of mono PCM per request, regardless of recording length.
+        raw = ff(*safe, "-ss", block * 10, "-i", path, "-map", "0:a:0", "-vn",
+                 "-t", 10, "-ac", 1, "-ar", 12000, "-f", "s16le", "pipe:1")
+        return base64.b64encode(raw).decode("ascii")
     if job["op"] == "preview-card":
         image = BytesIO()
         w, h = (540, 960) if job["portrait"] else (960, 540)

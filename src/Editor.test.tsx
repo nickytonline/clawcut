@@ -16,9 +16,14 @@ beforeEach(() => {
   };
 });
 
-const key = (key: string, ctrlKey = false) =>
+const key = (key: string, ctrlKey = false, shiftKey = false) =>
   act(async () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, shiftKey }));
+  });
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
   });
 
 it("edits, undoes, adds a note and inspects local context in the sample workspace", async () => {
@@ -381,6 +386,256 @@ const settle = () =>
       setTimeout(resolve, 25);
     });
   });
+
+function playhead(el: HTMLElement) {
+  const ruler = el.querySelector<HTMLElement>('[aria-label="Playhead"]')!;
+  ruler.setPointerCapture = vi.fn();
+  vi.spyOn(el.querySelector(".canvas")!, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 1080, 260),
+  );
+  const pointer = (type: string, clientX: number) =>
+    act(async () => {
+      ruler.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }));
+    });
+  return { pointer, frame: () => Number(ruler.getAttribute("aria-valuenow")) };
+}
+
+it("stays paused after an interrupted scrub or a release at the end", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    vi.useFakeTimers();
+    const { pointer, frame } = playhead(el);
+    for (const event of ["pointercancel", "lostpointercapture"]) {
+      await key(" ");
+      await pointer("pointerdown", 300);
+      await pointer(event, 0);
+      await pointer("pointerup", 420);
+      expect(frame()).toBe(300);
+      expect(el.querySelector('[aria-label="Play"]')).toBeTruthy();
+    }
+    await key(" ");
+    await pointer("pointerdown", 300);
+    await key("ArrowRight");
+    await pointer("pointerup", 420);
+    expect(frame()).toBe(301);
+    expect(el.querySelector('[aria-label="Play"]')).toBeTruthy();
+
+    await key(" ");
+    await pointer("pointerdown", 900);
+    await pointer("pointerup", 1100);
+    expect(frame()).toBe(1079);
+    expect(el.querySelector('[aria-label="Play"]')).toBeTruthy();
+    await key(" ");
+    expect(frame()).toBe(0);
+    await pointer("pointerdown", 180);
+    await pointer("pointerup", 180);
+    await advance(110);
+    expect(frame()).toBeGreaterThan(180);
+    expect(frame()).toBeLessThan(185);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("cues frames across a cut without rebuilding the timeline and resumes only a running preview", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  project.clips = project.clips.filter((clip) => clip.track === "video");
+  const invoke = vi.fn(async (action: string) => {
+    if (action === "bootstrap") {
+      return { id: "demo", project };
+    }
+    return action === "changed" ? false : [];
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  const media = HTMLMediaElement.prototype;
+  vi.spyOn(media, "readyState", "get").mockReturnValue(4);
+  vi.spyOn(media, "duration", "get").mockReturnValue(60);
+  const play = vi.spyOn(media, "play").mockResolvedValue(undefined);
+  const model = await import("./model");
+  const compile = vi.spyOn(model, "compile");
+  const noteFrame = vi.spyOn(model, "noteFrame");
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    vi.useFakeTimers();
+    const { pointer, frame } = playhead(el);
+    const next = el.querySelectorAll("video")[1];
+    await key(" ");
+    await pointer("pointerdown", 300);
+    play.mockClear();
+    compile.mockClear();
+    noteFrame.mockClear();
+    await pointer("pointermove", 238);
+    expect(frame()).toBe(240);
+    for (const x of [330, 359, 375, 390]) {
+      await pointer("pointermove", x);
+    }
+    expect(compile).not.toHaveBeenCalled();
+    expect(noteFrame).not.toHaveBeenCalled();
+    expect(play).not.toHaveBeenCalled();
+    expect(el.querySelector('[data-active="true"] video')).toBe(next);
+    expect(next.currentTime).toBe(1);
+    expect(frame()).toBe(390);
+    await pointer("pointerup", 420);
+    await pointer("lostpointercapture", 420);
+    expect(frame()).toBe(420);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play.mock.contexts[0]).toBe(next);
+    await advance(110);
+    expect(frame()).toBeGreaterThan(420);
+    expect(frame()).toBeLessThan(425);
+
+    await key(" ");
+    await pointer("pointerdown", 80);
+    await pointer("pointermove", 120);
+    await pointer("pointerup", 120);
+    expect(frame()).toBe(120);
+    expect(el.querySelector('[aria-label="Play"]')).toBeTruthy();
+    expect(invoke.mock.calls.some(([action]) => action === "preview")).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("remembers scrub audio, respects mute and stops samples when the playhead is released", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  project.clips[4].muted = true;
+  Object.assign(project.clips[5], { offset: 300, frames: 780 });
+  const samples = new Int16Array(120_000);
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = i % 400;
+  }
+  const read = vi.fn<(_: object) => Uint8Array>(() => new Uint8Array(samples.buffer));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", {
+    listen: vi.fn(),
+    async invoke(action: string, data: object) {
+      switch (action) {
+        case "bootstrap":
+          return { id: "demo", project };
+        case "settings":
+          return {
+            projectsDirectory: "/demo",
+            globalAssetsDirectory: "/demo/global",
+            logging: { level: "info", overridden: false },
+          };
+        case "scrubAudio":
+          return read(data);
+        case "changed":
+          return false;
+        default:
+          return [];
+      }
+    },
+  });
+  const start = vi.fn();
+  const close = vi.fn();
+  let channel: Float32Array;
+  const playbackRate = { value: 0 };
+  vi.stubGlobal(
+    "AudioContext",
+    class {
+      close = close;
+      createBuffer(_channels: number, size: number) {
+        channel = new Float32Array(size);
+        return { getChannelData: () => channel };
+      }
+      createBufferSource() {
+        return { playbackRate, connect: vi.fn(), start };
+      }
+    },
+  );
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const client = new QueryClient();
+  const render = (key: string) =>
+    act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <Editor key={key} />
+        </QueryClientProvider>,
+      ),
+    );
+  const click = (label: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  const setting = () => el.querySelector<HTMLInputElement>('[aria-keyshortcuts="Shift+S"]')!;
+  try {
+    await render("first");
+    await click("Global settings");
+    expect(setting().checked).toBe(true);
+    await act(async () => setting().click());
+    await render("second");
+    await click("Global settings");
+    expect(setting().checked).toBe(false);
+    await click("Close");
+    await settle();
+    vi.useFakeTimers();
+    const { pointer } = playhead(el);
+    await pointer("pointerdown", 30);
+    await pointer("pointermove", 60);
+    await advance(200);
+    expect(read).not.toHaveBeenCalled();
+    await key("S", false, true);
+    expect(localStorage.getItem("clawcut.scrubAudio")).toBe("true");
+    await pointer("pointermove", 90);
+    await advance(125);
+    expect(read).toHaveBeenCalledExactlyOnceWith({ id: "demo", path: "media/a5.mp3", block: 1 });
+    expect(start).toHaveBeenCalledOnce();
+    expect(playbackRate.value).toBe(3);
+    expect(channel![100]).toBeCloseTo((100 * 0.18) / 32_768, 7);
+    await pointer("pointermove", 75);
+    await advance(65);
+    expect(channel![100]).toBeCloseTo((299 * 0.18) / 32_768, 7);
+    expect(read).toHaveBeenCalledOnce();
+    await pointer("pointerup", 75);
+    expect(close).toHaveBeenCalledOnce();
+    await click("Toggle preview sound");
+    await pointer("pointerdown", 80);
+    await pointer("pointermove", 100);
+    await advance(250);
+    await pointer("pointerup", 100);
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    localStorage.removeItem("clawcut.scrubAudio");
+    el.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("plays a reordered cut immediately and preloads the full still across edits and undo", async () => {
   const { sample } = await import("./sample");

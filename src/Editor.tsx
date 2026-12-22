@@ -86,6 +86,16 @@ import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
 import { useProjectSave } from "./useProjectSave";
 import { createMediaStore } from "./media-store";
+import { ScrubAudio } from "./ScrubAudio";
+
+const scrubAudioKey = "clawcut.scrubAudio";
+function initialScrubAudio() {
+  try {
+    return localStorage.getItem(scrubAudioKey) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
 const loggingSettings = z.object({ level: logLevel, overridden: z.boolean() });
@@ -187,16 +197,36 @@ export function Editor() {
   const [bottom, B] = useState(298);
   const [full, expand] = useState(false),
     [muted, mute] = useState(false);
+  const [scrubAudio, setScrubAudio] = useState(initialScrubAudio);
+  const [scrubNotice, setScrubNotice] = useState("");
+  function changeScrubAudio(enabled: boolean) {
+    setScrubAudio(enabled);
+    try {
+      localStorage.setItem(scrubAudioKey, String(enabled));
+    } catch {
+      // Keep the preference for this window if device storage is unavailable.
+    }
+  }
+  useEffect(() => {
+    if (scrubNotice) {
+      const timer = setTimeout(() => setScrubNotice(""), 1600);
+      return () => clearTimeout(timer);
+    }
+  }, [scrubNotice]);
   const [actor] = useState(playback);
-  const playing = useSyncExternalStore(
+  const mode = useSyncExternalStore(
     (fn) => {
       const sub = actor.subscribe(fn);
       return () => sub.unsubscribe();
     },
-    () => actor.getSnapshot().value === "playing",
+    () => actor.getSnapshot().value,
   );
-  // Only the player and time displays need to update on every desktop frame.
-  const at = useStore(clock, (frame) => (playing && id ? undefined : frame)) ?? clock.getState();
+  const playing = mode === "playing";
+  const scrubbing = mode === "scrubbingPaused" || mode === "scrubbingPlaying";
+  const hearScrub = scrubbing && scrubAudio && !muted;
+  // During playback and scrubbing only the preview and time displays follow each desktop frame.
+  const at =
+    useStore(clock, (frame) => (id && mode !== "paused" ? undefined : frame)) ?? clock.getState();
   const bootstrapped = useRef(false);
   const [compare, setCompare] = useState(0);
   const [review] = useState(createMediaStore);
@@ -308,14 +338,27 @@ export function Editor() {
     const timer = setTimeout(resetExport, 3000);
     return () => clearTimeout(timer);
   }, [exported, resetExport]);
-  const startFrame = useRef(at);
   const stop = useCallback(() => {
     actor.send({ type: "STOP" });
   }, [actor]);
+  function movePlayhead(frame: number) {
+    setAt(Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame))));
+  }
   function seek(frame: number) {
     stop();
-    const next = Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame)));
-    setAt(next);
+    movePlayhead(frame);
+  }
+  function scrub(phase: "start" | "move" | "end", frame: number) {
+    if (phase === "start") {
+      actor.send({ type: "SCRUB" });
+    } else if (!scrubbing) {
+      // Another command interrupted the drag.
+      return;
+    }
+    movePlayhead(frame);
+    if (phase === "end") {
+      actor.send({ type: clock.getState() >= duration - 1 ? "STOP" : "RELEASE" });
+    }
   }
   function showNotes() {
     library.setOpen(true);
@@ -336,12 +379,12 @@ export function Editor() {
       stop();
       return;
     }
-    if (!duration) {
+    if (!duration || mode !== "paused") {
       return;
     }
-    const frame = clock.getState();
-    startFrame.current = frame >= duration - 1 ? 0 : frame;
-    setAt(startFrame.current);
+    if (clock.getState() >= duration - 1) {
+      setAt(0);
+    }
     actor.send({ type: "PLAY" });
   }
   useEffect(() => {
@@ -349,9 +392,10 @@ export function Editor() {
       return;
     }
     const start = performance.now();
+    const startFrame = clock.getState();
     let handle = 0;
     function tick(now: number) {
-      const frame = startFrame.current + Math.floor(((now - start) * fps) / 1000);
+      const frame = startFrame + Math.floor(((now - start) * fps) / 1000);
       setAt(Math.min(frame, duration - 1));
       if (frame >= duration) {
         stop();
@@ -361,7 +405,7 @@ export function Editor() {
     }
     handle = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(handle);
-  }, [playing, duration, stop, id, setAt]);
+  }, [playing, duration, stop, id, setAt, clock]);
   function applyProject(next: Project) {
     setAt(Math.max(0, Math.min(clock.getState(), compile(next).duration - 1)));
     if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
@@ -691,6 +735,11 @@ export function Editor() {
     }
   }
   function command(action: string) {
+    if (action === "scrubAudio") {
+      changeScrubAudio(!scrubAudio);
+      setScrubNotice(scrubAudio ? "Scrub audio off" : "Scrub audio on");
+      return;
+    }
     fail("");
     try {
       if (busy) {
@@ -812,6 +861,13 @@ export function Editor() {
         return;
       }
       if (target?.matches("button") && [" ", "Enter"].includes(e.key)) {
+        return;
+      }
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!e.repeat) {
+          onCommand("scrubAudio");
+        }
         return;
       }
       const action =
@@ -1036,7 +1092,7 @@ export function Editor() {
             command={command}
             audioPreview={
               id && library.open && !full
-                ? { session: id, playing, pauseTimeline: stop }
+                ? { session: id, playing: playing || hearScrub, pauseTimeline: stop }
                 : undefined
             }
             globalAssets={globals.data}
@@ -1122,6 +1178,7 @@ export function Editor() {
             </div>
           </div>
           <div className="stage" aria-label="Video preview">
+            {id && hearScrub && <ScrubAudio id={id} plan={plan} clock={clock} />}
             {duration === 0 ? (
               <button type="button" className="empty" onClick={() => command("import")}>
                 <Film />
@@ -1255,6 +1312,7 @@ export function Editor() {
         />
         <Timeline
           p={shown}
+          plan={plan}
           proposed={reviewing ? undefined : pending?.next}
           working={job?.phase === "running" ? job.clipId : undefined}
           selected={selected}
@@ -1265,6 +1323,8 @@ export function Editor() {
           openNote={openNote}
           clock={clock}
           seek={seek}
+          scrub={scrub}
+          cancelScrub={stop}
           command={command}
           add={add}
           edit={edit}
@@ -1272,6 +1332,11 @@ export function Editor() {
         />
       </div>
       {!modal && errorBox}
+      {!modal && scrubNotice && !problem && !audioNotice && (
+        <div role="status" className="notice pointer-events-none bg-zinc-900">
+          {scrubNotice}
+        </div>
+      )}
       {!modal && audioNotice && (
         <button className="notice" type="button" onClick={() => setAudioNotice("")}>
           <span role="status">{audioNotice}</span> · Dismiss
@@ -1506,6 +1571,22 @@ export function Editor() {
               </p>
               {autosave.error && <p role="alert">{autosave.error}</p>}
             </section>
+            <section className="mt-5 border-t border-zinc-700 pt-4">
+              <label className="flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  aria-describedby="scrub-audio-description"
+                  aria-keyshortcuts="Shift+S"
+                  checked={scrubAudio}
+                  onChange={(event) => changeScrubAudio(event.target.checked)}
+                />
+                Play audio while scrubbing
+              </label>
+              <p id="scrub-audio-description" className="mt-1 text-zinc-300">
+                Hear audio as you drag the playhead unless the preview is muted. Toggle with
+                <kbd className="ml-1">Shift + S</kbd>.
+              </p>
+            </section>
             {logging && <LogLevelSetting initial={logging} />}
           </>,
         )}
@@ -1537,6 +1618,7 @@ export function Editor() {
           "Keyboard shortcuts",
           Object.entries({
             ...keys,
+            "Shift + S": "toggle audio while scrubbing",
             "Shift + F10": "asset or timeline menu",
             F2: "rename focused asset",
             "↑ / ↓": "agent prompt history (start empty)",

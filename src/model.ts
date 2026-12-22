@@ -209,8 +209,8 @@ export function compile(p: Project) {
     clips,
   };
 }
-export function noteFrame(p: Project, n: Note) {
-  return compile(p).clips.find((c) => c.id === n.clip)?.start ?? n.at;
+export function noteFrame(p: Project, n: Note, plan = compile(p)) {
+  return plan.clips.find((c) => c.id === n.clip)?.start ?? n.at;
 }
 export function linkedPair(p: Project, target: string) {
   const audio = p.clips.find((c) => c.linkedTo && (c.id === target || c.linkedTo === target));

@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import { Timecode } from "./TimelinePreview";
 import type { Playhead } from "./TimelinePreview";
 import { ContextMenu } from "@base-ui/react/context-menu";
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import {
   AudioLines,
   Link2,
@@ -25,17 +25,8 @@ import {
   Diamond,
 } from "lucide-react";
 import { audioRows } from "./audio";
-import {
-  linkedPair,
-  updateClip,
-  compile,
-  fps,
-  noteFrame,
-  time,
-  reorder,
-  shiftedHold,
-} from "./model";
-import type { Project, Clip, Asset } from "./model";
+import { linkedPair, updateClip, fps, noteFrame, time, reorder, shiftedHold } from "./model";
+import type { Project, Clip, Asset, compile } from "./model";
 import { Button, Wave, isElement } from "./ui";
 function PlayheadSlider({ clock, ...props }: ComponentProps<"div"> & { clock: Playhead }) {
   const at = useStore(clock);
@@ -60,10 +51,13 @@ function PlayheadLine({ clock, total, zoom }: { clock: Playhead; total: number; 
 }
 export function Timeline({
   p,
+  plan,
   proposed,
   working,
   clock,
   seek,
+  scrub,
+  cancelScrub,
   select,
   openNote,
   activeNoteId,
@@ -76,10 +70,13 @@ export function Timeline({
   edit,
 }: {
   p: Project;
+  plan: ReturnType<typeof compile>;
   proposed?: Project;
   working?: string;
   clock: Playhead;
   seek: (f: number) => void;
+  scrub: (phase: "start" | "move" | "end", frame: number) => void;
+  cancelScrub: () => void;
   select: (id: string | undefined, batch?: Array<string>) => void;
   batch: Array<string>;
   extract: (clipIds: Array<string>) => void;
@@ -94,7 +91,18 @@ export function Timeline({
   const [zoom, setZoom] = useState(1),
     [snap, setSnap] = useState(true);
   const ref = useRef<HTMLDivElement>(null);
-  const plan = compile(p);
+  const scrubPointer = useRef<number | null>(null);
+  function cancelDrag({ pointerId }: React.PointerEvent) {
+    if (scrubPointer.current === pointerId) {
+      scrubPointer.current = null;
+      cancelScrub();
+    }
+  }
+  const noteFrames = useMemo(() => p.notes.map((n) => noteFrame(p, n, plan)), [p, plan]);
+  const snapFrames = useMemo(
+    () => [...plan.clips.map((c) => c.start), ...p.markers.map((m) => m.at), ...noteFrames],
+    [plan, p.markers, noteFrames],
+  );
   const [trim, setTrim] = useState<{ id: string; from: number; to: number }>();
   const total = Math.max(plan.duration, ...plan.clips.map((c) => c.start + c.frames), fps * 5);
   const at = clock.getState();
@@ -106,12 +114,10 @@ export function Timeline({
       return 0;
     }
     const f = Math.max(0, Math.round(((x - box.left) / box.width) * total));
-    const near = [
-      ...plan.clips.map((c) => c.start),
-      ...p.markers.map((m) => m.at),
-      ...p.notes.map((n) => noteFrame(p, n)),
-    ].find((t) => (Math.abs(t - f) * box.width) / total < 6);
-    return snap ? (near ?? f) : f;
+    if (!snap) {
+      return f;
+    }
+    return snapFrames.find((t) => (Math.abs(t - f) * box.width) / total < 6) ?? f;
   }
   const picked = plan.clips.find((c) => c.id === selected);
   const pickedPair = picked && linkedPair(p, picked.id);
@@ -346,17 +352,26 @@ export function Timeline({
                   aria-valuemin={0}
                   aria-valuemax={Math.max(0, plan.duration - 1)}
                   onPointerDown={(e) => {
-                    if (e.button !== 0 || e.ctrlKey) {
+                    if (e.button !== 0 || e.ctrlKey || scrubPointer.current !== null) {
                       return;
                     }
                     e.currentTarget.setPointerCapture(e.pointerId);
-                    seek(position(e.clientX));
+                    scrubPointer.current = e.pointerId;
+                    scrub("start", position(e.clientX));
                   }}
                   onPointerMove={(e) => {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      seek(position(e.clientX));
+                    if (scrubPointer.current === e.pointerId) {
+                      scrub("move", position(e.clientX));
                     }
                   }}
+                  onPointerUp={(e) => {
+                    if (scrubPointer.current === e.pointerId) {
+                      scrubPointer.current = null;
+                      scrub("end", position(e.clientX));
+                    }
+                  }}
+                  onPointerCancel={cancelDrag}
+                  onLostPointerCapture={cancelDrag}
                 >
                   {Array.from({ length: Math.ceil(total / fps / step) }, (_, i) => (
                     <span key={i} style={{ left: percent(i * step * fps) }}>
@@ -378,19 +393,19 @@ export function Timeline({
                     <Diamond fill="currentColor" />
                   </button>
                 ))}
-                {p.notes.map((n) => (
+                {p.notes.map((n, i) => (
                   <button
                     type="button"
                     key={n.id}
                     className="pin"
-                    data-frame={noteFrame(p, n)}
+                    data-frame={noteFrames[i]}
                     aria-current={n.id === activeNoteId ? "true" : undefined}
                     title={"Edit note · " + n.text}
                     aria-label={n.text}
-                    style={{ left: "clamp(10px, " + percent(noteFrame(p, n)) + ", 100% - 10px)" }}
+                    style={{ left: "clamp(10px, " + percent(noteFrames[i]) + ", 100% - 10px)" }}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => {
-                      seek(noteFrame(p, n));
+                      seek(noteFrames[i]);
                       openNote(n.id);
                     }}
                   >
