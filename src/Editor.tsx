@@ -53,6 +53,8 @@ import {
   unlink,
   projectSchema,
   logLevel,
+  exportResolution,
+  defaultExportResolution,
   assetSchema,
   reportSchema,
   addClip,
@@ -325,6 +327,26 @@ export function Editor() {
     !!busy || !!external.data,
     fail,
   );
+  const resolution = useQuery({
+    queryKey: ["exportResolution"],
+    enabled: !!desktop,
+    networkMode: "always",
+    retry: false,
+    staleTime: Infinity,
+    queryFn: async () =>
+      z
+        .object({ exportResolution: exportResolution.default(defaultExportResolution) })
+        .parse(await window.desktop.invoke("settings")).exportResolution,
+  });
+  const saveResolution = useMutation({
+    networkMode: "always",
+    mutationFn: async (value: string) =>
+      exportResolution.parse(
+        await window.desktop.invoke("setExportResolution", { resolution: value }),
+      ),
+    onSuccess: (value) => client.setQueryData(["exportResolution"], value),
+  });
+  const preferredResolution = resolution.data ?? defaultExportResolution;
   const render = useMutation({
     mutationFn: async (options: ExportOptions) =>
       reportSchema.nullable().parse(await invoke("export", { project: p, options })),
@@ -1637,6 +1659,23 @@ export function Editor() {
                 <kbd className="ml-1">Shift + S</kbd>.
               </p>
             </section>
+            <section className="mt-5 border-t border-zinc-700 pt-4">
+              <label className="row font-semibold">
+                Default export resolution
+                <select
+                  value={preferredResolution}
+                  disabled={resolution.isLoading || saveResolution.isPending}
+                  onChange={(event) => saveResolution.mutate(event.target.value)}
+                >
+                  {exportResolution.options.map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {saveResolution.isError && <p role="alert">Couldn’t save the export resolution.</p>}
+            </section>
             {logging && <LogLevelSetting initial={logging} />}
           </>,
         )}
@@ -1962,12 +2001,24 @@ export function Editor() {
         dialog(
           "Export video",
           <ExportForm
+            portrait={p.portrait}
+            preferredResolution={preferredResolution}
+            loading={resolution.isLoading || saveResolution.isPending}
             audio={plan.clips.some((clip) => clip.audio && clip.start < duration)}
             markers={p.markers.some((m) => m.kind === "phrase" && m.at < duration && m.text.trim())}
             cancel={() => show("")}
-            submit={(options) => {
+            submit={(options, remember) => {
               show("");
-              render.mutate(options);
+              render.mutate(options, {
+                onSuccess: (report) => {
+                  if (report && remember && options.resolution) {
+                    saveResolution.mutate(options.resolution, {
+                      onError: () =>
+                        fail("Video exported, but the default resolution couldn’t be saved."),
+                    });
+                  }
+                },
+              });
             }}
           />,
         )}

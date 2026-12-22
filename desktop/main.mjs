@@ -32,6 +32,8 @@ import {
   inspectClipIntent,
   visualRecipe,
   exportOptions,
+  defaultExportResolution,
+  exportResolution,
   reportSchema,
 } from "../out/model.js";
 import { sequenceIntent } from "../out/composition.js";
@@ -307,12 +309,19 @@ async function readSettings() {
         .refine(path.isAbsolute)
         .safeParse(settings.globalAssetsDirectory).data,
       autosave: settings.autosave !== false,
+      exportResolution: exportResolution
+        .catch(defaultExportResolution)
+        .parse(settings.exportResolution),
       mcpAlways: settings.mcpAlways === true,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
       logLevel: logLevel.safeParse(settings.logLevel).data,
     };
   } catch {
-    return { projectsDirectory: defaultProjectsDirectory(), autosave: true };
+    return {
+      projectsDirectory: defaultProjectsDirectory(),
+      autosave: true,
+      exportResolution: defaultExportResolution,
+    };
   }
 }
 let settingsWrite = Promise.resolve();
@@ -964,9 +973,48 @@ async function exportLogs(s, data, logsWindow) {
 
 // Only the native picker supplies the destination. The worker still renders
 // the versioned project copy and never receives an external path.
+async function confirmUpscaling(s, project, plan) {
+  if (!plan.clips.some((clip) => clip.track === "video" && clip.asset)) {
+    return true;
+  }
+  const warnings = z
+    .array(
+      z.object({
+        asset: z.string(),
+        width: z.int().positive(),
+        height: z.int().positive(),
+      }),
+    )
+    .parse(await worker(s, { op: "check-resolution", plan }));
+  if (session !== s || !warnings.length) {
+    return session === s;
+  }
+  const lines = warnings.slice(0, 6).map(({ asset, width, height }) => {
+    const name = project.assets.find((item) => item.id === asset)?.name ?? asset;
+    return name.replaceAll(/\s+/gu, " ").slice(0, 64) + " · " + width + " × " + height;
+  });
+  if (warnings.length > lines.length) {
+    lines.push("… and " + (warnings.length - lines.length) + " more");
+  }
+  const { response } = await dialog.showMessageBox(win, {
+    type: "warning",
+    message: "Upscale media for this " + plan.width + " × " + plan.height + " export?",
+    detail:
+      "The following sources will be enlarged and may look soft. The MP4 will still use the selected resolution.\n\n" +
+      lines.join("\n"),
+    buttons: ["Cancel", "Export anyway"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return response === 1 && session === s;
+}
+
 async function exportVideo(s, project, plan, options) {
   if (!plan.duration) {
     throw Error("Add a video clip or card before exporting.");
+  }
+  if (!(await confirmUpscaling(s, project, plan))) {
+    return null;
   }
   const name = project.name.replaceAll(/[\\/:*?"<>|\p{Cc}]/gu, "-").replace(/\.mp4$/i, "");
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
@@ -1134,6 +1182,10 @@ async function request(event, action, data) {
       globalAssetsDirectory: settings.globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
       logging: loggingSettings(),
     };
+  }
+  if (action === "setExportResolution") {
+    const resolution = exportResolution.parse(data?.resolution);
+    return (await updateSettings({ exportResolution: resolution })).exportResolution;
   }
   if (action === "setAutosave") {
     return (await updateSettings({ autosave: z.boolean().parse(data?.enabled) })).autosave;
@@ -2239,10 +2291,11 @@ async function request(event, action, data) {
     }
     s.exporting = true;
     try {
-      const options = exportOptions.parse(
+      const { resolution, ...options } = exportOptions.parse(
         data.options === undefined ? { formats: [], source: "audio" } : data.options,
       );
-      return await exportVideo(s, p, compile(p), options);
+      const size = resolution ?? (await readSettings()).exportResolution;
+      return await exportVideo(s, p, compile(p, size), options);
     } finally {
       s.exporting = false;
     }

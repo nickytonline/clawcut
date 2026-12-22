@@ -36,6 +36,23 @@ class MediaTest(TestCase):
             self.assertEqual("fade=in:s=12:n=14" in filters, fade in (True, "in"))
             self.assertEqual("fade=out:s=104:n=14" in filters, fade in (True, "out"))
 
+    def test_resolution_checks_consider_placement_and_ignore_nonvisual_tracks(self):
+        from unittest.mock import patch
+        from backend.media import upscaled_sources
+        (self.root / "media/demo.mp4").touch()
+        clip = dict(track="video", asset="demo", path="media/demo.mp4", layout="fit")
+        plan = dict(width=2160, height=3840, clips=[
+            dict(track="video", card="Title"), dict(track="voice"), clip, dict(clip, layout="inset")])
+        with patch("backend.media.probe", return_value=dict(width=3840, height=2160)) as probe_file:
+            self.assertEqual(upscaled_sources(self.root, plan), [])
+            probe_file.assert_called_once()
+            plan["clips"].extend([dict(clip, layout="fill")] * 2)
+            self.assertEqual(upscaled_sources(self.root, plan),
+                             [dict(asset="demo", width=3840, height=2160)])
+        plan["clips"] = [dict(clip, layout="inset")]
+        with patch("backend.media.probe", return_value=dict(width=1944, height=3456)):
+            self.assertEqual(upscaled_sources(self.root, plan), [])
+
     def test_render(self):
         ff("-f", "lavfi", "-i", "testsrc2=s=240x120:r=30:d=1",
            "-f", "lavfi", "-i", "sine=duration=1", self.root/"media/demo.mp4")

@@ -311,6 +311,7 @@ it("exports an MP4 to the native picker destination and preserves project histor
     shell.saveDialog.mockResolvedValueOnce({ filePath: destination });
     const report = await render();
     expect(report.version).toBe("v001");
+    expect(report.checks[0]).toContain("3840 × 2160");
     const bytes = await fs.readFile(destination + ".mp4");
     expect(bytes.toString("ascii", 4, 8)).toBe("ftyp");
     expect(await fs.readFile(path.join(folder, "exports/v001/video.mp4"))).toEqual(bytes);
@@ -347,7 +348,9 @@ it("exports an MP4 to the native picker destination and preserves project histor
     expect(await fs.readdir(path.join(folder, "exports"))).toEqual(["v001"]);
     shell.remote.mockResolvedValueOnce({ response: 1 });
     shell.saveDialog.mockResolvedValueOnce({ filePath: upload + ".MP4" });
-    const bundle = await render(options);
+    await expect(render({ ...options, resolution: "8K" })).rejects.toThrow();
+    const bundle = await render({ ...options, resolution: "1440p" });
+    expect(bundle.checks[0]).toContain("2560 × 1440");
     expect(bundle.sidecars).toEqual(options);
     expect(bundle.version).toBe("v002");
     for (const ext of ["MP4", ...options.formats]) {
@@ -373,6 +376,58 @@ it("exports an MP4 to the native picker destination and preserves project histor
     expect(await fs.readFile(upload + ".MP4")).not.toEqual(bytes);
     expect(await fs.readFile(upload + ".txt", "utf8")).toBe("Demo & test\n");
     expect(await fs.readFile(path.join(folder, "exports/v001/video.mp4"))).toEqual(bytes);
+  } finally {
+    shell.remote.mockClear();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("checks the original footage and requires confirmation before upscaling", async () => {
+  await import("./main.mjs");
+  const root = await fs.mkdtemp(path.join(tmpdir(), "clawcut-upscale-"));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    const folder = path.join(root, "Demo");
+    await fs.mkdir(folder);
+    const source = path.join(root, "Take.mp4");
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=s=1080x1920:r=30:d=0.2",
+      source,
+    ]);
+    shell.dialog
+      .mockResolvedValueOnce({ filePaths: [folder] })
+      .mockResolvedValueOnce({ filePaths: [source] });
+    const { id, project: empty } = await request("new");
+    const [asset] = await request("import", { id });
+    const project = addClip({ ...empty, portrait: true, assets: [asset] }, asset, "video");
+    const render = (resolution) =>
+      request("export", { id, project, options: { formats: [], source: "audio", resolution } });
+    shell.remote.mockClear();
+    shell.saveDialog.mockClear();
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    expect(await render("4K")).toBeNull();
+    expect(shell.remote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        message: expect.stringContaining("2160 × 3840"),
+        detail: expect.stringContaining("Take.mp4 · 1080 × 1920"),
+        buttons: ["Cancel", "Export anyway"],
+        defaultId: 0,
+      }),
+    );
+    expect(shell.saveDialog).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(folder, "exports"))).toEqual([]);
+    shell.remote.mockResolvedValueOnce({ response: 1 });
+    shell.saveDialog.mockResolvedValueOnce({ filePath: path.join(root, "large.mp4") });
+    expect((await render("4K")).checks[0]).toContain("2160 × 3840");
+    shell.saveDialog.mockResolvedValueOnce({ filePath: path.join(root, "native.mp4") });
+    expect((await render("1080p")).checks[0]).toContain("1080 × 1920");
+    expect(shell.remote).toHaveBeenCalledTimes(2);
   } finally {
     shell.remote.mockClear();
     await fs.rm(root, { recursive: true, force: true });
@@ -1276,6 +1331,9 @@ it("remembers explicit provider choices independently of the project and project
   const request = shell.request.bind(null, shell.event);
   try {
     expect((await request("settings")).modelChoice).toBeUndefined();
+    expect((await request("settings")).exportResolution).toBe("4K");
+    await expect(request("setExportResolution", { resolution: "8K" })).rejects.toThrow();
+    expect(await request("setExportResolution", { resolution: "1080p" })).toBe("1080p");
     expect((await request("settings")).autosave).toBe(true);
     await expect(request("setAutosave", { enabled: "false" })).rejects.toThrow();
     expect(await request("setAutosave", { enabled: false })).toBe(false);
@@ -1302,6 +1360,7 @@ it("remembers explicit provider choices independently of the project and project
       globalAssetsDirectory: path.join(app.getPath("documents"), "Clawcut", "global-assets"),
       lastProject: await fs.realpath(path.join(dir, "project")),
       autosave: false,
+      exportResolution: "1080p",
       modelChoice: "@chatgpt/gpt-5.5",
       mcpAlways: true,
       logLevel: "debug",

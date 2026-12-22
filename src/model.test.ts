@@ -18,6 +18,26 @@ import {
 } from "./model";
 import { sample } from "./sample";
 describe("project operations", () => {
+  it("changes only the output dimensions for each export resolution", () => {
+    for (const portrait of [false, true]) {
+      const project = { ...sample(), portrait };
+      const preview = compile(project);
+      expect(compile(project, "1080p")).toEqual(preview);
+      expect(preview).toMatchObject(
+        portrait ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 },
+      );
+      for (const [resolution, width, height] of [
+        ["1440p", 2560, 1440],
+        ["4K", 3840, 2160],
+      ] as const) {
+        expect(compile(project, resolution)).toEqual({
+          ...preview,
+          width: portrait ? height : width,
+          height: portrait ? width : height,
+        });
+      }
+    }
+  });
   it("round-trips friendly names without changing the render plan or losing the source name", () => {
     const p = sample();
     const first = p.assets[0];

@@ -235,7 +235,19 @@ export const time = (f: number) =>
   [Math.floor(f / 108_000), Math.floor(f / 1800) % 60, Math.floor(f / 30) % 60, Math.floor(f) % 30]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
-export function compile(p: Project) {
+export const exportResolution = z.enum(["1080p", "1440p", "4K"]);
+export type ExportResolution = z.infer<typeof exportResolution>;
+export const defaultExportResolution = "4K";
+export function exportDimensions(resolution: ExportResolution, portrait: boolean) {
+  const [long, short] = {
+    "1080p": [1920, 1080],
+    "1440p": [2560, 1440],
+    "4K": [3840, 2160],
+  }[resolution];
+  return portrait ? { width: short, height: long } : { width: long, height: short };
+}
+
+export function compile(p: Project, resolution: ExportResolution = "1080p") {
   let duration = 0;
   const starts = new Map<string, number>();
   for (const c of p.clips) {
@@ -267,8 +279,7 @@ export function compile(p: Project) {
   return {
     fps,
     duration,
-    width: p.portrait ? 1080 : 1920,
-    height: p.portrait ? 1920 : 1080,
+    ...exportDimensions(resolution, p.portrait),
     clips,
   };
 }
@@ -990,12 +1001,15 @@ export function context(
   });
 }
 export const sidecarFormat = z.enum(["srt", "vtt", "txt"]);
-export const exportOptions = z.strictObject({
+const sidecarOptions = z.strictObject({
   formats: z
     .array(sidecarFormat)
     .max(3)
     .refine((formats) => new Set(formats).size === formats.length),
   source: z.enum(["audio", "markers"]),
+});
+export const exportOptions = sidecarOptions.extend({
+  resolution: exportResolution.optional(),
 });
 export type ExportOptions = z.infer<typeof exportOptions>;
 export const reportSchema = z.object({
@@ -1003,7 +1017,7 @@ export const reportSchema = z.object({
   created: z.string(),
   checks: z.array(z.string()),
   beats: z.array(z.int()),
-  sidecars: exportOptions.optional(),
+  sidecars: sidecarOptions.optional(),
   captionError: z.string().optional(),
   project: projectSchema,
 });

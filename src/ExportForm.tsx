@@ -1,21 +1,30 @@
 import { useState } from "react";
 import { Film } from "lucide-react";
-import { sidecarFormat } from "./model";
-import type { ExportOptions } from "./model";
+import { exportDimensions, exportResolution, sidecarFormat } from "./model";
+import type { ExportOptions, ExportResolution } from "./model";
 
 const labels = { srt: "SRT captions", vtt: "WebVTT captions", txt: "Plain text transcript" };
 
 export function ExportForm({
+  portrait,
+  preferredResolution,
+  loading,
   audio,
   markers,
   submit,
   cancel,
 }: {
+  portrait: boolean;
+  preferredResolution: ExportResolution;
+  loading: boolean;
   audio: boolean;
   markers: boolean;
-  submit: (options: ExportOptions) => void;
+  submit: (options: ExportOptions, remember: boolean) => void;
   cancel: () => void;
 }) {
+  const [selection, setSelection] = useState<ExportResolution>();
+  const resolution = selection ?? preferredResolution;
+  const [remember, setRemember] = useState(false);
   const [formats, setFormats] = useState<ExportOptions["formats"]>([]);
   const [useMarkers, setUseMarkers] = useState(false);
   const all = formats.length === sidecarFormat.options.length;
@@ -24,12 +33,47 @@ export function ExportForm({
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        submit({ formats, source: fromMarkers ? "markers" : "audio" });
+        submit(
+          { resolution, formats, source: fromMarkers ? "markers" : "audio" },
+          remember && resolution !== preferredResolution,
+        );
       }}
     >
       <div className="flex items-center gap-2 font-medium">
         <Film size={16} /> MP4 video
       </div>
+      <label className="mt-3">
+        Resolution
+        <select
+          value={resolution}
+          disabled={loading}
+          onChange={(event) => {
+            setSelection(exportResolution.parse(event.target.value));
+            setRemember(false);
+          }}
+        >
+          {exportResolution.options.map((value) => {
+            const { width, height } = exportDimensions(value, portrait);
+            return (
+              <option key={value} value={value}>
+                {value} · {width} × {height}
+                {value === preferredResolution ? " (default)" : ""}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      {resolution !== preferredResolution && (
+        <label className="cursor-pointer">
+          <input
+            type="checkbox"
+            className="mr-2 align-middle"
+            checked={remember}
+            onChange={(event) => setRemember(event.target.checked)}
+          />
+          Make {resolution} my default for all projects
+        </label>
+      )}
       <p className="mt-2 mb-4 text-[var(--dim)]">
         Additional files use the same name and folder as the video.
       </p>
@@ -89,7 +133,7 @@ export function ExportForm({
         <button type="button" className="soft" onClick={cancel}>
           Cancel
         </button>
-        <button type="submit" className="primary">
+        <button type="submit" className="primary" disabled={loading}>
           Choose location…
         </button>
       </div>

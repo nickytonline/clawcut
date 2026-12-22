@@ -18,13 +18,13 @@ def hardware_available():
         return False
 
 
-def encode(ff, inputs, outputs, path, preview=False):
+def encode(ff, inputs, outputs, path, preview=False, *, short_edge=1080):
     # The output directory is always freshly created by the worker. Keep a
     # failed hardware attempt separate from the final, no-overwrite path.
     if hardware_available():
         attempt = Path(path).with_suffix(".hardware.mp4")
         codec = ["-c:v", "h264_videotoolbox", "-allow_sw", "0", "-b:v",
-                 "5M" if preview else "18M", "-pix_fmt", "yuv420p"]
+                 "5M" if preview else {1440: "32M", 2160: "60M"}.get(short_edge, "18M"), "-pix_fmt", "yuv420p"]
         try:
             ff(*inputs, *codec, *outputs, attempt)
         except ValueError:

@@ -103,7 +103,15 @@ last until you close or reload the page.
    press ⌘/Ctrl+S to save immediately. If the file changes outside Clawcut,
    the editor offers to reload it and refuses to overwrite it. Replace
    media inside the editor so metadata stays current.
-6. Choose **Export** (⌘/Ctrl+E). Leave the boxes unchecked for MP4 only, or
+6. Choose **Export** (⌘/Ctrl+E). Select **1080p**, **1440p** or **4K**
+   (the initial default). The menu shows the dimensions for your project's
+   orientation. To reuse a different size across projects on this device,
+   select **Make … my default** before exporting or change **Global settings →
+   Default export resolution**. A cancelled export keeps your previous default.
+   Clawcut checks the original footage and stills against their timeline layouts.
+   If a source needs enlargement, choose **Cancel** or **Export anyway**.
+   A higher resolution cannot restore missing detail.
+   Leave the caption and transcript boxes unchecked for MP4 only, or
    add SRT captions, WebVTT captions and a plain text transcript in any
    combination. **Select all** includes all three. Click **Choose location…**
    and pick an MP4 name. For `demo.mp4`, the additional files are

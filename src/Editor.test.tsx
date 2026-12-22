@@ -984,6 +984,7 @@ it("selects upload files from the toolbar and File menu before opening the nativ
   const pending = new Promise<typeof report>((resolve) => {
     finish = resolve;
   });
+  const remember = vi.fn<(data: unknown) => string>().mockReturnValue("1440p");
   const renderVideo = vi
     .fn<(data: unknown) => Promise<typeof report | null>>()
     .mockResolvedValueOnce(null)
@@ -994,6 +995,15 @@ it("selects upload files from the toolbar and File menu before opening the nativ
       switch (action) {
         case "bootstrap":
           return { id: "demo", project };
+        case "settings":
+          return {
+            exportResolution: "4K",
+            projectsDirectory: "/demo",
+            globalAssetsDirectory: "/demo/global",
+            logging: { level: "info", overridden: false },
+          };
+        case "setExportResolution":
+          return remember(data);
         case "export":
           return renderVideo(data);
         case "reports":
@@ -1028,32 +1038,50 @@ it("selects upload files from the toolbar and File menu before opening the nativ
       )!;
       await act(async () => control.click());
     };
+    const resolution = () => el.querySelector<HTMLSelectElement>("dialog select")!;
+    const changeResolution = (value: string) =>
+      act(async () => {
+        resolution().value = value;
+        resolution().dispatchEvent(new Event("change", { bubbles: true }));
+      });
     await act(async () => button.click());
+    expect(resolution().value).toBe("4K");
+    expect(resolution().textContent).toContain("3840 × 2160");
+    await changeResolution("1080p");
     await choose("Cancel");
     expect(renderVideo).not.toHaveBeenCalled();
     await act(async () => button.click());
     expect(el.querySelectorAll("dialog input:checked")).toHaveLength(0);
+    expect(resolution().value).toBe("4K");
+    await changeResolution("1080p");
+    await act(async () => el.querySelector<HTMLInputElement>("dialog input")!.click());
     await choose("Choose location…");
     await settle();
     expect(renderVideo).toHaveBeenCalledWith({
       id: "demo",
       project,
-      options: { formats: [], source: "audio" },
+      options: { resolution: "1080p", formats: [], source: "audio" },
     });
     expect(el.querySelector("dialog, [role=alert]")).toBeNull();
     expect(button.textContent).toBe("Export");
     await act(async () => dispatch("export"));
+    expect(resolution().value).toBe("4K");
+    expect(remember).not.toHaveBeenCalled();
     await choose("Select all");
     expect(el.querySelectorAll("dialog input:checked")).toHaveLength(3);
     await choose("Clear all");
     const boxes = el.querySelectorAll<HTMLInputElement>("dialog input");
     await act(async () => boxes[1].click());
+    await changeResolution("1440p");
+    expect(el.querySelector("dialog")?.textContent).toContain("Make 1440p my default");
+    await act(async () => el.querySelector<HTMLInputElement>("dialog input")!.click());
     await choose("Choose location…");
+    expect(remember).not.toHaveBeenCalled();
     await settle();
     expect(renderVideo).toHaveBeenLastCalledWith({
       id: "demo",
       project,
-      options: { formats: ["vtt"], source: "audio" },
+      options: { resolution: "1440p", formats: ["vtt"], source: "audio" },
     });
     expect(button.disabled).toBe(true);
     expect(button.textContent).toBe("Exporting…");
@@ -1061,8 +1089,21 @@ it("selects upload files from the toolbar and File menu before opening the nativ
     expect(renderVideo).toHaveBeenCalledTimes(2);
     await act(async () => finish(report));
     await settle();
+    expect(remember).toHaveBeenCalledWith({ resolution: "1440p" });
     expect(button.textContent).toBe("Exported");
     expect(el.querySelector("dialog")).toBeNull();
+    await act(async () => dispatch("export"));
+    expect(resolution().value).toBe("1440p");
+    await choose("Cancel");
+    await act(async () => dispatch("settings"));
+    expect(resolution().value).toBe("1440p");
+    remember.mockReturnValueOnce("1080p");
+    await changeResolution("1080p");
+    await settle();
+    expect(remember).toHaveBeenLastCalledWith({ resolution: "1080p" });
+    await act(async () => dispatch("export"));
+    expect(resolution().value).toBe("1080p");
+    await choose("Cancel");
     await act(async () =>
       el.querySelector<HTMLButtonElement>('[aria-label="Export history"]')!.click(),
     );

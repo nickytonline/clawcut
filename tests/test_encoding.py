@@ -13,7 +13,10 @@ class EncoderTest(TestCase):
             def hardware(*args):
                 self.assertIn("h264_videotoolbox", args)
                 args[-1].write_bytes(b"encoded")
-            self.assertEqual(encode(hardware, [], [], path), "h264_videotoolbox")
+            for edge, bitrate in ((1080, "18M"), (1440, "32M"), (2160, "60M")):
+                encoder = Mock(side_effect=hardware)
+                self.assertEqual(encode(encoder, [], [], path, short_edge=edge), "h264_videotoolbox")
+                self.assertIn(bitrate, encoder.call_args.args)
             self.assertEqual(path.read_bytes(), b"encoded")
             path.unlink()
             ff = Mock(side_effect=[ValueError("busy"), None])

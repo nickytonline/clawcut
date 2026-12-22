@@ -60,13 +60,18 @@ def input_options(path, *, validate=False):
         raise ValueError("Could not decode this image. Choose a valid JPEG, PNG or WebP file.") from exc
 
 
-def probe(path, options=None):
+def probe(path, options=None, *, display_size=False):
     if options is None:
         options = input_options(path)
     data = json.loads(run("ffprobe", "-v", "error", *options, "-show_streams",
                           "-show_format", "-of", "json", path))
     video = next((s for s in data["streams"] if s["codec_type"] == "video"
                   and not s["disposition"]["attached_pic"]), {})
+    if display_size and video:
+        rotation = next((side["rotation"] for side in video.get("side_data_list", [])
+                         if "rotation" in side), 0)
+        if rotation % 180 == 90:
+            video["width"], video["height"] = video["height"], video["width"]
     audio_count = sum(s["codec_type"] == "audio" for s in data["streams"])
     if not (video or audio_count):
         raise ValueError("No playable streams")
@@ -228,11 +233,11 @@ def card_font(family, size, weight, italic):
         return ImageFont.load_default(size=size)
 
 
-def styled_card(text, subtitle, style, portrait):
-    """Lay out once at export resolution so preview uses identical line breaks."""
+def styled_card(text, subtitle, style, portrait, scale):
+    """Keep line breaks in 1080p design units and draw glyphs at output resolution."""
     from PIL import Image, ImageDraw
     w, h = (1080, 1920) if portrait else (1920, 1080)
-    image = Image.new("RGB", (w, h), style["background"])
+    image = Image.new("RGB", (round(w * scale), round(h * scale)), style["background"])
     draw = ImageDraw.Draw(image)
 
     def block(value, size, weight, color):
@@ -257,7 +262,7 @@ def styled_card(text, subtitle, style, portrait):
         label = "\n".join(lines)
         options = dict(font=font, align="center", anchor="ma", spacing=round(size * .16))
         _, top, _, bottom = draw.multiline_textbbox((0, 0), label, **options)
-        return label, options, top, bottom - top, color
+        return label, options, top, bottom - top, color, size, weight
 
     size = style["size"]
     while True:
@@ -271,8 +276,12 @@ def styled_card(text, subtitle, style, portrait):
             break
         size = max(1, min(size - 1, int(size * h * .84 / height)))
     y = (h - height) // 2
-    for label, options, top, height, color in blocks:
-        draw.multiline_text((w // 2, y - top), label, color, **options)
+    for label, options, top, height, color, font_size, weight in blocks:
+        if scale > 1:
+            options["font"] = card_font(style["family"], round(font_size * scale), weight, style["italic"])
+            options["spacing"] = round(options["spacing"] * scale)
+            top = draw.multiline_textbbox((0, 0), label, **options)[1]
+        draw.multiline_text((image.width // 2, round(y * scale) - top), label, color, **options)
         y += height + gap
     return image
 
@@ -281,7 +290,7 @@ def card(path, text, w, h, style=None, subtitle=None):
     from PIL import Image, ImageDraw, ImageFont
     import textwrap
     if style:
-        image = styled_card(text, subtitle, style, h > w)
+        image = styled_card(text, subtitle, style, h > w, max(1, min(w, h) / 1080))
         if image.size != (w, h):
             image = image.resize((w, h), Image.Resampling.LANCZOS)
         image.save(path, format="PNG")
@@ -299,6 +308,29 @@ def card(path, text, w, h, style=None, subtitle=None):
     image.save(path, format='PNG')
 
 
+def picture_bounds(layout, w, h):
+    return (w//20*18, h//20*18) if layout == "inset" else (w, h)
+
+
+def upscaled_sources(root, plan):
+    """Check originals once per asset, but consider every placement of that asset."""
+    sizes, warnings = {}, {}
+    for clip in plan["clips"]:
+        if clip["track"] != "video" or "card" in clip:
+            continue
+        asset = clip["asset"]
+        if asset not in sizes:
+            meta = probe(source(root, clip["path"]), display_size=True)
+            sizes[asset] = meta["width"], meta["height"]
+        width, height = sizes[asset]
+        w, h = picture_bounds(clip["layout"], plan["width"], plan["height"])
+        # Fill scales until both axes cover the canvas. Fit stops at the first edge.
+        too_small = any if clip["layout"] == "fill" else all
+        if too_small((width < w, height < h)):
+            warnings[asset] = dict(asset=asset, width=width, height=height)
+    return list(warnings.values())
+
+
 def picture(c, w, h):
     """Shared 30 fps clip filters for comparison, preview and export."""
     length = c["frames"]
@@ -306,7 +338,7 @@ def picture(c, w, h):
     if type(hold) is not int or not 0 <= hold <= 30:
         raise ValueError("Invalid opening hold")
     fill = c["layout"] == "fill"
-    sw, sh = (w//20*18, h//20*18) if c["layout"] == "inset" else (w, h)
+    sw, sh = picture_bounds(c["layout"], w, h)
     scale = f"scale={sw}:{sh}:force_original_aspect_ratio={'increase' if fill else 'decrease'}:force_divisible_by=2"
     box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
     fade = ""
@@ -447,7 +479,7 @@ def render(root, plan, folder, preview):
     encode(ff, [*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]"],
            ["-r", 30, "-colorspace", "bt709", "-color_primaries", "bt709",
             "-color_trc", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
-           out, preview)
+           out, preview, short_edge=min(w, h))
     return out
 
 
@@ -518,6 +550,8 @@ def process(root, job):
         if directory.is_symlink():
             raise ValueError("Unsafe project directory")
         directory.mkdir(exist_ok=True)
+    if job["op"] == "check-resolution":
+        return upscaled_sources(root, job["plan"])
     if job["op"] == "proxy":
         return playback_proxy(root, job["path"])
     if job["op"] == "scrub-audio":
