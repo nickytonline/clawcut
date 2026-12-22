@@ -736,6 +736,53 @@ it("creates demo media on first launch and reopens saved edits without a model",
   }
 }, 30_000);
 
+it("streams only managed global audio for the current session without importing it", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-listen-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  try {
+    const file = path.join(dir, "tone.wav");
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", file]);
+    const first = path.join(dir, "First");
+    const second = path.join(dir, "Second");
+    await fs.mkdir(first);
+    await fs.mkdir(second);
+    shell.dialog
+      .mockResolvedValueOnce({ filePaths: [first] })
+      .mockResolvedValueOnce({ filePaths: [file] })
+      .mockResolvedValueOnce({ filePaths: [second] });
+    const { id } = await request("new");
+    const [asset] = await request("import", { id });
+    const global = await request("promoteAsset", { id, asset });
+    const next = await request("new");
+    const url = `cut://${next.id}/global/media/${global.id}`;
+    const read = (src) => shell.media(new Request(src, { headers: { Range: "bytes=0-15" } }));
+    expect((await read(url.replace(next.id, id))).status).toBe(403);
+    const response = await read(url);
+    expect(response.status).toBe(206);
+    expect(response.headers.get("Content-Type")).toBe("audio/wav");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(
+      (await fs.readFile(file)).subarray(0, 16),
+    );
+    const proxy = await read(url.replace("/media/", "/proxy/"));
+    expect(proxy.status).toBe(206);
+    await proxy.arrayBuffer();
+    expect(await fs.readdir(path.join(second, "media"))).toEqual([]);
+    const library = (await request("settings")).globalAssetsDirectory;
+    const media = path.join(library, global.path);
+    await fs.unlink(media);
+    await fs.symlink(file, media);
+    expect((await read(url)).ok).toBe(false);
+    await fs.unlink(path.join(library, global.id + ".json"));
+    expect((await read(url)).ok).toBe(false);
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("keeps independent global assets across projects and restricts access to managed files", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");
@@ -808,6 +855,8 @@ it("keeps independent global assets across projects and restricts access to mana
     expect(await request("chooseGlobalAssetsDirectory")).toBe(await fs.realpath(other));
     await request("chooseGlobalAssetsDirectory");
     expect(await request("globalAssets", { id: next.id })).toEqual([global]);
+    const audio = await shell.media(new Request(`cut://${next.id}/global/media/${global.id}`));
+    expect(audio.ok).toBe(false);
     const thumb = path.join(library, ".clawcut", global.id + ".jpg");
     await shell.media({ url: "cut://" + next.id + "/global/" + global.id + ".jpg" });
     expect(shell.fetch).toHaveBeenLastCalledWith(

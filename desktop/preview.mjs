@@ -73,6 +73,7 @@ export function playbackMedia(root, inside, convert) {
     return ".clawcut/tmp/" + result;
   }
   return {
+    root,
     async respond(name, request) {
       const match = /^(media|proxy)\/([\w-]{1,64}\.([a-z0-9]{1,8}))$/.exec(name);
       if (!match || !Object.hasOwn(types, match[3]) || controller.signal.aborted) {

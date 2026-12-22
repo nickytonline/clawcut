@@ -361,7 +361,30 @@ textarea::placeholder {
   gap: 16px 10px;
   padding: 3px;
 }
+.asset:has(.preview-asset) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.asset .preview-asset {
+  grid-area: 1 / 1;
+  place-self: center;
+  z-index: 1;
+  border-radius: 50%;
+  padding: 6px;
+  color: white;
+  background: #08090ce6;
+}
+.asset:not(:hover, :focus-within) .preview-asset {
+  opacity: 0;
+  pointer-events: none;
+}
+.asset .preview-asset:hover,
+.asset .preview-asset:focus-visible {
+  background: #e8e8ed;
+  color: #18181b;
+}
 .thumbnail {
+  grid-area: 1 / 1;
   position: relative;
   aspect-ratio: 16/10;
   background: #101114;

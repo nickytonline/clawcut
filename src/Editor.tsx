@@ -1034,6 +1034,11 @@ export function Editor() {
               }
             }}
             command={command}
+            audioPreview={
+              id && library.open && !full
+                ? { session: id, playing, pauseTimeline: stop }
+                : undefined
+            }
             globalAssets={globals.data}
             globalStatus={
               !id ? (

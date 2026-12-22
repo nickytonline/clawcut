@@ -443,6 +443,86 @@ it("plays a reordered cut immediately and preloads the full still across edits a
   }
 });
 
+it("previews one sidebar audio asset at a time without selecting, importing or editing", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const invoke = vi.fn(async (action: string) => {
+    if (action === "bootstrap") {
+      return { id: "demo", project };
+    }
+    if (action === "globalAssets") {
+      return [project.assets[4]];
+    }
+    return action === "changed" ? false : [];
+  });
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const button = (label: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+  const click = (label: string) => act(async () => button(label).click());
+  const audio = () => el.querySelector<HTMLAudioElement>(".library audio")!;
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    expect(el.querySelectorAll(".asset .preview-asset")).toHaveLength(2);
+    expect(audio()).toBeNull();
+    await click("Play Voiceover.wav");
+    const voice = audio();
+    expect(voice.src).toBe("cut://demo/media/a4.wav");
+    expect(play.mock.contexts.at(-1)).toBe(voice);
+    expect(button("Select Voiceover.wav").getAttribute("aria-pressed")).toBe("false");
+    await click("Pause Voiceover.wav");
+    expect(pause.mock.contexts.at(-1)).toBe(voice);
+    await click("Play Voiceover.wav");
+    expect(play.mock.contexts.at(-1)).toBe(voice);
+    await click("Play Daybreak.mp3");
+    expect(pause.mock.contexts.at(-1)).toBe(voice);
+    expect(audio().src).toBe("cut://demo/media/a5.mp3");
+    await click("Play");
+    expect(audio()).toBeNull();
+    await click("Play Voiceover.wav");
+    expect(button("Play")).toBeTruthy();
+    expect(audio()).toBeTruthy();
+    await act(async () =>
+      el.querySelector<HTMLButtonElement>(".tabs button:nth-child(2)")!.click(),
+    );
+    await settle();
+    expect(audio()).toBeNull();
+    await click("Play Voiceover.wav");
+    expect(audio().src).toBe("cut://demo/global/media/a4");
+    await act(async () => {
+      audio().dispatchEvent(new Event("error"));
+    });
+    expect(audio().src).toBe("cut://demo/global/proxy/a4");
+    await act(async () => {
+      audio().dispatchEvent(new Event("ended"));
+    });
+    expect(audio()).toBeNull();
+    await click("Play Voiceover.wav");
+    await click("Collapse Media and Notes panel");
+    expect(audio()).toBeNull();
+    expect(invoke.mock.calls.some(([action]) => action === "importGlobalAsset")).toBe(false);
+    expect(el.querySelectorAll(".clip")).toHaveLength(6);
+    expect(el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')?.disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+    play.mockRestore();
+    pause.mockRestore();
+  }
+});
+
 it("promotes, renames, copies and deletes a global asset independently of the cut", async () => {
   const { sample } = await import("./sample");
   const project = sample();

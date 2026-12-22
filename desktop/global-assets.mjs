@@ -77,6 +77,14 @@ export function globalAssets(getDirectory, inside, prepareCopy) {
     async thumbnail(id) {
       return inside(await library(), ".clawcut/" + z.uuid().parse(id) + ".jpg");
     },
+    async audio(id) {
+      const root = await library();
+      const asset = await read(root, id);
+      if (asset.kind !== "audio") {
+        throw Error("Expected an audio asset.");
+      }
+      return { root, path: asset.path };
+    },
   };
 }
 

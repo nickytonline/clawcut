@@ -1,4 +1,4 @@
-import { Activity, useEffect, useRef, useState } from "react";
+import { Activity, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Menu } from "@base-ui/react/menu";
@@ -14,6 +14,8 @@ import {
   Search,
   Plus,
   Music2,
+  Pause,
+  Play,
   Pencil,
   Film,
   Image,
@@ -267,6 +269,7 @@ export function Library({
   noteModified,
   command,
   thumb,
+  audioPreview,
   globalAssets,
   globalStatus,
   promote,
@@ -290,6 +293,7 @@ export function Library({
   noteModified: () => void;
   command: (action: string) => void;
   thumb: (a: Asset) => string;
+  audioPreview?: { session: string; playing: boolean; pauseTimeline: () => void };
   globalAssets?: Array<Asset>;
   globalStatus?: ReactNode;
   promote?: (a: Asset) => void;
@@ -342,6 +346,7 @@ export function Library({
             items={global ? (globalAssets ?? []) : projectAssets(p)}
             command={command}
             thumb={thumb}
+            audioPreview={audioPreview}
             add={add}
             remove={remove}
             rename={rename}
@@ -398,11 +403,53 @@ export function Library({
   );
 }
 
+function AssetAudio({
+  src,
+  paused,
+  end,
+  fail,
+}: {
+  src: string;
+  paused: boolean;
+  end: () => void;
+  fail: () => void;
+}) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [proxy, setProxy] = useState(false);
+  const url = proxy ? src.replace("/media/", "/proxy/") : src;
+  const reportFailure = useEffectEvent(fail);
+  useLayoutEffect(() => {
+    const player = audio.current;
+    if (!player || paused) {
+      return;
+    }
+    let active = true;
+    function failed() {
+      if (active) {
+        if (proxy) {
+          reportFailure();
+        } else {
+          setProxy(true);
+        }
+      }
+    }
+    player.addEventListener("error", failed);
+    void player.play().catch(failed);
+    return () => {
+      active = false;
+      player.removeEventListener("error", failed);
+      player.pause();
+    };
+  }, [url, paused, proxy]);
+  return <audio key={url} ref={audio} src={url} onEnded={end} />;
+}
+
 function AssetGrid({
   items,
   global,
   command,
   thumb,
+  audioPreview,
   add,
   remove,
   rename,
@@ -410,7 +457,7 @@ function AssetGrid({
   move,
 }: Pick<
   ComponentProps<typeof Library>,
-  "command" | "thumb" | "add" | "remove" | "rename" | "promote" | "move"
+  "command" | "thumb" | "audioPreview" | "add" | "remove" | "rename" | "promote" | "move"
 > & {
   global: boolean;
   items: Array<Asset>;
@@ -426,6 +473,16 @@ function AssetGrid({
       (a.name.toLowerCase().includes(query) || a.originalName?.toLowerCase().includes(query)),
   );
   const current = assets.find((a) => a.id === selected);
+  const [preview, setPreview] = useState<{
+    id: string;
+    paused: boolean;
+    failed?: boolean;
+  }>();
+  const source = preview && assets.find((a) => a.id === preview.id);
+  if (preview && (!source || !audioPreview || audioPreview.playing)) {
+    setPreview(undefined);
+  }
+  const playingId = preview && !preview.paused && !preview.failed ? preview.id : undefined;
   const appendLabel = global
     ? "Copy to project"
     : current?.kind === "audio"
@@ -468,6 +525,26 @@ function AssetGrid({
         </div>
       )}
       <div className="grow overflow-auto px-3">
+        {source &&
+          audioPreview &&
+          (preview.failed ? (
+            <p role="alert" className="mb-2 wrap-anywhere">
+              Couldn’t play {source.name}.
+            </p>
+          ) : (
+            <AssetAudio
+              key={source.id}
+              src={
+                "cut://" +
+                audioPreview.session +
+                "/" +
+                (global ? "global/media/" + source.id : source.path)
+              }
+              paused={preview.paused}
+              end={() => setPreview(undefined)}
+              fail={() => setPreview({ ...preview, failed: true })}
+            />
+          ))}
         <ContextMenu.Root
           onOpenChange={(open, details) => {
             if (!open) {
@@ -541,6 +618,26 @@ function AssetGrid({
                   )}
                   <span>{time(a.frames).slice(3, 8)}</span>
                 </button>
+                {a.kind === "audio" && audioPreview && (
+                  <Button
+                    className="preview-asset"
+                    label={(playingId === a.id ? "Pause " : "Play ") + a.name}
+                    onClick={() => {
+                      audioPreview.pauseTimeline();
+                      setPreview(
+                        preview?.id === a.id && !preview.failed
+                          ? { ...preview, paused: !preview.paused }
+                          : { id: a.id, paused: false },
+                      );
+                    }}
+                  >
+                    {playingId === a.id ? (
+                      <Pause fill="currentColor" />
+                    ) : (
+                      <Play fill="currentColor" />
+                    )}
+                  </Button>
+                )}
                 {!global && move && (
                   <Button
                     className="promote-asset"

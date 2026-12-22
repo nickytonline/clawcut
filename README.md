@@ -44,6 +44,10 @@ last until you close or reload the page.
    Audio can go to Voice or Music. Click a name or press F2 to rename it.
    You can still search for the original filename.
 
+   To listen first, hover over an audio asset or focus it with Tab in
+   **Assets** or **Global assets**. Use **Play** or **Pause** on the waveform.
+   Listening pauses the timeline and leaves the project unchanged.
+
    Right-click an asset or press Shift+F10 for more actions. **Move to Global
    assets** makes it available in every project on this device. Existing
    clips keep their project media. **Copy to Global assets** also keeps it

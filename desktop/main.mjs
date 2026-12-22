@@ -165,6 +165,7 @@ function retire() {
   previous.asking?.controller.abort();
   previous.clipJob?.controller.abort();
   previous.playback.close();
+  previous.globalPlayback?.close();
   const cleanup = previous.agent.close();
   retiring.add(cleanup);
   void cleanup.finally(() => retiring.delete(cleanup));
@@ -203,14 +204,17 @@ function checkSwitch(expected) {
     throw Error("The project changed or is busy.");
   }
 }
+function createPlayback(root) {
+  return playbackMedia(root, inside, (source, signal) =>
+    worker({ root }, { op: "proxy", path: source }, signal),
+  );
+}
 async function activate(next, expected) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   checkSwitch(expected);
   retire();
-  next.playback = playbackMedia(next.root, inside, (source, signal) =>
-    worker(next, { op: "proxy", path: source }, signal),
-  );
+  next.playback = createPlayback(next.root);
   session = next;
   for (const [kind, window] of logWindows) {
     void window.loadURL(logPage(next, kind));
@@ -1157,6 +1161,10 @@ async function request(event, action, data) {
       }
     }
     await updateSettings({ globalAssetsDirectory: folder });
+    session?.globalPlayback?.close();
+    if (session) {
+      session.globalPlayback = undefined;
+    }
     return folder;
   }
   if (action === "chooseProjectsDirectory") {
@@ -2236,6 +2244,22 @@ app
       const name = url.pathname.slice(1);
       if (s && url.hostname === s.id && /^(media|proxy)\//.test(name)) {
         return s.playback.respond(name, req);
+      }
+      const audio = /^global\/(media|proxy)\/([a-f0-9-]{36})$/.exec(name);
+      if (s && url.hostname === s.id && audio) {
+        try {
+          const source = await globals.audio(audio[2]);
+          if (session !== s) {
+            return new Response(null, { status: 403 });
+          }
+          if (s.globalPlayback?.root !== source.root) {
+            s.globalPlayback?.close();
+            s.globalPlayback = createPlayback(source.root);
+          }
+          return s.globalPlayback.respond(source.path.replace("media/", audio[1] + "/"), req);
+        } catch {
+          return new Response(null, { status: 404 });
+        }
       }
       const globalThumb = /^global\/([a-f0-9-]{36})\.jpg$/.exec(name);
       if (s && url.hostname === s.id && globalThumb && z.uuid().safeParse(globalThumb[1]).success) {
