@@ -24,22 +24,26 @@ import {
   FileText,
   Trash2,
 } from "lucide-react";
-import { time, noteFrame, friendlyName, projectAssets } from "./model";
-import type { Project, Note, Asset, Clip } from "./model";
+import { time, noteFrame, friendlyName, libraryAssets } from "./model";
+import type { Project, Note, Asset, LibraryAsset, Clip } from "./model";
+import { CardFace } from "./CardFields";
 import { Button, Divider, Wave, isElement } from "./ui";
 
-type MediaType = "all" | Asset["kind"];
+type MediaType = "all" | LibraryAsset["kind"];
 const mediaTypes = [
   { value: "all", label: "All media", icon: LayoutGrid },
   { value: "video", label: "Video", icon: Film },
   { value: "audio", label: "Audio", icon: Music2 },
   { value: "image", label: "Images", icon: Image },
+  { value: "card", label: "Title cards", icon: Type },
 ] as const;
 
 function MediaFilter({
+  cards,
   value,
   onChange,
 }: {
+  cards: boolean;
   value: MediaType;
   onChange: (type: MediaType) => void;
 }) {
@@ -57,15 +61,17 @@ function MediaFilter({
         <Menu.Positioner className="z-30" align="end" sideOffset={6}>
           <Menu.Popup className="media-menu" aria-label="Media type">
             <Menu.RadioGroup value={value} onValueChange={onChange}>
-              {mediaTypes.map(({ value, label, icon: Icon }) => (
-                <Menu.RadioItem key={value} value={value} closeOnClick>
-                  <Icon />
-                  {label}
-                  <Menu.RadioItemIndicator className="ml-auto">
-                    <Check />
-                  </Menu.RadioItemIndicator>
-                </Menu.RadioItem>
-              ))}
+              {(cards ? mediaTypes : mediaTypes.slice(0, -1)).map(
+                ({ value, label, icon: Icon }) => (
+                  <Menu.RadioItem key={value} value={value} closeOnClick>
+                    <Icon />
+                    {label}
+                    <Menu.RadioItemIndicator className="ml-auto">
+                      <Check />
+                    </Menu.RadioItemIndicator>
+                  </Menu.RadioItem>
+                ),
+              )}
             </Menu.RadioGroup>
           </Menu.Popup>
         </Menu.Positioner>
@@ -209,7 +215,7 @@ export function RenameAssetForm({
   save,
   cancel,
 }: {
-  asset: Asset;
+  asset: LibraryAsset;
   save: (name: string) => void;
   cancel: () => void;
 }) {
@@ -239,7 +245,9 @@ export function RenameAssetForm({
         />
       </label>
       <p className="mt-2 wrap-anywhere text-(--dim)">
-        Original file · {asset.originalName ?? asset.name}
+        {asset.kind === "card"
+          ? "Card text · " + asset.card
+          : "Original file · " + (asset.originalName ?? asset.name)}
       </p>
       <div className="mt-5 flex justify-end gap-3">
         <button type="button" className="soft" onClick={cancel}>
@@ -268,6 +276,8 @@ export function Library({
   finishNote,
   noteModified,
   command,
+  reveal,
+  editCard,
   thumb,
   audioPreview,
   globalAssets,
@@ -292,15 +302,17 @@ export function Library({
   finishNote: (id: string) => void;
   noteModified: () => void;
   command: (action: string) => void;
+  reveal?: { id: string; done: () => void };
+  editCard?: (id: string) => void;
   thumb: (a: Asset) => string;
   audioPreview?: { session: string; playing: boolean; pauseTimeline: () => void };
   globalAssets?: Array<Asset>;
   globalStatus?: ReactNode;
   promote?: (a: Asset) => void;
   move?: (a: Asset) => void;
-  add: (a: Asset, t?: Clip["track"]) => void;
-  remove: (a: Asset) => void;
-  rename: (a: Asset) => void;
+  add: (a: LibraryAsset, t?: Clip["track"]) => void;
+  remove: (a: LibraryAsset) => void;
+  rename: (a: LibraryAsset) => void;
   edit: (p: Project) => boolean;
   seek: (frame: number) => void;
   left: number;
@@ -343,7 +355,9 @@ export function Library({
           <AssetGrid
             key={global ? "global" : "project"}
             global={global}
-            items={global ? (globalAssets ?? []) : projectAssets(p)}
+            items={global ? (globalAssets ?? []) : libraryAssets(p)}
+            reveal={global ? undefined : reveal}
+            editCard={editCard}
             command={command}
             thumb={thumb}
             audioPreview={audioPreview}
@@ -448,6 +462,8 @@ function AssetGrid({
   items,
   global,
   command,
+  reveal,
+  editCard,
   thumb,
   audioPreview,
   add,
@@ -457,21 +473,51 @@ function AssetGrid({
   move,
 }: Pick<
   ComponentProps<typeof Library>,
-  "command" | "thumb" | "audioPreview" | "add" | "remove" | "rename" | "promote" | "move"
+  | "command"
+  | "reveal"
+  | "editCard"
+  | "thumb"
+  | "audioPreview"
+  | "add"
+  | "remove"
+  | "rename"
+  | "promote"
+  | "move"
 > & {
   global: boolean;
-  items: Array<Asset>;
+  items: Array<LibraryAsset>;
 }) {
   const [selected, select] = useState<string>();
   const [search, setSearch] = useState("");
   const [type, setType] = useState<MediaType>("all");
+  const toReveal = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!reveal) {
+      return;
+    }
+    toReveal.current?.querySelector("button")?.focus({ preventScroll: true });
+    toReveal.current?.scrollIntoView?.({ block: "nearest" });
+    reveal.done();
+  }, [reveal]);
   const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
   const query = search.trim().toLowerCase();
   const assets = items.filter(
     (a) =>
       (type === "all" || a.kind === type) &&
-      (a.name.toLowerCase().includes(query) || a.originalName?.toLowerCase().includes(query)),
+      (a.name.toLowerCase().includes(query) ||
+        a.originalName?.toLowerCase().includes(query) ||
+        (a.kind === "card" &&
+          (a.card.toLowerCase().includes(query) || a.subtitle?.toLowerCase().includes(query)))),
   );
+  if (reveal) {
+    if (selected !== reveal.id) {
+      select(reveal.id);
+    }
+    if ((query || type !== "all") && !assets.some((a) => a.id === reveal.id)) {
+      setSearch("");
+      setType("all");
+    }
+  }
   const current = assets.find((a) => a.id === selected);
   const [preview, setPreview] = useState<{
     id: string;
@@ -501,7 +547,11 @@ function AssetGrid({
             onChange={(e) => setSearch(e.target.value)}
           />
         </label>
-        <MediaFilter value={type} onChange={setType} />
+        <MediaFilter
+          cards={type === "card" || items.some((a) => a.kind === "card")}
+          value={type}
+          onChange={setType}
+        />
         {!global && (
           <Button className="soft" label="Add media" onClick={() => command("import")}>
             <Plus />
@@ -526,6 +576,7 @@ function AssetGrid({
       )}
       <div className="grow overflow-auto px-3">
         {source &&
+          source.kind === "audio" &&
           audioPreview &&
           (preview.failed ? (
             <p role="alert" className="mb-2 wrap-anywhere">
@@ -565,6 +616,7 @@ function AssetGrid({
               <div
                 className="asset relative"
                 key={a.id}
+                ref={reveal?.id === a.id ? toReveal : undefined}
                 data-asset-id={a.id}
                 onKeyDown={(event) => {
                   if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
@@ -613,6 +665,8 @@ function AssetGrid({
                 >
                   {a.kind === "audio" ? (
                     <Wave peaks={a.peaks.filter((_, i) => i % 5 === 0)} />
+                  ) : a.kind === "card" ? (
+                    <CardFace text={a.card} subtitle={a.subtitle} style={a.cardStyle} />
                   ) : (
                     <img alt="" src={thumb(a)} />
                   )}
@@ -638,7 +692,7 @@ function AssetGrid({
                     )}
                   </Button>
                 )}
-                {!global && move && (
+                {!global && a.kind !== "card" && move && (
                   <Button
                     className="promote-asset"
                     label={"Move " + a.name + " to Global assets"}
@@ -659,7 +713,15 @@ function AssetGrid({
                   <Trash2 />
                 </Button>
                 <div className="filename">
-                  {a.kind === "audio" ? <Music2 /> : a.kind === "video" ? <Film /> : <Image />}
+                  {a.kind === "audio" ? (
+                    <Music2 />
+                  ) : a.kind === "video" ? (
+                    <Film />
+                  ) : a.kind === "card" ? (
+                    <Type />
+                  ) : (
+                    <Image />
+                  )}
                   <button
                     type="button"
                     className="asset-name"
@@ -684,7 +746,7 @@ function AssetGrid({
               <ContextMenu.Popup className="timeline-menu" aria-label="Asset actions">
                 {current && (
                   <>
-                    {global && move && (
+                    {global && current.kind !== "card" && move && (
                       <ContextMenu.Item onClick={() => move(current)}>
                         <ArrowRightLeft /> Move to project…
                       </ContextMenu.Item>
@@ -698,15 +760,20 @@ function AssetGrid({
                       </ContextMenu.Item>
                     )}
                     <ContextMenu.Separator />
+                    {current.kind === "card" && editCard && (
+                      <ContextMenu.Item onClick={() => editCard(current.id)}>
+                        <Type /> Edit card…
+                      </ContextMenu.Item>
+                    )}
                     <ContextMenu.Item onClick={() => rename(current)}>
                       <Pencil /> Rename <kbd aria-hidden="true">F2</kbd>
                     </ContextMenu.Item>
-                    {!global && move && (
+                    {!global && current.kind !== "card" && move && (
                       <ContextMenu.Item onClick={() => move(current)}>
                         <ArrowRightLeft /> Move to Global assets…
                       </ContextMenu.Item>
                     )}
-                    {!global && promote && (
+                    {!global && current.kind !== "card" && promote && (
                       <ContextMenu.Item onClick={() => promote(current)}>
                         <BookPlus /> Copy to Global assets
                       </ContextMenu.Item>

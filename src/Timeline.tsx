@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { audioRows } from "./audio";
 import { linkedPair, updateClip, fps, noteFrame, time, reorder, shiftedHold } from "./model";
-import type { Project, Clip, Asset, compile } from "./model";
+import type { Project, Clip, Asset, LibraryAsset, compile } from "./model";
 import { Button, Wave, isElement } from "./ui";
 function PlayheadSlider({ clock, ...props }: ComponentProps<"div"> & { clock: Playhead }) {
   const at = useStore(clock);
@@ -85,7 +85,7 @@ export function Timeline({
   selected?: string;
   command: (s: string) => void;
   thumb: (a: Asset) => string;
-  add: (a: Asset, t: Clip["track"], at?: number) => void;
+  add: (a: LibraryAsset, t: Clip["track"], at?: number) => void;
   edit: (p: Project) => void;
 }) {
   const [zoom, setZoom] = useState(1),
@@ -421,7 +421,10 @@ export function Timeline({
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
-                    const a = p.assets.find((a) => a.id === e.dataTransfer.getData("asset"));
+                    const assetId = e.dataTransfer.getData("asset");
+                    const a =
+                      p.assets.find((a) => a.id === assetId) ??
+                      p.cards?.find((a) => a.id === assetId);
                     const f = position(e.clientX);
                     if (a) {
                       add(a, t, f);

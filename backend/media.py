@@ -203,9 +203,90 @@ def edge_silence(root, job):
     return {"leading": first, "trailing": frames - last - 1}
 
 
-def card(path, text, w, h):
+def card_font(family, size, weight, italic):
+    from PIL import ImageFont
+    try:
+        if family == "System":
+            font = ImageFont.truetype("SFNSItalic.ttf" if italic else "SFNS.ttf", size)
+            axes = font.get_variation_axes()
+            value = {"Regular": 400, "Semibold": 600, "Bold": 700}[weight]
+            font.set_variation_by_axes([value if a["name"] == b"Weight" else a["default"]
+                                        for a in axes])
+            return font
+        if family == "Monaspace Krypton":
+            face = "SemiBold" if weight == "Semibold" else weight
+            if italic:
+                face = "Italic" if weight == "Regular" else face + "Italic"
+            return ImageFont.truetype("MonaspaceKrypton-" + face + ".otf", size)
+        if family not in ("Arial", "Georgia", "Verdana", "Times New Roman", "Courier New"):
+            raise ValueError("Unsupported card font")
+        face = family + (" Bold" if weight != "Regular" else "") + (" Italic" if italic else "")
+        return ImageFont.truetype(face + ".ttf", size)
+    except OSError:
+        if family != "System":
+            return card_font("System", size, weight, italic)
+        return ImageFont.load_default(size=size)
+
+
+def styled_card(text, subtitle, style, portrait):
+    """Lay out once at export resolution so preview uses identical line breaks."""
+    from PIL import Image, ImageDraw
+    w, h = (1080, 1920) if portrait else (1920, 1080)
+    image = Image.new("RGB", (w, h), style["background"])
+    draw = ImageDraw.Draw(image)
+
+    def block(value, size, weight, color):
+        font = card_font(style["family"], size, weight, style["italic"])
+        lines = []
+        for paragraph in value.split("\n"):
+            line = ""
+            for word in paragraph.split():
+                candidate = (line + " " + word).strip()
+                if line and font.getlength(candidate) > w * .8:
+                    lines.append(line)
+                    line = ""
+                if font.getlength(word) > w * .8:
+                    for char in word:
+                        if font.getlength(line + char) > w * .8:
+                            lines.append(line)
+                            line = ""
+                        line += char
+                else:
+                    line = (line + " " + word).strip()
+            lines.append(line)
+        label = "\n".join(lines)
+        options = dict(font=font, align="center", anchor="ma", spacing=round(size * .16))
+        _, top, _, bottom = draw.multiline_textbbox((0, 0), label, **options)
+        return label, options, top, bottom - top, color
+
+    size = style["size"]
+    while True:
+        blocks = [block(text, size, style["weight"], style["color"])]
+        if subtitle:
+            small = max(1, round(style["subtitleSize"] * size / style["size"]))
+            blocks.append(block(subtitle, small, "Regular", style["subtitleColor"]))
+        gap = round(size * .54) if subtitle else 0
+        height = sum(b[3] for b in blocks) + gap
+        if height <= h * .84 or size <= 1:
+            break
+        size = max(1, min(size - 1, int(size * h * .84 / height)))
+    y = (h - height) // 2
+    for label, options, top, height, color in blocks:
+        draw.multiline_text((w // 2, y - top), label, color, **options)
+        y += height + gap
+    return image
+
+
+def card(path, text, w, h, style=None, subtitle=None):
     from PIL import Image, ImageDraw, ImageFont
     import textwrap
+    if style:
+        image = styled_card(text, subtitle, style, h > w)
+        if image.size != (w, h):
+            image = image.resize((w, h), Image.Resampling.LANCZOS)
+        image.save(path, format="PNG")
+        return
+    # Preserve the original layout of cards in older cuts.
     image = Image.new("RGB", (w, h), "#151824")
     draw = ImageDraw.Draw(image)
     size = int(min(w, h)*0.073)
@@ -230,8 +311,15 @@ def picture(c, w, h):
     box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
     fade = ""
     if c["fade"] and length >= 4:
-        count = min(9, length//2)
-        fade = f",fade=in:s=0:n={count},fade=out:s={length-count}:n={count}"
+        timing = c.get("cardTiming", {})
+        count = min(timing.get("fadeFrames", 9), length//2)
+        limit = (length - 1)//2 - count
+        if c["fade"] != "out":
+            lead = min(timing.get("leadFrames", 0), max(0, limit))
+            fade += f",fade=in:s={lead}:n={count}"
+        if c["fade"] != "in":
+            tail = min(timing.get("tailFrames", 0), max(0, limit))
+            fade += f",fade=out:s={length-tail-count}:n={count}"
     # Only the picture moves its in-point. Keep audio sample offsets intact.
     # A split within a hold can leave just one held frame on the left.
     first = c["offset"] + hold
@@ -328,7 +416,7 @@ def render(root, plan, folder, preview):
         length = c["frames"]
         if "card" in c:
             path = folder / f"card{i}.png"
-            card(path, c["card"], w, h)
+            card(path, c["card"], w, h, c.get("cardStyle"), c.get("subtitle"))
         else:
             path = source(root, c["path"])
         still = "card" in c or c["kind"] == "image"
@@ -444,7 +532,7 @@ def process(root, job):
     if job["op"] == "preview-card":
         image = BytesIO()
         w, h = (540, 960) if job["portrait"] else (960, 540)
-        card(image, job["text"], w, h)
+        card(image, job["text"], w, h, job.get("cardStyle"), job.get("subtitle"))
         return base64.b64encode(image.getvalue()).decode("ascii")
     if job["op"] == "inspect-image":
         return inspect_image(job["data"])

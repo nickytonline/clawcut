@@ -6,6 +6,8 @@ import { Globe, Plus, BookOpen, Cpu, X, FolderLock } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
 import type { DomainRule } from "./domains";
+import { systemCardStyle } from "./model";
+import type { CardStyle } from "./model";
 import { allowedDomains } from "./domains";
 
 const settings = z.strictObject({
@@ -18,11 +20,15 @@ const settings = z.strictObject({
 export default function ProjectSettings({
   id,
   view = "projectSettings",
+  editCardDefaults,
+  cardDefaults = systemCardStyle,
   choice,
   onChoose,
 }: {
   id: string;
   view?: "agentSettings" | "projectSettings";
+  editCardDefaults?: () => void;
+  cardDefaults?: CardStyle;
   choice?: string;
   onChoose?: (value: string) => void;
 }) {
@@ -46,6 +52,16 @@ export default function ProjectSettings({
             Project folder
             <input readOnly value={folder} title={folder} />
           </label>
+          {editCardDefaults && (
+            <div className="row mt-3">
+              <button className="soft" type="button" onClick={editCardDefaults}>
+                Title card defaults…
+              </button>
+              <span className="text-(--dim)">
+                {cardDefaults.family} · {cardDefaults.size} / {cardDefaults.subtitleSize} px
+              </span>
+            </div>
+          )}
           <h3 className="mt-5 mb-2 border-t border-zinc-700 pt-4">Agent</h3>
         </>
       )}

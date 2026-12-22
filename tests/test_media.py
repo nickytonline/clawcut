@@ -11,6 +11,31 @@ class MediaTest(TestCase):
         self.root = Path(d.name).resolve()
         (self.root/"media").mkdir()
 
+    def test_title_style_and_fades(self):
+        from backend.media import card, picture
+        from PIL import Image
+        import base64
+        from io import BytesIO
+        style = dict(family="System", weight="Semibold", size=84, subtitleSize=36,
+                     italic=True, color="#ff0000", subtitleColor="#00ff00", background="#000000")
+        for portrait in (False, True):
+            job = dict(op="preview-card", portrait=portrait, text="Title", subtitle="Another line",
+                       cardStyle=style)
+            preview = Image.open(BytesIO(base64.b64decode(process(self.root, job))))
+            size = (1080, 1920) if portrait else (1920, 1080)
+            full = BytesIO()
+            card(full, job["text"], *size, style, job["subtitle"])
+            image = Image.open(full)
+            self.assertEqual(preview.tobytes(), image.resize(preview.size, Image.Resampling.LANCZOS).tobytes())
+            title, subtitle, _ = image.split()
+            self.assertLess(title.getbbox()[3], subtitle.getbbox()[1])
+        for fade in (False, True, "in", "out"):
+            clip = dict(layout="fit", offset=0, frames=126, fade=fade,
+                        cardTiming=dict(fadeFrames=14, leadFrames=12, tailFrames=8))
+            filters = picture(clip, 1080, 1920)
+            self.assertEqual("fade=in:s=12:n=14" in filters, fade in (True, "in"))
+            self.assertEqual("fade=out:s=104:n=14" in filters, fade in (True, "out"))
+
     def test_render(self):
         ff("-f", "lavfi", "-i", "testsrc2=s=240x120:r=30:d=1",
            "-f", "lavfi", "-i", "sine=duration=1", self.root/"media/demo.mp4")

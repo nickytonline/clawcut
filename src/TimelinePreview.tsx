@@ -5,7 +5,7 @@ import type { StoreApi } from "zustand";
 import { z } from "zod";
 import { audioRows } from "./audio";
 import { fps, time } from "./model";
-import type { compile } from "./model";
+import type { CardStyle, compile } from "./model";
 
 type Plan = ReturnType<typeof compile>;
 type Item = Plan["clips"][number];
@@ -25,14 +25,48 @@ function upcoming(track: Array<Item>, at: number) {
   return track.slice(index, index + (track[index].start > at ? 1 : 2));
 }
 
-function Title({ id, text, portrait }: { id: string; text: string; portrait: boolean }) {
+export function clipOpacity(clip: Item, elapsed: number) {
+  const { frames, fade } = clip;
+  if (!fade || frames < 4) {
+    return 1;
+  }
+  const { fadeFrames = 9, leadFrames = 0, tailFrames = 0 } = clip.cardTiming ?? {};
+  const count = Math.min(fadeFrames, Math.floor(frames / 2));
+  const limit = Math.max(0, Math.floor((frames - 1) / 2) - count);
+  return Math.min(
+    1,
+    fade === "out" ? 1 : Math.max(0, elapsed - Math.min(limit, leadFrames)) / count,
+    fade === "in" ? 1 : Math.max(0, frames - elapsed - Math.min(limit, tailFrames)) / count,
+  );
+}
+
+export function Title({
+  id,
+  text,
+  subtitle,
+  portrait,
+  cardStyle,
+  drafting,
+}: {
+  id: string;
+  text: string;
+  subtitle?: string;
+  portrait: boolean;
+  cardStyle?: CardStyle;
+  drafting?: boolean;
+}) {
   const card = useQuery({
-    queryKey: ["previewCard", id, text, portrait],
+    queryKey: ["previewCard", id, text, subtitle, portrait, cardStyle],
     staleTime: Infinity,
+    placeholderData: drafting ? (previous) => previous : undefined,
     networkMode: "always",
     retry: false,
     queryFn: async () =>
-      z.base64().parse(await window.desktop.invoke("previewCard", { id, text, portrait })),
+      z
+        .base64()
+        .parse(
+          await window.desktop.invoke("previewCard", { id, text, subtitle, portrait, cardStyle }),
+        ),
   });
   if (card.isPending) {
     return <span data-loading />;
@@ -40,7 +74,12 @@ function Title({ id, text, portrait }: { id: string; text: string; portrait: boo
   if (card.isError) {
     return <span data-failed />;
   }
-  return <img alt={text} src={"data:image/png;base64," + card.data} />;
+  return (
+    <img
+      alt={[text, subtitle].filter(Boolean).join(" — ")}
+      src={"data:image/png;base64," + card.data}
+    />
+  );
 }
 
 function Source({
@@ -65,8 +104,7 @@ function Source({
   const [failed, setFailed] = useState(false);
   const active = at >= clip.start;
   const elapsed = Math.max(0, at - clip.start);
-  const fade = clip.fade && clip.frames >= 4 ? Math.min(9, Math.floor(clip.frames / 2)) : 0;
-  const opacity = fade ? Math.min(1, elapsed / fade, (clip.frames - elapsed) / fade) : 1;
+  const opacity = clipOpacity(clip, elapsed);
   const src = "cut://" + id + "/" + (proxy ? clip.path?.replace("media/", "proxy/") : clip.path);
   const audio = clip.track !== "video";
   const hold = clip.openingHold ?? 0;
@@ -97,7 +135,13 @@ function Source({
       style={{ opacity, visibility: active ? "visible" : "hidden" }}
     >
       {clip.card ? (
-        <Title id={id} text={clip.card} portrait={portrait} />
+        <Title
+          id={id}
+          text={clip.card}
+          subtitle={clip.subtitle}
+          portrait={portrait}
+          cardStyle={clip.cardStyle}
+        />
       ) : clip.kind === "image" ? (
         <img alt="" src={src} onError={() => setFailed(true)} />
       ) : audio ? (

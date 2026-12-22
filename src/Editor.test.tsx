@@ -2223,3 +2223,114 @@ it("extracts a batch through the keyboard menu, picks a stream and unlinks with 
     vi.unstubAllGlobals();
   }
 });
+
+it("reveals a new title in Assets, keeps overrides local and waits for explicit placement", async () => {
+  const { sample } = await import("./sample");
+  const project = { ...sample(), portrait: true };
+  let dispatch: (action: string) => void;
+  const invoke = vi.fn(async (action: string) => {
+    if (action === "bootstrap") {
+      return { id: "demo", project };
+    }
+    if (action === "projectSettings") {
+      return { folder: "/demo", globalAssetsDirectory: "/library", approved: true, domains: [] };
+    }
+    if (action === "previewCard") {
+      return "YQ==";
+    }
+    return action === "changed" ? false : [];
+  });
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (handler: typeof dispatch) => {
+      dispatch = handler;
+    },
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = async (name: string) =>
+    act(async () => {
+      Array.from(el.querySelectorAll("button"))
+        .find((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name)!
+        .click();
+    });
+  const field = (name: string) => el.querySelector<HTMLInputElement>(`dialog [name="${name}"]`)!;
+  const previous = HTMLElement.prototype.scrollIntoView;
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    await act(async () => dispatch("projectSettings"));
+    await vi.waitFor(async () => {
+      await settle();
+      expect(el.querySelector("dialog .project-settings")).toBeTruthy();
+    });
+    await click("Title card defaults…");
+    expect(field("family").value).toBe("System");
+    field("family").value = "Georgia";
+    field("size").value = "66";
+    field("subtitleSize").value = "28";
+    await click("Apply defaults");
+    const search = el.querySelector<HTMLInputElement>('[aria-label="Search media"]')!;
+    await act(async () => {
+      search.setRangeText("unrelated");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Add card");
+    expect(el.querySelector(".card-preview.portrait")).toBeTruthy();
+    expect(el.querySelector('input[name="begin"]')).toBeNull();
+    expect(field("family").value).toBe("Georgia");
+    expect(field("size").value).toBe("66");
+    expect(field("subtitleSize").value).toBe("28");
+    await act(async () => {
+      field("family").value = "Verdana";
+      field("family").dispatchEvent(new Event("change", { bubbles: true }));
+      field("fadeOut").click();
+      for (const [name, text] of [
+        ["card", "Welcome"],
+        ["subtitle", "Part one"],
+      ]) {
+        field(name).setRangeText(text);
+        field(name).dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await click("Add to Assets");
+    const item = el.querySelector('[aria-label="Select Welcome"]');
+    expect(item?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(item);
+    expect(scroll.mock.instances).toContain(item?.closest(".asset"));
+    expect(search.value).toBe("");
+    expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length);
+    await click("Add card");
+    expect(field("family").value).toBe("Georgia");
+    expect(field("fadeOut").checked).toBe(true);
+    await click("Cancel");
+    await click("Append to timeline");
+    expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length + 1);
+    await click("Clip settings (Enter)");
+    expect(field("family").value).toBe("Verdana");
+    expect(field("subtitle").value).toBe("Part one");
+    expect(field("fadeIn").checked).toBe(true);
+    expect(field("fadeOut").checked).toBe(false);
+    await click("Close");
+    await key("z", true);
+    expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length);
+    expect(item?.isConnected).toBe(true);
+    await key("z", true);
+    expect(item?.isConnected).toBe(false);
+  } finally {
+    HTMLElement.prototype.scrollIntoView = previous;
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});

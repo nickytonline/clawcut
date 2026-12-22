@@ -195,6 +195,8 @@ export function publicState(value) {
     fps: plan.fps,
     duration: plan.duration,
     portrait: project.portrait,
+    cardDefaults: project.cardDefaults,
+    cards: project.cards,
     playhead: at,
     selected,
     assets: project.assets.map(

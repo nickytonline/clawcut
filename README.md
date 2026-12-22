@@ -65,7 +65,16 @@ last until you close or reload the page.
    the original file and the copy in `media/` stay on disk.
 3. Drag to reorder video, drag a selected edge to trim, or double-click a
    clip to enter exact frames, change layout, fade, mute, or replace a take.
-   Video runs continuously at 30 fps. Use cards for titles and endings.
+   Video runs continuously at 30 fps. Choose **Add card** in Assets
+   to preview a title and optional subtitle in the project aspect ratio. Set
+   the font, heading and subheading sizes, colors, weight, italic, duration
+   and independent fades. Expand **Fade timing** for exact frame counts.
+   **Add to Assets** selects the new card. Drag it onto the timeline or
+   choose **Append to timeline**. Each placement is independently editable.
+   To change the starting style for new cards, open **File → Project Settings
+   → Title card defaults**. Projects start with the system font at 78 px
+   and 42 px. Changes to an individual card stay with that card.
+
    Voice and Music have independent starts and stop at the end of the cut.
 
    Right-click a video clip and choose **Extract audio**. Shift-click more

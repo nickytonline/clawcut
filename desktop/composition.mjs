@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { composition, mediaComposition, validSceneSources } from "../out/composition.js";
-import { assetSchema, compile, empty, projectSchema, reply } from "../out/model.js";
+import {
+  assetSchema,
+  compile,
+  empty,
+  projectSchema,
+  reply,
+  systemCardStyle,
+} from "../out/model.js";
 import { makeAnimation } from "./animation.mjs";
 import { assembly } from "./agent-tools.mjs";
 
@@ -257,7 +264,9 @@ export function assembleSequence(project, value, replace) {
     offset: shot.offset ?? 0,
     fade: shot.fade ?? !!shot.card,
     muted: shot.muted ?? false,
-    ...(shot.card ? { card: shot.card } : { asset: shot.assetId }),
+    ...(shot.card
+      ? { card: shot.card, cardStyle: project.cardDefaults ?? systemCardStyle }
+      : { asset: shot.assetId }),
   }));
   if (musicId) {
     const music = project.assets.find((a) => a.id === musicId);

@@ -40,10 +40,65 @@ export const assetSchema = z
   .refine((a) => a.path.split("/")[1].startsWith(a.id + "."), "Asset path must match ID");
 const layout = z.enum(["fit", "fill", "inset"]);
 const track = z.enum(["video", "clipAudio", "voice", "music"]);
+const cardText = z.string().trim().min(1, "Enter card text.").max(160);
+export const cardStyle = z.strictObject({
+  family: z.enum([
+    "System",
+    "Arial",
+    "Georgia",
+    "Verdana",
+    "Times New Roman",
+    "Courier New",
+    "Monaspace Krypton",
+  ]),
+  size: z.int().min(12).max(240),
+  subtitleSize: z.int().min(8).max(240),
+  weight: z.enum(["Regular", "Semibold", "Bold"]),
+  italic: z.boolean(),
+  color: z.string().regex(/^#[0-9a-f]{6}$/i),
+  subtitleColor: z.string().regex(/^#[0-9a-f]{6}$/i),
+  background: z.string().regex(/^#[0-9a-f]{6}$/i),
+});
+export type CardStyle = z.infer<typeof cardStyle>;
+export const systemCardStyle: CardStyle = {
+  family: "System",
+  size: 78,
+  subtitleSize: 42,
+  weight: "Bold",
+  italic: false,
+  color: "#ffffff",
+  subtitleColor: "#cccccc",
+  background: "#000000",
+};
+const cardTiming = z.strictObject({
+  fadeFrames: z.int().min(1).max(300),
+  leadFrames: z.int().min(0).max(300),
+  tailFrames: z.int().min(0).max(300),
+});
+// Existing projects and agent commands use true for both ends and false for neither.
+const fade = z.union([z.boolean(), z.enum(["in", "out"])]);
+export const cardAsset = z.strictObject({
+  id,
+  kind: z.literal("card"),
+  name: assetName,
+  originalName: assetName.optional(),
+  card: cardText,
+  subtitle: cardText.optional(),
+  cardStyle,
+  cardTiming: cardTiming.optional(),
+  fade,
+  frames: length,
+});
+export type CardAsset = z.infer<typeof cardAsset>;
+export type LibraryAsset = Asset | CardAsset;
+
 const clipSchema = z.strictObject({
   id,
   asset: id.optional(),
-  card: z.string().trim().min(1).max(160).optional(),
+  card: cardText.optional(),
+  subtitle: cardText.optional(),
+  cardStyle: cardStyle.optional(),
+  cardTiming: cardTiming.optional(),
   track,
   linkedTo: id.optional(),
   start: frame,
@@ -51,7 +106,7 @@ const clipSchema = z.strictObject({
   frames: length,
   layout,
   muted: z.boolean(),
-  fade: z.boolean(),
+  fade,
   openingHold: z.int().min(1).max(fps).optional(),
 });
 const status = z.enum(["open", "addressed", "accepted"]);
@@ -75,13 +130,15 @@ export const projectSchema = z
     name: z.string().trim().min(1).max(100),
     portrait: z.boolean(),
     assets: z.array(assetSchema).max(500),
+    cardDefaults: cardStyle.optional(),
+    cards: z.array(cardAsset).max(500).optional(),
     clips: z.array(clipSchema).max(500),
     notes: z.array(noteSchema).max(500),
     markers: z.array(marker).max(5000),
   })
   .superRefine((p, ctx) => {
     const error = (message: string) => ctx.addIssue({ code: "custom", message });
-    const items = [...p.assets, ...p.clips, ...p.notes, ...p.markers];
+    const items = [...p.assets, ...(p.cards ?? []), ...p.clips, ...p.notes, ...p.markers];
     if (new Set(items.map((i) => i.id)).size !== items.length) {
       error("Duplicate IDs");
     }
@@ -94,6 +151,12 @@ export const projectSchema = z
           : !a || (a.kind === "audio") !== (c.track !== "video")
       ) {
         error("Use an asset on a compatible track");
+      }
+      if (c.subtitle && !c.cardStyle) {
+        error("A subtitle requires card styling");
+      }
+      if (!c.card && (c.cardTiming || c.cardStyle || typeof c.fade === "string")) {
+        error("Card settings require a title card");
       }
       if (c.linkedTo) {
         const video = p.clips.find((v) => v.id === c.linkedTo);
@@ -282,13 +345,17 @@ export function removeClips(p: Project, targets: Set<string>, paired = true): Pr
     }),
   };
 }
-export function renameAsset(asset: Asset, value: string): Asset {
+export function renameAsset<T extends LibraryAsset>(asset: T, value: string): T {
   const name = friendlyName.parse(value);
   const originalName = asset.originalName ?? asset.name;
   return { ...asset, name, originalName: name === originalName ? undefined : originalName };
 }
 export function projectAssets(p: Project) {
   return p.assets.filter((a) => !a.timelineOnly);
+}
+
+export function libraryAssets(p: Project): Array<LibraryAsset> {
+  return [...projectAssets(p), ...(p.cards ?? [])];
 }
 
 export function moveToGlobal(p: Project, assetId: string): Project {
@@ -311,11 +378,12 @@ export function removeAssets(p: Project, assetIds: Set<string>): Project {
   return {
     ...removeClips(p, new Set(uses.map((clip) => clip.id)), false),
     assets: p.assets.filter((asset) => !assetIds.has(asset.id)),
+    cards: p.cards?.filter((asset) => !assetIds.has(asset.id)),
   };
 }
 export function addClip(
   p: Project,
-  a: Asset,
+  a: LibraryAsset,
   t: Clip["track"],
   at?: number,
   clipId: string = uid(),
@@ -333,14 +401,17 @@ export function addClip(
     : 0;
   const clip: Clip = {
     id: clipId,
-    asset: a.id,
+    // A placed title is an independent, editable copy, just like an inline card.
+    ...(a.kind === "card"
+      ? { card: a.card, subtitle: a.subtitle, cardStyle: a.cardStyle, cardTiming: a.cardTiming }
+      : { asset: a.id }),
     track: lane,
     start,
     offset: 0,
     frames: a.frames,
     muted: false,
     layout: "fit",
-    fade: false,
+    fade: a.kind === "card" ? a.fade : false,
   };
   const clips = p.clips.slice();
   const before = compile(p).clips.findIndex(
@@ -702,6 +773,7 @@ export function addCard(p: Project, text: string, position: "start" | "end", fra
   const card: Clip = {
     id: uid(),
     card: text,
+    cardStyle: p.cardDefaults ?? systemCardStyle,
     start: 0,
     frames,
     track: "video",

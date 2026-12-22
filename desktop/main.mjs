@@ -23,6 +23,7 @@ import {
   modelName,
   logLevel,
   assetSchema,
+  cardStyle,
   compile,
   context,
   empty,
@@ -1478,7 +1479,9 @@ async function request(event, action, data) {
     case "previewCard": {
       const text = projectSchema.shape.clips.element.shape.card.unwrap().parse(data.text);
       const portrait = z.boolean().parse(data.portrait);
-      return worker(s, { op: "preview-card", text, portrait });
+      const subtitle = projectSchema.shape.clips.element.shape.subtitle.parse(data.subtitle);
+      const style = cardStyle.optional().parse(data.cardStyle);
+      return worker(s, { op: "preview-card", text, subtitle, portrait, cardStyle: style });
     }
     case "globalAssets":
       return globals.list();

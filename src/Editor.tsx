@@ -13,7 +13,8 @@ import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
-import { Timecode, TimelinePreview } from "./TimelinePreview";
+import { CardFields, CardFace, readCard, styleFields } from "./CardFields";
+import { Timecode, TimelinePreview, clipOpacity } from "./TimelinePreview";
 import { z } from "zod";
 import {
   FolderOpen,
@@ -55,11 +56,12 @@ import {
   assetSchema,
   reportSchema,
   addClip,
-  addCard,
+  cardAsset,
+  cardStyle,
   compile,
   fps,
   noteFrame,
-  projectAssets,
+  libraryAssets,
   moveToGlobal,
   releaseUnusedSources,
   removeAssets,
@@ -70,7 +72,7 @@ import {
   time,
   uid,
 } from "./model";
-import type { Project, Clip, Asset, EditorAction, ExportOptions } from "./model";
+import type { Project, Clip, Asset, LibraryAsset, EditorAction, ExportOptions } from "./model";
 import { ExportForm } from "./ExportForm";
 import { Button, Modal, Divider, playback, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
@@ -182,6 +184,7 @@ export function Editor() {
   }>();
   const [audioNotice, setAudioNotice] = useState("");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
+  const [revealCard, setRevealCard] = useState<string>();
   const [assetId, setAssetId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
   const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
@@ -290,7 +293,11 @@ export function Editor() {
     retry: false,
     queryFn: async () => z.array(assetSchema).parse(await desktop.invoke("globalAssets", { id })),
   });
-  const targetAsset = (globalTab ? globals.data : p.assets)?.find((asset) => asset.id === assetId);
+  const targetAsset = (globalTab ? globals.data : libraryAssets(p))?.find(
+    (asset) => asset.id === assetId,
+  );
+  const editingCard =
+    modal === "editCard" && targetAsset?.kind === "card" ? targetAsset : undefined;
   const inUse = targetAsset && p.clips.some((clip) => clip.asset === targetAsset.id);
   const removal =
     modal === "removeAllAssets" ? "all" : modal === "removeAsset" && !globalTab && targetAsset;
@@ -503,7 +510,7 @@ export function Editor() {
     onError: (error) => fail(displayError(error)),
     onSettled: () => status(""),
   });
-  function add(a: Asset, t: Clip["track"] = "voice", pos?: number) {
+  function add(a: LibraryAsset, t: Clip["track"] = "voice", pos?: number) {
     try {
       const next = addClip(p, a, t, pos);
       edit(next);
@@ -923,9 +930,9 @@ export function Editor() {
       {content}
     </Modal>
   );
-  function removalDialog(target: Asset | "all") {
+  function removalDialog(target: LibraryAsset | "all") {
     const all = target === "all";
-    const ids = new Set(all ? projectAssets(p).map((asset) => asset.id) : [target.id]);
+    const ids = new Set(all ? libraryAssets(p).map((asset) => asset.id) : [target.id]);
     const next = removeAssets(p, ids);
     const uses = p.clips.length - next.clips.length;
     const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
@@ -941,9 +948,11 @@ export function Editor() {
           <>
             <p className="wrap-anywhere">
               <strong>{target.name}</strong>{" "}
-              {uses === 0
-                ? "will be deleted from this project. It isn’t on the timeline."
-                : `will be deleted from this project along with ${clips}.`}
+              {target.kind === "card"
+                ? "will be deleted from Assets. Timeline copies will stay in place."
+                : uses === 0
+                  ? "will be deleted from this project. It isn’t on the timeline."
+                  : `will be deleted from this project along with ${clips}.`}
             </p>
             {uses > 0 && target.kind !== "audio" && (
               <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
@@ -1122,6 +1131,13 @@ export function Editor() {
                 </p>
               ) : null
             }
+            reveal={
+              revealCard ? { id: revealCard, done: () => setRevealCard(undefined) } : undefined
+            }
+            editCard={(id) => {
+              setAssetId(id);
+              command("editCard");
+            }}
             thumb={globalTab ? (a) => "cut://" + id + "/global/" + a.id + ".jpg" : thumb}
             move={
               id
@@ -1204,19 +1220,18 @@ export function Editor() {
               <div
                 className={"sample " + current?.layout + (p.portrait ? " portrait" : "")}
                 style={{
-                  opacity: current?.fade
-                    ? Math.min(
-                        1,
-                        (at - current.start) / 9,
-                        (current.start + current.frames - at) / 9,
-                      )
-                    : 1,
+                  opacity: current ? clipOpacity(current, at - current.start) : 1,
                 }}
               >
                 {media ? (
                   <img src={thumb(media)} alt="Sample preview" />
                 ) : (
-                  <strong>{current?.card}</strong>
+                  <CardFace
+                    text={current?.card ?? ""}
+                    subtitle={current?.subtitle}
+                    style={current?.cardStyle}
+                    portrait={p.portrait}
+                  />
                 )}
               </div>
             )}
@@ -1425,12 +1440,16 @@ export function Editor() {
                     assets: p.assets.map((a) =>
                       a.id === targetAsset.id ? renameAsset(a, name) : a,
                     ),
+                    cards: p.cards?.map((a) =>
+                      a.id === targetAsset.id ? renameAsset(a, name) : a,
+                    ),
                   })
             }
           />,
         )}
       {modal === "moveAsset" &&
         targetAsset &&
+        targetAsset.kind !== "card" &&
         dialog(
           globalTab ? "Move to project?" : "Move to Global assets?",
           <>
@@ -1491,6 +1510,29 @@ export function Editor() {
           </>,
         )}
       {removal && removalDialog(removal)}
+      {modal === "cardDefaults" &&
+        dialog(
+          "Title card defaults",
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const next = cardStyle.safeParse(styleFields(new FormData(event.currentTarget)));
+              if (!next.success) {
+                fail(displayError(next.error));
+                return;
+              }
+              edit({ ...p, cardDefaults: next.data });
+            }}
+          >
+            <CardFields session={id} portrait={p.portrait} defaults={p.cardDefaults} defaultsOnly />
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-(--dim)">Applies to new cards in this project.</p>
+              <button type="submit" className="primary">
+                Apply defaults
+              </button>
+            </div>
+          </form>,
+        )}
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(
@@ -1500,6 +1542,8 @@ export function Editor() {
               key={id}
               id={id}
               view={modal}
+              editCardDefaults={() => show("cardDefaults")}
+              cardDefaults={p.cardDefaults}
               choice={modelPreference.choice}
               onChoose={
                 agentRequest || modelPreference.preference.isPending
@@ -1654,7 +1698,7 @@ export function Editor() {
                 muted: pair && !picked.linkedTo ? true : data.has("muted"),
                 fade: data.has("fade"),
                 openingHold: Number(data.get("openingHold")) || undefined,
-                ...(picked.card ? { card: String(data.get("card")) } : null),
+                ...(picked.card ? readCard(data) : null),
                 track:
                   picked.track === "video" || picked.linkedTo ? picked.track : data.get("track"),
               });
@@ -1665,22 +1709,19 @@ export function Editor() {
               edit(updateClip(p, clip.data));
             }}
           >
-            {picked.card && (
-              <label>
-                Card title
-                <input name="card" required defaultValue={picked.card} />
-              </label>
-            )}
+            {picked.card && <CardFields session={id} initial={picked} portrait={p.portrait} />}
             {source && source.kind !== "image" && (
               <label>
                 Source in-point (frames)
                 <input name="offset" min="0" type="number" defaultValue={picked.offset} />
               </label>
             )}
-            <label>
-              Duration (frames at 30 fps)
-              <input name="frames" required type="number" min="1" defaultValue={picked.frames} />
-            </label>
+            {!picked.card && (
+              <label>
+                Duration (frames at 30 fps)
+                <input name="frames" required type="number" min="1" defaultValue={picked.frames} />
+              </label>
+            )}
             {source?.kind === "video" && (
               <label>
                 Opening hold (frames)
@@ -1706,9 +1747,12 @@ export function Editor() {
                     <option value="inset">Inset</option>
                   </select>
                 </label>
-                <label>
-                  <input name="fade" type="checkbox" defaultChecked={picked.fade} /> Fade in and out
-                </label>
+                {!picked.card && (
+                  <label>
+                    <input name="fade" type="checkbox" defaultChecked={picked.fade === true} /> Fade
+                    in and out
+                  </label>
+                )}
                 <div className="row">
                   <Button
                     label="Move earlier"
@@ -1750,7 +1794,7 @@ export function Editor() {
                 </button>
               </p>
             )}
-            {(!pair || picked.linkedTo) && (
+            {!picked.card && (!pair || picked.linkedTo) && (
               <label>
                 <input name="muted" type="checkbox" defaultChecked={picked.muted} /> Mute audio
               </label>
@@ -1767,13 +1811,57 @@ export function Editor() {
             </div>
           </form>,
         )}
-      {["beat", "note", "card", "transcript"].includes(modal) &&
+      {(modal === "card" || editingCard) &&
+        dialog(
+          editingCard ? "Edit card" : "Add card",
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const fields = readCard(new FormData(event.currentTarget));
+              const card = cardAsset.safeParse({
+                id: editingCard?.id ?? uid(),
+                kind: "card",
+                name: editingCard?.originalName
+                  ? editingCard.name
+                  : fields.card.replaceAll(/\s+/g, " "),
+                originalName: editingCard?.originalName,
+                ...fields,
+              });
+              if (!card.success) {
+                fail(displayError(card.error));
+                return;
+              }
+              const previous = p.cards ?? [];
+              const cards = editingCard
+                ? previous.map((a) => (a.id === editingCard.id ? card.data : a))
+                : [...previous, card.data];
+              if (edit({ ...p, cards })) {
+                setRevealCard(card.data.id);
+              }
+            }}
+          >
+            <CardFields
+              defaults={p.cardDefaults}
+              session={id}
+              initial={editingCard}
+              portrait={p.portrait}
+            />
+            <div className="flex justify-end gap-3">
+              <button type="button" className="soft" onClick={() => show("")}>
+                Cancel
+              </button>
+              <button type="submit" className="primary">
+                {editingCard ? "Save card" : "Add to Assets"}
+              </button>
+            </div>
+          </form>,
+        )}
+      {["beat", "note", "transcript"].includes(modal) &&
         dialog(
           (
             {
               beat: "Story beat",
               note: "Add note",
-              card: "Add card",
               transcript: "Transcript markers",
             } as Record<string, string>
           )[modal],
@@ -1803,8 +1891,6 @@ export function Editor() {
                   setActiveNote({ id: noteId, editing: false });
                   showNotes();
                 }
-              } else if (modal === "card") {
-                edit(addCard(p, text, data.has("begin") ? "start" : "end"));
               } else if (modal === "beat") {
                 edit({ ...p, markers: [...p.markers, { id: uid(), text, at, kind: "beat" }] });
               } else {
@@ -1825,9 +1911,7 @@ export function Editor() {
             <label>
               {modal === "transcript"
                 ? "One phrase per line, starting with seconds"
-                : modal === "card"
-                  ? "Card text"
-                  : time(at) + " · frame " + at}
+                : time(at) + " · frame " + at}
               {modal === "transcript" && (
                 <input
                   aria-label="Load timestamped text"
@@ -1868,11 +1952,6 @@ export function Editor() {
                   </label>
                 )}
               </>
-            )}
-            {modal === "card" && (
-              <label>
-                <input type="checkbox" name="begin" /> Insert at beginning
-              </label>
             )}
             <button type="submit" className="primary">
               Add

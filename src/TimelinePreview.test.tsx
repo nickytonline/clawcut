@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createStore } from "zustand";
 import { it, expect, vi } from "vite-plus/test";
-import { TimelinePreview } from "./TimelinePreview";
+import { TimelinePreview, clipOpacity } from "./TimelinePreview";
 import { compile } from "./model";
 import { sample } from "./sample";
 
@@ -361,5 +361,21 @@ it("primes buffered audio once and never replays the opening frames when the nex
     await act(async () => root.unmount());
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  }
+});
+
+it("previews both, neither or a single card fade with black frames at the edges", () => {
+  const clip = {
+    ...compile(sample()).clips[0],
+    frames: 126,
+    cardTiming: { fadeFrames: 14, leadFrames: 12, tailFrames: 8 },
+  };
+  for (const fade of [false, true, "in", "out"] as const) {
+    const opacity = (frame: number) => clipOpacity({ ...clip, fade }, frame);
+    expect(opacity(12)).toBe(fade && fade !== "out" ? 0 : 1);
+    expect(opacity(19)).toBe(fade && fade !== "out" ? 0.5 : 1);
+    expect(opacity(60)).toBe(1);
+    expect(opacity(111)).toBe(fade && fade !== "in" ? 0.5 : 1);
+    expect(opacity(125)).toBe(fade && fade !== "in" ? 0 : 1);
   }
 });
