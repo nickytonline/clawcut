@@ -28,7 +28,7 @@ Use the MCP button in the toolbar. Edit requests also offer approval just once o
 | Choice | Effect |
 | --- | --- |
 | Review | Inspect edits and commands except project creation and opening. This is the default. |
-| This session | All local clients on this account can edit, save, allow network domains and run commands directly until the project switches, the window reloads or the app quits. |
+| This session | All local clients on this account can edit, save, export to local paths, allow network domains and run commands directly until the project switches, the window reloads or the app quits. |
 | Always allow | The same direct access applies across projects and restarts on this Mac. Clawcut stores the choice in device settings. |
 
 Choose **Review** to revoke direct access. Unsaved changes block MCP project switches in every mode. Custom MCP renders still require review. In-app agent approvals are independent.
@@ -58,6 +58,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | `propose_composition` | Propose original scenes with optional embedded audio. A person starts the offline render and reviews the assembled video before applying it. |
 | `propose_clip_edit` | Propose a custom offline transformation of one clip. The person reviews the program and the result. |
 | `propose_skill` | Replay a shared recipe against one clip after checking the current URI, digest and revision. |
+| `export_video` | Export the current cut, including unsaved changes. See [Export a video](#export-a-video) for destinations, defaults and optional files. |
 | `set_theme` | Send `theme` as `light` (default), `dark` or `system` with the current revision. Changes the shared Appearance preference in Global settings and Project Settings for all projects on this device. Returns `pending_review` or `applied`. The cut, undo history and exports stay unchanged. |
 | `clear_annotations` | Remove all notes, story beats and transcript markers together. Undo restores them. Clips and assets stay in place. |
 | `import_media` | Send `name` with the original extension and canonical base64 `data` for one audio or video asset. The client reads the file. Clawcut makes a project copy without a picker. |
@@ -90,6 +91,32 @@ A `trim` that changes an existing title card’s duration returns `pending_revie
 - `applied` means the in-memory edit succeeded. A direct import returns `assetId` and `name`. After manual approval, read the asset list again.
 - `dispatched` means a command was sent to the UI. Wait for the operation to finish and inspect the result before continuing.
 - `opened` means the editor has switched projects. A session-only access grant ends on switch. Read `get_editor_state` again to check the name and get a fresh revision.
+
+### Export a video
+
+Read `get_editor_state` for the current `revision`, `exportDefaults` and available `captionSources`. Call `export_video` with just the revision to choose a location and export an MP4 at the saved resolution (initially 4K). Supply an existing folder such as `~/Movies` to use the project name, or a full MP4 path to choose the name. Use absolute or `~/` paths on the Mac running Clawcut.
+
+With no `path`, clients supporting form elicitation prompt for a destination. Other clients open Clawcut’s Save dialog. Declining or cancelling stops the export.
+
+For a 1440p video with all three additional files from an imported timed transcript, send these arguments.
+
+```json
+{
+  "revision": "<current revision>",
+  "path": "~/Movies/Demo.mp4",
+  "resolution": "1440p",
+  "formats": ["srt", "vtt", "txt"],
+  "source": "markers"
+}
+```
+
+- Choose `1080p`, `1440p` or `4K`. Set `rememberResolution` to `true` with an explicit resolution to make it the device default after a successful export.
+- Include any subset of `srt`, `vtt` and `txt`, such as `["txt"]` for just a transcript alongside the MP4. Omit `formats` or send `[]` for MP4 only.
+- For additional files, `audio` uses local Whisper on the finished audio. `markers` uses imported transcript phrases. Clawcut defaults to audio when available, then markers. All selected files share a folder and base name.
+
+Review returns `pending_review` for approval in Clawcut. Direct access waits for `exported` or `cancelled`. Allow enough time for rendering and local transcription in your client. Clawcut still asks before upscaling or replacing existing files. Check the returned `version`, `resolution`, `formats` and `remembered`. If `captionError` is true, the MP4 was saved without the additional files. Check **Export history** before retrying after a timeout.
+
+### Project commands
 
 **Project switches** require an absolute or `~/` folder path and a saved, idle editor. Both commands run without native dialogs or in-app approval, including in Review. A missing path, unsaved changes or a busy editor returns an error and leaves the current cut in place.
 

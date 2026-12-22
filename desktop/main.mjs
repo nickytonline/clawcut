@@ -47,7 +47,7 @@ import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { projectIdentity, replace } from "./project-files.mjs";
-import { exportDestinations, saveExportFile } from "./export-files.mjs";
+import { exportDestinations, exportPath, saveExportFile } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
@@ -166,6 +166,7 @@ function retire() {
   const previous = session;
   session = undefined;
   bridge.clearUpload(previous);
+  bridge.clearExport(previous);
   previous.log.record("Clawcut", "project.closed", "Project closed");
   previous.asking?.controller.abort();
   previous.clipJob?.controller.abort();
@@ -204,6 +205,7 @@ function checkSwitch(expected) {
       dirty ||
       expected.asking ||
       expected.saving ||
+      expected.exporting ||
       expected.clipJob ||
       expected.restarting)
   ) {
@@ -972,8 +974,7 @@ async function exportLogs(s, data, logsWindow) {
   return saveLogFile(s, logsWindow, JSON.stringify(entries, null, 2), "json");
 }
 
-// Only the native picker supplies the destination. The worker still renders
-// the versioned project copy and never receives an external path.
+// The worker renders the versioned project copy and never receives an external path.
 async function confirmUpscaling(s, project, plan) {
   if (!plan.clips.some((clip) => clip.track === "video" && !clip.card && clip.asset)) {
     return true;
@@ -1010,7 +1011,7 @@ async function confirmUpscaling(s, project, plan) {
   return response === 1 && session === s;
 }
 
-async function exportVideo(s, project, plan, options) {
+async function exportVideo(s, project, plan, options, destination) {
   if (!plan.duration) {
     throw Error("Add a video clip or card before exporting.");
   }
@@ -1018,24 +1019,33 @@ async function exportVideo(s, project, plan, options) {
     return null;
   }
   const name = project.name.replaceAll(/[\\/:*?"<>|\p{Cc}]/gu, "-").replace(/\.mp4$/i, "");
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: "Export video",
-    buttonLabel: "Export",
-    defaultPath: (name || "Clawcut") + ".mp4",
-    filters: [{ name: "MP4 video", extensions: ["mp4"] }],
-    properties: ["createDirectory", "showOverwriteConfirmation"],
-  });
-  if (canceled || !filePath || session !== s) {
-    return null;
+  const defaultPath = (name || "Clawcut") + ".mp4";
+  let filePath;
+  if (destination) {
+    filePath = exportPath(destination, app.getPath("home"), defaultPath);
+  } else {
+    const picked = await dialog.showSaveDialog(win, {
+      title: "Export video",
+      buttonLabel: "Export",
+      defaultPath,
+      filters: [{ name: "MP4 video", extensions: ["mp4"] }],
+      properties: ["createDirectory", "showOverwriteConfirmation"],
+    });
+    if (picked.canceled || !picked.filePath || session !== s) {
+      return null;
+    }
+    filePath = picked.filePath;
   }
-  const targets = await exportDestinations(s.root, filePath, options.formats);
+  const targets = await exportDestinations(s.root, filePath, options.formats, !destination);
   const conflicts = targets.filter((file) => file.confirm);
   if (conflicts.length) {
     const { response } = await dialog.showMessageBox(win, {
       type: "warning",
       message:
         conflicts.length === 1 ? "Replace this existing file?" : "Replace these existing files?",
-      detail: conflicts.map(({ target }) => path.basename(target)).join("\n"),
+      detail: conflicts
+        .map(({ target }) => (destination ? target : path.basename(target)))
+        .join("\n"),
       buttons: ["Cancel", "Replace"],
       cancelId: 0,
       defaultId: 0,
@@ -1048,6 +1058,9 @@ async function exportVideo(s, project, plan, options) {
   s.log.record("Clawcut", "export.started", "Export started");
   try {
     const report = reportSchema.parse(await worker(s, { op: "export", plan, project, options }));
+    if (session !== s) {
+      throw Error("The project changed during export.");
+    }
     for (const output of targets) {
       const { format, target } = output;
       if (format !== "mp4" && report.captionError) {
@@ -1070,7 +1083,7 @@ async function exportVideo(s, project, plan, options) {
     s.log.record("Clawcut", "export.completed", "Export completed", {
       durationMs: Math.round(performance.now() - started),
     });
-    return report;
+    return destination ? { ...report, filename: path.basename(filePath) } : report;
   } catch (error) {
     s.log.record("Clawcut", "export.failed", "Export failed", {}, "error");
     throw error;
@@ -1321,6 +1334,9 @@ async function request(event, action, data) {
       const upload = bridge.takeUpload(s, data.request, data.revision);
       return writeUpload(s, upload, inside, () => session === s);
     }
+    case "dismissMcpExport":
+      bridge.clearExport(s, z.uuid().parse(data.request));
+      return;
     case "editorResult":
       bridge.reply(s, data.request, data.value);
       return;
@@ -2296,7 +2312,12 @@ async function request(event, action, data) {
         data.options === undefined ? { formats: [], source: "audio" } : data.options,
       );
       const size = resolution ?? (await readSettings()).exportResolution;
-      return await exportVideo(s, p, compile(p, size), options);
+      // Renderer-supplied paths are never accepted. Only the broker holds the
+      // destination of a single live, revision-bound local MCP request.
+      const destination = data.mcp
+        ? bridge.takeExport(s, data.mcp.request, data.mcp.revision)
+        : undefined;
+      return await exportVideo(s, p, compile(p, size), options, destination);
     } finally {
       s.exporting = false;
     }

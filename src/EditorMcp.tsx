@@ -8,6 +8,7 @@ import {
   allowDomain,
   clearAnnotations,
   setTheme,
+  videoExport,
   openProject,
   createProject,
   editorCall,
@@ -18,6 +19,8 @@ import {
   projectSchema,
   applyRenderedClip,
   cardDurationWarning,
+  captionSources,
+  defaultCaptionSource,
   compile,
   assetSchema,
   imagePreview,
@@ -26,7 +29,7 @@ import {
   validAction,
   visualRecipe,
 } from "./model";
-import type { Project, EditorAction } from "./model";
+import type { Project, EditorAction, ExportOptions, ExportResolution } from "./model";
 import { OpeningComparison } from "./OpeningComparison";
 import { CompositionReview } from "./CompositionReview";
 import { compositionPreview, validSceneSources } from "./composition";
@@ -45,6 +48,7 @@ const packet = z.strictObject({
     proposeClipEdit,
     clearAnnotations,
     setTheme,
+    videoExport,
     allowDomain,
     openProject,
     createProject,
@@ -76,6 +80,7 @@ type Review = {
   >;
   next?: Project;
   warning?: string;
+  options?: ExportOptions;
 };
 
 const access = {
@@ -88,10 +93,10 @@ type Access = keyof typeof access;
 const scope = (
   <p className="mt-2 text-xs text-(--secondary)">
     Local MCP clients on this account can create and open projects by path in every mode when the
-    current project is saved. Direct access also lets them edit, save, change appearance, run
-    commands and allow network domains without review. This session ends when you reopen or switch
-    projects. Always allow covers every project on this Mac across restarts. Choose Review to revoke
-    direct access.
+    current project is saved. Direct access also lets them export to a local path, edit, save,
+    change appearance, run commands and allow network domains without review. This session ends when
+    you reopen or switch projects. Always allow covers every project on this Mac across restarts.
+    Choose Review to revoke direct access.
   </p>
 );
 
@@ -104,6 +109,8 @@ export function EditorMcp({
   busy,
   edit,
   run,
+  preferredResolution,
+  exportVideo,
   switchByPath,
   unsaved,
 }: {
@@ -115,6 +122,12 @@ export function EditorMcp({
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
+  preferredResolution: ExportResolution;
+  exportVideo: (
+    options: ExportOptions,
+    remember: boolean,
+    mcp?: { request: string; revision: string },
+  ) => Promise<object>;
   switchByPath: (path: string, action: "open" | "create") => Promise<string>;
   unsaved: boolean;
 }) {
@@ -184,6 +197,11 @@ export function EditorMcp({
       setReady(false);
       void window.desktop
         .invoke("dismissClipEdit", { id: session, request: pending.request })
+        .catch(() => {});
+    }
+    if (pending?.call.name === "export_video" && pending.call.arguments.path) {
+      void window.desktop
+        .invoke("dismissMcpExport", { id: session, request: pending.request })
         .catch(() => {});
     }
     if (pending?.call.name === "review_upload") {
@@ -314,6 +332,13 @@ export function EditorMcp({
     if (current.current !== item.revision) {
       throw Error("Editor changed");
     }
+    if (item.call.name === "export_video" && item.options) {
+      return exportVideo(
+        item.options,
+        !!item.call.arguments.rememberResolution,
+        item.call.arguments.path ? { request: item.request, revision: item.revision } : undefined,
+      );
+    }
     if (item.call.name === "set_theme") {
       setAppearance(item.call.arguments.theme);
       return { status: "applied" };
@@ -351,6 +376,7 @@ export function EditorMcp({
           direct,
           unsaved,
           theme: currentAppearance(),
+          preferredResolution,
         });
         return;
       }
@@ -364,8 +390,26 @@ export function EditorMcp({
       }
       try {
         let next: Project | undefined;
+        let options: ExportOptions | undefined;
         let skipped: Pick<ReturnType<typeof planAudio>, "silent" | "duplicates"> | undefined;
-        if (call.name === "propose_composition") {
+        if (call.name === "export_video") {
+          const plan = compile(project);
+          if (!plan.duration) {
+            respond({ error: "empty" });
+            return;
+          }
+          const sources = captionSources(project, plan);
+          const {
+            formats = [],
+            resolution = preferredResolution,
+            source = defaultCaptionSource(sources),
+          } = call.arguments;
+          if (formats.length && !sources[source]) {
+            respond({ error: "captions" });
+            return;
+          }
+          options = { formats, resolution, source };
+        } else if (call.name === "propose_composition") {
           if (!validSceneSources(call.arguments.scenes, project.assets)) {
             respond({ error: "source" });
             return;
@@ -440,7 +484,7 @@ export function EditorMcp({
           next && call.name === "propose_edits"
             ? cardDurationWarning(project, next, call.arguments.edits)
             : undefined;
-        const item = { call, next, revision, request, warning };
+        const item = { call, next, revision, request, warning, options };
         occupied.current = true;
         if (
           direct &&
@@ -451,7 +495,15 @@ export function EditorMcp({
           void apply(item)
             .then(
               (value) => respond(skipped ? { ...value, skipped } : value),
-              () => respond({ error: call.name === "allow_domain" ? "network" : true }),
+              () =>
+                respond({
+                  error:
+                    call.name === "allow_domain"
+                      ? "network"
+                      : call.name === "export_video"
+                        ? "export"
+                        : true,
+                }),
             )
             .finally(() => {
               occupied.current = false;
@@ -515,7 +567,8 @@ export function EditorMcp({
     );
   }
   const { call } = pending;
-  const stale = busy || revision !== pending.revision;
+  const exporting = working && call.name === "export_video";
+  const stale = !exporting && (busy || revision !== pending.revision);
   const disabled = stale || working || !!error;
   async function approve(next: Access, replace?: boolean) {
     if (!pending || disabled) {
@@ -687,6 +740,28 @@ export function EditorMcp({
             {call.arguments.includeSubdomains ? " and all its subdomains" : " only"}? This
             permission persists until removed in Project Settings. Changing it restarts the agent.
           </p>
+        ) : call.name === "export_video" ? (
+          pending.options && (
+            <div className="my-3 wrap-anywhere">
+              <strong>Export MP4 · {pending.options.resolution}</strong>
+              <p className="mt-1">
+                {call.arguments.path ?? "Choose the destination in the Save dialog."}
+              </p>
+              {pending.options.formats.length > 0 && (
+                <p>
+                  {pending.options.formats.join(", ").toUpperCase()} from{" "}
+                  {pending.options.source === "markers"
+                    ? "the imported transcript"
+                    : "local audio transcription"}
+                </p>
+              )}
+              {call.arguments.rememberResolution && (
+                <p>
+                  Use {pending.options.resolution} as the default for all projects after export.
+                </p>
+              )}
+            </div>
+          )
         ) : call.name === "set_theme" ? (
           <p>
             A local client wants to change Clawcut’s appearance to{" "}
@@ -755,7 +830,7 @@ export function EditorMcp({
           <p role="alert">The editor changed or is busy. Dismiss and request a fresh review.</p>
         )}
         <div className="row mt-4 justify-end">
-          <button className="soft" type="button" onClick={dismiss}>
+          <button className="soft" type="button" disabled={working} onClick={dismiss}>
             Dismiss
           </button>
           <button
@@ -764,17 +839,21 @@ export function EditorMcp({
             disabled={disabled}
             onClick={() => void approve(mode)}
           >
-            {call.name === "request_action"
-              ? "Run command"
-              : call.name === "extract_audio"
-                ? working
-                  ? "Extracting audio…"
-                  : "Extract audio"
-                : call.name === "allow_domain"
-                  ? "Allow domain"
-                  : call.name === "review_upload"
-                    ? "Add to Media"
-                    : "Apply edits"}
+            {call.name === "export_video"
+              ? exporting
+                ? "Exporting…"
+                : "Export video"
+              : call.name === "request_action"
+                ? "Run command"
+                : call.name === "extract_audio"
+                  ? working
+                    ? "Extracting audio…"
+                    : "Extract audio"
+                  : call.name === "allow_domain"
+                    ? "Allow domain"
+                    : call.name === "review_upload"
+                      ? "Add to Media"
+                      : "Apply edits"}
           </button>
         </div>
         {!pending.warning && (

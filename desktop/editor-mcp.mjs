@@ -23,6 +23,8 @@ import {
   allowDomain,
   clearAnnotations,
   setTheme,
+  videoExport,
+  projectPath,
   openProject,
   createProject,
   editorCall,
@@ -31,7 +33,15 @@ import {
   proposeComposition,
 } from "../out/editor-tools.js";
 import { programGuide } from "./composition.mjs";
-import { compile, projectSchema } from "../out/model.js";
+import {
+  captionSources,
+  defaultCaptionSource,
+  compile,
+  projectSchema,
+  reportSchema,
+  exportResolution,
+  sidecarFormat,
+} from "../out/model.js";
 import { imageData, imageLimit } from "./image-import.mjs";
 import { preparedImage, preparedMedia } from "./editor-uploads.mjs";
 import { webCalls, webTools, WebError } from "./web.mjs";
@@ -61,6 +71,7 @@ const localCall = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
   clearAnnotations,
   setTheme,
+  videoExport,
   openProject,
   createProject,
   allowDomain,
@@ -74,13 +85,13 @@ export function catalog(local = false) {
       description:
         local && name === "get_editor_state"
           ? description +
-            " Prefer propose_composition for new footage using Media IDs and propose_clip_edit for existing clips. Clawcut runs both in offline OpenShell."
+            " Includes export defaults and available caption sources. Use export_video to render. Prefer propose_composition for new footage using Media IDs and propose_clip_edit for existing clips. Clawcut runs both in offline OpenShell."
           : local
             ? (name === "extract_audio"
                 ? description
                 : name === "propose_edits"
                   ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
-                  : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
+                  : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export open desktop dialogs. Use export_video for a destination and export options. To upload bytes without a picker, use import_media or import_image.") +
               " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review." +
               (name === "propose_edits"
                 ? " Changing an existing title card’s duration always returns pending_review with a sync warning."
@@ -134,6 +145,16 @@ export function catalog(local = false) {
           "Add a video or audio file to Media without a picker. Supply the original filename including extension and canonical base64 data (8 MiB decoded, five minutes, 16 megapixels). Supports MP4, M4V, MOV, M4A, WebM, MKV, WAV, MP3, AAC, FLAC, OGG and AVI. No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(mediaInput.extend({ revision }), { target: "draft-7" }),
         annotations: { readOnlyHint: false, openWorldHint: false },
+      },
+      {
+        name: "export_video",
+        description:
+          "Export the current cut including unsaved edits. Read get_editor_state for revision, exportDefaults and captionSources. Pass path as an existing absolute or ~/ folder (uses the project name) or a full .mp4 path. Omit path to ask for it via MCP or the native Save dialog. Defaults to MP4 only at the saved resolution (initially 4K). Override resolution with 1080p, 1440p or 4K. formats accepts any subset of [srt, vtt, txt] or all three. source selects local Whisper (audio) or imported transcript (markers). Defaults to audio when available. Set rememberResolution only to explicitly change the device default after success. Review returns pending_review. Direct access waits for exported or cancelled. Replacement and upscaling still require confirmation in Clawcut.",
+        inputSchema: z.toJSONSchema(videoExport.shape.arguments.safeExtend({ revision }), {
+          target: "draft-7",
+          io: "input",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
       },
       {
         name: "set_theme",
@@ -192,6 +213,7 @@ const state = z.strictObject({
   direct: z.boolean(),
   unsaved: z.boolean(),
   theme: setTheme.shape.arguments.shape.theme,
+  preferredResolution: exportResolution,
   project: projectSchema,
   at: z.int().nonnegative(),
   selected: z
@@ -200,14 +222,31 @@ const state = z.strictObject({
     .optional(),
 });
 export function publicState(value) {
-  const { revision: version, project, at, selected, direct, unsaved, theme } = state.parse(value);
+  const {
+    revision: version,
+    project,
+    at,
+    selected,
+    direct,
+    unsaved,
+    theme,
+    preferredResolution,
+  } = state.parse(value);
   const plan = compile(project);
+  const sources = captionSources(project, plan);
   return {
     revision: version,
     name: project.name,
     direct,
     unsaved,
     theme,
+    exportDefaults: {
+      resolution: preferredResolution,
+      formats: [],
+      source: defaultCaptionSource(sources),
+      rememberResolution: false,
+    },
+    captionSources: sources,
     fps: plan.fps,
     duration: plan.duration,
     portrait: project.portrait,
@@ -252,7 +291,32 @@ export function editorBridge(active, send, inspect, web) {
       staged = undefined;
     }
   }
+  // A renderer can redeem a broker-supplied destination once. A reviewed
+  // request outlives its MCP response until approval, dismissal or expiry.
+  let destination;
+  function clearExport(session, request) {
+    if (destination?.session === session && (!request || destination.request === request)) {
+      clearTimeout(destination.timer);
+      destination = undefined;
+    }
+  }
   const bridge = {
+    clearExport,
+    takeExport(session, request, version) {
+      if (
+        !destination ||
+        destination.session !== session ||
+        active() !== session ||
+        destination.request !== request ||
+        destination.version !== version ||
+        Date.now() >= destination.expires
+      ) {
+        throw Error("Export request expired. Request another export.");
+      }
+      const file = destination.path;
+      clearExport(session, request);
+      return file;
+    },
     clearUpload,
     takeUpload(session, request, version) {
       if (
@@ -358,13 +422,27 @@ export function editorBridge(active, send, inspect, web) {
           throw new EditorError("Could not prepare a still PNG, JPEG or WebP up to 16 megapixels.");
         }
       }
+      if (call.name === "export_video" && call.arguments.path) {
+        if (destination) {
+          throw new EditorError("Finish the current export review first.");
+        }
+        destination = {
+          session,
+          request,
+          version,
+          path: projectPath.parse(call.arguments.path),
+          expires: Date.now() + 120_000,
+          timer: setTimeout(() => clearExport(session, request), 120_000),
+        };
+      }
+      let reviewingExport = false;
       let reviewingUpload = false;
       const gate = Promise.withResolvers();
       const cancel = () => gate.reject(new EditorError("The editor request expired."));
       const opening = call.name === "open_project" || call.name === "create_project";
       const timeout = setTimeout(
         cancel,
-        call.name === "extract_audio"
+        call.name === "extract_audio" || call.name === "export_video"
           ? 7_200_000
           : call.name === "allow_domain" || opening
             ? 30_000
@@ -413,6 +491,19 @@ export function editorBridge(active, send, inspect, web) {
         if (opening) {
           throw new EditorError("The project did not switch. Read the current editor state again.");
         }
+        if (response?.error === "captions") {
+          throw new EditorError(
+            "No matching caption source. Check captionSources in get_editor_state, or omit formats for MP4 only.",
+          );
+        }
+        if (response?.error === "empty") {
+          throw new EditorError("Add a video clip or title card before exporting.");
+        }
+        if (response?.error === "export") {
+          throw new EditorError(
+            "Export failed. Check the destination folder, caption tools and Export history in Clawcut before retrying.",
+          );
+        }
         if (response?.error === "network") {
           throw new EditorError(
             "Could not update network permissions. Finish active agent work and review Project Settings.",
@@ -425,6 +516,28 @@ export function editorBridge(active, send, inspect, web) {
         }
         if (call.name === "get_editor_state") {
           return publicState(response);
+        }
+        if (call.name === "export_video") {
+          const result = z
+            .union([
+              z.strictObject({ status: z.enum(["pending_review", "cancelled"]) }),
+              z.strictObject({
+                status: z.literal("exported"),
+                version: reportSchema.shape.version,
+                resolution: exportResolution,
+                filename: z
+                  .string()
+                  .max(255)
+                  .regex(/^[^/\p{Cc}]+\.mp4$/iu)
+                  .optional(),
+                formats: z.array(sidecarFormat).max(3),
+                captionError: z.boolean(),
+                remembered: z.boolean(),
+              }),
+            ])
+            .parse(response);
+          reviewingExport = result.status === "pending_review";
+          return result;
         }
         if (call.name === "extract_audio") {
           const ids = editorTools.extract_audio.input.shape.clipIds.element.array().max(500);
@@ -470,6 +583,9 @@ export function editorBridge(active, send, inspect, web) {
           })
           .parse(response);
       } finally {
+        if (!reviewingExport) {
+          clearExport(session, request);
+        }
         if (!reviewingUpload) {
           clearUpload(session, request);
         }
@@ -524,29 +640,127 @@ class EditorTransport extends StdioServerTransport {
   }
   send(message) {
     if ("id" in message && this.modern.delete(message.id) && "result" in message) {
+      if (message.result.resultType === "input_required") {
+        // The legacy SDK adds a default content array to every tool result.
+        const { inputRequests, requestState } = message.result;
+        return super.send({
+          ...message,
+          result: { resultType: "input_required", inputRequests, requestState },
+        });
+      }
       return super.send({ ...message, result: { ...message.result, resultType: "complete" } });
     }
     return super.send(message);
   }
 }
 
+const destinationForm = {
+  mode: "form",
+  message: "Where should Clawcut save the exported video on this Mac?",
+  requestedSchema: {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        title: "Export folder or MP4 path",
+        description:
+          "Enter an existing folder such as ~/Movies or a file such as ~/Movies/Demo.mp4.",
+        minLength: 1,
+        maxLength: 4096,
+      },
+    },
+    required: ["path"],
+  },
+};
+const toolRequest = CallToolRequestSchema.extend({
+  params: CallToolRequestSchema.shape.params.extend({
+    inputResponses: z.unknown().optional(),
+    requestState: z.string().optional(),
+  }),
+});
+const destinationAnswer = z.union([
+  z.object({ action: z.literal("accept"), content: z.strictObject({ path: projectPath }) }),
+  z.object({ action: z.enum(["decline", "cancel"]) }),
+]);
+
 function serve(socket, dispatch, list) {
   const server = new Server(identity, { capabilities, instructions });
   registerSkills(server, list);
   let seen;
+  let prompt;
   server.setRequestHandler(ListToolsRequestSchema, () => ({ ...complete, tools: catalog(true) }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+  server.setRequestHandler(toolRequest, async ({ params }, { signal, requestId }) => {
     const { revision: version, ...args } = params.arguments ?? {};
     const parsed = localCall.safeParse({ name: params.name, arguments: args });
     if (!parsed.success || (params.name === "get_editor_state" && version !== undefined)) {
       throw new McpError(ErrorCode.InvalidParams, "Invalid editor tool or arguments");
     }
     try {
-      if (params.name !== "get_editor_state") {
+      const modern = params._meta?.["io.modelcontextprotocol/protocolVersion"] !== undefined;
+      const retry = params.requestState !== undefined || params.inputResponses !== undefined;
+      if (retry) {
+        if (
+          !modern ||
+          !prompt ||
+          params.requestState !== prompt.id ||
+          version !== prompt.version ||
+          prompt.args !== JSON.stringify(parsed.data) ||
+          Date.now() >= prompt.expires
+        ) {
+          throw new EditorError(
+            "Invalid or expired destination prompt. Read the current editor state again.",
+          );
+        }
+        prompt = undefined;
+      } else if (params.name !== "get_editor_state") {
         if (!seen || version !== seen) {
           throw new EditorError("Read the current editor state first.");
         }
         seen = undefined;
+      }
+      if (parsed.data.name === "export_video" && !parsed.data.arguments.path) {
+        const capability =
+          params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation;
+        let answer;
+        if (retry) {
+          answer = params.inputResponses?.destination;
+        } else if (
+          modern &&
+          capability &&
+          typeof capability === "object" &&
+          (capability.form || !Object.keys(capability).length)
+        ) {
+          prompt = {
+            id: randomUUID(),
+            version,
+            args: JSON.stringify(parsed.data),
+            expires: Date.now() + 300_000,
+          };
+          return {
+            resultType: "input_required",
+            requestState: prompt.id,
+            inputRequests: {
+              destination: { method: "elicitation/create", params: destinationForm },
+            },
+          };
+        } else if (!modern && server.getClientCapabilities()?.elicitation?.form) {
+          answer = await server.elicitInput(destinationForm, {
+            signal,
+            relatedRequestId: requestId,
+          });
+        }
+        if (retry || answer !== undefined) {
+          const response = destinationAnswer.safeParse(answer);
+          if (!response.success) {
+            throw new EditorError(
+              "Supply an absolute or ~/ folder or MP4 path. Read the editor state and retry.",
+            );
+          }
+          if (response.data.action !== "accept") {
+            return { content: [{ type: "text", text: JSON.stringify({ status: "cancelled" }) }] };
+          }
+          parsed.data.arguments.path = response.data.content.path;
+        }
       }
       const call =
         parsed.data.name === "propose_skill"

@@ -2,10 +2,26 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-export async function exportDestinations(root, picked, formats) {
+// A folder uses the same suggested name as the native Save dialog.
+export function exportPath(destination, home, name) {
+  const expanded = destination.startsWith("~/")
+    ? path.join(home, destination.slice(2))
+    : destination;
+  return /\.mp4$/i.test(destination) ? expanded : path.join(expanded, name);
+}
+
+export async function exportDestinations(root, picked, formats, pickerConfirmed = true) {
   const video = /\.mp4$/i.test(picked) ? picked : picked + ".mp4";
   const directory = await fs.realpath(path.dirname(video));
   const [folder, version] = path.relative(root, directory).split(path.sep);
+  if (
+    !pickerConfirmed &&
+    (folder === "media" ||
+      folder === ".clawcut" ||
+      (folder === "exports" && /^v\d+$/i.test(version)))
+  ) {
+    throw Error("Choose a destination outside managed project files.");
+  }
   const targets = [];
   for (const format of ["mp4", ...formats]) {
     const filename = format === "mp4" ? video : video.slice(0, -4) + "." + format;
@@ -27,7 +43,12 @@ export async function exportDestinations(root, picked, formats) {
       }
     }
     // The native Save dialog only confirms the exact path it returns.
-    targets.push({ format, target, previous, confirm: !!previous && filename !== picked });
+    targets.push({
+      format,
+      target,
+      previous,
+      confirm: !!previous && (!pickerConfirmed || filename !== picked),
+    });
   }
   return targets;
 }

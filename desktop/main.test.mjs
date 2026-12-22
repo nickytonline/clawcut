@@ -29,8 +29,19 @@ const shell = vi.hoisted(() => ({
     close: vi.fn(async () => {}),
   })),
   request: undefined,
+  bridge: undefined,
   media: undefined,
 }));
+vi.mock("./editor-mcp.mjs", async (original) => {
+  const module = await original();
+  return {
+    ...module,
+    editorBridge: (...args) => {
+      shell.bridge = module.editorBridge(...args);
+      return shell.bridge;
+    },
+  };
+});
 vi.mock("./chatgpt.mjs", async (original) => ({
   ...(await original()),
   chatgptModels: vi.fn(async () => []),
@@ -265,6 +276,77 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     await expect(request("save", { id: reopened.id, project })).rejects.toThrow("changed on disk");
     expect(await fs.readFile(file, "utf8")).toBe(external);
     expect((await request("reload", { id: reopened.id })).name).toBe("Revised");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("renders the requested MCP destination once and confirms MP4 and sidecars together", async () => {
+  await import("./main.mjs");
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "mcp-export-")));
+  try {
+    const folder = path.join(dir, "Demo");
+    await fs.mkdir(folder);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await shell.request(shell.event, "new");
+    project.clips.push({
+      id: "title",
+      track: "video",
+      card: "Hello",
+      frames: 6,
+      start: 0,
+      offset: 0,
+      layout: "fit",
+      fade: false,
+      muted: false,
+    });
+    project.markers.push({ id: "phrase", kind: "phrase", at: 0, text: "Hello" });
+    const options = { resolution: "1080p", formats: ["srt", "vtt", "txt"], source: "markers" };
+    const revision = crypto.randomUUID();
+    const requestExport = async (target) => {
+      const pending = shell.bridge.call(
+        { name: "export_video", arguments: { path: target, ...options } },
+        revision,
+      );
+      const [, packet] = shell.send.mock.lastCall;
+      await shell.request(shell.event, "editorResult", {
+        id,
+        request: packet.request,
+        value: { status: "pending_review" },
+      });
+      await pending;
+      return { request: packet.request, revision };
+    };
+    const render = (mcp) => shell.request(shell.event, "export", { id, project, options, mcp });
+    shell.saveDialog.mockClear();
+    const ticket = await requestExport(dir);
+    await expect(render({ ...ticket, revision: crypto.randomUUID() })).rejects.toThrow("expired");
+    const first = await render(ticket);
+    expect(first).toMatchObject({
+      version: "v001",
+      filename: "Demo.mp4",
+      sidecars: { formats: options.formats },
+    });
+    for (const ext of ["mp4", ...options.formats]) {
+      expect(await fs.readFile(path.join(dir, "Demo." + ext))).toEqual(
+        await fs.readFile(path.join(folder, "exports/v001/video." + ext)),
+      );
+    }
+    await expect(render(ticket)).rejects.toThrow("expired");
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    expect(await render(await requestExport(path.join(dir, "Demo.mp4")))).toBeNull();
+    expect(shell.remote).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        detail: ["mp4", ...options.formats].map((ext) => path.join(dir, "Demo." + ext)).join("\n"),
+        defaultId: 0,
+      }),
+    );
+    expect(await fs.readdir(path.join(folder, "exports"))).toEqual(["v001"]);
+    await expect(
+      render(await requestExport(path.join(folder, "media", "new.mp4"))),
+    ).rejects.toThrow("managed project");
+    expect(shell.saveDialog).not.toHaveBeenCalled();
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

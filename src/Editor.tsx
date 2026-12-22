@@ -55,6 +55,7 @@ import {
   projectSchema,
   logLevel,
   exportResolution,
+  captionSources,
   defaultExportResolution,
   assetSchema,
   reportSchema,
@@ -365,8 +366,33 @@ export function Editor() {
   });
   const preferredResolution = resolution.data ?? defaultExportResolution;
   const render = useMutation({
-    mutationFn: async (options: ExportOptions) =>
-      reportSchema.nullable().parse(await invoke("export", { project: p, options })),
+    mutationFn: async ({
+      options,
+      remember,
+      mcp,
+    }: {
+      options: ExportOptions;
+      remember: boolean;
+      mcp?: { request: string; revision: string };
+    }) => {
+      const report = reportSchema
+        .extend({ filename: z.string().optional() })
+        .nullable()
+        .parse(await invoke("export", { project: p, options, ...(mcp ? { mcp } : null) }));
+      if (!report) {
+        return null;
+      }
+      let remembered = false;
+      if (remember && options.resolution) {
+        try {
+          await saveResolution.mutateAsync(options.resolution);
+          remembered = true;
+        } catch {
+          fail("Video exported, but the default resolution couldn’t be saved.");
+        }
+      }
+      return { ...report, remembered };
+    },
     onSettled: (report) => {
       // Cancellation creates no version. A failed copy can still leave a
       // completed render in the project's history.
@@ -1120,11 +1146,36 @@ export function Editor() {
               clock={clock}
               selected={picked?.id}
               revision={revision}
-              busy={!!busy || !!modal || !!proposal || !!agentRequest || render.isPending}
+              busy={
+                !!busy ||
+                !!modal ||
+                !!proposal ||
+                !!agentRequest ||
+                render.isPending ||
+                resolution.isLoading ||
+                saveResolution.isPending
+              }
               edit={edit}
               run={runCommand}
               unsaved={dirty}
               switchByPath={switchByPath}
+              preferredResolution={preferredResolution}
+              exportVideo={async (options, remember, mcp) => {
+                stop();
+                const report = await render.mutateAsync({ options, remember, mcp });
+                if (!report) {
+                  return { status: "cancelled" };
+                }
+                return {
+                  status: "exported",
+                  version: report.version,
+                  filename: report.filename,
+                  resolution: options.resolution,
+                  formats: report.sidecars?.formats ?? [],
+                  captionError: !!report.captionError,
+                  remembered: report.remembered,
+                };
+              }}
             />
           )}
           <Button label="Undo (⌘Z)" disabled={!canUndo} onClick={() => command("undo")}>
@@ -2074,21 +2125,11 @@ export function Editor() {
             portrait={p.portrait}
             preferredResolution={preferredResolution}
             loading={resolution.isLoading || saveResolution.isPending}
-            audio={plan.clips.some((clip) => clip.audio && clip.start < duration)}
-            markers={p.markers.some((m) => m.kind === "phrase" && m.at < duration && m.text.trim())}
+            {...captionSources(p, plan)}
             cancel={() => show("")}
             submit={(options, remember) => {
               show("");
-              render.mutate(options, {
-                onSuccess: (report) => {
-                  if (report && remember && options.resolution) {
-                    saveResolution.mutate(options.resolution, {
-                      onError: () =>
-                        fail("Video exported, but the default resolution couldn’t be saved."),
-                    });
-                  }
-                },
-              });
+              render.mutate({ options, remember });
             }}
           />,
         )}

@@ -52,6 +52,8 @@ it(
     await fs.mkdir(path.join(home, "media"));
     await fs.mkdir(path.join(home, ".clawcut", "tmp"), { recursive: true });
     const picker = vi.fn();
+    const exported = vi.fn();
+    const remember = vi.fn();
     const allowDomain = vi.fn(() => "applied");
     const beforeNew = vi.fn();
     const save = vi.fn();
@@ -161,8 +163,31 @@ it(
               },
             ]);
           }
-          case "import":
+          case "dismissMcpExport":
+            bridge.clearExport(session, data.request);
+            return;
+          case "setExportResolution":
+            remember(data.resolution);
+            return data.resolution;
           case "export":
+            if (data.mcp) {
+              const { request, revision } = data.mcp;
+              const target = bridge.takeExport(session, request, revision);
+              expect(() => bridge.takeExport(session, request, revision)).toThrow("expired");
+              exported(target, data.options);
+              return {
+                version: "v001",
+                created: "now",
+                checks: [],
+                beats: [],
+                project: data.project,
+                filename: "Demo.mp4",
+                sidecars: { formats: data.options.formats, source: data.options.source },
+              };
+            }
+            picker(action, data);
+            return null;
+          case "import":
             picker(action, data);
             return action === "import" ? [] : null;
           case "settings":
@@ -240,6 +265,7 @@ it(
         "propose_composition",
         "import_image",
         "import_media",
+        "export_video",
         "set_theme",
         "clear_annotations",
         "open_project",
@@ -278,6 +304,53 @@ it(
       });
       expect(JSON.stringify(initial)).not.toMatch(/media\/|peaks|"path"|credentials/);
       expect(initial.assets[0].name).toBe(project.assets[0].name);
+      const schema = tools.find((tool) => tool.name === "export_video").inputSchema;
+      expect(schema.required).toEqual(["revision"]);
+      expect(schema.properties.resolution.enum).toEqual(["1080p", "1440p", "4K"]);
+      expect(schema.properties.formats.items.enum).toEqual(["srt", "vtt", "txt"]);
+      expect(initial.exportDefaults).toEqual({
+        resolution: "4K",
+        formats: [],
+        source: "audio",
+        rememberResolution: false,
+      });
+      expect(initial.captionSources).toEqual({ audio: true, markers: false });
+      const exportVideo = async (options) =>
+        call("export_video", { revision: (await read()).revision, ...options });
+      for (const args of [
+        { path: "relative" },
+        { path: "/tmp/../out" },
+        { resolution: "8K" },
+        { formats: ["srt", "srt"] },
+        { formats: ["pdf"] },
+        { overwrite: true },
+        { rememberResolution: true },
+      ]) {
+        await expect(exportVideo(args)).rejects.toThrow("Invalid editor tool");
+      }
+      expect((await exportVideo({ formats: ["txt"], source: "markers" })).isError).toBe(true);
+      const reviewExport = {
+        path: "~/Movies/Demo.mp4",
+        formats: ["srt", "txt"],
+        resolution: "1440p",
+      };
+      pending(await exportVideo(reviewExport));
+      expect(document.querySelector("dialog").textContent).toContain("~/Movies/Demo.mp4");
+      expect(document.querySelector("dialog").textContent).toContain("SRT, TXT");
+      expect(document.querySelector("dialog").textContent).toContain("1440p");
+      await click("dialog .soft");
+      expect(exported).not.toHaveBeenCalled();
+      pending(await exportVideo(reviewExport));
+      await click("dialog .primary");
+      await settle();
+      expect(exported).toHaveBeenCalledExactlyOnceWith("~/Movies/Demo.mp4", {
+        resolution: "1440p",
+        formats: ["srt", "txt"],
+        source: "audio",
+      });
+      expect(picker).not.toHaveBeenCalled();
+      expect(remember).not.toHaveBeenCalled();
+      expect(await read()).toEqual(initial);
       expect(initial.theme).toBe("light");
       const theme = async (value) =>
         call("set_theme", { revision: (await read()).revision, theme: value });
@@ -764,6 +837,34 @@ it(
       expect((await read()).portrait).toBe(true);
       await access(2);
       expect((await read()).direct).toBe(true);
+      const beforeExport = await read();
+      const cancelled = await exportVideo({ resolution: "1080p", rememberResolution: true });
+      expect(JSON.parse(cancelled.content[0].text)).toEqual({ status: "cancelled" });
+      expect(remember).not.toHaveBeenCalled();
+      const directExport = await exportVideo({
+        path: "~/Movies",
+        resolution: "1080p",
+        rememberResolution: true,
+        formats: ["srt", "vtt", "txt"],
+      });
+      expect(JSON.parse(directExport.content[0].text)).toMatchObject({
+        status: "exported",
+        version: "v001",
+        filename: "Demo.mp4",
+        resolution: "1080p",
+        remembered: true,
+        formats: ["srt", "vtt", "txt"],
+        captionError: false,
+      });
+      expect(remember).toHaveBeenCalledExactlyOnceWith("1080p");
+      await settle();
+      expect((await read()).revision).toBe(beforeExport.revision);
+      await exportVideo({ path: "~/Movies" });
+      expect(exported).toHaveBeenLastCalledWith("~/Movies", {
+        formats: [],
+        resolution: "1080p",
+        source: "audio",
+      });
       const beforeTheme = await read();
       expect(JSON.parse((await theme("dark")).content[0].text)).toEqual({ status: "applied" });
       expect(document.documentElement.dataset.theme).toBe("dark");

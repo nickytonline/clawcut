@@ -131,6 +131,10 @@ last until you close or reload the page.
    it would replace. Cancel to keep everything unchanged. Unselected files
    stay untouched. The toolbar shows **Exported** when the files are ready.
 
+From a local MCP client, use [`export_video`](docs/editor-mcp.md#export-a-video)
+with a destination folder or MP4 path. Omit the path to choose a location
+when prompted. The tool offers the same resolutions and optional files.
+
 Open **Export history** to review checks and story-beat frames. Clawcut
 keeps a numbered copy of each render in the project, starting with
 `exports/v001/video.mp4`, alongside a snapshot and checks in `report.json`

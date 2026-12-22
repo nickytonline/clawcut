@@ -2,7 +2,32 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vite-plus/test";
-import { exportDestinations, saveExportFile } from "./export-files.mjs";
+import { exportDestinations, exportPath, saveExportFile } from "./export-files.mjs";
+
+it("resolves MCP folders and explicit MP4 paths and protects project folders through links", async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-destination-"));
+  try {
+    const root = await fs.realpath(dir);
+    const file = path.join(root, "Demo.mp4");
+    expect(exportPath("~/Movies/", root, "Demo.mp4")).toBe(path.join(root, "Movies", "Demo.mp4"));
+    expect(exportPath(root, "/unused", "Demo.mp4")).toBe(file);
+    expect(exportPath("~/custom.MP4", root, "Demo.mp4")).toBe(path.join(root, "custom.MP4"));
+    await expect(
+      exportDestinations(root, path.join(root, "missing", "demo.mp4"), [], false),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    const media = path.join(root, "media");
+    await fs.mkdir(media);
+    await fs.symlink(media, path.join(root, "alias"));
+    await expect(
+      exportDestinations(root, path.join(root, "alias", "demo.mp4"), [], false),
+    ).rejects.toThrow("managed project");
+    await fs.writeFile(file, "old");
+    const [existing] = await exportDestinations(root, file, [], false);
+    expect(existing.confirm).toBe(true);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 it("protects new and changed destinations while rendering and cleans up failed replacements", async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-replace-"));

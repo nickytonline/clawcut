@@ -1,3 +1,7 @@
+import { createInterface } from "node:readline";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import fs from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -60,6 +64,7 @@ it("restricts socket access and refuses to replace an active endpoint or unrelat
 
 it.each([
   ["get_editor_state", { project: "/tmp/example" }],
+  ["export_video", { path: "/tmp/demo.mp4" }],
   ["open_project", {}],
   ["create_project", { path: "/tmp/example" }],
   ["request_action", { action: "open" }],
@@ -134,4 +139,119 @@ it("drops an in-flight decode when the project changes", async () => {
   decode.resolve({ width: 1, height: 1, thumbnail: "YQ==", extension: "png" });
   await expect(result).rejects.toThrow("project changed");
   expect(send).not.toHaveBeenCalled();
+});
+
+it("elicits a missing export path via the SDK and never exports on decline or invalid input", async () => {
+  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-export-"));
+  const revision = crypto.randomUUID();
+  const exported = vi.fn(() => ({ status: "pending_review" }));
+  const stop = await listenEditor(
+    (call) => (call.name === "get_editor_state" ? { revision } : exported(call.arguments)),
+    home,
+  );
+  const client = new Client(
+    { name: "export-test", version: "1" },
+    {
+      capabilities: { elicitation: { form: {} } },
+    },
+  );
+  const prompt = vi
+    .fn()
+    .mockResolvedValueOnce({ action: "decline" })
+    .mockResolvedValueOnce({ action: "cancel" })
+    .mockResolvedValueOnce({ action: "accept", content: { path: "../folder" } })
+    .mockResolvedValueOnce({ action: "accept", content: { path: "~/Movies" } });
+  client.setRequestHandler(ElicitRequestSchema, prompt);
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [path.join(import.meta.dirname, "mcp-stdio.mjs")],
+        env: { HOME: home },
+      }),
+    );
+    const run = async (args = {}) => {
+      await client.callTool({ name: "get_editor_state", arguments: {} });
+      return client.callTool({
+        name: "export_video",
+        arguments: { revision, formats: ["vtt"], ...args },
+      });
+    };
+    for (const _action of ["decline", "cancel"]) {
+      expect(JSON.parse((await run()).content[0].text)).toEqual({ status: "cancelled" });
+    }
+    expect((await run()).isError).toBe(true);
+    expect(exported).not.toHaveBeenCalled();
+    expect((await run()).isError).toBeFalsy();
+    expect(exported).toHaveBeenCalledExactlyOnceWith({ path: "~/Movies", formats: ["vtt"] });
+    expect((await run({ path: "/tmp/out.mp4" })).isError).toBeFalsy();
+    expect(prompt).toHaveBeenCalledTimes(4);
+    expect(prompt.mock.calls[0][0].params.requestedSchema.required).toEqual(["path"]);
+  } finally {
+    await client.close();
+    stop();
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+it("binds a modern export form retry to one connection, revision and set of options", async () => {
+  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-export-"));
+  const revision = crypto.randomUUID();
+  const exported = vi.fn(() => ({ status: "pending_review" }));
+  const stop = await listenEditor(
+    (call) => (call.name === "get_editor_state" ? { revision } : exported(call.arguments)),
+    home,
+  );
+  const socket = await connectSocket(await socketPath(home));
+  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+  let id = 0;
+  const tool = async (name, args = {}, extra = {}, capabilities = { elicitation: {} }) => {
+    const _meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": capabilities,
+    };
+    socket.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: ++id,
+        method: "tools/call",
+        params: { _meta, name, arguments: args, ...extra },
+      }) + "\n",
+    );
+    const reply = JSON.parse((await lines.next()).value);
+    expect(reply.error).toBeUndefined();
+    return reply.result;
+  };
+  try {
+    const args = { revision, resolution: "1440p" };
+    await tool("get_editor_state");
+    const prompt = await tool("export_video", args);
+    expect(prompt.resultType).toBe("input_required");
+    expect(prompt.inputRequests.destination.method).toBe("elicitation/create");
+    expect(prompt.inputRequests.destination.params.requestedSchema.required).toEqual(["path"]);
+    expect(exported).not.toHaveBeenCalled();
+    const retry = {
+      requestState: prompt.requestState,
+      inputResponses: { destination: { action: "accept", content: { path: "~/Movies" } } },
+    };
+    expect((await tool("export_video", { ...args, resolution: "4K" }, retry)).isError).toBe(true);
+    expect((await tool("export_video", args, retry)).resultType).toBe("complete");
+    expect(exported).toHaveBeenCalledExactlyOnceWith({ resolution: "1440p", path: "~/Movies" });
+    expect((await tool("export_video", args, retry)).isError).toBe(true);
+    await tool("get_editor_state");
+    const cancel = await tool("export_video", args);
+    const response = await tool("export_video", args, {
+      requestState: cancel.requestState,
+      inputResponses: { destination: { action: "cancel" } },
+    });
+    expect(JSON.parse(response.content[0].text)).toEqual({ status: "cancelled" });
+    expect(exported).toHaveBeenCalledTimes(1);
+    await tool("get_editor_state");
+    await tool("export_video", args, {}, { elicitation: { url: {} } });
+    expect(exported).toHaveBeenLastCalledWith({ resolution: "1440p" });
+  } finally {
+    socket.destroy();
+    stop();
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });

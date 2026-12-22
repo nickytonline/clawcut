@@ -1,7 +1,7 @@
 import { mediaComposition } from "./composition.js";
 import { z } from "zod";
 import { domainRule } from "./domains.js";
-import { reply, editorAction, extraction } from "./model.js";
+import { reply, editorAction, extraction, exportOptions } from "./model.js";
 
 // The same typed editor operations are advertised on both transports.
 // Only the local stdio client has to echo a revision. Gateway turns already
@@ -61,6 +61,24 @@ export const projectPath = z
   .max(4096)
   .regex(/^~?\/[^/\p{Cc}\p{Cf}]+(?:\/[^/\p{Cc}\p{Cf}]+)*\/?$/u)
   .refine((value) => !value.split("/").some((part) => part === "." || part === ".."));
+
+// Only the local editor MCP can request a host destination.
+export const videoExport = z.strictObject({
+  name: z.literal("export_video"),
+  arguments: exportOptions
+    .partial()
+    .extend({
+      path: projectPath
+        .optional()
+        .describe("Existing folder or full MP4 path on this Mac. Omit to prompt."),
+      rememberResolution: z
+        .boolean()
+        .optional()
+        .describe("Save the explicit resolution as the device default after export."),
+    })
+    .refine((args) => !args.rememberResolution || !!args.resolution),
+});
+
 const projectDestination = z.strictObject({ path: projectPath });
 export const openProject = z.strictObject({
   name: z.literal("open_project"),

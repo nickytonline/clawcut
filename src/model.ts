@@ -1105,6 +1105,19 @@ export function context(
     question,
   });
 }
+export function captionSources(project: Project, plan: ReturnType<typeof compile>) {
+  return {
+    audio: plan.clips.some((clip) => clip.audio && clip.start < plan.duration),
+    markers: project.markers.some(
+      (m) => m.kind === "phrase" && m.at < plan.duration && m.text.trim(),
+    ),
+  };
+}
+
+export function defaultCaptionSource(sources: ReturnType<typeof captionSources>) {
+  return sources.markers && !sources.audio ? "markers" : "audio";
+}
+
 export const sidecarFormat = z.enum(["srt", "vtt", "txt"]);
 const sidecarOptions = z.strictObject({
   formats: z
