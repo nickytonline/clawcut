@@ -7,7 +7,7 @@ import { TimelinePreview } from "./TimelinePreview";
 import { compile } from "./model";
 import { sample } from "./sample";
 
-it("cues trimmed clips, holds only the opening picture and follows narration through a still", async () => {
+it("cues trimmed clips, holds only the opening picture and runs through a still", async () => {
   const project = sample();
   project.assets[0].audio = true;
   Object.assign(project.clips[0], { offset: 10, frames: 20, openingHold: 3 });
@@ -57,6 +57,7 @@ it("cues trimmed clips, holds only the opening picture and follows narration thr
     return 1;
   });
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.spyOn(performance, "now").mockReturnValue(0);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   try {
     await render(false);
@@ -71,15 +72,16 @@ it("cues trimmed clips, holds only the opening picture and follows narration thr
     expect(music.volume).toBe(0.18);
     await render(true);
     expect(running).toEqual(new Set([voice, music, sound]));
+    sound.currentTime += 0.04;
+    await act(async () => tick(100));
     const advance = async (frame: number) => {
       voice.currentTime = 1 + (frame + 0.01) / 30;
-      await act(async () => tick(performance.now()));
+      await act(async () => tick(100 + ((frame + 0.01) * 1000) / 30));
       expect(clock.getState()).toBe(frame);
     };
     await advance(3);
     expect(running.has(video)).toBe(true);
-    // A silent picture can run ahead while the voice decoder starts. Seeking
-    // it back to the voice must not restart that decoder on every frame.
+    // Correct a genuinely out-of-sync picture without restarting narration.
     video.currentTime = 0.8;
     music.currentTime = 7 / 30;
     const seeking = vi
@@ -224,7 +226,9 @@ it("continues across the start of moved clip audio and through its tail after th
     await act(async () => tick(600));
     expect(clock.getState()).toBe(18);
     expect(video.currentTime).toBe(0.6);
-    expect(wav.currentTime).toBeCloseTo(0.2);
+    // Seeking the buffered WAV here would restart the same output delay.
+    expect(wav.currentTime).toBe(0);
+    expect(wav.playbackRate).toBeGreaterThan(1);
     video.currentTime = 1;
     await act(async () => tick(1000));
     expect(el.querySelector("video")).toBeNull();
@@ -235,6 +239,124 @@ it("continues across the start of moved clip audio and through its tail after th
     await act(async () => tick(1400));
     expect(stop).toHaveBeenCalledOnce();
     expect(clock.getState()).toBe(41);
+  } finally {
+    await act(async () => root.unmount());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("primes buffered audio once and never replays the opening frames when the next voice starts", async () => {
+  const project = sample();
+  project.clips = [
+    { ...project.clips[0], frames: 30 },
+    { ...project.clips[1], frames: 30 },
+    { ...project.clips[4], frames: 30, offset: 12 },
+    { ...project.clips[4], id: "second", frames: 30, start: 30 },
+    { ...project.clips[5], frames: 60 },
+  ];
+  const clock = createStore(() => 6);
+  const plan = compile(project);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const stop = vi.fn();
+  const running = new Set<HTMLMediaElement>();
+  const close = vi.fn();
+  let contextTime = 0;
+  vi.stubGlobal(
+    "AudioContext",
+    class {
+      outputLatency = 0.265;
+      getOutputTimestamp = () => ({ contextTime });
+      close = close;
+    },
+  );
+  const media = HTMLMediaElement.prototype;
+  vi.spyOn(media, "readyState", "get").mockReturnValue(4);
+  vi.spyOn(media, "duration", "get").mockReturnValue(60);
+  vi.spyOn(media, "paused", "get").mockImplementation(function (this: HTMLMediaElement) {
+    return !running.has(this);
+  });
+  vi.spyOn(media, "play").mockImplementation(async function (this: HTMLMediaElement) {
+    running.add(this);
+  });
+  vi.spyOn(media, "pause").mockImplementation(function (this: HTMLMediaElement) {
+    running.delete(this);
+  });
+  let tick: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+    tick = fn;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(performance, "now").mockReturnValue(0);
+  const advance = (ms: number) => act(async () => tick(ms));
+  const render = (playing: boolean, muted = false) =>
+    act(async () =>
+      root.render(
+        <TimelinePreview
+          id="test"
+          plan={plan}
+          muted={muted}
+          playing={playing}
+          clock={clock}
+          stop={stop}
+        />,
+      ),
+    );
+  try {
+    await render(false);
+    const [one, two] = container.querySelectorAll("video");
+    const [first, second] = container.querySelectorAll<HTMLAudioElement>(
+      'audio[data-track="voice"]',
+    );
+    const music = container.querySelector<HTMLAudioElement>('audio[data-track="music"]')!;
+    await render(true);
+    first.currentTime = 0.64;
+    await advance(250);
+    expect(clock.getState()).toBe(6);
+    expect(running).toEqual(new Set([first, music]));
+    expect(one.currentTime).toBeCloseTo(0.2);
+    contextTime = 0.01;
+    await advance(310);
+    expect(running.has(one)).toBe(true);
+    // Cue the next voice into the output buffer while the old picture is visible.
+    one.currentTime = music.currentTime = 0.75;
+    first.currentTime = 1.15;
+    await advance(860);
+    expect(running.has(second)).toBe(true);
+    expect(running.has(two)).toBe(false);
+    music.currentTime = 1;
+    second.currentTime = 0.022;
+    await advance(1111);
+    expect(running.has(two)).toBe(true);
+    for (const ms of [75, 150, 225, 300]) {
+      music.currentTime = 1 + ms / 1000;
+      two.currentTime = ms / 1000;
+      await advance(1111 + ms);
+      expect(clock.getState()).toBe(30 + Math.floor((ms * 30) / 1000));
+      expect(two.currentTime).toBe(ms / 1000);
+      expect(music.currentTime).toBe(1 + ms / 1000);
+      expect(second.currentTime).toBe(0.022);
+    }
+    await render(false);
+    expect(running.size).toBe(0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(second.currentTime).toBeCloseTo(0.3);
+    // Muted decoders have no device queue. Neither delay the picture on
+    // Play nor start the next voice early when the listener is muted.
+    await act(async () => clock.setState(6));
+    await render(true, true);
+    expect(running.has(container.querySelector("video")!)).toBe(true);
+    await advance(550);
+    expect(clock.getState()).toBe(22);
+    const voices = container.querySelectorAll<HTMLAudioElement>("audio[data-track=voice]");
+    expect(voices).toHaveLength(2);
+    expect(running.has(voices[1])).toBe(false);
+    await render(false, true);
+    expect(close).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     vi.restoreAllMocks();

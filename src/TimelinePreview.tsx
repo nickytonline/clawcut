@@ -79,7 +79,6 @@ function Source({
     "data-track": clip.track,
     "data-offset": clip.offset,
     "data-end": clip.start + clip.frames,
-    "data-extracted": clip.extracted || undefined,
     onError: () => (proxy ? setFailed(true) : setProxy("preparing")),
     onLoadedData: () => {
       if (proxy) {
@@ -119,33 +118,26 @@ function pause(element: HTMLMediaElement) {
   }
 }
 
-// Use continuous narration/music as the clock across video cuts. Fall back
-// to embedded media, or elapsed time for a still or a held picture.
-function playbackPosition(root: HTMLElement, fallback: number) {
-  const active = '[data-active="true"] ';
-  const media = root.querySelectorAll<HTMLMediaElement>(active + "audio," + active + "video");
-  let position = fallback;
-  for (const element of media) {
-    // A WAV can start anywhere under a running video. Its decoder startup
-    // must never take over the clock and repeatedly seek the picture back.
-    if (element.dataset.extracted || element.paused || element.seeking || element.ended) {
-      continue;
-    }
-    const { start, offset, track } = element.dataset;
-    position = Number(start) + element.currentTime * fps - Number(offset);
-    if (track !== "video") {
-      break;
-    }
+// A newly started decoder can report the same currentTime for hundreds of
+// milliseconds on a buffered output device. Prime once, then use elapsed time
+// across cuts. No media element can rewind or jump the running timeline.
+type Timing = { priming: boolean; lead: number };
+
+function outputClock() {
+  // Device latency excludes cold-start time, which can vary widely between
+  // the first Play and subsequent clips. No media is routed through this node.
+  try {
+    return new AudioContext({ latencyHint: "interactive" });
+  } catch {
+    return undefined;
   }
-  return position;
 }
 
-// When a new voice takes over the clock, a continuous music bed can be a
-// few frames ahead. Ease it back into sync without replaying a beat. Keep
-// a one-frame deadband so rounding the clock doesn't toggle the rate.
-function syncMusic(element: HTMLMediaElement, drift: number, running: boolean) {
+// Ease small differences back into sync without restarting the decoder.
+// A one-frame deadband keeps the rate from toggling at the threshold.
+function syncAudio(element: HTMLMediaElement, drift: number, running: boolean) {
   const limit = element.playbackRate === 1 ? 2 / fps : 1 / fps;
-  const adjust = running && Math.abs(drift) > limit && Math.abs(drift) < 0.25;
+  const adjust = running && Math.abs(drift) > limit && Math.abs(drift) < 0.5;
   const rate = adjust ? 1 - Math.sign(drift) * 0.03 : 1;
   if (element.playbackRate !== rate) {
     element.playbackRate = rate;
@@ -155,7 +147,7 @@ function syncMusic(element: HTMLMediaElement, drift: number, running: boolean) {
 
 // Seek exactly when paused or cueing a source. Leave running decoders alone
 // unless they drift more than two frames from the clock.
-function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void) {
+function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void, timing?: Timing) {
   const active = '[data-active="true"]';
   if (stage.querySelector(active + "[data-failed], " + active + " [data-failed]")) {
     fail();
@@ -169,14 +161,17 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
     }
   }
   for (const element of stage.querySelectorAll<HTMLMediaElement>("video,audio")) {
-    const { start, offset, hold, volume, extracted, end } = element.dataset;
+    const { start, offset, hold, volume, end } = element.dataset;
     if (at >= Number(end)) {
       pause(element);
       continue;
     }
     const elapsed = at - Number(start);
     const held = Number(hold ?? 0);
-    const run = playing && elapsed >= held;
+    const audio = element.tagName === "AUDIO";
+    const audible = !element.muted;
+    const lead = audible ? (timing?.lead ?? 0) : 0;
+    const run = playing && elapsed >= held - lead && (audible || !timing?.priming);
     // A follower can finish just before the clock reaches the cut. Don't
     // seek back and replay its last frame while the other tracks finish.
     if (run && element.ended) {
@@ -188,12 +183,14 @@ function sync(stage: HTMLElement, at: number, playing: boolean, fail: () => void
     if (volume && element.volume !== Number(volume)) {
       element.volume = Number(volume);
     }
-    if (element.readyState > 0) {
+    // The upcoming audio is already filling the device queue. Re-cueing
+    // it to its in-point here would throw away those buffered samples.
+    const buffering = run && !element.paused && (elapsed < 0 || timing?.priming);
+    if (element.readyState > 0 && !buffering) {
       const target = (Number(offset) + Math.max(held, elapsed)) / fps;
-      const tolerance = run && (!element.paused || extracted) ? 2 / fps : 0.001;
+      const tolerance = run ? 2 / fps : 0.001;
       const drift = element.currentTime - target;
-      const adjusting =
-        element.dataset.track === "music" && syncMusic(element, drift, run && !element.paused);
+      const adjusting = audio && syncAudio(element, drift, run && !element.paused && elapsed >= 0);
       if (
         !adjusting &&
         (!run || !element.seeking) &&
@@ -275,20 +272,54 @@ export function TimelinePreview({
     }
     let last = performance.now();
     let position = clock.getState();
+    const start = position;
+    const audible = Array.from(root.querySelectorAll<HTMLMediaElement>("video,audio")).filter(
+      (element) => !element.muted,
+    );
+    const firstAudio = audible.find((element) => element.closest('[data-active="true"]'));
+    const timing: Timing = { priming: playing && !!firstAudio, lead: 0 };
+    const output = playing && audible.length ? outputClock() : undefined;
+    let started = last;
     let handle = 0;
     const fail = () => {
       stop();
       setErrorAt(clock.getState());
     };
-    const update = () => sync(root, clock.getState(), playing, fail);
+    const update = () => sync(root, playing ? position : clock.getState(), playing, fail, timing);
     const tick = (now: number) => {
-      const elapsed = Math.max(0, now - last);
+      const elapsed = (Math.max(0, now - last) * fps) / 1000;
       last = now;
-      const measured = playbackPosition(root, position + (elapsed * fps) / 1000);
-      const next = Math.max(position, measured);
+      let next = position + elapsed;
+      if (timing.priming && firstAudio) {
+        if (firstAudio.paused && !firstAudio.ended) {
+          started = now;
+        }
+        const played =
+          firstAudio.currentTime * fps +
+          Number(firstAudio.dataset.start) -
+          Number(firstAudio.dataset.offset) -
+          start;
+        // Bound the wait for a stalled output device. When playback starts
+        // mid-clip, measure progress relative to the actual trimmed in-point.
+        // currentTime can advance through a small decoded buffer before
+        // the output device has actually presented its first sample.
+        const pending =
+          firstAudio.seeking || played < 1 || output?.getOutputTimestamp().contextTime === 0;
+        if (!firstAudio.muted && !firstAudio.ended && pending && now - started < 1000) {
+          update();
+          handle = requestAnimationFrame(tick);
+          return;
+        }
+        timing.priming = false;
+        // Start at the cued picture while the first audio frame is audible.
+        next = position;
+      }
+      // Allow one video frame for decoder startup in addition to the device
+      // queue. Without a latency reading, use the original start boundary.
+      const latency = output?.outputLatency ?? 0;
+      timing.lead = latency > 0 ? Math.min(fps / 2, latency * fps + 1) : 0;
       const frame = Math.floor(next);
-      // Do not seek an advancing master back to the previous UI frame.
-      if (sync(root, frame, playing, fail)) {
+      if (sync(root, next, playing, fail, timing)) {
         position = next;
         if (frame >= plan.duration) {
           clock.setState(plan.duration - 1);
@@ -308,6 +339,7 @@ export function TimelinePreview({
     root.addEventListener("loadedmetadata", update, true);
     return () => {
       cancelAnimationFrame(handle);
+      void output?.close();
       root.removeEventListener("loadedmetadata", update, true);
       root.querySelectorAll<HTMLMediaElement>("video,audio").forEach(pause);
     };
