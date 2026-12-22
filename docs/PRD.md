@@ -62,6 +62,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 - Show both side panels by default. Place a collapse button in each panel heading. When collapsed, show a button on the corresponding edge of the preview heading to restore the panel at its previous width. Reopen the Media and Notes panel when navigating to a note.
 - Provide keyboard shortcuts for common playback and timeline actions, and make them discoverable from the application menu or a shortcuts view.
 - Support frame-accurate scrubbing, visible timecode, frame stepping, snapping, and dragging imported assets onto the timeline.
+- A press on a frame or five-second transport button moves the playhead once and pauses playback. Holding the button repeats after a short delay in either direction. Support pointer, Space and Enter. Stop at release, cancellation, focus loss or the timeline boundary.
 - While dragging the playhead, preview the frame under the pointer. Resume from the released frame only if playback was running before the drag. Stay paused on cancellation or at the last frame.
 - Enable **Play audio while scrubbing** by default. Remember the Global settings checkbox and Shift+S toggle on this device. Follow drag speed and direction, respect preview and clip mutes, and skip unavailable audio so the picture stays responsive. Stop scrub audio on release or cancellation.
 - Provide undo and redo for editing operations, including agent-applied changes.

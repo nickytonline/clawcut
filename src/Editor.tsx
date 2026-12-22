@@ -76,7 +76,7 @@ import {
 } from "./model";
 import type { Project, Clip, Asset, LibraryAsset, EditorAction, ExportOptions } from "./model";
 import { ExportForm } from "./ExportForm";
-import { Button, Modal, Divider, playback, isElement } from "./ui";
+import { Button, Modal, Divider, SeekButton, playback, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library, RenameAssetForm } from "./Library";
@@ -381,6 +381,11 @@ export function Editor() {
   function seek(frame: number) {
     stop();
     movePlayhead(frame);
+  }
+  function stepBy(frames: number) {
+    const target = clock.getState() + frames;
+    seek(target);
+    return frames > 0 ? target < duration - 1 : target > 0;
   }
   function scrub(phase: "start" | "move" | "end", frame: number) {
     if (phase === "start") {
@@ -1263,12 +1268,12 @@ export function Editor() {
               <Timecode clock={clock} /> <span>/ {time(duration)}</span>
             </div>
             <div className="controls">
-              <Button label="Rewind 5 seconds" onClick={() => seek(clock.getState() - 150)}>
+              <SeekButton label="Rewind 5 seconds" frames={-5 * fps} step={stepBy}>
                 <SkipBack fill="currentColor" />
-              </Button>
-              <Button label="Previous frame (←)" onClick={() => seek(clock.getState() - 1)}>
+              </SeekButton>
+              <SeekButton label="Previous frame (←)" frames={-1} step={stepBy}>
                 <StepBack />
-              </Button>
+              </SeekButton>
               <Button
                 label={playing ? "Pause" : "Play"}
                 className="play"
@@ -1277,12 +1282,12 @@ export function Editor() {
               >
                 {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
               </Button>
-              <Button label="Next frame (→)" onClick={() => seek(clock.getState() + 1)}>
+              <SeekButton label="Next frame (→)" frames={1} step={stepBy}>
                 <StepForward />
-              </Button>
-              <Button label="Forward 5 seconds" onClick={() => seek(clock.getState() + 150)}>
+              </SeekButton>
+              <SeekButton label="Forward 5 seconds" frames={5 * fps} step={stepBy}>
                 <SkipForward fill="currentColor" />
-              </Button>
+              </SeekButton>
             </div>
             <div className="flex items-center justify-end gap-1">
               <Button label="Toggle preview sound" onClick={() => mute(!muted)}>

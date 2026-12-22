@@ -88,7 +88,10 @@ last until you close or reload the page.
    In Agent, use `/extract-audio` for the selection or `/extract-audio all`
    for the timeline. Both run locally without a model. Review the targets
    before applying. Clips with no audio or an existing extraction are skipped.
-4. Space toggles playback. Arrow keys step one frame. S splits at the
+4. Space toggles playback. Arrow keys step one frame. Hold either frame
+   button to step slowly, or hold rewind or forward to jump five seconds
+   at a time. Release to stay paused there. You can also hold Space or
+   Enter on a focused button. S splits at the
    playhead, N adds a review note, M adds a story beat, and ? shows shortcuts.
    Right-click the timeline or press Shift+F10 on a focused clip or ruler
    to add a note or story beat. A clip’s menu also offers split, settings,

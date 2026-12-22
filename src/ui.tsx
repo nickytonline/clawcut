@@ -1,4 +1,4 @@
-import { useRef, useLayoutEffect } from "react";
+import { useEffect, useEffectEvent, useRef, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { createMachine, createActor } from "xstate";
@@ -19,6 +19,89 @@ export const playback = () =>
       },
     }),
   ).start();
+export function SeekButton({
+  label,
+  frames,
+  step,
+  children,
+}: {
+  label: string;
+  frames: number;
+  step: (frames: number) => boolean;
+  children: ReactNode;
+}) {
+  const [held, setHeld] = useState<number | string | null>(null);
+  const interval = Math.abs(frames) === 1 ? 125 : 250;
+  const repeat = useEffectEvent(() => step(frames));
+  useEffect(() => {
+    if (held === null) {
+      return;
+    }
+    function release() {
+      window.clearTimeout(timer);
+      setHeld(null);
+    }
+    function tick() {
+      if (repeat()) {
+        timer = window.setTimeout(tick, interval);
+      } else {
+        release();
+      }
+    }
+    let timer = window.setTimeout(tick, 350);
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", release);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", release);
+    };
+  }, [held, interval]);
+
+  function release(input: number | string) {
+    if (held === input) {
+      setHeld(null);
+    }
+  }
+  return (
+    <Button
+      label={label}
+      title={label + " · Hold to repeat"}
+      className="touch-none"
+      onPointerDown={(event) => {
+        if (event.button !== 0 || event.ctrlKey || held !== null) {
+          return;
+        }
+        event.currentTarget.setPointerCapture(event.pointerId);
+        if (step(frames)) {
+          setHeld(event.pointerId);
+        }
+      }}
+      onPointerUp={(event) => release(event.pointerId)}
+      onPointerCancel={(event) => release(event.pointerId)}
+      onLostPointerCapture={(event) => release(event.pointerId)}
+      onBlur={() => setHeld(null)}
+      onKeyDown={(event) => {
+        if (event.key === " " || event.key === "Enter") {
+          event.preventDefault();
+          if (!event.repeat && held === null && step(frames)) {
+            setHeld(event.key);
+          }
+        }
+      }}
+      onKeyUp={(event) => release(event.key)}
+      onClick={(event) => {
+        // Pointer presses already stepped on down. Keep assistive clicks working.
+        if (event.detail === 0) {
+          step(frames);
+        }
+      }}
+    >
+      {children}
+    </Button>
+  );
+}
+
 export function Modal({
   title,
   close,

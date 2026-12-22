@@ -400,6 +400,101 @@ function playhead(el: HTMLElement) {
   return { pointer, frame: () => Number(ruler.getAttribute("aria-valuenow")) };
 }
 
+it("repeats held transport steps and stops without an extra release click", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    vi.useFakeTimers();
+    const { frame } = playhead(el);
+    const [rewind, previous, play, next, forward] = el.querySelectorAll<HTMLButtonElement>(
+      ".transport .controls button",
+    );
+    const capture = vi.fn();
+    const pointer = (button: HTMLButtonElement, type: string, id = 1) =>
+      act(async () => {
+        button.setPointerCapture = capture;
+        button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, detail: 1 }));
+      });
+    await act(async () => play.click());
+    await pointer(next, "pointerdown");
+    expect(capture).toHaveBeenCalledWith(1);
+    expect(play.getAttribute("aria-label")).toBe("Play");
+    expect(frame()).toBe(133);
+    await advance(300);
+    await pointer(next, "pointerup");
+    await pointer(next, "click");
+    await advance(500);
+    expect(frame()).toBe(133);
+
+    await pointer(previous, "pointerdown");
+    await advance(600);
+    expect(frame()).toBe(129);
+    await pointer(previous, "lostpointercapture");
+    await advance(500);
+    expect(frame()).toBe(129);
+    await pointer(forward, "pointerdown");
+    await pointer(forward, "pointerup", 2);
+    await advance(600);
+    expect(frame()).toBe(579);
+    await pointer(forward, "pointerup");
+    await pointer(forward, "click");
+    await advance(500);
+    expect(frame()).toBe(579);
+    await pointer(rewind, "pointerdown");
+    await advance(350);
+    await pointer(rewind, "pointercancel");
+    await advance(500);
+    expect(frame()).toBe(279);
+
+    await pointer(next, "pointerdown");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await advance(500);
+    expect(frame()).toBe(280);
+    for (const k of [" ", "Enter"]) {
+      const press = (type: string, repeat = false) =>
+        act(async () => {
+          next.dispatchEvent(
+            new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, repeat }),
+          );
+        });
+      const start = frame();
+      await press("keydown");
+      await press("keydown", true);
+      await advance(475);
+      await press("keyup");
+      await advance(500);
+      expect(frame()).toBe(start + 3);
+    }
+    await pointer(rewind, "pointerdown");
+    await advance(2000);
+    expect(frame()).toBe(0);
+    await pointer(rewind, "pointerup");
+    await pointer(forward, "pointerdown");
+    await advance(3000);
+    expect(frame()).toBe(1079);
+    await pointer(forward, "pointerup");
+    await act(async () => previous.click());
+    expect(frame()).toBe(1078);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("stays paused after an interrupted scrub or a release at the end", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
