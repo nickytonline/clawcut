@@ -42,6 +42,12 @@ export const editorCall = z.discriminatedUnion("name", [
 ]);
 export type EditorCall = z.infer<typeof editorCall>;
 
+// A device preference, separate from the cut and its undo history.
+export const setTheme = z.strictObject({
+  name: z.literal("set_theme"),
+  arguments: z.strictObject({ theme: z.enum(["light", "dark", "system"]) }),
+});
+
 // Clearing review context is a distinct, local-only edit. Keep it out of
 // the model's operation list and the authenticated OpenClaw tool catalog.
 export const clearAnnotations = z.strictObject({

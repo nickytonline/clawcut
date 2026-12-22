@@ -53,11 +53,12 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | Local tool | Behavior |
 | --- | --- |
 | `extract_audio` | Pass `clipIds` for one or more video clips and an optional zero-based audio `stream` (default 0). Returns `pending_review`, `applied` or `unchanged` with skipped IDs in `skipped.silent` and `skipped.duplicates`. Reuses a project WAV per source and stream. The linked audio follows the video during moves, trims, splits and deletes. |
-| `get_editor_state` | Read the project name, revision, `direct`, `unsaved`, fps, duration, orientation, playhead, selection, assets, reusable title cards (`cards`), project title style (`cardDefaults`), clips, notes and markers. The two title fields are optional. Times use integer frames. |
+| `get_editor_state` | Read the project name, revision, `direct`, `unsaved`, appearance preference (`theme`), fps, duration, orientation, playhead, selection, assets, reusable title cards (`cards`), project title style (`cardDefaults`), clips, notes and markers. The two title fields are optional. Times use integer frames. |
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
 | `propose_composition` | Propose original scenes with optional embedded audio. A person starts the offline render and reviews the assembled video before applying it. |
 | `propose_clip_edit` | Propose a custom offline transformation of one clip. The person reviews the program and the result. |
 | `propose_skill` | Replay a shared recipe against one clip after checking the current URI, digest and revision. |
+| `set_theme` | Send `theme` as `light` (default), `dark` or `system` with the current revision. Changes the shared Appearance preference in Global settings and Project Settings for all projects on this device. Returns `pending_review` or `applied`. The cut, undo history and exports stay unchanged. |
 | `clear_annotations` | Remove all notes, story beats and transcript markers together. Undo restores them. Clips and assets stay in place. |
 | `import_media` | Send `name` with the original extension and canonical base64 `data` for one audio or video asset. The client reads the file. Clawcut makes a project copy without a picker. |
 | `import_image` | Supply `name` and canonical base64 `data` for one still PNG, JPEG or WebP. Adds an asset to Media. Use a separate placement edit for the timeline. |

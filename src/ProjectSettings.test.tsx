@@ -50,7 +50,18 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     const folder = el.querySelector("input[readonly]");
     expect(folder?.getAttribute("value")).toBe("/demo");
     expect(folder?.closest('[role="tabpanel"]')).toBeNull();
-    expect(folder?.parentElement?.nextElementSibling?.textContent).toBe("Agent");
+    expect(el.querySelector("h3")?.textContent).toBe("Agent");
+    const appearance = el.querySelector<HTMLSelectElement>("#appearance")!;
+    expect(appearance.labels?.[0].textContent).toBe("Appearance");
+    expect(appearance.value).toBe("light");
+    for (const theme of ["dark", "system", "light"]) {
+      await act(async () => {
+        appearance.value = theme;
+        appearance.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(document.documentElement.dataset.theme).toBe(theme);
+      expect(localStorage.getItem("clawcut.appearance")).toBe(theme);
+    }
     const tablist = el.querySelector('[role="tablist"]');
     expect(tablist?.getAttribute("aria-label")).toBe("Agent settings");
     expect(el.querySelector("form footer button.soft")?.textContent).toBe("Clear list");
@@ -100,6 +111,8 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     await click("button.primary");
     expect(invoke).toHaveBeenLastCalledWith("saveProjectSettings", { id: "demo", domains: [] });
   } finally {
+    delete document.documentElement.dataset.theme;
+    localStorage.removeItem("clawcut.appearance");
     await act(async () => root.unmount());
     client.clear();
     el.remove();
@@ -162,6 +175,7 @@ it("adds, enables and removes a skill without saving network settings", async ()
         </QueryClientProvider>,
       ),
     );
+    expect(el.querySelector("#appearance")).toBeNull();
     const skills = el.querySelector<HTMLButtonElement>(
       '[aria-label="Agent settings"] [role="tab"]:nth-of-type(3)',
     );

@@ -13,6 +13,7 @@ import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
+import { AppearanceSetting } from "./AppearanceSetting";
 import { CardFields, CardFace, readCard, styleFields } from "./CardFields";
 import { Timecode, TimelinePreview, clipOpacity } from "./TimelinePreview";
 import { z } from "zod";
@@ -123,7 +124,7 @@ function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings>
   });
   const current = save.data ?? initial;
   return (
-    <section className="mt-5 border-t border-zinc-700 pt-4">
+    <section className="mt-5 border-t border-(--line) pt-4">
       <label className="row font-semibold">
         Log level
         <select
@@ -139,7 +140,7 @@ function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings>
           ))}
         </select>
       </label>
-      <p id="log-level-description" className="mt-2 text-zinc-300">
+      <p id="log-level-description" className="mt-2 text-(--secondary)">
         {current.overridden
           ? "CLAWCUT_LOG_LEVEL sets the level for this session."
           : "Applies to new Clawcut events across all projects. Debug and Trace include ChatGPT sign-in diagnostics."}
@@ -1419,7 +1420,7 @@ export function Editor() {
       </div>
       {!modal && errorBox}
       {!modal && scrubNotice && !problem && !audioNotice && (
-        <div role="status" className="notice pointer-events-none bg-zinc-900">
+        <div role="status" className="notice pointer-events-none bg-(--panel)">
           {scrubNotice}
         </div>
       )}
@@ -1626,9 +1627,10 @@ export function Editor() {
         dialog(
           "Global settings",
           <>
-            <p className="mb-4 text-zinc-300">
+            <p className="mb-4 text-(--secondary)">
               These settings apply to every project on this device.
             </p>
+            <AppearanceSetting />
             {[
               {
                 label: "Projects folder",
@@ -1663,14 +1665,14 @@ export function Editor() {
                 </div>
                 <textarea id={action} aria-label={label} readOnly rows={1} value={path} />
                 {action === "chooseGlobalAssetsDirectory" && (
-                  <p className="mt-2 text-zinc-300">
+                  <p className="mt-2 text-(--secondary)">
                     All projects and their agents use this library. Switching folders leaves
                     existing files in place.
                   </p>
                 )}
               </section>
             ))}
-            <section className="mt-5 border-t border-zinc-700 pt-4">
+            <section className="mt-5 border-t border-(--line) pt-4">
               <label className="flex items-center gap-2 font-semibold">
                 <input
                   type="checkbox"
@@ -1681,12 +1683,12 @@ export function Editor() {
                 />
                 Autosave
               </label>
-              <p id="autosave-description" className="mt-1 text-zinc-300">
+              <p id="autosave-description" className="mt-1 text-(--secondary)">
                 Save changes to any project on this device after two seconds without edits.
               </p>
               {autosave.error && <p role="alert">{autosave.error}</p>}
             </section>
-            <section className="mt-5 border-t border-zinc-700 pt-4">
+            <section className="mt-5 border-t border-(--line) pt-4">
               <label className="flex items-center gap-2 font-semibold">
                 <input
                   type="checkbox"
@@ -1697,12 +1699,12 @@ export function Editor() {
                 />
                 Play audio while scrubbing
               </label>
-              <p id="scrub-audio-description" className="mt-1 text-zinc-300">
+              <p id="scrub-audio-description" className="mt-1 text-(--secondary)">
                 Hear audio as you drag the playhead unless the preview is muted. Toggle with
                 <kbd className="ml-1">Shift + S</kbd>.
               </p>
             </section>
-            <section className="mt-5 border-t border-zinc-700 pt-4">
+            <section className="mt-5 border-t border-(--line) pt-4">
               <label className="row font-semibold">
                 Default export resolution
                 <select
@@ -1801,7 +1803,7 @@ export function Editor() {
             {picked.card && (
               <>
                 {linkedCard ? (
-                  <p className="mb-3 max-w-xl wrap-anywhere text-zinc-300">
+                  <p className="mb-3 max-w-xl wrap-anywhere text-(--secondary)">
                     Saving updates “{linkedCard.name}” in Assets and{" "}
                     {placements > 1
                       ? "all " + placements + " timeline cards"
@@ -1816,7 +1818,9 @@ export function Editor() {
                       " and its " + placements + " linked " + (placements === 1 ? "card" : "cards")}
                   </label>
                 ) : (
-                  <p className="mb-3 text-zinc-300">This timeline card is independent of Assets.</p>
+                  <p className="mb-3 text-(--secondary)">
+                    This timeline card is independent of Assets.
+                  </p>
                 )}
                 <CardFields session={id} initial={picked} portrait={p.portrait} />
               </>
@@ -1937,7 +1941,7 @@ export function Editor() {
             }}
           >
             {editingCard && placements > 0 && (
-              <p className="mb-3 text-zinc-300">
+              <p className="mb-3 text-(--secondary)">
                 Saving updates{" "}
                 {placements === 1
                   ? "one linked timeline card"

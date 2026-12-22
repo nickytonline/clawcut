@@ -55,6 +55,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 #### Editor workspace
 
 - Provide an Electron desktop app with a native application menu for creating, opening, and saving project folders.
+- Offer Light (default), Dark and Use system in Global settings and Project Settings under Appearance. Keep theme controls out of the workspace. Remember the choice on this device across projects. Expose the preference through local MCP `get_editor_state` and `set_theme` with normal review and direct access. Follow system appearance changes live, including scheduled changes. Target WCAG AAA text contrast for editor controls and labels. Keep media, title card colors and exports independent of appearance.
 - Start with Media and Notes on the left, the viewer in the center and the OpenClaw agent on the right. Give Agent the full height below the toolbar. The timeline runs beneath the viewer and Media up to the Agent divider.
 - Offer full-height docking on either side and a position above a full-width timeline on the right. Keep Media and Notes opposite Agent. Remember the layout on this device. Switching layouts preserves the chat, draft, review and playback state. Collapsing Agent returns the full width to the timeline.
 - Provide standard playback controls, including play, pause, rewind, and fast-forward, plus a timeline zoom slider. Play and Space start or resume from the playhead and replay from the beginning at the end of the timeline.

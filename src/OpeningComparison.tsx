@@ -96,7 +96,7 @@ export function OpeningComparison({
       className="opening-comparison"
       aria-label={frames === undefined ? "Clip comparison" : "Opening comparison"}
     >
-      <p className="mb-3 truncate text-sm text-zinc-300">
+      <p className="mb-3 truncate text-sm text-(--secondary)">
         {asset?.name} ·{" "}
         {frames === undefined
           ? description
@@ -106,7 +106,7 @@ export function OpeningComparison({
       </p>
       <div className="grid grid-cols-2 text-center text-sm font-semibold">
         <span>Before</span>
-        <span className="text-[#ffac9f]">After</span>
+        <span className="text-(--change)">After</span>
       </div>
       <div
         className="relative my-2 grid max-h-[45vh] w-full place-items-center bg-black"
@@ -114,14 +114,16 @@ export function OpeningComparison({
         style={{ aspectRatio: project.portrait ? "9 / 8" : "32 / 9" }}
       >
         {preview.isError ? (
-          <p role="alert">
+          <p role="alert" className="text-white">
             Couldn’t render the comparison.{" "}
             <button type="button" className="soft" onClick={() => void preview.refetch()}>
               Retry
             </button>
           </p>
         ) : !preview.data ? (
-          <p role="status">Preparing both versions…</p>
+          <p role="status" className="text-white">
+            Preparing both versions…
+          </p>
         ) : (
           <img
             className="absolute inset-0 h-full w-full object-contain"
@@ -152,7 +154,7 @@ export function OpeningComparison({
           <StepForward />
         </Button>
         <input
-          className="min-w-16 flex-1 accent-[#ff806f]"
+          className="min-w-16 flex-1 accent-(--accent)"
           type="range"
           aria-label="Comparison frame"
           min={0}
@@ -196,7 +198,7 @@ export function OpeningComparison({
           </button>
         </div>
       )}
-      <p className="mt-2 text-xs text-zinc-400">
+      <p className="mt-2 text-xs text-(--dim)">
         Silent preview · The original sound and clip duration stay unchanged.
       </p>
     </section>

@@ -36,7 +36,7 @@ export function ProjectSkills({ id }: { id: string }) {
   const error = save.error ?? list.error;
   return (
     <section aria-label="Project skills">
-      <p className="mt-0 text-zinc-300">
+      <p className="mt-0 text-(--secondary)">
         Choose a folder containing SKILL.md or a Markdown file. Clawcut copies it into
         <code> skills/</code> in this project. Scripts never run.
       </p>
@@ -49,7 +49,7 @@ export function ProjectSkills({ id }: { id: string }) {
         <Plus /> {adding ? "Adding skill…" : "Add a skill"}
       </button>
       {error && (
-        <p role="alert" className="text-amber-300">
+        <p role="alert" className="text-(--warning)">
           {error.message.replace(/^Error invoking remote method 'editor': (?:Error: )?/, "")}
         </p>
       )}
@@ -127,7 +127,7 @@ export function ProjectSkills({ id }: { id: string }) {
               )}
             </div>
             {item.builtIn ? (
-              <small className="shrink-0 text-zinc-400">Built-in</small>
+              <small className="shrink-0 text-(--dim)">Built-in</small>
             ) : (
               <button
                 type="button"
@@ -165,13 +165,13 @@ export function SkillDraftReview({ id, draft }: { id: string; draft: SkillDraft 
     installed.instructions === draft.instructions &&
     installed.description === draft.description;
   return (
-    <details className="mt-2 rounded border border-zinc-700 p-2">
-      <summary className="cursor-pointer break-words font-medium text-zinc-100">
+    <details className="mt-2 rounded border border-(--line) p-2">
+      <summary className="cursor-pointer break-words font-medium text-(--text)">
         Review /{draft.name}
       </summary>
       <p>{draft.description}</p>
       <div
-        className="max-h-56 overflow-auto whitespace-pre-wrap break-words text-xs text-zinc-200"
+        className="max-h-56 overflow-auto whitespace-pre-wrap break-words text-xs text-(--secondary)"
         tabIndex={0}
       >
         {draft.instructions}

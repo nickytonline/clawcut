@@ -8,7 +8,10 @@ import {
 } from "@tanstack/react-router";
 import { OpenShellLogs, ProjectLogs } from "./ProjectLogs";
 import { Editor } from "./Editor";
+import { initializeAppearance } from "./appearance";
 import "./style.css";
+
+initializeAppearance();
 
 declare global {
   type DesktopResult = object | string | number | boolean | null | undefined;

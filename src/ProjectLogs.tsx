@@ -63,10 +63,10 @@ function LogDetail({
   });
   return (
     <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-zinc-300 hover:text-white">{label}</summary>
+      <summary className="cursor-pointer text-(--secondary) hover:text-(--strong)">{label}</summary>
       {open &&
         (detail.data ? (
-          <div className="my-2 select-text rounded bg-black/20 p-3">
+          <div className="my-2 select-text rounded bg-(--card) p-3">
             {"system" in detail.data && detail.data.system && (
               <details>
                 <summary className="cursor-pointer">System instructions</summary>
@@ -138,9 +138,9 @@ export function ProjectLogs({ id }: { id: string }) {
     <section className="project-logs">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Project Logs</h1>
-        <span className="flex items-center gap-2 text-zinc-300">
+        <span className="flex items-center gap-2 text-(--secondary)">
           <span
-            className={`size-2 rounded-full ${logs.isError ? "bg-red-400" : "bg-emerald-400"}`}
+            className={`size-2 rounded-full ${logs.isError ? "bg-(--accent)" : "bg-(--local)"}`}
           />
           {logs.isError ? "Disconnected" : "Live"} · {logs.data?.status ?? "connecting"}
         </span>
@@ -243,12 +243,12 @@ export function ProjectLogs({ id }: { id: string }) {
               <div className="flex flex-wrap items-center gap-2">
                 <strong>{item.source}</strong>
                 <code
-                  className={item.event.endsWith(".denied") ? "text-amber-300" : "text-zinc-400"}
+                  className={item.event.endsWith(".denied") ? "text-(--warning)" : "text-(--dim)"}
                 >
                   {item.event}
                 </code>
                 {item.requestId && (
-                  <code className="text-zinc-400" title={item.requestId}>
+                  <code className="text-(--dim)" title={item.requestId}>
                     #{item.requestId.slice(0, 8)}
                   </code>
                 )}
@@ -333,8 +333,8 @@ export function OpenShellLogs({ id }: { id: string }) {
     <section className="project-logs">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">OpenShell Logs</h1>
-        <span className="flex items-center gap-2 text-zinc-300">
-          <span className={`size-2 rounded-full ${live ? "bg-emerald-400" : "bg-amber-400"}`} />
+        <span className="flex items-center gap-2 text-(--secondary)">
+          <span className={`size-2 rounded-full ${live ? "bg-(--local)" : "bg-(--remote)"}`} />
           {live
             ? "Live"
             : logs.isError || stream || logs.data?.status === "unavailable"
@@ -388,7 +388,10 @@ export function OpenShellLogs({ id }: { id: string }) {
       </p>
       <ol aria-label="OpenShell log lines" className="select-text" tabIndex={0}>
         {rows.map(({ line, denied }, index) => (
-          <li key={index} className={denied ? "bg-amber-300/5 text-amber-300" : "text-zinc-300"}>
+          <li
+            key={index}
+            className={denied ? "bg-amber-300/5 text-(--warning)" : "text-(--secondary)"}
+          >
             <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{line}</code>
           </li>
         ))}

@@ -120,6 +120,7 @@ it("shows and switches the global library in device settings without editing the
   await command("settings");
   const modal = el.querySelector('dialog[aria-label="Global settings"]')!;
   expect(modal.textContent).toContain("every project on this device");
+  expect(modal.querySelector<HTMLSelectElement>("#appearance")?.value).toBe("light");
   expect(modal.textContent).not.toContain("Current project");
   expect(modal.textContent).not.toContain("Project settings");
   const folder = el.querySelector<HTMLTextAreaElement>('[aria-label="Global assets folder"]')!;

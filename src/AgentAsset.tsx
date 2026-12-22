@@ -89,7 +89,7 @@ export function AssetReference({
 }) {
   return (
     <div
-      className="mb-2 flex items-center gap-2 rounded-md border border-zinc-600 bg-zinc-800 p-1 text-xs"
+      className="mb-2 flex items-center gap-2 rounded-md border border-(--border) bg-(--control) p-1 text-xs"
       role="status"
     >
       {asset ? <AssetLabel asset={asset} id={id} /> : <span>Asset removed from Media</span>}

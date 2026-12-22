@@ -22,6 +22,7 @@ import { z } from "zod";
 import {
   allowDomain,
   clearAnnotations,
+  setTheme,
   openProject,
   createProject,
   editorCall,
@@ -59,6 +60,7 @@ const localCall = z.discriminatedUnion("name", [
   localImage,
   z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
   clearAnnotations,
+  setTheme,
   openProject,
   createProject,
   allowDomain,
@@ -134,6 +136,15 @@ export function catalog(local = false) {
         annotations: { readOnlyHint: false, openWorldHint: false },
       },
       {
+        name: "set_theme",
+        description:
+          "Set Clawcut’s appearance for all projects on this device. Use system to follow the OS. Read theme and revision from get_editor_state first. Applies immediately with direct access, otherwise awaits review. Leaves the video unchanged.",
+        inputSchema: z.toJSONSchema(setTheme.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true },
+      },
+      {
         name: "clear_annotations",
         description:
           "Remove all notes and markers from the current cut in one undoable edit. Read the revision first. Leaves clips and Media unchanged.",
@@ -180,6 +191,7 @@ const state = z.strictObject({
   revision,
   direct: z.boolean(),
   unsaved: z.boolean(),
+  theme: setTheme.shape.arguments.shape.theme,
   project: projectSchema,
   at: z.int().nonnegative(),
   selected: z
@@ -188,13 +200,14 @@ const state = z.strictObject({
     .optional(),
 });
 export function publicState(value) {
-  const { revision: version, project, at, selected, direct, unsaved } = state.parse(value);
+  const { revision: version, project, at, selected, direct, unsaved, theme } = state.parse(value);
   const plan = compile(project);
   return {
     revision: version,
     name: project.name,
     direct,
     unsaved,
+    theme,
     fps: plan.fps,
     duration: plan.duration,
     portrait: project.portrait,

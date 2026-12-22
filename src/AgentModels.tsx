@@ -106,7 +106,7 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
     >
       <Tabs.List
         aria-label="Model providers"
-        className="model-providers grid grid-cols-2 gap-1 rounded-lg bg-zinc-950/50 p-1"
+        className="model-providers grid grid-cols-2 gap-1 rounded-lg bg-(--field) p-1"
       >
         <Tabs.Tab value="ollama">Ollama</Tabs.Tab>
         <Tabs.Tab value="openai">OpenAI</Tabs.Tab>
@@ -123,7 +123,7 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
             <RefreshCw className={models.isFetching ? "animate-spin" : ""} /> Refresh Ollama models
           </button>
         </div>
-        <p role="status" className="my-2 text-zinc-300">
+        <p role="status" className="my-2 text-(--secondary)">
           {models.isError
             ? "Ollama is unavailable. Start Ollama on this computer, then refresh."
             : models.isPending

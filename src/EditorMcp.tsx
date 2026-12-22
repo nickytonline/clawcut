@@ -1,3 +1,4 @@
+import { appearanceLabels, currentAppearance, setAppearance } from "./appearance";
 import type { Playhead } from "./TimelinePreview";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -6,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   allowDomain,
   clearAnnotations,
+  setTheme,
   openProject,
   createProject,
   editorCall,
@@ -42,6 +44,7 @@ const packet = z.strictObject({
     proposeComposition,
     proposeClipEdit,
     clearAnnotations,
+    setTheme,
     allowDomain,
     openProject,
     createProject,
@@ -83,11 +86,12 @@ const access = {
 type Access = keyof typeof access;
 
 const scope = (
-  <p className="mt-2 text-xs text-zinc-300">
+  <p className="mt-2 text-xs text-(--secondary)">
     Local MCP clients on this account can create and open projects by path in every mode when the
-    current project is saved. Direct access also lets them edit, save, run commands and allow
-    network domains without review. This session ends when you reopen or switch projects. Always
-    allow covers every project on this Mac across restarts. Choose Review to revoke direct access.
+    current project is saved. Direct access also lets them edit, save, change appearance, run
+    commands and allow network domains without review. This session ends when you reopen or switch
+    projects. Always allow covers every project on this Mac across restarts. Choose Review to revoke
+    direct access.
   </p>
 );
 
@@ -310,6 +314,10 @@ export function EditorMcp({
     if (current.current !== item.revision) {
       throw Error("Editor changed");
     }
+    if (item.call.name === "set_theme") {
+      setAppearance(item.call.arguments.theme);
+      return { status: "applied" };
+    }
     // Commit before replying so the next read observes the new revision.
     flushSync(() => {
       if (item.call.name === "request_action") {
@@ -335,7 +343,15 @@ export function EditorMcp({
       const respond = (value: object) =>
         void window.desktop.invoke("editorResult", { id: session, request, value }).catch(() => {});
       if (call.name === "get_editor_state") {
-        respond({ revision, project, at: clock.getState(), selected, direct, unsaved });
+        respond({
+          revision,
+          project,
+          at: clock.getState(),
+          selected,
+          direct,
+          unsaved,
+          theme: currentAppearance(),
+        });
         return;
       }
       if (expected !== revision) {
@@ -458,7 +474,9 @@ export function EditorMcp({
       type="button"
       className={
         "rounded-md border px-2 py-1 text-xs whitespace-nowrap " +
-        (direct ? "border-zinc-400 bg-zinc-700 text-white" : "border-zinc-700 text-zinc-300")
+        (direct
+          ? "border-(--border) bg-(--selected) text-(--strong)"
+          : "border-(--line) text-(--secondary)")
       }
       aria-haspopup="dialog"
       title="Local MCP access"
@@ -546,7 +564,7 @@ export function EditorMcp({
                           {index + 1}. {scene.name}
                         </strong>{" "}
                         · {Number((scene.frames / fps).toFixed(2))}s
-                        <div className="text-zinc-300">
+                        <div className="text-(--secondary)">
                           {source?.name ?? "Blank canvas"}
                           {source?.kind === "video" &&
                             ` · frames ${first}–${first + scene.frames - 1} · no source audio`}
@@ -558,14 +576,14 @@ export function EditorMcp({
                   })}
                 </ol>
               )}
-              <p className="my-2 text-sm text-zinc-300">
+              <p className="my-2 text-sm text-(--secondary)">
                 Only the listed pictures go into each render. The project folder stays on this Mac.
               </p>
             </>
           ) : (
             <>
               <p className="my-2 break-words">{call.arguments.description}</p>
-              <p className="text-sm text-zinc-300">
+              <p className="text-sm text-(--secondary)">
                 A local MCP client provided a Python edit for {asset?.name}. Preview runs offline in
                 OpenShell. Applying creates a 720p copy and replaces this clip only.
               </p>
@@ -637,11 +655,13 @@ export function EditorMcp({
     <>
       {toggle}
       <Modal title="Review MCP request" close={dismiss}>
-        <p>
-          A local client requested this change to <strong>{project.name}</strong>.
-        </p>
+        {call.name !== "set_theme" && (
+          <p>
+            A local client requested this change to <strong>{project.name}</strong>.
+          </p>
+        )}
         {pending.warning && (
-          <p role="alert" className="my-3 text-amber-300">
+          <p role="alert" className="my-3 text-(--warning)">
             {pending.warning}
           </p>
         )}
@@ -666,6 +686,12 @@ export function EditorMcp({
             <strong>{call.arguments.host}</strong>
             {call.arguments.includeSubdomains ? " and all its subdomains" : " only"}? This
             permission persists until removed in Project Settings. Changing it restarts the agent.
+          </p>
+        ) : call.name === "set_theme" ? (
+          <p>
+            A local client wants to change Clawcut’s appearance to{" "}
+            <strong>{appearanceLabels[call.arguments.theme]}</strong> for all projects on this
+            device.
           </p>
         ) : call.name === "clear_annotations" ? (
           <p>
@@ -702,7 +728,7 @@ export function EditorMcp({
           <ol className="max-h-64 space-y-2 overflow-auto break-words">
             {(call.name === "propose_edits" ? call.arguments.edits : [call.arguments]).map(
               (item, i) => (
-                <li key={i} className="rounded border border-zinc-700 p-2">
+                <li key={i} className="rounded border border-(--line) p-2">
                   <strong>
                     {"op" in item ? (item.op === "card" ? "Add title card" : item.op) : item.action}
                   </strong>
@@ -752,7 +778,7 @@ export function EditorMcp({
           </button>
         </div>
         {!pending.warning && (
-          <div className="mt-4 border-t border-zinc-700 pt-3">
+          <div className="mt-4 border-t border-(--line) pt-3">
             <button
               className="soft w-full"
               type="button"

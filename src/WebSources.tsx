@@ -12,7 +12,7 @@ export function WebSources({
   return (
     <section aria-label="Web sources" className="message break-words">
       <strong>{data.title || new URL(data.url).hostname}</strong>
-      <p className="text-xs text-zinc-400">{data.url}</p>
+      <p className="text-xs text-(--dim)">{data.url}</p>
       {data.text && (
         <details>
           <summary className="cursor-pointer">Page text</summary>
@@ -38,9 +38,9 @@ export function WebSources({
                   const asset = "kind" in row;
                   const prompt = (asset ? "Import web asset " : "Read ") + row.url;
                   return (
-                    <li className="mt-2 border-t border-zinc-700 pt-2" key={row.url}>
+                    <li className="mt-2 border-t border-(--line) pt-2" key={row.url}>
                       {row.label && <p>{row.label}</p>}
-                      <p className="select-text text-xs text-zinc-400">{row.url}</p>
+                      <p className="select-text text-xs text-(--dim)">{row.url}</p>
                       {row.allowed ? (
                         <button
                           type="button"

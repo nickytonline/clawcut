@@ -1133,7 +1133,7 @@ it("selects upload files from the toolbar and File menu before opening the nativ
       )!;
       await act(async () => control.click());
     };
-    const resolution = () => el.querySelector<HTMLSelectElement>("dialog select")!;
+    const resolution = () => el.querySelector<HTMLSelectElement>("dialog select:not(#appearance)")!;
     const changeResolution = (value: string) =>
       act(async () => {
         resolution().value = value;

@@ -240,6 +240,7 @@ it(
         "propose_composition",
         "import_image",
         "import_media",
+        "set_theme",
         "clear_annotations",
         "open_project",
         "create_project",
@@ -277,6 +278,20 @@ it(
       });
       expect(JSON.stringify(initial)).not.toMatch(/media\/|peaks|"path"|credentials/);
       expect(initial.assets[0].name).toBe(project.assets[0].name);
+      expect(initial.theme).toBe("light");
+      const theme = async (value) =>
+        call("set_theme", { revision: (await read()).revision, theme: value });
+      await expect(theme("auto")).rejects.toThrow("Invalid editor tool");
+      pending(await theme("dark"));
+      expect(document.querySelector("dialog").textContent).toContain("all projects on this device");
+      expect(await read()).toEqual(initial);
+      await click("dialog .soft");
+      expect(await read()).toEqual(initial);
+      pending(await theme("system"));
+      await click("dialog .primary");
+      expect(await read()).toEqual({ ...initial, theme: "system" });
+      pending(await theme("light"));
+      await click("dialog .primary");
       const allow = async (entry) =>
         call("allow_domain", { revision: (await read()).revision, ...entry });
       for (const entry of [
@@ -749,6 +764,11 @@ it(
       expect((await read()).portrait).toBe(true);
       await access(2);
       expect((await read()).direct).toBe(true);
+      const beforeTheme = await read();
+      expect(JSON.parse((await theme("dark")).content[0].text)).toEqual({ status: "applied" });
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(await read()).toEqual({ ...beforeTheme, theme: "dark" });
+      await theme("light");
       const second = session.id;
       await send("open");
       await vi.waitFor(async () => {
@@ -887,6 +907,8 @@ it(
       expect(newFolder).toHaveBeenCalledTimes(pickerCount);
       expect(beforeNew).toHaveBeenCalledTimes(promptCount);
     } finally {
+      delete document.documentElement.dataset.theme;
+      localStorage.removeItem("clawcut.appearance");
       await client.close();
       stop();
       await act(async () => root.unmount());

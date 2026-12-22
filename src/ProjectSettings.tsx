@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
+import { AppearanceSetting } from "./AppearanceSetting";
 import { ProjectSkills } from "./ProjectSkills";
 import { AgentModels } from "./AgentModels";
 import { Globe, Plus, BookOpen, Cpu, X, FolderLock } from "lucide-react";
@@ -52,8 +53,9 @@ export default function ProjectSettings({
             Project folder
             <input readOnly value={folder} title={folder} />
           </label>
+          <AppearanceSetting showScope />
           {editCardDefaults && (
-            <div className="row mt-3">
+            <div className="row">
               <button className="soft" type="button" onClick={editCardDefaults}>
                 Title card defaults…
               </button>
@@ -62,7 +64,7 @@ export default function ProjectSettings({
               </span>
             </div>
           )}
-          <h3 className="mt-5 mb-2 border-t border-zinc-700 pt-4">Agent</h3>
+          <h3 className="mt-5 mb-2 border-t border-(--line) pt-4">Agent</h3>
         </>
       )}
       <Tabs.Root
@@ -74,7 +76,7 @@ export default function ProjectSettings({
         }}
         className="flex min-h-0 grow flex-col"
       >
-        <Tabs.List aria-label="Agent settings" className="flex gap-2 border-b border-zinc-700">
+        <Tabs.List aria-label="Agent settings" className="flex gap-2 border-b border-(--line)">
           <Tabs.Tab value="models">
             <Cpu /> Models
           </Tabs.Tab>
@@ -114,7 +116,7 @@ export default function ProjectSettings({
               rows={1}
               value={current.data.globalAssetsDirectory}
             />
-            <p className="mt-2 text-zinc-300">
+            <p className="mt-2 text-(--secondary)">
               Read-only. The agent can browse assets and propose a copy for your approval.
             </p>
           </div>
@@ -161,12 +163,12 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
       }}
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-1 py-5">
-        <p className="mt-0 text-zinc-300">
+        <p className="mt-0 text-(--secondary)">
           OpenShell allows read-only HTTPS access to the domains below. All other external sites are
           blocked.
         </p>
         {!approved && (
-          <p className="mb-3 text-amber-300" role="alert">
+          <p className="mb-3 text-(--warning)" role="alert">
             Access is blocked. Review and save these permissions to approve them on this computer.
           </p>
         )}
@@ -231,18 +233,18 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
             ))}
           </ul>
           {!rules.length && !host.trim() && (
-            <p className="mt-3 text-sm text-zinc-400">
+            <p className="mt-3 text-sm text-(--dim)">
               No domains allowed. External access is blocked.
             </p>
           )}
           {!parsed.success && (
-            <p role="alert" className="mt-2 text-amber-300">
+            <p role="alert" className="mt-2 text-(--warning)">
               {parsed.error.issues[0].message}
             </p>
           )}
         </fieldset>
       </div>
-      <footer className="shrink-0 border-t border-zinc-700 px-1 pt-4 pb-1">
+      <footer className="shrink-0 border-t border-(--line) px-1 pt-4 pb-1">
         <div className="flex items-center justify-between gap-2">
           <button
             className="soft"
@@ -274,7 +276,7 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
           </p>
         )}
         {save.isError && (
-          <p role="alert" className="mt-3 text-amber-300">
+          <p role="alert" className="mt-3 text-(--warning)">
             Could not save settings. Finish any active request and check that the project folder is
             writable.
           </p>

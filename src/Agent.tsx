@@ -679,7 +679,7 @@ export function Agent({
       }}
     >
       {dragging && (
-        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-900/90 text-sm font-semibold">
+        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-xl border-2 border-dashed border-(--secondary) bg-(--panel) text-sm font-semibold">
           Drop to reference in chat
         </div>
       )}
@@ -689,7 +689,7 @@ export function Agent({
         {id && (
           <small
             role="status"
-            className="truncate text-[12px] text-zinc-400"
+            className="truncate text-[12px] text-(--dim)"
             title="OpenClaw Gateway"
           >
             {
@@ -924,7 +924,7 @@ export function Agent({
                 {proposal.command.clipId && " · clip " + proposal.command.clipId}
               </p>
             )}
-            <div className="text-amber-300">
+            <div className="text-(--warning)">
               {cardDurationWarning(proposal.p, proposal.next, proposal.edits)}
             </div>
             {proposal.edits.map((e, i) => {
@@ -1146,7 +1146,7 @@ export function Agent({
         {activeSkill && (
           <div
             role="status"
-            className="mb-2 truncate text-[12px] text-zinc-300"
+            className="mb-2 truncate text-[12px] text-(--secondary)"
             title={activeSkill.description}
           >
             {activeSkill.recipe ? "Local replay" : explicit ? "Using" : "Auto-matched"} /
@@ -1180,8 +1180,8 @@ export function Agent({
                     ? "Message, canvas & full prior brief and proposal"
                     : "Message & canvas"
                   : "Message & timeline"}
-              {shareNames && <b className="text-amber-200"> · Media names included</b>}
-              {sharing.error && <b className="text-amber-200"> · Check sharing settings</b>}
+              {shareNames && <b className="text-(--warning)"> · Media names included</b>}
+              {sharing.error && <b className="text-(--warning)"> · Check sharing settings</b>}
             </span>
             <ChevronRight className="ml-auto" />
           </button>
@@ -1200,7 +1200,7 @@ export function Agent({
           />
         )}
         {web && (
-          <p className="mb-2 text-xs text-zinc-300">
+          <p className="mb-2 text-xs text-(--secondary)">
             {webChoice
               ? "OpenShell can read the page, list its media or prepare one file for review. " +
                 (remote ? "You’ll review any page excerpt before sharing it." : "")
@@ -1212,25 +1212,25 @@ export function Agent({
           </p>
         )}
         {extracting && (
-          <p role="status" className="mb-2 text-xs text-zinc-300">
+          <p role="status" className="mb-2 text-xs text-(--secondary)">
             Local audio · Review before extracting. No model request.
           </p>
         )}
         {inspecting && (
-          <p role="status" className="mb-2 text-xs text-zinc-300">
+          <p role="status" className="mb-2 text-xs text-(--secondary)">
             Inspect locally · Samples the selected clip for text and changes in brightness. No model
             request or timeline changes.
           </p>
         )}
         {customEdit && (
-          <p role="status" className="mb-2 text-xs text-zinc-300">
+          <p role="status" className="mb-2 text-xs text-(--secondary)">
             Custom edit · Up to 10 seconds. Clawcut checks frames locally and sends the model text
             positions, match flags, colors and motion estimates. Images and recognized words stay
             local. OpenShell renders a 720p preview offline.
           </p>
         )}
         {composing && (
-          <p role="status" className="mb-2 text-xs text-zinc-300">
+          <p role="status" className="mb-2 text-xs text-(--secondary)">
             OpenShell can render up to 60 seconds offline from a blank canvas or Media. Sequences
             using Media require review.{" "}
             {placement === "replace"
@@ -1241,7 +1241,7 @@ export function Agent({
           </p>
         )}
         {animationMode && (
-          <p role="status" className="mb-2 text-xs text-zinc-300">
+          <p role="status" className="mb-2 text-xs text-(--secondary)">
             The agent can combine local tools in a Python script on a copy of one image in offline
             OpenShell. Review before adding to Media. Up to 10 seconds.
           </p>
@@ -1479,7 +1479,7 @@ export function Agent({
             tabIndex={0}
             role="region"
             aria-label="Text shared with the provider"
-            className="my-2 max-h-[min(160px,32cqh)] overflow-auto rounded bg-zinc-950/50 p-2 text-[12px] select-text"
+            className="my-2 max-h-[min(160px,32cqh)] overflow-auto rounded bg-(--field) p-2 text-[12px] select-text"
           >
             {webChoice && (
               <>
@@ -1491,7 +1491,7 @@ export function Agent({
               </>
             )}
             {selected && clip && (
-              <div className="my-1 truncate text-[11px] text-zinc-300">
+              <div className="my-1 truncate text-[11px] text-(--secondary)">
                 Selected locally · {asset?.name ?? clip.card} · {clip.track}
               </div>
             )}
@@ -1501,7 +1501,7 @@ export function Agent({
           </div>
         )}
         {confirming && (
-          <div className="mt-2 border-t border-zinc-700 pt-2 text-[12px]">
+          <div className="mt-2 border-t border-(--line) pt-2 text-[12px]">
             <div role="status" className="mb-2 [overflow-wrap:anywhere]">
               Send to {destination} · {model}?
             </div>
@@ -1629,7 +1629,7 @@ export function Agent({
               the same metadata for that library.
             </p>
             <p>Footage, recognized text, file paths and Global asset names stay local.</p>
-            <div className="border-t border-zinc-700 pt-3">
+            <div className="border-t border-(--line) pt-3">
               <label className="my-1.5 flex cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
@@ -1650,13 +1650,13 @@ export function Agent({
                 Send without asking
               </label>
 
-              <div className="ml-6 mb-3 text-[12px] text-zinc-400">
+              <div className="ml-6 mb-3 text-[12px] text-(--dim)">
                 Applies across projects and remote providers on this device.
               </div>
               <label className="flex flex-wrap items-center justify-between gap-2">
                 Share Media names
                 <select
-                  className="border border-zinc-600"
+                  className="border border-(--border)"
                   value={sharing.scope}
                   disabled={task.isPending || sharing.pending || !id}
                   onChange={(e) => {
@@ -1669,7 +1669,7 @@ export function Agent({
                   <option value="project">Always for this project</option>
                 </select>
               </label>
-              <div className="mt-2 text-[12px] text-zinc-400">
+              <div className="mt-2 text-[12px] text-(--dim)">
                 This covers all project assets. “Always” includes future additions and applies to
                 both remote providers on this device.
               </div>
@@ -1689,7 +1689,7 @@ export function Agent({
               )}
               {shareNames && (
                 <div
-                  className="mt-2 max-h-24 overflow-auto rounded bg-zinc-950/50 p-2 wrap-anywhere select-text"
+                  className="mt-2 max-h-24 overflow-auto rounded bg-(--field) p-2 wrap-anywhere select-text"
                   tabIndex={0}
                   role="region"
                   aria-label="Media names to share"

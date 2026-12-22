@@ -917,7 +917,7 @@ function updateMessages(s, update) {
 function desktopWindow(options) {
   const window = new BrowserWindow({
     ...options,
-    backgroundColor: "#101114",
+    show: false,
     webPreferences: {
       devTools: Boolean(development),
       sandbox: true,
@@ -926,6 +926,7 @@ function desktopWindow(options) {
       preload: path.join(base, "desktop/preload.cjs"),
     },
   });
+  window.on("ready-to-show", () => window.show());
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_web, _perm, cb) => cb(false));

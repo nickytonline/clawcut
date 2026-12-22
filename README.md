@@ -270,6 +270,12 @@ timing and shutdown.
 
 ### Project settings
 
+In **Global settings** or **File → Project Settings…**, find **Appearance** and choose **Light** (default), **Dark** or
+**Use system**. Use system follows your operating system’s appearance, including
+scheduled changes. Clawcut remembers the choice for all projects on this device.
+It leaves video colors and exports unchanged. Local MCP clients can read
+`theme` with `get_editor_state` and change it with [`set_theme`](docs/editor-mcp.md).
+
 The gear in the agent panel opens **Agent Settings → Models**. Open
 **File access** to check the current project and the shared library.
 Every OpenShell session can browse global asset metadata through the broker
