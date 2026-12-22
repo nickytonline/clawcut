@@ -405,6 +405,11 @@ it(
         pending(await call("request_action", { revision: (await read()).revision, action }));
         await click("dialog .primary");
         await settle();
+        if (action === "export") {
+          expect(picker).not.toHaveBeenCalled();
+          await click('dialog[aria-label="Export video"] button[type="submit"]');
+          await settle();
+        }
         expect(picker).toHaveBeenCalledExactlyOnceWith(
           action,
           expect.objectContaining({ id: session.id }),

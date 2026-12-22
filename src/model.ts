@@ -917,11 +917,22 @@ export function context(
     question,
   });
 }
+export const sidecarFormat = z.enum(["srt", "vtt", "txt"]);
+export const exportOptions = z.strictObject({
+  formats: z
+    .array(sidecarFormat)
+    .max(3)
+    .refine((formats) => new Set(formats).size === formats.length),
+  source: z.enum(["audio", "markers"]),
+});
+export type ExportOptions = z.infer<typeof exportOptions>;
 export const reportSchema = z.object({
   version: z.string().regex(/^v\d+$/),
   created: z.string(),
   checks: z.array(z.string()),
   beats: z.array(z.int()),
+  sidecars: exportOptions.optional(),
+  captionError: z.string().optional(),
   project: projectSchema,
 });
 export type Report = z.infer<typeof reportSchema>;

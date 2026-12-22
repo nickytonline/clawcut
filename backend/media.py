@@ -11,8 +11,10 @@ import sys
 import tempfile
 
 if __package__:
+    from . import captions
     from .encoding import encode
 else:
+    import captions
     from encoding import encode
 
 
@@ -468,6 +470,8 @@ def process(root, job):
     with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as scratch:
         folder = Path(scratch)
         preview = job["op"] == "preview"
+        options = None if preview else job.get("options")
+        engine = captions.prepare(options, plan) if options else None
         path = render(root, plan, folder, preview)
         if preview:
             import uuid
@@ -475,6 +479,13 @@ def process(root, job):
             path.rename(root/".clawcut/tmp"/name)
             return name
         checks = inspect(path, plan)
+        extra = {}
+        if options and options["formats"]:
+            try:
+                captions.write_files(path, job, engine)
+                extra["sidecars"] = options
+            except captions.CaptionError as exc:
+                extra["captionError"] = str(exc)
         beats = []
         for m in job["project"]["markers"]:
             if m["kind"] != "beat":
@@ -495,7 +506,7 @@ def process(root, job):
             except FileExistsError:
                 version += 1
         report = dict(version=dest.name, created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                      checks=checks, beats=beats, project=job["project"])
+                      checks=checks, beats=beats, project=job["project"], **extra)
         for item in folder.iterdir():
             item.rename(dest/item.name)
         (dest/"report.json").write_text(json.dumps(report, indent=2))

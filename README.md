@@ -94,9 +94,13 @@ last until you close or reload the page.
    press ⌘/Ctrl+S to save immediately. If the file changes outside Clawcut,
    the editor offers to reload it and refuses to overwrite it. Replace
    media inside the editor so metadata stays current.
-6. Choose **Export** (⌘/Ctrl+E), then pick a new MP4 filename and location
-   in the system dialog. You can save anywhere you have write access.
-   The toolbar shows **Exported** when the file is ready.
+6. Choose **Export** (⌘/Ctrl+E). Leave the boxes unchecked for MP4 only, or
+   add SRT captions, WebVTT captions and a plain text transcript in any
+   combination. **Select all** includes all three. Click **Choose location…**
+   and pick a new MP4 name. For `demo.mp4`, the additional files are
+   `demo.srt`, `demo.vtt` and `demo.txt` in the same folder. Clawcut checks
+   for existing files before rendering. The toolbar shows **Exported**
+   when the files are ready.
 
 Open **Export history** to review checks and story-beat frames. Clawcut
 keeps a numbered copy of each render in the project, starting with
@@ -114,6 +118,34 @@ longer. Later edits reuse the copy for the rest of the project session.
 Temporary playback copies and render files live in `.clawcut/tmp/`.
 With Clawcut closed you can remove the scratch directory.
 Keep the other project files together when moving a project.
+
+### Captions and transcripts
+
+Clawcut transcribes the finished MP4 audio once on this device. This includes
+the mix you hear after trims and mutes. Review the words and timing before
+uploading the SRT or VTT with the video. The TXT file omits timestamps.
+Export history keeps copies of the selected files. If transcription fails
+after rendering, Clawcut saves the MP4 and reports the missing files.
+
+Automatic transcription requires the `whisper` command on PATH and the
+multilingual `base.pt` model in `~/.cache/whisper/` (or under
+`$XDG_CACHE_HOME/whisper/`). On macOS, these one-time setup commands install
+Whisper and download the model using one second of generated silence. Export itself
+doesn't download models or send audio anywhere.
+
+```sh
+brew install openai-whisper
+work=$(mktemp -d) &&
+  ffmpeg -v error -f lavfi -i anullsrc -t 1 "$work/silence.wav" &&
+  whisper "$work/silence.wav" --model base --language en --output_format txt --output_dir "$work" &&
+  rm "$work/silence.wav" "$work/silence.txt" && rmdir "$work"
+```
+
+If you already imported timestamped phrases, choose **Imported transcript**
+under **Caption source** to skip Whisper. Clawcut uses those timeline times
+as supplied, so check them after editing. Each phrase ends at the next
+phrase, six seconds later or the end of the video, whichever comes first.
+With no audible clips, an imported transcript is used automatically.
 
 ## OpenClaw
 

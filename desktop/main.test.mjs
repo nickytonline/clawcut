@@ -280,7 +280,8 @@ it("exports an MP4 to the native picker destination and preserves project histor
     const { id, project } = await shell.request(shell.event, "new");
     const destination = path.join(root, "My video");
     const ignored = path.join(root, "renderer.mp4");
-    const render = () => shell.request(shell.event, "export", { id, project, filePath: ignored });
+    const render = (options) =>
+      shell.request(shell.event, "export", { id, project, filePath: ignored, options });
     await expect(render()).rejects.toThrow("before exporting");
     project.clips.push({
       id: "title",
@@ -319,6 +320,30 @@ it("exports an MP4 to the native picker destination and preserves project histor
     expect(await fs.readFile(destination + ".mp4")).toEqual(bytes);
     expect(await shell.request(shell.event, "reports", { id })).toEqual([report]);
     expect(JSON.stringify(report)).not.toContain(destination);
+    const options = { formats: ["srt", "vtt", "txt"], source: "markers" };
+    await expect(render({ ...options, formats: ["../txt"] })).rejects.toThrow();
+    await expect(render({ ...options, formats: ["srt", "srt"] })).rejects.toThrow();
+    project.markers.push({ id: "phrase", kind: "phrase", at: 1, text: "Demo & test" });
+    const upload = path.join(root, "My video.v2");
+    await fs.writeFile(upload + ".txt", "keep");
+    shell.saveDialog.mockResolvedValueOnce({ filePath: upload + ".MP4" });
+    await expect(render(options)).rejects.toThrow("My video.v2.txt already exists");
+    expect(await fs.readFile(upload + ".txt", "utf8")).toBe("keep");
+    expect(await fs.readdir(path.join(folder, "exports"))).toEqual(["v001"]);
+    await fs.unlink(upload + ".txt");
+    shell.saveDialog.mockResolvedValueOnce({ filePath: upload + ".MP4" });
+    const bundle = await render(options);
+    expect(bundle.sidecars).toEqual(options);
+    expect(bundle.version).toBe("v002");
+    for (const ext of ["MP4", ...options.formats]) {
+      expect(await fs.readFile(upload + "." + ext)).toEqual(
+        await fs.readFile(path.join(folder, "exports/v002/video." + ext.toLowerCase())),
+      );
+    }
+    expect(await fs.readFile(upload + ".txt", "utf8")).toBe("Demo & test\n");
+    expect(await fs.readFile(upload + ".srt", "utf8")).toContain("00:00:00,033 --> 00:00:00,200");
+    expect(await fs.readFile(upload + ".vtt", "utf8")).toContain("Demo &amp; test");
+    expect(await shell.request(shell.event, "reports", { id })).toEqual([bundle, report]);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

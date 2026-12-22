@@ -968,7 +968,7 @@ it.each([false, true])(
   },
 );
 
-it("exports from the toolbar and File menu without opening a dialog in the editor", async () => {
+it("selects upload files from the toolbar and File menu before opening the native picker", async () => {
   const { sample } = await import("./sample");
   const project = sample();
   const report = {
@@ -1022,13 +1022,39 @@ it("exports from the toolbar and File menu without opening a dialog in the edito
     );
     await settle();
     const button = el.querySelector<HTMLButtonElement>('[aria-label="Export video"]')!;
+    const choose = async (title: string) => {
+      const control = [...el.querySelectorAll<HTMLButtonElement>("dialog button")].find(
+        (element) => element.textContent === title,
+      )!;
+      await act(async () => control.click());
+    };
     await act(async () => button.click());
+    await choose("Cancel");
+    expect(renderVideo).not.toHaveBeenCalled();
+    await act(async () => button.click());
+    expect(el.querySelectorAll("dialog input:checked")).toHaveLength(0);
+    await choose("Choose location…");
     await settle();
-    expect(renderVideo).toHaveBeenCalledWith({ id: "demo", project });
+    expect(renderVideo).toHaveBeenCalledWith({
+      id: "demo",
+      project,
+      options: { formats: [], source: "audio" },
+    });
     expect(el.querySelector("dialog, [role=alert]")).toBeNull();
     expect(button.textContent).toBe("Export");
     await act(async () => dispatch("export"));
+    await choose("Select all");
+    expect(el.querySelectorAll("dialog input:checked")).toHaveLength(3);
+    await choose("Clear all");
+    const boxes = el.querySelectorAll<HTMLInputElement>("dialog input");
+    await act(async () => boxes[1].click());
+    await choose("Choose location…");
     await settle();
+    expect(renderVideo).toHaveBeenLastCalledWith({
+      id: "demo",
+      project,
+      options: { formats: ["vtt"], source: "audio" },
+    });
     expect(button.disabled).toBe(true);
     expect(button.textContent).toBe("Exporting…");
     await act(async () => dispatch("export"));

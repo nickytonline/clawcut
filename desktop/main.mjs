@@ -30,6 +30,7 @@ import {
   videoEditIntent,
   inspectClipIntent,
   visualRecipe,
+  exportOptions,
   reportSchema,
 } from "../out/model.js";
 import { sequenceIntent } from "../out/composition.js";
@@ -961,7 +962,7 @@ async function exportLogs(s, data, logsWindow) {
 
 // Only the native picker supplies the destination. The worker still renders
 // the versioned project copy and never receives an external path.
-async function exportVideo(s, project, plan) {
+async function exportVideo(s, project, plan, options) {
   if (!plan.duration) {
     throw Error("Add a video clip or card before exporting.");
   }
@@ -979,32 +980,42 @@ async function exportVideo(s, project, plan) {
   const destination = /\.mp4$/i.test(filePath) ? filePath : filePath + ".mp4";
   // Catch name collisions before an expensive render. COPYFILE_EXCL also
   // protects a file created while the render is running.
-  let existing;
-  try {
-    existing = await fs.lstat(destination);
-  } catch (error) {
-    if (error.code !== "ENOENT") {
+  const targets = new Map([["mp4", destination]]);
+  for (const format of options.formats) {
+    targets.set(format, destination.slice(0, -4) + "." + format);
+  }
+  for (const target of targets.values()) {
+    try {
+      await fs.lstat(target);
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        continue;
+      }
       throw error;
     }
-  }
-  if (existing) {
-    throw Error("That file already exists. Choose a new filename for the export.");
+    throw Error(path.basename(target) + " already exists. Choose a new filename for the export.");
   }
   const started = performance.now();
   s.log.record("Clawcut", "export.started", "Export started");
   try {
-    const report = reportSchema.parse(await worker(s, { op: "export", plan, project }));
-    const video = await inside(s.root, "exports/" + report.version + "/video.mp4");
-    try {
-      await fs.copyFile(
-        video,
-        destination,
-        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
-      );
-    } catch (error) {
-      throw Error("Could not save the MP4 there. Find the rendered video in Export history.", {
-        cause: error,
-      });
+    const report = reportSchema.parse(await worker(s, { op: "export", plan, project, options }));
+    for (const [format, target] of targets) {
+      if (format !== "mp4" && report.captionError) {
+        continue;
+      }
+      const file = await inside(s.root, "exports/" + report.version + "/video." + format);
+      try {
+        await fs.copyFile(file, target, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      } catch (error) {
+        throw Error(
+          "Could not save " +
+            path.basename(target) +
+            ". Find the rendered files in Export history.",
+          {
+            cause: error,
+          },
+        );
+      }
     }
     s.log.record("Clawcut", "export.completed", "Export completed", {
       durationMs: Math.round(performance.now() - started),
@@ -2225,7 +2236,10 @@ async function request(event, action, data) {
     }
     s.exporting = true;
     try {
-      return await exportVideo(s, p, compile(p));
+      const options = exportOptions.parse(
+        data.options === undefined ? { formats: [], source: "audio" } : data.options,
+      );
+      return await exportVideo(s, p, compile(p), options);
     } finally {
       s.exporting = false;
     }

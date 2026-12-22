@@ -39,6 +39,13 @@ export function HistoryView({
         </p>
       )}
       <p>Since this export · {changes(report.project, p)}</p>
+      {report.sidecars && (
+        <p>
+          {report.sidecars.formats.join(", ").toUpperCase()} ·{" "}
+          {report.sidecars.source === "audio" ? "Local transcription" : "Imported transcript"}
+        </p>
+      )}
+      {report.captionError && <p>MP4 only. {report.captionError}</p>}
       {report.checks.map((c) => (
         <p key={c}>{c}</p>
       ))}

@@ -241,7 +241,9 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 #### Review and export
 
-- Open the native Save dialog directly from Export or ⌘/Ctrl+E. Let the person choose a new MP4 anywhere they can write. Only Electron handles that destination. Agent permissions stay unchanged. Cancel before rendering and show progress and completion in the toolbar. Open Export history only on request.
+- Export or ⌘/Ctrl+E opens an export dialog with MP4 included. Offer SRT captions, WebVTT captions and a plain text transcript as optional separate files. Allow any combination, including Select all. Keep MP4-only export independent of transcription tools. Leave captions out of the video picture.
+- For additional files, transcribe the finished audio once with local Whisper and a cached model. Allow an imported timed transcript as an alternative. Keep caption timing within the exported cut, exclude story beats and notes, and keep the generated text out of agent context. If transcription fails after rendering, keep the MP4 and clearly report the missing files.
+- Use one native Save dialog to choose a new MP4 anywhere the person can write. Give the selected files the same base name and folder. Check all destinations for conflicts before rendering and keep the selected files in the numbered project export. Only Electron handles the external destination. Agent permissions stay unchanged. Cancel before rendering and show progress and completion in the toolbar. Open Export history only on request.
 - Pin notes to a time, clip, or range, and track whether they are open, addressed, or accepted.
 - Track story beats and produce reference frames for review.
 - Compare exported versions and summarize what changed.
@@ -323,7 +325,7 @@ The initial OpenClaw integration uses a custom panel and fresh turns on the save
 
 The desktop runs OpenClaw inside a dedicated NVIDIA OpenShell sandbox for each open project. The host project stays outside the sandbox. A fixed bridge carries authenticated requests over standard input and output to the desktop broker. The isolation check requires a successful workspace write and a denied read of a known test file. Verify the live gateway, policy and model before release. See the [setup guide](../README.md#openshell-setup).
 
-For local Ollama requests Clawcut registers a [media MCP tool](media-jobs.md) with OpenClaw on the temporary loopback listener. The broker can keep the first N seconds or the first half of a named or selected clip. For dead air it measures quiet edges in the current source range through the local worker. Job status and pending edits live in a separate Zustand store. Show removals on the timeline, offer playback of the proposed cut, and commit only on approval. Independent voice and music tracks keep their positions. Transcription remains a separate future capability.
+For local Ollama requests Clawcut registers a [media MCP tool](media-jobs.md) with OpenClaw on the temporary loopback listener. The broker can keep the first N seconds or the first half of a named or selected clip. For dead air it measures quiet edges in the current source range through the local worker. Job status and pending edits live in a separate Zustand store. Show removals on the timeline, offer playback of the proposed cut, and commit only on approval. Independent voice and music tracks keep their positions. Local transcription runs only when selected during export.
 
 ## Open questions
 

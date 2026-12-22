@@ -70,7 +70,8 @@ import {
   time,
   uid,
 } from "./model";
-import type { Project, Clip, Asset, EditorAction } from "./model";
+import type { Project, Clip, Asset, EditorAction, ExportOptions } from "./model";
+import { ExportForm } from "./ExportForm";
 import { Button, Modal, Divider, playback, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
@@ -318,7 +319,8 @@ export function Editor() {
     fail,
   );
   const render = useMutation({
-    mutationFn: async () => reportSchema.nullable().parse(await invoke("export", { project: p })),
+    mutationFn: async (options: ExportOptions) =>
+      reportSchema.nullable().parse(await invoke("export", { project: p, options })),
     onSettled: (report) => {
       // Cancellation creates no version. A failed copy can still leave a
       // completed render in the project's history.
@@ -327,6 +329,9 @@ export function Editor() {
       }
       void reports.refetch();
       setCompare(0);
+      if (report?.captionError) {
+        fail("MP4 saved without additional files. " + report.captionError);
+      }
     },
     onError: (e) => fail(e.message),
   });
@@ -832,8 +837,9 @@ export function Editor() {
         return;
       }
       if (action === "export") {
-        if (!render.isPending && duration) {
-          render.mutate();
+        if (!render.isPending && duration && !reviewing) {
+          stop();
+          show("export");
         }
         return;
       }
@@ -1872,6 +1878,19 @@ export function Editor() {
               Add
             </button>
           </form>,
+        )}
+      {modal === "export" &&
+        dialog(
+          "Export video",
+          <ExportForm
+            audio={plan.clips.some((clip) => clip.audio && clip.start < duration)}
+            markers={p.markers.some((m) => m.kind === "phrase" && m.at < duration && m.text.trim())}
+            cancel={() => show("")}
+            submit={(options) => {
+              show("");
+              render.mutate(options);
+            }}
+          />,
         )}
       {modal === "history" &&
         dialog(

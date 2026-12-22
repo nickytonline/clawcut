@@ -61,7 +61,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | `clear_annotations` | Remove all notes, story beats and transcript markers together. Undo restores them. Clips and assets stay in place. |
 | `import_media` | Send `name` with the original extension and canonical base64 `data` for one audio or video asset. The client reads the file. Clawcut makes a project copy without a picker. |
 | `import_image` | Supply `name` and canonical base64 `data` for one still PNG, JPEG or WebP. Adds an asset to Media. Use a separate placement edit for the timeline. |
-| `request_action` | Send an `action` such as `play`, `pause`, `undo`, `redo`, `save`, `import`, `export` or `projectSettings`. Only `seek` takes a `frame` and only `select` takes a `clipId`. Import and Export use native pickers. |
+| `request_action` | Send an `action` such as `play`, `pause`, `undo`, `redo`, `save`, `import`, `export` or `projectSettings`. Only `seek` takes a `frame` and only `select` takes a `clipId`. Import and Export use native pickers. Export first lets the person choose optional caption and transcript files. |
 | `fetch_webpage` | Supply one HTTPS `url`. Returns static text, title, final URL, links and candidate assets. |
 | `discover_web_assets` | Supply one HTTPS page `url`. Returns image, video, audio and link candidates without requesting linked files. |
 | `import_web_asset` | Supply a direct media `url`. Uses the same review and undo as an upload. Returns `pending_review` or `applied` with `assetId` and `name`. |
