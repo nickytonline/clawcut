@@ -44,6 +44,7 @@ import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { projectIdentity, replace } from "./project-files.mjs";
+import { exportDestinations, saveExportFile } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
@@ -972,40 +973,39 @@ async function exportVideo(s, project, plan, options) {
     buttonLabel: "Export",
     defaultPath: (name || "Clawcut") + ".mp4",
     filters: [{ name: "MP4 video", extensions: ["mp4"] }],
-    properties: ["createDirectory"],
+    properties: ["createDirectory", "showOverwriteConfirmation"],
   });
   if (canceled || !filePath || session !== s) {
     return null;
   }
-  const destination = /\.mp4$/i.test(filePath) ? filePath : filePath + ".mp4";
-  // Catch name collisions before an expensive render. COPYFILE_EXCL also
-  // protects a file created while the render is running.
-  const targets = new Map([["mp4", destination]]);
-  for (const format of options.formats) {
-    targets.set(format, destination.slice(0, -4) + "." + format);
-  }
-  for (const target of targets.values()) {
-    try {
-      await fs.lstat(target);
-    } catch (error) {
-      if (error.code === "ENOENT") {
-        continue;
-      }
-      throw error;
+  const targets = await exportDestinations(s.root, filePath, options.formats);
+  const conflicts = targets.filter((file) => file.confirm);
+  if (conflicts.length) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: "warning",
+      message:
+        conflicts.length === 1 ? "Replace this existing file?" : "Replace these existing files?",
+      detail: conflicts.map(({ target }) => path.basename(target)).join("\n"),
+      buttons: ["Cancel", "Replace"],
+      cancelId: 0,
+      defaultId: 0,
+    });
+    if (response !== 1 || session !== s) {
+      return null;
     }
-    throw Error(path.basename(target) + " already exists. Choose a new filename for the export.");
   }
   const started = performance.now();
   s.log.record("Clawcut", "export.started", "Export started");
   try {
     const report = reportSchema.parse(await worker(s, { op: "export", plan, project, options }));
-    for (const [format, target] of targets) {
+    for (const output of targets) {
+      const { format, target } = output;
       if (format !== "mp4" && report.captionError) {
         continue;
       }
       const file = await inside(s.root, "exports/" + report.version + "/video." + format);
       try {
-        await fs.copyFile(file, target, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+        await saveExportFile(file, output);
       } catch (error) {
         throw Error(
           "Could not save " +

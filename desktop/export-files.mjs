@@ -1,0 +1,60 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+export async function exportDestinations(root, picked, formats) {
+  const video = /\.mp4$/i.test(picked) ? picked : picked + ".mp4";
+  const directory = await fs.realpath(path.dirname(video));
+  const [folder, version] = path.relative(root, directory).split(path.sep);
+  const targets = [];
+  for (const format of ["mp4", ...formats]) {
+    const filename = format === "mp4" ? video : video.slice(0, -4) + "." + format;
+    const target = path.join(directory, path.basename(filename));
+    let previous;
+    try {
+      previous = await fs.lstat(target, { bigint: true });
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+    if (previous) {
+      if (!previous.isFile()) {
+        throw Error("Choose a regular file to replace. Folders and links cannot be replaced.");
+      }
+      if (folder === "media" || (folder === "exports" && /^v\d+$/.test(version))) {
+        throw Error("Choose another name to preserve project media and export history.");
+      }
+    }
+    // The native Save dialog only confirms the exact path it returns.
+    targets.push({ format, target, previous, confirm: !!previous && filename !== picked });
+  }
+  return targets;
+}
+
+export async function saveExportFile(source, { target, previous }) {
+  const flags = fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE;
+  if (!previous) {
+    // A file created during rendering was never approved for replacement.
+    await fs.copyFile(source, target, flags);
+    return;
+  }
+  // Finish copying on the destination volume before replacing the existing file.
+  const temp = path.join(path.dirname(target), ".clawcut-" + randomUUID() + ".tmp");
+  await fs.copyFile(source, temp, flags);
+  try {
+    const current = await fs.lstat(target, { bigint: true });
+    if (
+      current.dev !== previous.dev ||
+      current.ino !== previous.ino ||
+      current.ctimeNs !== previous.ctimeNs ||
+      current.size !== previous.size
+    ) {
+      throw Error("The destination changed during export.");
+    }
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.unlink(temp).catch(() => {});
+    throw error;
+  }
+}

@@ -243,11 +243,11 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 - Export or ⌘/Ctrl+E opens an export dialog with MP4 included. Offer SRT captions, WebVTT captions and a plain text transcript as optional separate files. Allow any combination, including Select all. Keep MP4-only export independent of transcription tools. Leave captions out of the video picture.
 - For additional files, transcribe the finished audio once with local Whisper and a cached model. Allow an imported timed transcript as an alternative. Keep caption timing within the exported cut, exclude story beats and notes, and keep the generated text out of agent context. If transcription fails after rendering, keep the MP4 and clearly report the missing files.
-- Use one native Save dialog to choose a new MP4 anywhere the person can write. Give the selected files the same base name and folder. Check all destinations for conflicts before rendering and keep the selected files in the numbered project export. Only Electron handles the external destination. Agent permissions stay unchanged. Cancel before rendering and show progress and completion in the toolbar. Open Export history only on request.
+- Use one native Save dialog to choose the MP4 destination. Give the selected files the same base name and folder. Honor the native Replace choice for the exact file selected. Before rendering, ask once about any other existing destinations, including caption and transcript files. Cancel leaves all files unchanged. Only Electron handles the external destination. Agent permissions stay unchanged. Show progress and completion in the toolbar. Open Export history only on request.
 - Pin notes to a time, clip, or range, and track whether they are open, addressed, or accepted.
 - Track story beats and produce reference frames for review.
 - Compare exported versions and summarize what changed.
-- Keep a numbered project copy with its snapshot, checks and story-beat frames. Never overwrite an existing file. If saving to the chosen destination fails after rendering, keep the project copy available in Export history.
+- Keep a new numbered project copy with the selected files, snapshot, checks and story-beat frames on every render. Preserve project media and previous versions. Finish copying each replacement before switching it into place. Protect files created or changed during rendering. If saving to the chosen destination fails after rendering, keep the project copy available in Export history.
 - Check duration, dimensions, audio loudness, color metadata, blank frames, flashes, and layout issues before sign-off.
 
 ### Out of scope for V1

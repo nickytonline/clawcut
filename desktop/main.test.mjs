@@ -315,8 +315,10 @@ it("exports an MP4 to the native picker destination and preserves project histor
     expect(bytes.toString("ascii", 4, 8)).toBe("ftyp");
     expect(await fs.readFile(path.join(folder, "exports/v001/video.mp4"))).toEqual(bytes);
     await expect(fs.stat(ignored)).rejects.toMatchObject({ code: "ENOENT" });
-    shell.saveDialog.mockResolvedValueOnce({ filePath: destination + ".mp4" });
-    await expect(render()).rejects.toThrow("already exists");
+    shell.saveDialog.mockResolvedValueOnce({
+      filePath: path.join(folder, "exports/v001/video.mp4"),
+    });
+    await expect(render()).rejects.toThrow("preserve project media and export history");
     expect(await fs.readFile(destination + ".mp4")).toEqual(bytes);
     expect(await shell.request(shell.event, "reports", { id })).toEqual([report]);
     expect(JSON.stringify(report)).not.toContain(destination);
@@ -325,12 +327,25 @@ it("exports an MP4 to the native picker destination and preserves project histor
     await expect(render({ ...options, formats: ["srt", "srt"] })).rejects.toThrow();
     project.markers.push({ id: "phrase", kind: "phrase", at: 1, text: "Demo & test" });
     const upload = path.join(root, "My video.v2");
+    await fs.writeFile(upload + ".MP4", "old movie");
+    await fs.writeFile(upload + ".srt", "old captions");
     await fs.writeFile(upload + ".txt", "keep");
     shell.saveDialog.mockResolvedValueOnce({ filePath: upload + ".MP4" });
-    await expect(render(options)).rejects.toThrow("My video.v2.txt already exists");
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    expect(await render(options)).toBeNull();
+    expect(shell.remote).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        detail: "My video.v2.srt\nMy video.v2.txt",
+        buttons: ["Cancel", "Replace"],
+        cancelId: 0,
+      }),
+    );
+    expect(await fs.readFile(upload + ".MP4", "utf8")).toBe("old movie");
+    expect(await fs.readFile(upload + ".srt", "utf8")).toBe("old captions");
     expect(await fs.readFile(upload + ".txt", "utf8")).toBe("keep");
     expect(await fs.readdir(path.join(folder, "exports"))).toEqual(["v001"]);
-    await fs.unlink(upload + ".txt");
+    shell.remote.mockResolvedValueOnce({ response: 1 });
     shell.saveDialog.mockResolvedValueOnce({ filePath: upload + ".MP4" });
     const bundle = await render(options);
     expect(bundle.sidecars).toEqual(options);
@@ -344,7 +359,22 @@ it("exports an MP4 to the native picker destination and preserves project histor
     expect(await fs.readFile(upload + ".srt", "utf8")).toContain("00:00:00,033 --> 00:00:00,200");
     expect(await fs.readFile(upload + ".vtt", "utf8")).toContain("Demo &amp; test");
     expect(await shell.request(shell.event, "reports", { id })).toEqual([bundle, report]);
+    shell.remote.mockClear();
+    // The native picker already confirmed this MP4. No second prompt or changes
+    // to unselected files, and the previous version remains available.
+    project.clips[0].card = "Updated";
+    shell.saveDialog.mockResolvedValueOnce({ filePath: upload + ".MP4" });
+    const updated = await render();
+    expect(updated.version).toBe("v003");
+    expect(shell.remote).not.toHaveBeenCalled();
+    expect(await fs.readFile(upload + ".MP4")).toEqual(
+      await fs.readFile(path.join(folder, "exports/v003/video.mp4")),
+    );
+    expect(await fs.readFile(upload + ".MP4")).not.toEqual(bytes);
+    expect(await fs.readFile(upload + ".txt", "utf8")).toBe("Demo & test\n");
+    expect(await fs.readFile(path.join(folder, "exports/v001/video.mp4"))).toEqual(bytes);
   } finally {
+    shell.remote.mockClear();
     await fs.rm(root, { recursive: true, force: true });
   }
 }, 30_000);

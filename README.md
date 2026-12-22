@@ -97,10 +97,11 @@ last until you close or reload the page.
 6. Choose **Export** (⌘/Ctrl+E). Leave the boxes unchecked for MP4 only, or
    add SRT captions, WebVTT captions and a plain text transcript in any
    combination. **Select all** includes all three. Click **Choose location…**
-   and pick a new MP4 name. For `demo.mp4`, the additional files are
-   `demo.srt`, `demo.vtt` and `demo.txt` in the same folder. Clawcut checks
-   for existing files before rendering. The toolbar shows **Exported**
-   when the files are ready.
+   and pick an MP4 name. For `demo.mp4`, the additional files are
+   `demo.srt`, `demo.vtt` and `demo.txt` in the same folder. Choose **Replace**
+   to update an existing video. Clawcut asks once about any additional files
+   it would replace. Cancel to keep everything unchanged. Unselected files
+   stay untouched. The toolbar shows **Exported** when the files are ready.
 
 Open **Export history** to review checks and story-beat frames. Clawcut
 keeps a numbered copy of each render in the project, starting with
