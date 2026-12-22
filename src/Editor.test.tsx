@@ -1773,6 +1773,8 @@ it("targets the clicked clip and frame, and opens the keyboard menu at the playh
     expect(el.querySelector(".tc")?.textContent).toBe("00:00:15:00");
     expect(el.querySelector(".clip.selected")?.textContent).toContain("Projects.mov");
     expect(document.querySelector("[role=menu]")?.textContent).toContain("Split clip");
+    expect(document.querySelector("[role=menu]")?.textContent).toContain("Clip settings");
+    expect(document.querySelector("[role=menu]")?.textContent).not.toContain("Edit card");
     await act(async () =>
       items()
         .find((i) => i.textContent?.includes("Add note"))!
@@ -2440,7 +2442,7 @@ it("reveals a new title in Assets, keeps overrides local and waits for explicit 
       }
     });
     await click("Add to Assets");
-    const item = el.querySelector('[aria-label="Select Welcome"]');
+    const item = el.querySelector<HTMLElement>('[aria-label="Select Welcome"]')!;
     expect(item?.getAttribute("aria-pressed")).toBe("true");
     expect(document.activeElement).toBe(item);
     expect(scroll.mock.instances).toContain(item?.closest(".asset"));
@@ -2452,12 +2454,80 @@ it("reveals a new title in Assets, keeps overrides local and waits for explicit 
     await click("Cancel");
     await click("Append to timeline");
     expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length + 1);
-    await click("Clip settings (Enter)");
+    await click("Edit card (Enter)");
     expect(field("family").value).toBe("Verdana");
     expect(field("subtitle").value).toBe("Part one");
     expect(field("fadeIn").checked).toBe(true);
     expect(field("fadeOut").checked).toBe(false);
     await click("Close");
+
+    await click("Append to timeline");
+    const copies = el.querySelectorAll<HTMLElement>('.clip[aria-label^="Welcome ·"]');
+    expect(copies).toHaveLength(2);
+    await act(async () => {
+      copies[0].dispatchEvent(
+        new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () =>
+      items()
+        .find((i) => i.textContent?.includes("Edit card…"))!
+        .click(),
+    );
+    expect(el.querySelector("dialog")?.textContent).toContain("all 2 timeline cards");
+    const title = (text: string) =>
+      act(async () => {
+        field("card").setRangeText(text, 0, field("card").value.length);
+        field("card").dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const confirmDuration = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirmDuration);
+    await title("Opening");
+    await click("Update all 2");
+    expect(copies[0].ariaLabel).toContain("Opening");
+    expect(copies[1].ariaLabel).toContain("Opening");
+    expect(el.querySelector('[aria-label="Select Opening"]')).toBeTruthy();
+    await key("z", true);
+    await click("Edit card (Enter)");
+    expect(confirmDuration).not.toHaveBeenCalled();
+    await title("Longer");
+    field("frames").value = "120";
+    await click("Update all 2");
+    expect(confirmDuration).toHaveBeenCalledWith(expect.stringContaining("60 frames (2 s) longer"));
+    expect(field("card").value).toBe("Longer");
+    expect(field("frames").value).toBe("120");
+    expect(copies[0].ariaLabel).toContain("Welcome");
+    confirmDuration.mockReturnValueOnce(true);
+    await click("Update all 2");
+    expect(copies[1].ariaLabel).toContain("Longer");
+    await key("z", true);
+    await click("Edit card (Enter)");
+    expect(field("frames").value).toBe("90");
+    await title("First title");
+    await click("Save as new card");
+    expect(
+      el.querySelector('[aria-label="Select First title"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(copies[0].ariaLabel).toContain("First title");
+    expect(copies[1].ariaLabel).toContain("Welcome");
+    await click("Edit card (Enter)");
+    await title("New intro");
+    await click("Save card");
+    expect(el.querySelector('[aria-label="Select New intro"]')).toBeTruthy();
+    expect(copies[1].ariaLabel).toContain("Welcome");
+    await assetMenu(item, "Edit card");
+    expect(field("card").value).toBe("Welcome");
+    expect(el.querySelector("dialog")?.textContent).toContain("one linked timeline card");
+    await title("Second title");
+    await click("Save card");
+    expect(copies[0].ariaLabel).toContain("New intro");
+    expect(copies[1].ariaLabel).toContain("Second title");
+    await key("z", true);
+    await key("z", true);
+    await key("z", true);
+    expect(el.querySelector('[aria-label="Select First title"]')).toBeNull();
+    expect(copies[0].ariaLabel).toContain("Welcome");
+    await key("z", true);
     await key("z", true);
     expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length);
     expect(item?.isConnected).toBe(true);

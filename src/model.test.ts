@@ -9,6 +9,11 @@ import {
   time,
   addClip,
   addCard,
+  empty,
+  saveCard,
+  cardDurationWarning,
+  matchingCard,
+  systemCardStyle,
   projectAssets,
   moveToGlobal,
   releaseUnusedSources,
@@ -17,6 +22,97 @@ import {
   removeClips,
 } from "./model";
 import { sample } from "./sample";
+describe("linked title cards", () => {
+  const title = {
+    id: "intro",
+    kind: "card",
+    name: "Intro",
+    card: "Intro",
+    subtitle: "Subtitle",
+    frames: 90,
+    cardStyle: systemCardStyle,
+    fade: true,
+  } as const;
+  const project = { ...empty("Cards"), cards: [title] };
+  const placed = addClip(project, title, "video", 0, "first");
+  const twice = apply(placed, [{ op: "place", asset: title.id, track: "video" }]);
+
+  it("stores one common source ID and propagates updates without losing placement edits", () => {
+    const manifest = JSON.stringify(twice);
+    const p = projectSchema.parse(JSON.parse(manifest));
+    expect(p.clips.map((c) => c.asset)).toEqual(["intro", "intro"]);
+    const first = p.clips[0];
+    first.frames = 45;
+    first.layout = "inset";
+    const revised = { ...title, card: "New", subtitle: undefined, fade: false };
+    const changed = saveCard(p, { ...revised, frames: 45 }, first);
+    expect(changed.cards).toEqual([revised]);
+    expect(changed.clips.map((c) => c.frames)).toEqual([45, 90]);
+    expect(changed.clips.every((c) => c.card === "New" && !c.subtitle && !c.fade)).toBe(true);
+    expect(changed.clips[0].layout).toBe("inset");
+    const resized = saveCard(changed, { ...revised, frames: 120 });
+    expect(resized.clips.map((c) => c.frames)).toEqual([45, 120]);
+    expect(split(resized, first.id, 25).clips.every((c) => c.asset === title.id)).toBe(true);
+    expect(p.clips[0].card).toBe("Intro");
+  });
+
+  it("warns only for changed timeline durations, counting affected placements", () => {
+    const shorter = { ...title, frames: 60 };
+    expect(cardDurationWarning(project, saveCard(project, shorter))).toBeUndefined();
+    expect(
+      cardDurationWarning(twice, saveCard(twice, { ...title, card: "New", fade: false })),
+    ).toBeUndefined();
+    expect(cardDurationWarning(twice, saveCard(twice, shorter))).toContain(
+      "60 frames (2 s) shorter",
+    );
+    const separate = saveCard(twice, { ...shorter, id: "new" }, twice.clips[0]);
+    expect(cardDurationWarning(twice, separate)).toContain("30 frames (1 s) shorter");
+    const cut = { op: "split", id: "first", at: 25 } as const;
+    expect(cardDurationWarning(twice, apply(twice, [cut]), [cut])).toBeUndefined();
+  });
+
+  it("forks only the selected placement and preserves inline titles on removal", () => {
+    const fork = { ...title, id: "fork", card: "Alternate" };
+    const next = projectSchema.parse(saveCard(twice, fork, twice.clips[0]));
+    expect(next.cards).toEqual([title, fork]);
+    expect(next.clips.map((c) => c.asset)).toEqual(["fork", "intro"]);
+    const removed = projectSchema.parse(removeAssets(next, new Set(["fork"])));
+    expect(removed.clips.map((c) => c.asset)).toEqual([undefined, "intro"]);
+    expect(removed.clips[0].card).toBe("Alternate");
+    expect(projectSchema.safeParse({ ...next, cards: [title] }).success).toBe(false);
+    expect(
+      projectSchema.safeParse({
+        ...sample(),
+        clips: next.clips.map((c) => ({ ...c, asset: "a0" })),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps legacy titles independent unless explicitly linked to a unique match", () => {
+    const legacy = projectSchema.parse({
+      ...placed,
+      clips: [{ ...placed.clips[0], asset: undefined }],
+    });
+    const clip = legacy.clips[0];
+    expect(clip.asset).toBeUndefined();
+    expect(matchingCard(legacy, clip)?.id).toBe("intro");
+    expect(
+      matchingCard({ ...legacy, cards: [title, { ...title, id: "other" }] }, clip),
+    ).toBeUndefined();
+    expect(matchingCard(legacy, { ...clip, subtitle: "Other" })).toBeUndefined();
+    expect(saveCard(legacy, title, clip).clips[0].asset).toBe(title.id);
+  });
+
+  it("keeps a targeted retitle scoped to one placement", () => {
+    const change = { op: "retitle", id: "first", text: "Changed" } as const;
+    expect(apply(placed, [change]).cards?.[0].card).toBe("Changed");
+    const next = apply(twice, [change]);
+    expect(next.clips.map((c) => c.card)).toEqual(["Changed", "Intro"]);
+    expect(next.clips[0].asset).toBe(next.cards?.[1].id);
+    expect(next.cards?.[0]).toEqual(title);
+  });
+});
+
 describe("project operations", () => {
   it("changes only the output dimensions for each export resolution", () => {
     for (const portrait of [false, true]) {

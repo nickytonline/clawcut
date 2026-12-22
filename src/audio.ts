@@ -165,7 +165,7 @@ export function localExtraction(
         : [selected]
       : [];
   } else if (/^(?:all|every)(?: the)?(?: video)?(?: clips?| videos?)?$/i.test(target)) {
-    clipIds = p.clips.filter((c) => c.track === "video" && c.asset).map((c) => c.id);
+    clipIds = p.clips.filter((c) => c.track === "video" && !c.card && c.asset).map((c) => c.id);
   } else if (slash && target.split(/[ ,]+/).every((id) => p.clips.some((c) => c.id === id))) {
     clipIds = target.split(/[ ,]+/);
   } else {

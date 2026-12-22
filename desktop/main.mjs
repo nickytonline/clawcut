@@ -974,7 +974,7 @@ async function exportLogs(s, data, logsWindow) {
 // Only the native picker supplies the destination. The worker still renders
 // the versioned project copy and never receives an external path.
 async function confirmUpscaling(s, project, plan) {
-  if (!plan.clips.some((clip) => clip.track === "video" && clip.asset)) {
+  if (!plan.clips.some((clip) => clip.track === "video" && !clip.card && clip.asset)) {
     return true;
   }
   const warnings = z

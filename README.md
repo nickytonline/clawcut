@@ -70,7 +70,15 @@ last until you close or reload the page.
    the font, heading and subheading sizes, colors, weight, italic, duration
    and independent fades. Expand **Fade timing** for exact frame counts.
    **Add to Assets** selects the new card. Drag it onto the timeline or
-   choose **Append to timeline**. Each placement is independently editable.
+   choose **Append to timeline**. Right-click a card on the timeline or in
+   Assets and choose **Edit card…**. Saving updates the asset and its linked
+   placements. **Update all** shows how many placements share it. Choose
+   **Save as new card** on the timeline to create a project asset and link only
+   that placement to it. Deleting a card from Assets keeps its timeline copies.
+   Older cards stay independent unless you choose to link an exact match.
+   Changing a card’s duration on the timeline prompts you to confirm the
+   total change. Later clips and linked sound shift together. Voice, music,
+   unlinked audio and markers stay in place. Visual edits skip this warning.
    To change the starting style for new cards, open **File → Project Settings
    → Title card defaults**. Projects start with the system font at 78 px
    and 42 px. Changes to an individual card stay with that card.

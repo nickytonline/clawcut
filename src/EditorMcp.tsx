@@ -15,6 +15,7 @@ import {
 import {
   projectSchema,
   applyRenderedClip,
+  cardDurationWarning,
   compile,
   assetSchema,
   imagePreview,
@@ -71,6 +72,7 @@ type Review = {
     { name: "get_editor_state" | "create_project" | "open_project" }
   >;
   next?: Project;
+  warning?: string;
 };
 
 const access = {
@@ -418,9 +420,18 @@ export function EditorMcp({
           respond({ error: true });
           return;
         }
-        const item = { call, next, revision, request };
+        const warning =
+          next && call.name === "propose_edits"
+            ? cardDurationWarning(project, next, call.arguments.edits)
+            : undefined;
+        const item = { call, next, revision, request, warning };
         occupied.current = true;
-        if (direct && call.name !== "propose_clip_edit" && call.name !== "propose_composition") {
+        if (
+          direct &&
+          !warning &&
+          call.name !== "propose_clip_edit" &&
+          call.name !== "propose_composition"
+        ) {
           void apply(item)
             .then(
               (value) => respond(skipped ? { ...value, skipped } : value),
@@ -432,7 +443,11 @@ export function EditorMcp({
           return;
         }
         setPending(item);
-        respond({ status: "pending_review", ...(skipped ? { skipped } : null) });
+        respond({
+          status: "pending_review",
+          ...(skipped ? { skipped } : null),
+          ...(warning ? { warning } : null),
+        });
       } catch {
         respond({ error: true });
       }
@@ -625,8 +640,13 @@ export function EditorMcp({
         <p>
           A local client requested this change to <strong>{project.name}</strong>.
         </p>
+        {pending.warning && (
+          <p role="alert" className="my-3 text-amber-300">
+            {pending.warning}
+          </p>
+        )}
         {picture &&
-        project.clips.some((c) => c.id === picture.id && c.asset) &&
+        project.clips.some((c) => c.id === picture.id && !c.card && c.asset) &&
         call.name === "propose_edits" &&
         !stale ? (
           <OpeningComparison
@@ -716,7 +736,7 @@ export function EditorMcp({
             className="primary"
             type="button"
             disabled={disabled}
-            onClick={() => void approve("review")}
+            onClick={() => void approve(mode)}
           >
             {call.name === "request_action"
               ? "Run command"
@@ -731,25 +751,27 @@ export function EditorMcp({
                     : "Apply edits"}
           </button>
         </div>
-        <div className="mt-4 border-t border-zinc-700 pt-3">
-          <button
-            className="soft w-full"
-            type="button"
-            disabled={disabled}
-            onClick={() => void approve("session")}
-          >
-            {call.name === "request_action" ? "Run" : "Apply"} and allow for this session
-          </button>
-          <button
-            className="soft mt-2 w-full"
-            type="button"
-            disabled={disabled}
-            onClick={() => void approve("always")}
-          >
-            {call.name === "request_action" ? "Run" : "Apply"} and always allow
-          </button>
-          {scope}
-        </div>
+        {!pending.warning && (
+          <div className="mt-4 border-t border-zinc-700 pt-3">
+            <button
+              className="soft w-full"
+              type="button"
+              disabled={disabled}
+              onClick={() => void approve("session")}
+            >
+              {call.name === "request_action" ? "Run" : "Apply"} and allow for this session
+            </button>
+            <button
+              className="soft mt-2 w-full"
+              type="button"
+              disabled={disabled}
+              onClick={() => void approve("always")}
+            >
+              {call.name === "request_action" ? "Run" : "Apply"} and always allow
+            </button>
+            {scope}
+          </div>
+        )}
       </Modal>
     </>
   );

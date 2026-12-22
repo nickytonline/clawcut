@@ -81,6 +81,10 @@ For a three-second opening card at 30 fps, pass these arguments to `propose_edit
 
 The other operations are `retitle`, `place`, `move`, `split`, `trim`, `remove`, `mute`, `layout`, `fade`, `portrait`, `beat`, `note` and `comment`. See the tool schemas and [model](../src/model.ts). Video placement snaps to a clip boundary. Recompute positions after inserts.
 
+The optional `clip.asset` field identifies the source in `assets` or `cards`. Inline titles can have no source. Use `place` with a card ID to add a linked placement. A clip-specific `retitle` updates a sole linked source or creates a separate source when other placements share the original.
+
+A `trim` that changes an existing title card’s duration returns `pending_review` with a `warning` string even in direct mode. Later video and linked audio move together. Voice, music, unlinked audio and markers stay fixed. Approval keeps the current access mode. Visual changes such as `retitle` follow normal access rules.
+
 - `pending_review` means the editor is waiting for a person. Dismissal leaves the project unchanged.
 - `applied` means the in-memory edit succeeded. A direct import returns `assetId` and `name`. After manual approval, read the asset list again.
 - `dispatched` means a command was sent to the UI. Wait for the operation to finish and inspect the result before continuing.

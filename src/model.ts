@@ -147,7 +147,7 @@ export const projectSchema = z
       const a = p.assets.find((a) => a.id === c.asset);
       if (
         c.card
-          ? c.asset || c.track !== "video"
+          ? c.track !== "video" || (c.asset && !p.cards?.some((card) => card.id === c.asset))
           : !a || (a.kind === "audio") !== (c.track !== "video")
       ) {
         error("Use an asset on a compatible track");
@@ -385,13 +385,101 @@ export function releaseUnusedSources(p: Project): Project {
 }
 
 export function removeAssets(p: Project, assetIds: Set<string>): Project {
-  const uses = p.clips.filter((clip) => clip.asset && assetIds.has(clip.asset));
+  const uses = p.clips.filter((clip) => !clip.card && clip.asset && assetIds.has(clip.asset));
+  const next = removeClips(p, new Set(uses.map((clip) => clip.id)), false);
   return {
-    ...removeClips(p, new Set(uses.map((clip) => clip.id)), false),
+    ...next,
+    // Inline snapshots keep titles playable when their library entry is removed.
+    clips: next.clips.map((c) =>
+      c.card && c.asset && assetIds.has(c.asset) ? { ...c, asset: undefined } : c,
+    ),
     assets: p.assets.filter((asset) => !assetIds.has(asset.id)),
     cards: p.cards?.filter((asset) => !assetIds.has(asset.id)),
   };
 }
+function cardContent({ card, subtitle, cardStyle, cardTiming, fade, frames }: CardAsset | Clip) {
+  return { card, subtitle, cardStyle, cardTiming, fade, frames };
+}
+
+// Old cuts have no source ID. Only offer a unique match for explicit linking.
+export function matchingCard(p: Project, clip: Clip) {
+  if (!clip.card || clip.asset) {
+    return;
+  }
+  const snapshot = JSON.stringify(cardContent(clip));
+  const matches = p.cards?.filter((card) => JSON.stringify(cardContent(card)) === snapshot);
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
+export function cardDurationWarning(before: Project, after: Project, edits?: Reply["edits"]) {
+  // A split shortens the original clip but keeps its remaining frames in the cut.
+  const trimmed = edits && new Set(edits.flatMap((e) => (e.op === "trim" ? [e.id] : [])));
+  const durations = new Map(before.clips.filter((c) => c.card).map((c) => [c.id, c.frames]));
+  let count = 0;
+  let delta = 0;
+  for (const clip of after.clips) {
+    const frames = durations.get(clip.id);
+    if (
+      !clip.card ||
+      frames === undefined ||
+      frames === clip.frames ||
+      (trimmed && !trimmed.has(clip.id))
+    ) {
+      continue;
+    }
+    count++;
+    delta += clip.frames - frames;
+  }
+  if (!count) {
+    return;
+  }
+  const frames = Math.abs(delta);
+  const amount =
+    frames +
+    (frames === 1 ? " frame" : " frames") +
+    " (" +
+    Number((frames / fps).toFixed(2)) +
+    " s)";
+  const change =
+    delta === 0
+      ? "Title card durations will change."
+      : (count === 1 ? "This title card" : count + " title cards together") +
+        " will be " +
+        amount +
+        (delta > 0 ? " longer." : " shorter.");
+  return (
+    change +
+    " Later clips shift with their linked audio. Voice, music, unlinked audio and markers stay in place and may go out of sync."
+  );
+}
+
+export function saveCard(p: Project, card: CardAsset, placement?: Clip): Project {
+  const cards = p.cards ?? [];
+  const previous = cards.find((a) => a.id === card.id);
+  const original = placement && p.clips.find((c) => c.id === placement.id);
+  // A trim or split belongs to the placement. Editing its text must not
+  // silently make the trimmed duration the new default for other placements.
+  const saved =
+    previous && original?.frames === card.frames ? { ...card, frames: previous.frames } : card;
+  return {
+    ...p,
+    cards: previous ? cards.map((a) => (a.id === saved.id ? saved : a)) : [...cards, saved],
+    clips: p.clips.map((c) => {
+      if (placement && c.id === placement.id) {
+        return { ...placement, ...cardContent(card), asset: saved.id };
+      }
+      if (!previous || c.asset !== previous.id) {
+        return c;
+      }
+      return {
+        ...c,
+        ...cardContent(saved),
+        frames: c.frames === previous.frames ? saved.frames : c.frames,
+      };
+    }),
+  };
+}
+
 export function addClip(
   p: Project,
   a: LibraryAsset,
@@ -412,10 +500,8 @@ export function addClip(
     : 0;
   const clip: Clip = {
     id: clipId,
-    // A placed title is an independent, editable copy, just like an inline card.
-    ...(a.kind === "card"
-      ? { card: a.card, subtitle: a.subtitle, cardStyle: a.cardStyle, cardTiming: a.cardTiming }
-      : { asset: a.id }),
+    asset: a.id,
+    ...(a.kind === "card" ? cardContent(a) : null),
     track: lane,
     start,
     offset: 0,
@@ -806,7 +892,8 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
     } else if (e.op === "portrait") {
       p = { ...p, portrait: e.portrait };
     } else if (e.op === "place") {
-      const asset = p.assets.find((a) => a.id === e.asset);
+      const asset =
+        p.assets.find((a) => a.id === e.asset) ?? p.cards?.find((a) => a.id === e.asset);
       if (!asset || (asset.kind === "audio") !== (e.track !== "video")) {
         throw Error("Choose an asset on a compatible track.");
       }
@@ -843,7 +930,25 @@ export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
         if (!c.card) {
           throw Error("Choose a title card.");
         }
-        p = { ...p, clips: p.clips.map((d) => (d === c ? { ...d, card: e.text } : d)) };
+        const source = p.cards?.find((a) => a.id === c.asset);
+        if (source && source.card !== e.text) {
+          // A clip-scoped request must never retitle other placements.
+          const shared = p.clips.some((d) => d !== c && d.asset === source.id);
+          p = saveCard(
+            p,
+            {
+              ...source,
+              id: shared ? uid() : source.id,
+              name: shared || !source.originalName ? e.text.replaceAll(/\s+/g, " ") : source.name,
+              originalName: shared ? undefined : source.originalName,
+              card: e.text,
+              frames: c.frames,
+            },
+            c,
+          );
+        } else {
+          p = updateClip(p, { ...c, card: e.text });
+        }
       } else if (e.op === "holdOpening") {
         const asset = p.assets.find((a) => a.id === c.asset);
         if (asset?.kind !== "video" || e.frames >= c.frames) {
@@ -1264,7 +1369,7 @@ function describe(p: Project, e: Reply["edits"][number], revision?: Revision): C
           "–" +
           (e.offset + e.frames - 1),
         duration:
-          clip.asset && (sameStart || sameEnd)
+          !clip.card && clip.asset && (sameStart || sameEnd)
             ? {
                 asset: clip.asset,
                 offset: e.offset,

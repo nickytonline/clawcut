@@ -22,6 +22,7 @@ import {
   Volume2,
   VolumeX,
   SlidersHorizontal,
+  Type,
   Diamond,
 } from "lucide-react";
 import { audioRows } from "./audio";
@@ -121,6 +122,8 @@ export function Timeline({
   }
   const picked = plan.clips.find((c) => c.id === selected);
   const pickedPair = picked && linkedPair(p, picked.id);
+  const SettingsIcon = picked?.card ? Type : SlidersHorizontal;
+  const settingsLabel = picked?.card ? "Edit card" : "Clip settings";
   const rows = audioRows(plan.clips);
   const lanes = [
     {
@@ -233,11 +236,11 @@ export function Timeline({
             <Trash2 />
           </Button>
           <Button
-            label="Clip settings (Enter)"
+            label={settingsLabel + " (Enter)"}
             disabled={!selected}
             onClick={() => command("clip")}
           >
-            <SlidersHorizontal />
+            <SettingsIcon />
           </Button>
           <i />
           <Button
@@ -660,8 +663,10 @@ export function Timeline({
                         </ContextMenu.Item>
                       )}
                       <ContextMenu.Item onClick={() => command("clip")}>
-                        <SlidersHorizontal />
-                        Clip settings<kbd aria-hidden="true">Enter</kbd>
+                        <SettingsIcon />
+                        {settingsLabel}
+                        {picked.card && "…"}
+                        <kbd aria-hidden="true">Enter</kbd>
                       </ContextMenu.Item>
                       <ContextMenu.Item onClick={() => command("delete")}>
                         <Trash2 />

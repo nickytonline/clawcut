@@ -79,7 +79,10 @@ export function catalog(local = false) {
                 : name === "propose_edits"
                   ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
                   : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export use native pickers. To upload bytes without a picker, use import_media or import_image.") +
-              " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review."
+              " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review." +
+              (name === "propose_edits"
+                ? " Changing an existing title card’s duration always returns pending_review with a sync warning."
+                : "")
             : description,
       inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
       annotations: { readOnlyHint: name === "get_editor_state", openWorldHint: false },
@@ -436,6 +439,14 @@ export function editorBridge(active, send, inspect, web) {
             .strictObject({ status: z.literal("applied"), assetId: z.uuid() })
             .parse(response);
           return { ...applied, name: call.arguments.name };
+        }
+        if (call.name === "propose_edits" && response?.status === "pending_review") {
+          return z
+            .strictObject({
+              status: z.literal("pending_review"),
+              warning: z.string().max(500).optional(),
+            })
+            .parse(response);
         }
         return z
           .strictObject({

@@ -59,6 +59,9 @@ import {
   reportSchema,
   addClip,
   cardAsset,
+  matchingCard,
+  saveCard,
+  cardDurationWarning,
   cardStyle,
   compile,
   fps,
@@ -74,7 +77,15 @@ import {
   time,
   uid,
 } from "./model";
-import type { Project, Clip, Asset, LibraryAsset, EditorAction, ExportOptions } from "./model";
+import type {
+  Project,
+  Clip,
+  Asset,
+  CardAsset,
+  LibraryAsset,
+  EditorAction,
+  ExportOptions,
+} from "./model";
 import { ExportForm } from "./ExportForm";
 import { Button, Modal, Divider, SeekButton, playback, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
@@ -304,6 +315,11 @@ export function Editor() {
   const removal =
     modal === "removeAllAssets" ? "all" : modal === "removeAsset" && !globalTab && targetAsset;
   const source = p.assets.find((a) => a.id === picked?.asset);
+  const linkedCard = picked?.card ? p.cards?.find((card) => card.id === picked.asset) : undefined;
+  const match = modal === "clip" && picked ? matchingCard(p, picked) : undefined;
+  const activeCard = editingCard ?? linkedCard ?? match;
+  const placements = activeCard ? p.clips.filter((c) => c.asset === activeCard.id).length : 0;
+  const saveCardLabel = placements > 1 ? "Update all " + placements : "Save card";
   const thumb = (a: Asset) =>
     id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
   const media = p.assets.find((a) => a.id === current?.asset);
@@ -957,6 +973,28 @@ export function Editor() {
       {content}
     </Modal>
   );
+  function editTimeline(next: Project) {
+    const warning = cardDurationWarning(p, next);
+    return (!warning || confirm(warning + "\n\nChange duration?")) && edit(next);
+  }
+  function storeCard(fields: ReturnType<typeof readCard>, existing?: CardAsset, placement?: Clip) {
+    const card = cardAsset.safeParse({
+      id: existing?.id ?? uid(),
+      kind: "card",
+      name: existing?.originalName ? existing.name : fields.card.replaceAll(/\s+/g, " "),
+      originalName: existing?.originalName,
+      ...fields,
+    });
+    if (!card.success) {
+      fail(displayError(card.error));
+      return;
+    }
+    if (editTimeline(saveCard(p, card.data, placement)) && (!placement || !existing)) {
+      library.setOpen(true);
+      changeTab("Media");
+      setRevealCard(card.data.id);
+    }
+  }
   function removalDialog(target: LibraryAsset | "all") {
     const all = target === "all";
     const ids = new Set(all ? libraryAssets(p).map((asset) => asset.id) : [target.id]);
@@ -1375,7 +1413,7 @@ export function Editor() {
           cancelScrub={stop}
           command={command}
           add={add}
-          edit={edit}
+          edit={editTimeline}
           thumb={thumb}
         />
       </div>
@@ -1733,6 +1771,7 @@ export function Editor() {
             onSubmit={(e) => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
+              const fields = picked.card ? readCard(data) : null;
               const clip = projectSchema.shape.clips.element.safeParse({
                 ...picked,
                 frames: Number(data.get("frames")),
@@ -1742,7 +1781,7 @@ export function Editor() {
                 muted: pair && !picked.linkedTo ? true : data.has("muted"),
                 fade: data.has("fade"),
                 openingHold: Number(data.get("openingHold")) || undefined,
-                ...(picked.card ? readCard(data) : null),
+                ...fields,
                 track:
                   picked.track === "video" || picked.linkedTo ? picked.track : data.get("track"),
               });
@@ -1750,10 +1789,38 @@ export function Editor() {
                 fail(displayError(clip.error));
                 return;
               }
-              edit(updateClip(p, clip.data));
+              const saveNew = e.nativeEvent.submitter?.getAttribute("value") === "new";
+              const existing = linkedCard ?? (data.has("linkCard") ? match : undefined);
+              if (fields && (saveNew || existing)) {
+                storeCard(fields, saveNew ? undefined : existing, clip.data);
+              } else {
+                editTimeline(updateClip(p, clip.data));
+              }
             }}
           >
-            {picked.card && <CardFields session={id} initial={picked} portrait={p.portrait} />}
+            {picked.card && (
+              <>
+                {linkedCard ? (
+                  <p className="mb-3 max-w-xl wrap-anywhere text-zinc-300">
+                    Saving updates “{linkedCard.name}” in Assets and{" "}
+                    {placements > 1
+                      ? "all " + placements + " timeline cards"
+                      : "this timeline card"}
+                    .{placements > 1 && " Save as new card to change only this one."}
+                  </p>
+                ) : match ? (
+                  <label className="max-w-xl wrap-anywhere">
+                    <input type="checkbox" name="linkCard" /> Link to and update “{match.name}” in
+                    Assets
+                    {placements > 0 &&
+                      " and its " + placements + " linked " + (placements === 1 ? "card" : "cards")}
+                  </label>
+                ) : (
+                  <p className="mb-3 text-zinc-300">This timeline card is independent of Assets.</p>
+                )}
+                <CardFields session={id} initial={picked} portrait={p.portrait} />
+              </>
+            )}
             {source && source.kind !== "image" && (
               <label>
                 Source in-point (frames)
@@ -1850,8 +1917,13 @@ export function Editor() {
                 </Button>
               )}
               <button type="submit" className="primary">
-                Apply
+                {linkedCard ? saveCardLabel : "Apply"}
               </button>
+              {picked.card && (
+                <button type="submit" className="soft" value="new">
+                  Save as new card
+                </button>
+              )}
             </div>
           </form>,
         )}
@@ -1861,29 +1933,18 @@ export function Editor() {
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              const fields = readCard(new FormData(event.currentTarget));
-              const card = cardAsset.safeParse({
-                id: editingCard?.id ?? uid(),
-                kind: "card",
-                name: editingCard?.originalName
-                  ? editingCard.name
-                  : fields.card.replaceAll(/\s+/g, " "),
-                originalName: editingCard?.originalName,
-                ...fields,
-              });
-              if (!card.success) {
-                fail(displayError(card.error));
-                return;
-              }
-              const previous = p.cards ?? [];
-              const cards = editingCard
-                ? previous.map((a) => (a.id === editingCard.id ? card.data : a))
-                : [...previous, card.data];
-              if (edit({ ...p, cards })) {
-                setRevealCard(card.data.id);
-              }
+              storeCard(readCard(new FormData(event.currentTarget)), editingCard);
             }}
           >
+            {editingCard && placements > 0 && (
+              <p className="mb-3 text-zinc-300">
+                Saving updates{" "}
+                {placements === 1
+                  ? "one linked timeline card"
+                  : "all " + placements + " linked timeline cards"}
+                .
+              </p>
+            )}
             <CardFields
               defaults={p.cardDefaults}
               session={id}
@@ -1895,7 +1956,7 @@ export function Editor() {
                 Cancel
               </button>
               <button type="submit" className="primary">
-                {editingCard ? "Save card" : "Add to Assets"}
+                {editingCard ? saveCardLabel : "Add to Assets"}
               </button>
             </div>
           </form>,

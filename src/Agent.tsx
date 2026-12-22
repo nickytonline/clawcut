@@ -38,6 +38,7 @@ import {
   projectAssets,
   mediaJob,
   compile,
+  cardDurationWarning,
   fps,
   time,
   uid,
@@ -332,7 +333,9 @@ export function Agent({
   const visual = proposal && visualRecipe(proposal.edits);
   const comparisonId =
     proposal?.animation?.replaceClip ??
-    (proposal?.p.clips.find((c) => c.id === visual?.id)?.asset ? visual?.id : undefined);
+    (proposal?.p.clips.some((c) => c.id === visual?.id && !c.card && c.asset)
+      ? visual?.id
+      : undefined);
   const compareTitle = opening ? "Compare opening" : "Compare clip";
   const task = useMutation({
     mutationFn: async ({
@@ -439,7 +442,7 @@ export function Agent({
         proposal &&
         (proposal.composition ||
           proposal.animation?.replaceClip ||
-          (picture && proposal.p.clips.some((c) => c.id === picture.id && c.asset)))
+          (picture && proposal.p.clips.some((c) => c.id === picture.id && !c.card && c.asset)))
       ) {
         pausePlayback();
         setComparisonReady(false);
@@ -921,6 +924,9 @@ export function Agent({
                 {proposal.command.clipId && " · clip " + proposal.command.clipId}
               </p>
             )}
+            <div className="text-amber-300">
+              {cardDurationWarning(proposal.p, proposal.next, proposal.edits)}
+            </div>
             {proposal.edits.map((e, i) => {
               const c = compile(proposal.p).clips.findIndex((c) => "id" in e && e.id === c.id);
               const clip = proposal.p.clips[c];
@@ -984,7 +990,8 @@ export function Agent({
                           seconds(clip.offset + clip.frames - e.offset - e.frames) +
                           " from end"}
                     </small>
-                    {clip.track === "video" &&
+                    {!clip.card &&
+                      clip.track === "video" &&
                       proposal.p.clips.some((item) => item.track !== "video") && (
                         <small>Following video shifts. Voice and music stay in place.</small>
                       )}

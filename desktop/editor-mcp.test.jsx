@@ -646,8 +646,26 @@ it(
       expect(afterDirect.clips[1].frames).toBe(30);
       expect(afterDirect.clips).toHaveLength(initial.clips.length + 3);
       expect((await propose(beforeDirect.revision)).isError).toBe(true);
+      const trimCard = () =>
+        propose(afterDirect.revision, [
+          { op: "trim", id: afterDirect.clips[0].id, offset: 0, frames: 60 },
+        ]);
+      const review = JSON.parse((await trimCard()).content[0].text);
+      expect(review).toEqual({
+        status: "pending_review",
+        warning: expect.stringContaining("30 frames (1 s) shorter"),
+      });
+      expect(document.querySelector("dialog").textContent).toContain(review.warning);
+      expect(review.warning).toContain("out of sync");
+      await click("dialog .soft");
+      expect((await read()).clips[0].frames).toBe(90);
+      await trimCard();
+      await click("dialog .primary");
+      expect((await read()).clips[0].frames).toBe(60);
+      expect((await read()).direct).toBe(true);
+      await send("undo");
       const dispatched = await call("request_action", {
-        revision: afterDirect.revision,
+        revision: (await read()).revision,
         action: "undo",
       });
       expect(JSON.parse(dispatched.content[0].text)).toEqual({ status: "dispatched" });
