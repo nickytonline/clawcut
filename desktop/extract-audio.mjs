@@ -1,3 +1,4 @@
+import { readMetadata } from "./read-metadata.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -15,9 +16,7 @@ export async function extractAudio(session, project, input, worker, inside, curr
   const created = [];
   const files = [];
   try {
-    for (const asset of plan.existing.values()) {
-      await inside(session.root, asset.path);
-    }
+    await readMetadata(plan.existing.values(), (asset) => inside(session.root, asset.path));
     for (const source of plan.sources.values()) {
       if (!current()) {
         throw Error("Project changed.");

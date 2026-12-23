@@ -1,3 +1,4 @@
+import { readMetadata } from "./read-metadata.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
 import { chatgptModels, chatgptSetupStatus } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
@@ -1567,17 +1568,17 @@ async function request(event, action, data) {
       const versions = (await fs.readdir(dir))
         .filter((v) => /^v\d+$/.test(v))
         .sort((a, b) => Number(b.slice(1)) - Number(a.slice(1)));
-      const reports = [];
-      for (const name of versions) {
+      const reports = await readMetadata(versions, async (name) => {
         try {
-          reports.push(
-            reportSchema.parse(JSON.parse(await read(s.root, "exports/" + name + "/report.json"))),
+          return reportSchema.parse(
+            JSON.parse(await read(s.root, "exports/" + name + "/report.json")),
           );
         } catch {
-          /* Ignore interrupted exports. */
+          // Ignore interrupted exports.
+          return undefined;
         }
-      }
-      return reports;
+      });
+      return reports.filter(Boolean);
     }
     case "show":
       shell.showItemInFolder(

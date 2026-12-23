@@ -1,3 +1,4 @@
+import { readMetadata } from "./read-metadata.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -39,12 +40,10 @@ export function globalAssets(getDirectory, inside, prepareCopy) {
   return {
     async list() {
       const root = await library();
-      const assets = [];
-      for (const file of await fs.readdir(root)) {
-        if (file.endsWith(".json") && z.uuid().safeParse(file.slice(0, -5)).success) {
-          assets.push(await read(root, file.slice(0, -5)));
-        }
-      }
+      const manifests = (await fs.readdir(root)).filter(
+        (file) => file.endsWith(".json") && z.uuid().safeParse(file.slice(0, -5)).success,
+      );
+      const assets = await readMetadata(manifests, (file) => read(root, file.slice(0, -5)));
       return assets.toSorted((a, b) => a.name.localeCompare(b.name));
     },
     async promote(projectRoot, input) {
