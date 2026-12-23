@@ -2,25 +2,12 @@ import { useMachine } from "@xstate/react";
 import { useEffect, useRef, useLayoutEffect } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
-import { assign, setup, createMachine, createActor } from "xstate";
+import { assign, setup } from "xstate";
 import { Button } from "./components/ui/button";
 export { Button };
 export function isElement(target: EventTarget | null): target is Element {
   return !!target && "nodeType" in target && target.nodeType === Node.ELEMENT_NODE;
 }
-export const playback = () =>
-  createActor(
-    createMachine({
-      initial: "paused",
-      states: {
-        paused: { on: { PLAY: "playing", SCRUB: "scrubbingPaused" } },
-        playing: { on: { STOP: "paused", SCRUB: "scrubbingPlaying" } },
-        scrubbingPaused: { on: { RELEASE: "paused", STOP: "paused" } },
-        scrubbingPlaying: { on: { RELEASE: "playing", STOP: "paused" } },
-      },
-    }),
-  ).start();
-
 type HoldEvent = { type: "PRESS" | "RELEASE"; input: string | number } | { type: "CANCEL" };
 const seekHold = setup<{ input?: string | number }, HoldEvent>({})
   .extend({

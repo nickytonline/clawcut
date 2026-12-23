@@ -703,6 +703,7 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
     expect(read).not.toHaveBeenCalled();
     await key("S", false, true);
     expect(localStorage.getItem("clawcut.scrubAudio")).toBe("true");
+    expect(el.textContent).toContain("Scrub audio on");
     await pointer("pointermove", 90);
     await advance(125);
     expect(read).toHaveBeenCalledExactlyOnceWith({ id: "demo", path: "media/a5.mp3", block: 1 });
@@ -721,6 +722,8 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
     await advance(250);
     await pointer("pointerup", 100);
     expect(start).toHaveBeenCalledTimes(2);
+    await advance(1600);
+    expect(el.textContent).not.toContain("Scrub audio on");
   } finally {
     await act(async () => root.unmount());
     client.clear();

@@ -7,7 +7,6 @@ import {
   useCallback,
   useMemo,
   useRef,
-  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
@@ -80,7 +79,7 @@ import {
 } from "./model";
 import type { Project, Clip, Asset, CardAsset, LibraryAsset, EditorAction } from "./model";
 import { ExportForm } from "./ExportForm";
-import { Button, Modal, Divider, SeekButton, playback, isElement } from "./ui";
+import { Button, Modal, Divider, SeekButton, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library, RenameAssetForm } from "./Library";
@@ -98,17 +97,9 @@ import { useMachine } from "@xstate/react";
 import { useVideoExport } from "./video-export";
 import { projectOperation, operationLabels } from "./project-operation";
 import { noteNotice } from "./note-notice";
+import { playback } from "./playback";
 import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
-
-const scrubAudioKey = "clawcut.scrubAudio";
-function initialScrubAudio() {
-  try {
-    return localStorage.getItem(scrubAudioKey) !== "false";
-  } catch {
-    return true;
-  }
-}
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
 const loggingSettings = z.object({ level: logLevel, overridden: z.boolean() });
@@ -229,30 +220,11 @@ export function Editor() {
   const [bottom, B] = useState(298);
   const [full, expand] = useState(false),
     [muted, mute] = useState(false);
-  const [scrubAudio, setScrubAudio] = useState(initialScrubAudio);
-  const [scrubNotice, setScrubNotice] = useState("");
-  function changeScrubAudio(enabled: boolean) {
-    setScrubAudio(enabled);
-    try {
-      localStorage.setItem(scrubAudioKey, String(enabled));
-    } catch {
-      // Keep the preference for this window if device storage is unavailable.
-    }
-  }
-  useEffect(() => {
-    if (scrubNotice) {
-      const timer = setTimeout(() => setScrubNotice(""), 1600);
-      return () => clearTimeout(timer);
-    }
-  }, [scrubNotice]);
-  const [actor] = useState(playback);
-  const mode = useSyncExternalStore(
-    (fn) => {
-      const sub = actor.subscribe(fn);
-      return () => sub.unsubscribe();
-    },
-    () => actor.getSnapshot().value,
-  );
+  const [player, transport] = useMachine(playback);
+  const mode = player.value.transport;
+  const { scrubAudio } = player.context;
+  const scrubNotice =
+    player.matches({ feedback: "visible" }) && (scrubAudio ? "Scrub audio on" : "Scrub audio off");
   const playing = mode === "playing";
   const scrubbing = mode === "scrubbingPaused" || mode === "scrubbingPlaying";
   const hearScrub = scrubbing && scrubAudio && !muted;
@@ -355,8 +327,8 @@ export function Editor() {
     fail,
   );
   const stop = useCallback(() => {
-    actor.send({ type: "STOP" });
-  }, [actor]);
+    transport({ type: "STOP" });
+  }, [transport]);
   function movePlayhead(frame: number) {
     setAt(Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame))));
   }
@@ -371,14 +343,14 @@ export function Editor() {
   }
   function scrub(phase: "start" | "move" | "end", frame: number) {
     if (phase === "start") {
-      actor.send({ type: "SCRUB" });
+      transport({ type: "SCRUB" });
     } else if (!scrubbing) {
       // Another command interrupted the drag.
       return;
     }
     movePlayhead(frame);
     if (phase === "end") {
-      actor.send({ type: clock.getState() >= duration - 1 ? "STOP" : "RELEASE" });
+      transport({ type: clock.getState() >= duration - 1 ? "STOP" : "RELEASE" });
     }
   }
   function showNotes() {
@@ -406,7 +378,7 @@ export function Editor() {
     if (clock.getState() >= duration - 1) {
       setAt(0);
     }
-    actor.send({ type: "PLAY" });
+    transport({ type: "PLAY" });
   }
   useEffect(() => {
     if (!playing || id) {
@@ -770,8 +742,7 @@ export function Editor() {
   }
   function command(action: string) {
     if (action === "scrubAudio") {
-      changeScrubAudio(!scrubAudio);
-      setScrubNotice(scrubAudio ? "Scrub audio off" : "Scrub audio on");
+      transport({ type: "TOGGLE_AUDIO" });
       return;
     }
     fail("");
@@ -1685,7 +1656,9 @@ export function Editor() {
                   aria-describedby="scrub-audio-description"
                   aria-keyshortcuts="Shift+S"
                   checked={scrubAudio}
-                  onChange={(event) => changeScrubAudio(event.target.checked)}
+                  onChange={(event) =>
+                    transport({ type: "SET_AUDIO", enabled: event.target.checked })
+                  }
                 />
                 Play audio while scrubbing
               </label>
