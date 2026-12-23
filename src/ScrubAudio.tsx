@@ -51,6 +51,11 @@ export function ScrubAudio({ id, plan, clock }: { id: string; plan: Plan; clock:
     let previous = clock.getState();
     let last = performance.now();
     let moved = last;
+    function schedule(delay: number) {
+      if (timer === undefined) {
+        timer = setTimeout(sample, delay);
+      }
+    }
     function sample() {
       timer = undefined;
       const frame = clock.getState();
@@ -96,7 +101,7 @@ export function ScrubAudio({ id, plan, clock }: { id: string; plan: Plan; clock:
       }
       if (!buffer || !output) {
         // A cold window may still arrive while the pointer is near this frame.
-        timer = setTimeout(sample, interval);
+        schedule(interval);
         return;
       }
       const source = output.createBufferSource();
@@ -109,7 +114,7 @@ export function ScrubAudio({ id, plan, clock }: { id: string; plan: Plan; clock:
     }
     const unsubscribe = clock.subscribe(() => {
       moved = performance.now();
-      timer ??= setTimeout(sample, Math.max(0, interval - (moved - last)));
+      schedule(Math.max(0, interval - (moved - last)));
     });
     return () => {
       unsubscribe();

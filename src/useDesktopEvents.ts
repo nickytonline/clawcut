@@ -5,7 +5,10 @@ import type { AgentReview } from "./agent-review";
 export function useDesktopCommands(handle: (action: string) => void) {
   const desktop = window.desktop;
   const onCommand = useEffectEvent(handle);
-  useEffect(() => desktop?.listen(onCommand), [desktop]);
+  useEffect(() => {
+    const unsubscribe = desktop?.listen(onCommand);
+    return () => unsubscribe?.();
+  }, [desktop]);
 }
 
 export function useMediaJobEvents(session: string | undefined, review: AgentReview) {

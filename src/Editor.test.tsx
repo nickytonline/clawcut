@@ -720,8 +720,12 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
     await advance(65);
     expect(channel![100]).toBeCloseTo((299 * 0.18) / 32_768, 7);
     expect(read).toHaveBeenCalledOnce();
-    await pointer("pointerup", 75);
+    // Releasing during the throttle window must cancel the queued sample.
+    await pointer("pointermove", 76);
+    await pointer("pointerup", 76);
     expect(close).toHaveBeenCalledOnce();
+    await advance(100);
+    expect(start).toHaveBeenCalledTimes(2);
     await click("Toggle preview sound");
     await pointer("pointerdown", 80);
     await pointer("pointermove", 100);

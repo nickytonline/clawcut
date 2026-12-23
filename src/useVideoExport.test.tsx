@@ -33,7 +33,9 @@ it.each(["switch", "unmount"])(
               mcp,
               options: { resolution: "1080p", formats: [], source: "audio" },
               remember: true,
-            }).then(reply, fail);
+            })
+              .then(reply)
+              .catch(fail);
           }}
         >
           Export

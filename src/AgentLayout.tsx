@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { Check, PanelRight, PanelLeft, PanelsTopLeft } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useSidebar } from "./components/ui/sidebar";
 
 const layouts = [
@@ -23,15 +23,15 @@ function initialLayout(): Layout {
   return "right";
 }
 
+function subscribeWidth(update: () => void) {
+  window.addEventListener("resize", update);
+  return () => window.removeEventListener("resize", update);
+}
+
 export function useAgentLayout(libraryWidth: number) {
   const [layout, setLayout] = useState(initialLayout);
   const sidebar = useSidebar(360);
-  const [width, setWidth] = useState(window.innerWidth);
-  useEffect(() => {
-    const update = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, []);
+  const width = useSyncExternalStore(subscribeWidth, () => window.innerWidth);
   // Reserve room for transport controls, even when both sidebars are open.
   const max = Math.min(560, Math.max(1000, width) - libraryWidth - 350);
   const agent = { ...sidebar, width: Math.min(sidebar.width, max) };
