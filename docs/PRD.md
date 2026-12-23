@@ -35,6 +35,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 - Assemble narrated demo videos from reusable clips, voiceover, cards, and branding.
 - Edit and preview the timeline in a visual interface.
+- Keep editing, saving, preview and export available offline, including through local MCP clients. Only features that contact remote services depend on connectivity.
 - Provide an in-editor OpenClaw agent panel for project questions and bounded editing help.
 - Make agent changes easy to inspect, undo, and accept through the normal review process.
 - Keep preview and final export aligned through a shared rendering plan.

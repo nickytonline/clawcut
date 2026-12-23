@@ -11,14 +11,12 @@ export function useMediaNameSharing(id?: string) {
   const saved = useQuery({
     queryKey: key,
     enabled: !!id,
-    networkMode: "always",
     staleTime: Infinity,
     retry: false,
     queryFn: async () =>
       z.boolean().parse(await window.desktop.invoke("mediaNameSharing", { id: sessionId(id) })),
   });
   const save = useMutation({
-    networkMode: "always",
     mutationFn: async (enabled: boolean) =>
       z
         .literal(enabled)

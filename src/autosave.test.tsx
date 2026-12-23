@@ -2,7 +2,8 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import { settingsQuery } from "./settings-query";
 import { Editor } from "./Editor";
 import { sample } from "./sample";
@@ -76,7 +77,7 @@ async function workspace(autosave = true, changed = false) {
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   cleanup = async () => {
     await act(async () => root.unmount());
     HTMLDialogElement.prototype.showModal = original;

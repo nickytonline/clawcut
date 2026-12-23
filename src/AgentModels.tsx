@@ -12,7 +12,6 @@ export function useModelPreference(id?: string) {
   const preference = useDeviceSettings((settings) => settings.modelChoice ?? "", !!id);
   const saveChoice = useMutation({
     scope: { id: "preferredModel" },
-    networkMode: "always",
     mutationFn: async (choice: string) =>
       z
         .literal(choice)

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "../src/desktop-query";
 import { it, expect, vi } from "vite-plus/test";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,7 +40,7 @@ const settle = async () =>
 // Only the native window/IPC and unrelated desktop services are simulated.
 // The real SDK client spawns the adapter and talks to the React editor.
 it(
-  "reviews a live cut over stdio and invalidates stale revisions across undo and project switches",
+  "edits and exports offline over stdio and rejects stale revisions after undo and project switches",
   async () => {
     const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
     const project = sample();
@@ -245,7 +246,11 @@ it(
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cache = createDesktopQueryClient();
+    cache.setQueryDefaults([], { retry: false });
+    // Exercise the local stdio client and renderer with browser connectivity off.
+    const wasOnline = onlineManager.isOnline();
+    onlineManager.setOnline(false);
     const call = async (name, args = {}) => {
       let result;
       await act(async () => {
@@ -1029,6 +1034,7 @@ it(
       await act(async () => root.unmount());
       container.remove();
       cache.clear();
+      onlineManager.setOnline(wasOnline);
       if (originalModal) {
         Object.defineProperty(HTMLDialogElement.prototype, "showModal", originalModal);
       } else {

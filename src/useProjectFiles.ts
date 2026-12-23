@@ -49,25 +49,21 @@ export function useProjectFiles({
   );
 
   const picker = useMutation({
-    networkMode: "always",
     gcTime: 0,
     mutationFn: async (action: "new" | "open") =>
       openedProject.nullable().parse(await window.desktop.invoke(action)),
   });
   const reload = useMutation({
-    networkMode: "always",
     gcTime: 0,
     mutationFn: async (id: string) =>
       projectSchema.parse(await window.desktop.invoke("reload", { id })),
   });
   const importMedia = useMutation({
-    networkMode: "always",
     gcTime: 0,
     mutationFn: async (one: boolean) =>
       z.array(assetSchema).parse(await window.desktop.invoke("import", { id: sessionId(id), one })),
   });
   const beforeNew = useMutation({
-    networkMode: "always",
     mutationFn: async (id: string) =>
       z
         .enum(["save", "discard", "cancel"])

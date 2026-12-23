@@ -12,7 +12,6 @@ import type { useVideoExport } from "./video-export";
 function LogLevelSetting({ current }: { current: z.infer<typeof loggingSettings> }) {
   const client = useQueryClient();
   const save = useMutation({
-    networkMode: "always",
     mutationFn: async (level: z.infer<typeof logLevel>) =>
       loggingSettings.parse(await window.desktop.invoke("setLogLevel", { level })),
     onSuccess: (logging) => updateSettingsCache(client, { logging }),

@@ -250,7 +250,6 @@ export function Editor() {
   const globals = useQuery({
     queryKey: globalKey,
     enabled: !!id && globalTab,
-    networkMode: "always",
     retry: false,
     queryFn: async () =>
       z.array(assetSchema).parse(await desktop.invoke("globalAssets", { id: sessionId(id) })),
@@ -361,7 +360,6 @@ export function Editor() {
     }
   }
   const globalEdit = useMutation({
-    networkMode: "always",
     mutationFn: async (
       change:
         | { action: "promoteAsset"; asset: Asset; move?: boolean }

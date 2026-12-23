@@ -61,7 +61,6 @@ export function useProjectSave(
   const client = useQueryClient();
   const preference = useDeviceSettings((settings) => settings.autosave);
   const toggle = useMutation({
-    networkMode: "always",
     mutationFn: async (enabled: boolean) =>
       z.literal(enabled).parse(await window.desktop.invoke("setAutosave", { enabled })),
     onSuccess: (enabled) => updateSettingsCache(client, { autosave: enabled }),
@@ -69,7 +68,6 @@ export function useProjectSave(
   const [saved, setSaved] = useState(project);
   const active = useRef<Promise<Project> | null>(null);
   const { mutateAsync: write } = useMutation({
-    networkMode: "always",
     gcTime: 0,
     mutationFn: async (snapshot: Project) => {
       await window.desktop.invoke("save", { id: sessionId(id), project: snapshot });

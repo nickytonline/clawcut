@@ -1,6 +1,7 @@
 import type { DesktopInvoke } from "./desktop-ipc";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import {
   createRootRoute,
   createRouter,
@@ -38,7 +39,7 @@ const router = createRouter({
 const container = document.getElementById("root");
 if (container) {
   createRoot(container).render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={createDesktopQueryClient()}>
       {logSession ? <LogWindow id={logSession} /> : <RouterProvider router={router} />}
     </QueryClientProvider>,
   );

@@ -28,7 +28,6 @@ function samples(client: QueryClient, id: string, path: string, block: number) {
   if (client.isFetching({ queryKey: ["scrubAudio"] }) < 3) {
     void client.prefetchQuery({
       queryKey,
-      networkMode: "always",
       gcTime: 10_000,
       retry: false,
       queryFn: async () => {

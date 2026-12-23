@@ -2,6 +2,8 @@
 
 Open a saved project in Clawcut. The desktop starts a local broker automatically. The cut in the window includes unsaved changes and undo history. The editor works without a model.
 
+A local client can read the timeline, propose edits, undo changes and export over stdio while offline. Web tools and remote models need internet access. Your client may also need a connection if it uses a hosted model to decide which tools to call.
+
 ## Connect a local client
 
 Configure a stdio server in your client. Replace both paths with absolute paths on your Mac. Run `which node` in a shell with Node 26 active to find the executable.

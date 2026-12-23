@@ -2,7 +2,8 @@
 import { it, expect, vi, beforeEach } from "vite-plus/test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import type { DeviceSettings } from "./device-settings";
 import type { Extraction } from "./model";
 import { Editor } from "./Editor";
@@ -47,7 +48,7 @@ it("edits, undoes, adds a note and inspects local context in the sample workspac
   try {
     await act(async () => {
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       );
@@ -99,7 +100,7 @@ it("collapses each sidebar independently and restores its width and draft", asyn
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -190,7 +191,7 @@ it("renames an asset and its timeline labels in one undoable edit", async () => 
   try {
     await act(async () => {
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       );
@@ -264,7 +265,7 @@ it("places a selected asset by dragging to a track without a click edit", async 
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -300,7 +301,7 @@ it("confirms asset removal and undoes all timeline uses together", async () => {
   try {
     await act(async () => {
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       );
@@ -350,7 +351,7 @@ it("confirms deleting even hidden assets and restores them and their clips in on
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -417,7 +418,7 @@ it("repeats held transport steps and stops without an extra release click", asyn
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -512,7 +513,7 @@ it("stays paused after an interrupted scrub or a release at the end", async () =
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -580,7 +581,7 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -678,7 +679,7 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   const render = (key: string) =>
     act(async () =>
       root.render(
@@ -762,7 +763,7 @@ it("plays a reordered cut immediately and preloads the full still across edits a
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -826,7 +827,7 @@ it("previews one sidebar audio asset at a time without selecting, importing or e
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -936,7 +937,7 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -1042,7 +1043,7 @@ it.each([false, true])(
     try {
       await act(async () =>
         root.render(
-          <QueryClientProvider client={new QueryClient()}>
+          <QueryClientProvider client={createDesktopQueryClient()}>
             <Editor />
           </QueryClientProvider>,
         ),
@@ -1082,7 +1083,7 @@ it.each([false, true])(
   },
 );
 
-it("selects upload files from the toolbar and File menu before opening the native picker", async () => {
+it("exports offline from the toolbar and File menu and refreshes local history", async () => {
   const { sample } = await import("./sample");
   const project = sample();
   const report = {
@@ -1131,15 +1132,19 @@ it("selects upload files from the toolbar and File menu before opening the nativ
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
+  const wasOnline = onlineManager.isOnline();
+  const client = createDesktopQueryClient();
   try {
+    onlineManager.setOnline(false);
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
           <Editor />
         </QueryClientProvider>,
       ),
     );
     await settle();
+    expect(client.getQueryData(["reports", "demo"])).toEqual([]);
     const button = el.querySelector<HTMLButtonElement>('[aria-label="Export video"]')!;
     const choose = async (title: string) => {
       const control = [...el.querySelectorAll<HTMLButtonElement>("dialog button")].find(
@@ -1217,8 +1222,13 @@ it("selects upload files from the toolbar and File menu before opening the nativ
       el.querySelector<HTMLButtonElement>('[aria-label="Export history"]')!.click(),
     );
     expect(el.querySelector("dialog")?.textContent).toContain("v001");
+    await act(async () => onlineManager.setOnline(true));
+    await settle();
+    expect(renderVideo).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
+    client.clear();
+    onlineManager.setOnline(wasOnline);
     el.remove();
     pause.mockRestore();
     vi.unstubAllGlobals();
@@ -1290,7 +1300,7 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -1536,7 +1546,7 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Desktop />
         </QueryClientProvider>,
       ),
@@ -1656,7 +1666,7 @@ it("shares inline note selection with timeline flags and saves text and status i
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -1769,7 +1779,7 @@ it("targets the clicked clip and frame, and opens the keyboard menu at the playh
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -1895,7 +1905,7 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -2017,7 +2027,7 @@ it("copies a global asset only after agent review and supports undo", async () =
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -2112,7 +2122,7 @@ it("previews an animation and undoes adding the video without altering its sourc
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -2222,7 +2232,7 @@ it.each([
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -2327,7 +2337,7 @@ it("extracts a batch through the keyboard menu, picks a stream and unlinks with 
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),
@@ -2421,7 +2431,7 @@ it("reveals a new title in Assets, keeps overrides local and waits for explicit 
   try {
     await act(async () =>
       root.render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={createDesktopQueryClient()}>
           <Editor />
         </QueryClientProvider>,
       ),

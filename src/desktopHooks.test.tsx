@@ -2,7 +2,8 @@
 import { useEditorMcpBridge } from "./useEditorMcpBridge";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import { createActor } from "xstate";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { agentReview } from "./agent-review";
@@ -69,7 +70,7 @@ it("starts one desktop session in Strict Mode and releases the project on an inv
     useProjectBootstrap(operations, open, fail);
     return null;
   }
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   const root = createRoot(document.createElement("div"));
   try {
     await act(async () =>

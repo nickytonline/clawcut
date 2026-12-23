@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -27,7 +28,7 @@ it.each([
     vi.stubGlobal("desktop", { invoke });
     const el = document.createElement("div");
     const root = createRoot(el);
-    const client = new QueryClient();
+    const client = createDesktopQueryClient();
     const next = () =>
       Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Next second")!;
     const show = async (count: number) => {

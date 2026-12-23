@@ -61,7 +61,6 @@ export function useVideoExport(
   });
   const resolution = useDeviceSettings((settings) => settings.exportResolution);
   const saveResolution = useMutation({
-    networkMode: "always",
     mutationFn: async (value: ExportResolution) =>
       z
         .literal(value)

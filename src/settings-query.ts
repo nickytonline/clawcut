@@ -8,7 +8,6 @@ import type { DeviceSettings } from "./device-settings";
 // desktop writes them, and each successful write updates its own fields.
 export const settingsQuery = queryOptions({
   queryKey: ["deviceSettings"],
-  networkMode: "always",
   staleTime: Infinity,
   retry: false,
   queryFn: async () => deviceSettings.parse(await window.desktop.invoke("settings")),
@@ -34,7 +33,6 @@ export type FolderAction = "chooseProjectsDirectory" | "chooseGlobalAssetsDirect
 export function useFolderSettings() {
   const client = useQueryClient();
   return useMutation({
-    networkMode: "always",
     mutationFn: async (action: FolderAction) => {
       if (action === "chooseProjectsDirectory") {
         return z
@@ -71,7 +69,6 @@ export async function readMcpAlways(client: QueryClient) {
 export function useMcpAccessSettings(session: string) {
   const client = useQueryClient();
   const { mutateAsync } = useMutation({
-    networkMode: "always",
     mutationFn: async (allow: boolean) => {
       z.literal(allow).parse(await window.desktop.invoke("setMcpAlways", { id: session, allow }));
     },

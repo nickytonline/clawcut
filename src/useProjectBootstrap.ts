@@ -17,7 +17,6 @@ export function useProjectBootstrap(
   // Opening the starter can create a project and launch its desktop session.
   // It must run once per editor, including when Strict Mode replays effects.
   const { mutate } = useMutation({
-    networkMode: "always",
     retry: false,
     mutationFn: async () => starter.parse(await desktop.invoke("bootstrap")),
     onSuccess: (result) => {

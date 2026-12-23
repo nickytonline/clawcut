@@ -102,7 +102,6 @@ export function useAgentSession({
   }
 
   const task = useMutation({
-    networkMode: "always",
     gcTime: 0,
     mutationFn: ask,
     onSuccess: async (result, { input }) => {

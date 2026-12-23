@@ -62,7 +62,6 @@ export function Title({
     queryKey: ["previewCard", id, text, subtitle, portrait, cardStyle],
     staleTime: Infinity,
     placeholderData: drafting ? (previous) => previous : undefined,
-    networkMode: "always",
     retry: false,
     queryFn: async () =>
       z

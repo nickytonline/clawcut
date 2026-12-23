@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { DeviceSettings } from "./device-settings";
 import { readMcpAlways, settingsQuery, updateSettingsCache } from "./settings-query";
@@ -13,7 +13,7 @@ const initial: DeviceSettings = {
 afterEach(() => vi.unstubAllGlobals());
 
 it("merges confirmed settings even when a stale desktop read resolves later", async () => {
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   const pending = Promise.withResolvers<DeviceSettings>();
   vi.stubGlobal("window", { desktop: { invoke: () => pending.promise } });
   client.setQueryData(settingsQuery.queryKey, initial);
@@ -33,7 +33,7 @@ it("merges confirmed settings even when a stale desktop read resolves later", as
 });
 
 it("rechecks a cached grant for a new session and refuses invalid or revoked grants", async () => {
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   const invoke = vi
     .fn()
     .mockResolvedValueOnce({ ...initial, mcpAlways: true })

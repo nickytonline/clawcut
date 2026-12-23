@@ -36,7 +36,6 @@ export function useRequestCancellation({ id, review, local, observed, setError }
     ? localStopping
     : recovered.matches({ active: "stopping" }) && recovered.context.request === observed;
   const stop = useMutation({
-    networkMode: "always",
     mutationFn: (request: string) =>
       window.desktop.invoke("cancelAsk", { id: sessionId(id), request }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["agentStatus", id] }),

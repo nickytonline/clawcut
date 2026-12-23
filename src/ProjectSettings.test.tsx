@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createDesktopQueryClient } from "./desktop-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -7,7 +8,7 @@ import ProjectSettings from "./ProjectSettings";
 import { SkillDraftReview } from "./ProjectSkills";
 
 it("reviews copied permissions, opts into subdomains per row and revokes all access", async () => {
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   const existing = { host: "example.com", includeSubdomains: false };
   const initial = {
     folder: "/demo",
@@ -121,7 +122,8 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
 });
 
 it("adds, enables and removes a skill without saving network settings", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const client = createDesktopQueryClient();
+  client.setQueryDefaults([], { staleTime: Infinity });
   client.setQueryData(["projectSettings", "demo"], {
     folder: "/demo",
     globalAssetsDirectory: "/library",
@@ -220,7 +222,7 @@ it("adds, enables and removes a skill without saving network settings", async ()
 });
 
 it("shows the entire generated skill and installs it only after approval", async () => {
-  const client = new QueryClient();
+  const client = createDesktopQueryClient();
   const draft = {
     name: "intro",
     description: "Build an intro",
