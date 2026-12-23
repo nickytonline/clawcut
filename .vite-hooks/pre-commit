@@ -1,1 +1,4 @@
 vp staged --hide-unstaged
+if git diff --cached --name-only --diff-filter=ACMR -- src desktop | grep -Eq '\.([cm]?[jt]s|[jt]sx)$'; then
+  npm run --silent doctor -- --staged || echo "React Doctor could not complete. Continuing commit." >&2
+fi

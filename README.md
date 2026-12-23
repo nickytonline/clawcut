@@ -740,6 +740,11 @@ The Vite+ pre-commit hook checks staged files in `src/` and `desktop/` for
 lint and formatting errors without rewriting them. `npm install` and `npm ci`
 set it up automatically. Run `npm run prepare` in an existing checkout.
 
+React Doctor reports staged renderer and desktop findings after those checks.
+App checks compare pull requests and pushes to main with their base commit.
+Manual workflow runs scan the full project. Findings are advisory in both
+places. The npm script disables telemetry and remote supply-chain checks.
+
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
@@ -753,6 +758,8 @@ set it up automatically. Run `npm run prepare` in an existing checkout.
 | `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
+| `npm run doctor -- --scope full` | Review all React Doctor findings locally. |
+| `npm run doctor -- --staged` | Review only staged changes. |
 | `npm run format`         | Format the renderer and desktop sources.                                 |
 | `npm run setup:openclaw` | Set up OpenShell, rebuild both images and verify sandbox startup.         |
 | `npm run test:openshell` | Run the [live sandbox tests](#openshell-integration-tests).              |
