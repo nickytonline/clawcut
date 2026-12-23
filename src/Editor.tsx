@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { createStore, useStore } from "zustand";
 import { GlobalSettings } from "./GlobalSettings";
-import { CardFields, CardFace, readCard, styleFields } from "./CardFields";
+import { CardFields, CardFace, readCard } from "./CardFields";
 import { Timecode, TimelinePreview, clipOpacity } from "./TimelinePreview";
 import { z } from "zod";
 import {
@@ -41,31 +41,24 @@ import {
   updateClip,
   projectSchema,
   captionSources,
-  addClip,
-  cardAsset,
   matchingCard,
-  saveCard,
   cardDurationWarning,
-  cardStyle,
   compile,
   fps,
   noteFrame,
-  libraryAssets,
   releaseUnusedSources,
-  removeAssets,
-  renameAsset,
   removeClips,
   reorder,
   split,
   time,
   uid,
 } from "./model";
-import type { Project, Clip, Asset, CardAsset, LibraryAsset, EditorAction } from "./model";
+import type { Project, EditorAction } from "./model";
 import { ExportForm } from "./ExportForm";
 import { Button, Modal, Divider, SeekButton } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
-import { Library, RenameAssetForm } from "./Library";
+import { Library } from "./Library";
 import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { AgentLayoutMenu, useAgentLayout } from "./AgentLayout";
@@ -74,10 +67,10 @@ import { useModelPreference } from "./AgentModels";
 import { useAudioCommands } from "./useAudioCommands";
 import { AudioStreamForm } from "./AudioStreamForm";
 import { Timeline } from "./Timeline";
-import { sample, screens } from "./sample";
+import { sample } from "./sample";
 import { createProjectStore } from "./project-store";
-import type { AssetChange } from "./global-asset-operation";
-import { useGlobalAssets } from "./useGlobalAssets";
+import { useAssetCommands } from "./useAssetCommands";
+import { AssetDialogs, cardUsage } from "./AssetDialogs";
 import { useProjectCommands } from "./useProjectCommands";
 import { useProjectHistory } from "./useProjectHistory";
 import { useProjectFiles } from "./useProjectFiles";
@@ -120,7 +113,6 @@ export function Editor() {
     setSelection(ids);
   }
   const [activeNote, setActiveNote] = useState<NoteSelection>();
-  const [revealCard, setRevealCard] = useState<string>();
   const [notice, sendNotice] = useMachine(noteNotice);
   const [error, fail] = useState("");
   const reportError = useCallback((error: unknown) => fail(displayError(error)), []);
@@ -149,7 +141,6 @@ export function Editor() {
     busy,
     streams,
     operations,
-    transition,
     runFileCommand,
     switchByPath,
   } = useProjectFiles({
@@ -178,7 +169,6 @@ export function Editor() {
       sendDialog(event);
     }
   }
-  const [tab, changeTab] = useState("Media");
   const library = useSidebar(272);
   const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
   const agentLeft = layout === "left";
@@ -232,29 +222,34 @@ export function Editor() {
   );
   const picked = p.clips.find((c) => c.id === selected);
   const pair = picked && linkedPair(p, picked.id);
-  const globalTab = tab === "Global";
-  const { globals, mutate: mutateGlobal } = useGlobalAssets(id, globalTab);
-  const targetAsset = (globalTab ? globals.data : libraryAssets(p))?.find(
-    (asset) => asset.id === assetId,
-  );
-  const editingCard =
-    modal === "editCard" && targetAsset?.kind === "card" ? targetAsset : undefined;
-  const inUse = targetAsset && p.clips.some((clip) => clip.asset === targetAsset.id);
-  const removal =
-    modal === "removeAllAssets" ? "all" : modal === "removeAsset" && !globalTab && targetAsset;
   const source = p.assets.find((a) => a.id === picked?.asset);
   const linkedCard = picked?.card ? p.cards?.find((card) => card.id === picked.asset) : undefined;
   const match = modal === "clip" && picked ? matchingCard(p, picked) : undefined;
-  const activeCard = editingCard ?? linkedCard ?? match;
-  const placements = activeCard ? p.clips.filter((c) => c.asset === activeCard.id).length : 0;
-  const saveCardLabel = placements > 1 ? "Update all " + placements : "Save card";
-  const thumb = (a: Asset) =>
-    id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
+  const { placements, saveCardLabel } = cardUsage(p, linkedCard ?? match);
   const media = p.assets.find((a) => a.id === current?.asset);
   const [generation, refresh] = useState(0);
   const stop = useCallback(() => {
     transport({ type: "STOP" });
   }, [transport]);
+  const assets = useAssetCommands({
+    id,
+    assetId,
+    project: p,
+    revision,
+    current: projectStore.getState,
+    operations,
+    pendingSave,
+    save,
+    reviewing,
+    stop,
+    close: () => show(""),
+    command,
+    edit,
+    editTimeline,
+    select,
+    openLibrary: () => library.setOpen(true),
+    fail: reportError,
+  });
   const audio = useAudioCommands({
     operations,
     id,
@@ -292,17 +287,13 @@ export function Editor() {
       transport({ type: clock.getState() >= duration - 1 ? "STOP" : "RELEASE" });
     }
   }
-  function showNotes() {
-    library.setOpen(true);
-    changeTab("Notes");
-  }
   function openNote(id: string) {
     const note = p.notes.find((n) => n.id === id);
     if (!note) {
       return;
     }
     seek(noteFrame(p, note));
-    showNotes();
+    assets.showNotes();
     setActiveNote({ id, editing: true });
     fail("");
   }
@@ -352,38 +343,6 @@ export function Editor() {
       return false;
     }
   }
-  function updateAssets(change: AssetChange) {
-    if (!operations.getSnapshot().matches("idle")) {
-      return;
-    }
-    stop();
-    fail("");
-    show("");
-    transition({
-      type: "UPDATE_ASSETS",
-      input: {
-        change,
-        project: p,
-        revision,
-        current: projectStore.getState,
-        mutate: mutateGlobal,
-        edit: (next) => edit(next, true),
-        pendingSave,
-        save,
-        changeTab,
-        fail: reportError,
-      },
-    });
-  }
-  function add(a: LibraryAsset, t: Clip["track"] = "voice", pos?: number) {
-    try {
-      const next = addClip(p, a, t, pos);
-      edit(next);
-      select(next.clips.find((c) => !p.clips.some((d) => d.id === c.id))?.id);
-    } catch (error_) {
-      fail(displayError(error_));
-    }
-  }
   function reset(project: Project, key: string) {
     sendReview({ type: "RESET" });
     audio.dismiss();
@@ -395,7 +354,7 @@ export function Editor() {
     select(undefined);
     setAt(0);
     setActiveNote(undefined);
-    changeTab("Media");
+    assets.resetLibrary();
     show("");
 
     refresh((g) => g + 1);
@@ -486,7 +445,7 @@ export function Editor() {
         }
       }
       if (action === "notes") {
-        showNotes();
+        assets.showNotes();
         return;
       }
       if (action === "export" && !id) {
@@ -534,65 +493,6 @@ export function Editor() {
   function editTimeline(next: Project) {
     const warning = cardDurationWarning(p, next);
     return (!warning || confirm(warning + "\n\nChange duration?")) && edit(next);
-  }
-  function storeCard(fields: ReturnType<typeof readCard>, existing?: CardAsset, placement?: Clip) {
-    const card = cardAsset.safeParse({
-      id: existing?.id ?? uid(),
-      kind: "card",
-      name: existing?.originalName ? existing.name : fields.card.replaceAll(/\s+/g, " "),
-      originalName: existing?.originalName,
-      ...fields,
-    });
-    if (!card.success) {
-      fail(displayError(card.error));
-      return;
-    }
-    if (editTimeline(saveCard(p, card.data, placement)) && (!placement || !existing)) {
-      library.setOpen(true);
-      changeTab("Media");
-      setRevealCard(card.data.id);
-    }
-  }
-  function removalDialog(target: LibraryAsset | "all") {
-    const all = target === "all";
-    const ids = new Set(all ? libraryAssets(p).map((asset) => asset.id) : [target.id]);
-    const next = removeAssets(p, ids);
-    const uses = p.clips.length - next.clips.length;
-    const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
-    return dialog(
-      all ? "Delete all assets?" : "Delete asset?",
-      <>
-        {all ? (
-          <p>
-            This will remove {ids.size} {ids.size === 1 ? "asset" : "assets"} and {clips} from this
-            project, including media hidden by filters.
-          </p>
-        ) : (
-          <>
-            <p className="wrap-anywhere">
-              <strong>{target.name}</strong>{" "}
-              {target.kind === "card"
-                ? "will be deleted from Assets. Timeline copies will stay in place."
-                : uses === 0
-                  ? "will be deleted from this project. It isn’t on the timeline."
-                  : `will be deleted from this project along with ${clips}.`}
-            </p>
-            {uses > 0 && target.kind !== "audio" && (
-              <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
-            )}
-          </>
-        )}
-        <p className="mt-2">Files on disk will stay intact. You can undo this change.</p>
-        <div className="mt-5 flex justify-end gap-3">
-          <button type="button" className="soft" onClick={() => show("")}>
-            Cancel
-          </button>
-          <button type="button" className="primary" onClick={() => edit(next)}>
-            {all ? "Delete all assets" : "Delete asset"}
-          </button>
-        </div>
-      </>,
-    );
   }
   const fileButtons = (
     <div className="stack">
@@ -740,8 +640,7 @@ export function Editor() {
             side={agentLeft ? "right" : "left"}
             sidebarTrigger={library.open && libraryTrigger}
             p={p}
-            tab={tab}
-            changeTab={changeTab}
+            {...assets.library}
             activeNote={activeNote}
             openNote={openNote}
             finishNote={(id) => setActiveNote({ id, editing: false })}
@@ -752,47 +651,6 @@ export function Editor() {
                 ? { session: id, playing: playing || hearScrub, pauseTimeline: stop }
                 : undefined
             }
-            globalAssets={globals.data}
-            globalStatus={
-              !id ? (
-                <p className="p-3">Open a project in the desktop app to use Global assets.</p>
-              ) : globals.isError ? (
-                <div className="p-3">
-                  <p role="alert">Couldn’t load global assets.</p>
-                  <button
-                    type="button"
-                    className="soft mt-2"
-                    onClick={() => void globals.refetch()}
-                  >
-                    Retry
-                  </button>
-                </div>
-              ) : globals.isPending ? (
-                <p role="status" className="p-3">
-                  Loading global assets…
-                </p>
-              ) : null
-            }
-            reveal={
-              revealCard ? { id: revealCard, done: () => setRevealCard(undefined) } : undefined
-            }
-            editCard={(id) => command("editCard", id)}
-            thumb={globalTab ? (a) => "cut://" + id + "/global/" + a.id + ".jpg" : thumb}
-            move={id ? (asset) => command("moveAsset", asset.id) : undefined}
-            promote={id ? (asset) => updateAssets({ action: "promoteAsset", asset }) : undefined}
-            add={
-              globalTab
-                ? (asset) => {
-                    if (reviewing) {
-                      fail("Show the original or apply the proposed edit before editing.");
-                      return;
-                    }
-                    updateAssets({ action: "importGlobalAsset", assetId: asset.id });
-                  }
-                : add
-            }
-            rename={(asset) => command("renameAsset", asset.id)}
-            remove={(asset) => command("removeAsset", asset.id)}
             edit={edit}
             seek={seek}
             left={library.width}
@@ -848,7 +706,7 @@ export function Editor() {
                 }}
               >
                 {media ? (
-                  <img src={thumb(media)} alt="Sample preview" />
+                  <img src={assets.thumb(media)} alt="Sample preview" />
                 ) : (
                   <CardFace
                     text={current?.card ?? ""}
@@ -965,9 +823,9 @@ export function Editor() {
           scrub={scrub}
           cancelScrub={stop}
           command={command}
-          add={add}
+          add={assets.place}
           edit={editTimeline}
-          thumb={thumb}
+          thumb={assets.thumb}
         />
       </div>
       {!modal && errorBox}
@@ -1010,114 +868,7 @@ export function Editor() {
         </button>
       )}
       {modal === "file" && dialog(p.name, fileButtons)}
-      {modal === "renameAsset" &&
-        targetAsset &&
-        dialog(
-          globalTab ? "Rename global asset" : "Rename asset",
-          <RenameAssetForm
-            asset={targetAsset}
-            cancel={() => show("")}
-            save={(name) =>
-              globalTab
-                ? updateAssets({ action: "renameGlobalAsset", assetId: targetAsset.id, name })
-                : edit({
-                    ...p,
-                    assets: p.assets.map((a) =>
-                      a.id === targetAsset.id ? renameAsset(a, name) : a,
-                    ),
-                    cards: p.cards?.map((a) =>
-                      a.id === targetAsset.id ? renameAsset(a, name) : a,
-                    ),
-                  })
-            }
-          />,
-        )}
-      {modal === "moveAsset" &&
-        targetAsset &&
-        targetAsset.kind !== "card" &&
-        dialog(
-          globalTab ? "Move to project?" : "Move to Global assets?",
-          <>
-            <p className="wrap-anywhere">
-              <strong>{targetAsset.name}</strong>
-            </p>
-            <p className="mt-2">
-              {globalTab
-                ? "Clawcut will save this project, including any unsaved edits, before deleting the global copy. Undo won’t restore the global copy."
-                : inUse
-                  ? "This asset will move from Assets to Global assets. Existing clips will keep playing from the media saved in this project."
-                  : "This asset will move from Assets to Global assets, where you can use it in any project on this device."}
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button type="button" className="soft" onClick={() => show("")}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() =>
-                  updateAssets(
-                    globalTab
-                      ? { action: "importGlobalAsset", assetId: targetAsset.id, move: true }
-                      : { action: "promoteAsset", asset: targetAsset, move: true },
-                  )
-                }
-              >
-                {globalTab ? "Save and move" : "Move to Global assets"}
-              </button>
-            </div>
-          </>,
-        )}
-      {globalTab &&
-        modal === "removeAsset" &&
-        targetAsset &&
-        dialog(
-          "Delete global asset?",
-          <>
-            <p className="wrap-anywhere">
-              Permanently delete <strong>{targetAsset.name}</strong> from Global assets on this
-              device? Copies in projects will stay intact.
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button type="button" className="soft" onClick={() => show("")}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() =>
-                  updateAssets({ action: "deleteGlobalAsset", assetId: targetAsset.id })
-                }
-              >
-                Delete global asset
-              </button>
-            </div>
-          </>,
-        )}
-      {removal && removalDialog(removal)}
-      {modal === "cardDefaults" &&
-        dialog(
-          "Title card defaults",
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const next = cardStyle.safeParse(styleFields(new FormData(event.currentTarget)));
-              if (!next.success) {
-                fail(displayError(next.error));
-                return;
-              }
-              edit({ ...p, cardDefaults: next.data });
-            }}
-          >
-            <CardFields session={id} portrait={p.portrait} defaults={p.cardDefaults} defaultsOnly />
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-(--dim)">Applies to new cards in this project.</p>
-              <button type="submit" className="primary">
-                Apply defaults
-              </button>
-            </div>
-          </form>,
-        )}
+      <AssetDialogs modal={modal} dialog={dialog} {...assets.dialogs} />
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(
@@ -1225,7 +976,7 @@ export function Editor() {
               const saveNew = e.nativeEvent.submitter?.getAttribute("value") === "new";
               const existing = linkedCard ?? (data.has("linkCard") ? match : undefined);
               if (fields && (saveNew || existing)) {
-                storeCard(fields, saveNew ? undefined : existing, clip.data);
+                assets.storeCard(fields, saveNew ? undefined : existing, clip.data);
               } else {
                 editTimeline(updateClip(p, clip.data));
               }
@@ -1362,40 +1113,6 @@ export function Editor() {
             </div>
           </form>,
         )}
-      {(modal === "card" || editingCard) &&
-        dialog(
-          editingCard ? "Edit card" : "Add card",
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              storeCard(readCard(new FormData(event.currentTarget)), editingCard);
-            }}
-          >
-            {editingCard && placements > 0 && (
-              <p className="mb-3 text-(--secondary)">
-                Saving updates{" "}
-                {placements === 1
-                  ? "one linked timeline card"
-                  : "all " + placements + " linked timeline cards"}
-                .
-              </p>
-            )}
-            <CardFields
-              defaults={p.cardDefaults}
-              session={id}
-              initial={editingCard}
-              portrait={p.portrait}
-            />
-            <div className="flex justify-end gap-3">
-              <button type="button" className="soft" onClick={() => show("")}>
-                Cancel
-              </button>
-              <button type="submit" className="primary">
-                {editingCard ? saveCardLabel : "Add to Assets"}
-              </button>
-            </div>
-          </form>,
-        )}
       {["beat", "note", "transcript"].includes(modal) &&
         dialog(
           (
@@ -1429,7 +1146,7 @@ export function Editor() {
                 });
                 if (added) {
                   setActiveNote({ id: noteId, editing: false });
-                  showNotes();
+                  assets.showNotes();
                 }
               } else if (modal === "beat") {
                 edit({ ...p, markers: [...p.markers, { id: uid(), text, at, kind: "beat" }] });
@@ -1444,7 +1161,7 @@ export function Editor() {
                   };
                 });
                 edit({ ...p, markers: [...p.markers, ...markers] });
-                showNotes();
+                assets.showNotes();
               }
             }}
           >

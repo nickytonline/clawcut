@@ -282,8 +282,7 @@ export function Library({
   editCard,
   thumb,
   audioPreview,
-  globalAssets,
-  globalStatus,
+  globals,
   promote,
   move,
   add,
@@ -308,8 +307,11 @@ export function Library({
   editCard?: (id: string) => void;
   thumb: (a: Asset) => string;
   audioPreview?: { session: string; playing: boolean; pauseTimeline: () => void };
-  globalAssets?: Array<Asset>;
-  globalStatus?: ReactNode;
+  globals?: {
+    items?: Array<Asset>;
+    status: "pending" | "error" | "success";
+    retry: () => void;
+  };
   promote?: (a: Asset) => void;
   move?: (a: Asset) => void;
   add: (a: LibraryAsset, t?: Clip["track"]) => void;
@@ -351,13 +353,24 @@ export function Library({
         {sidebarTrigger}
       </div>
       {tab !== "Notes" &&
-        (global && globalStatus ? (
-          globalStatus
+        (global && !globals ? (
+          <p className="p-3">Open a project in the desktop app to use Global assets.</p>
+        ) : global && globals?.status === "error" ? (
+          <div className="p-3">
+            <p role="alert">Couldn’t load global assets.</p>
+            <button type="button" className="soft mt-2" onClick={globals.retry}>
+              Retry
+            </button>
+          </div>
+        ) : global && globals?.status === "pending" ? (
+          <p role="status" className="p-3">
+            Loading global assets…
+          </p>
         ) : (
           <AssetGrid
             key={global ? "global" : "project"}
             global={global}
-            items={global ? (globalAssets ?? []) : libraryAssets(p)}
+            items={global ? (globals?.items ?? []) : libraryAssets(p)}
             reveal={global ? undefined : reveal}
             editCard={editCard}
             command={command}

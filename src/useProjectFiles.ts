@@ -151,7 +151,6 @@ export function useProjectFiles({
     busy,
     streams,
     operations,
-    transition,
     runFileCommand,
     switchByPath,
   };

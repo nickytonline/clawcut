@@ -893,6 +893,81 @@ it("previews one sidebar audio asset at a time without selecting, importing or e
   }
 });
 
+it("resets the library on open and ignores a late global list from the previous project", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const previous = Promise.withResolvers<typeof project.assets>();
+  const list = vi
+    .fn<(id: string) => Promise<typeof project.assets>>()
+    .mockResolvedValue([project.assets[1]])
+    .mockReturnValueOnce(previous.promise)
+    .mockRejectedValueOnce(Error("Library unavailable"));
+  const invoke = vi.fn(async (action: string, input: { id: string }) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "first", project };
+      case "open":
+        return { id: "second", project };
+      case "changed":
+        return false;
+      case "globalAssets":
+        return list(input.id);
+      default:
+        return [];
+    }
+  });
+  let dispatch!: (action: string) => void;
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (handler: typeof dispatch) => {
+      dispatch = handler;
+    },
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = async (selector: string) => {
+    await act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+    await settle();
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createDesktopQueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    await click(".tabs button:nth-child(2)");
+    expect(list).toHaveBeenCalledExactlyOnceWith("first");
+    expect(el.querySelector(".library [role=status]")?.textContent).toContain(
+      "Loading global assets",
+    );
+    await act(async () => dispatch("open"));
+    await settle();
+    expect(el.querySelector(".tabs [aria-pressed=true]")?.textContent).toBe("Assets");
+    expect(list).toHaveBeenCalledOnce();
+    await click(".tabs button:nth-child(2)");
+    expect(el.querySelector(".library [role=alert]")?.textContent).toContain("Couldn’t load");
+    await click(".library [role=alert] + button");
+    expect(list.mock.calls).toEqual([["first"], ["second"], ["second"]]);
+    await act(async () => previous.resolve([project.assets[0]]));
+    await settle();
+    expect(el.querySelectorAll(".asset")).toHaveLength(1);
+    expect(el.querySelector('[aria-label="Select Projects.mov"] img')?.getAttribute("src")).toBe(
+      "cut://second/global/a1.jpg",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("promotes, renames, copies and deletes a global asset independently of the cut", async () => {
   const { sample } = await import("./sample");
   const project = sample();
@@ -2039,8 +2114,13 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
     );
     expect(el.querySelector(".proposal")?.textContent).toContain("Preview insertion");
     expect(composer.textContent).not.toContain("Headshot.JPEG");
+    await click('[data-clip="c0"]');
     await click(".proposal .soft");
     expect(el.querySelector(".proposal")?.textContent).toContain("Show original");
+    await click('[aria-label="Select Projects.mov"]');
+    await click(".asset-action");
+    expect(el.querySelector(".error")?.textContent).toContain("Show the original");
+    expect(el.querySelector(".clip.selected")?.getAttribute("data-clip")).toBe("c0");
     await click(".proposal .primary");
     expect(el.querySelectorAll(".clip")).toHaveLength(7);
     await act(async () => dispatch("undo"));
