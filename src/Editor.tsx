@@ -97,6 +97,7 @@ import { useProjectSave } from "./useProjectSave";
 import { useMachine } from "@xstate/react";
 import { useVideoExport } from "./video-export";
 import { projectOperation, operationLabels } from "./project-operation";
+import { noteNotice } from "./note-notice";
 import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
@@ -193,8 +194,7 @@ export function Editor() {
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [revealCard, setRevealCard] = useState<string>();
   const [assetId, setAssetId] = useState<string>();
-  const [showReopenNotice, setShowReopenNotice] = useState(false);
-  const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
+  const [notice, sendNotice] = useMachine(noteNotice);
   const [error, fail] = useState("");
   const [compare, setCompare] = useState(0);
   const {
@@ -1169,11 +1169,7 @@ export function Editor() {
             activeNote={activeNote}
             openNote={openNote}
             finishNote={(id) => setActiveNote({ id, editing: false })}
-            noteModified={() => {
-              if (!reopenNoticeDismissed) {
-                setShowReopenNotice(true);
-              }
-            }}
+            noteModified={() => sendNotice({ type: "MODIFIED" })}
             command={command}
             audioPreview={
               id && library.open && !full
@@ -1457,11 +1453,11 @@ export function Editor() {
             </button>
           </form>,
         )}
-      {showReopenNotice && (
+      {notice.hasTag("open") && (
         <Modal
           title="Note reopened"
           close={() => {
-            setShowReopenNotice(false);
+            sendNotice({ type: "CLOSE" });
             show("");
           }}
         >
@@ -1469,15 +1465,12 @@ export function Editor() {
           <label className="notice-choice">
             <input
               type="checkbox"
-              onChange={(event) => {
-                if (event.target.checked) {
-                  setReopenNoticeDismissed(true);
-                }
-              }}
+              checked={notice.matches("checked")}
+              onChange={() => sendNotice({ type: "TOGGLE" })}
             />
             Don’t show this again
           </label>
-          <button type="button" className="primary" onClick={() => setShowReopenNotice(false)}>
+          <button type="button" className="primary" onClick={() => sendNotice({ type: "CLOSE" })}>
             Continue editing
           </button>
         </Modal>

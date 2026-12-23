@@ -1700,6 +1700,8 @@ it("shares inline note selection with timeline flags and saves text and status i
       "Don’t show this again",
     );
     const checkbox = el.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
+    await act(async () => checkbox.click());
+    expect(checkbox.checked).toBe(true);
     await act(async () => {
       checkbox.click();
       el.querySelector<HTMLButtonElement>("dialog button.primary")!.click();
@@ -1740,6 +1742,8 @@ it("shares inline note selection with timeline flags and saves text and status i
       );
     });
     expect(flags[1].getAttribute("aria-label")).toBe("Updated here.");
+    expect(el.querySelector('dialog[aria-label="Note reopened"]')).toBeTruthy();
+    await act(async () => el.querySelector<HTMLButtonElement>("dialog button.primary")!.click());
     await act(async () =>
       cards[1].querySelector<HTMLButtonElement>('[aria-label="Remove note"]')!.click(),
     );
