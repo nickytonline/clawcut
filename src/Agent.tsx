@@ -52,6 +52,7 @@ import { CompositionReview } from "./CompositionReview";
 import { WebSources } from "./WebSources";
 import type { Asset, Project, EditorAction, EditorReply } from "./model";
 import { useStore } from "zustand";
+import { useRequestCancellation } from "./useRequestCancellation";
 import { useChatScroll } from "./useChatScroll";
 import { useMachine, useSelector } from "@xstate/react";
 import { sendReview } from "./send-review";
@@ -468,39 +469,13 @@ export function Agent({
     },
   });
   const inProgress = task.isPending || status === "thinking";
-  const requestId = task.isPending ? task.variables.request : activeRequest?.request;
-  const stop = useMutation({
-    mutationFn: (request: string) =>
-      window.desktop.invoke("cancelAsk", { id: sessionId(id), request }),
-    onSuccess: async () => {
-      await agent.refetch();
-    },
-    onError: (e, request) => {
-      if (review.getSnapshot().context.request === request) {
-        review.send({ type: "CANCEL_FAILED" });
-      }
-      setError(e.message);
-    },
+  const { requestId, stopping, stopRequest } = useRequestCancellation({
+    id,
+    review,
+    local: task.isPending ? task.variables.request : undefined,
+    observed: activeRequest?.request,
+    setError,
   });
-  const stopping =
-    state.matches({ asking: "stopping" }) ||
-    (!task.isPending && !!requestId && stop.variables === requestId && !stop.isError);
-  function stopRequest() {
-    if (requestId && !stopping) {
-      setError("");
-      review.send({ type: "CANCEL" });
-      stop.mutate(requestId);
-    }
-  }
-  const { refetch: refreshHistory } = prior;
-  const detached = !task.isPending && activeRequest?.request;
-  const previousRequest = useRef(detached);
-  useEffect(() => {
-    if (previousRequest.current && !detached) {
-      void refreshHistory();
-    }
-    previousRequest.current = detached;
-  }, [detached, refreshHistory]);
   const { list, readingHistory, onScroll, followLatest } = useChatScroll({
     history: prior.data,
     chat: activeChat,
