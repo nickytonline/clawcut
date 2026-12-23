@@ -57,9 +57,7 @@ import {
   logLevel,
   exportResolution,
   captionSources,
-  defaultExportResolution,
   assetSchema,
-  reportSchema,
   addClip,
   cardAsset,
   matchingCard,
@@ -80,15 +78,7 @@ import {
   time,
   uid,
 } from "./model";
-import type {
-  Project,
-  Clip,
-  Asset,
-  CardAsset,
-  LibraryAsset,
-  EditorAction,
-  ExportOptions,
-} from "./model";
+import type { Project, Clip, Asset, CardAsset, LibraryAsset, EditorAction } from "./model";
 import { ExportForm } from "./ExportForm";
 import { Button, Modal, Divider, SeekButton, playback, isElement } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
@@ -105,6 +95,7 @@ import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
 import { useProjectSave } from "./useProjectSave";
 import { useMachine } from "@xstate/react";
+import { useVideoExport } from "./video-export";
 import { projectOperation, operationLabels } from "./project-operation";
 import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
@@ -204,9 +195,30 @@ export function Editor() {
   const [assetId, setAssetId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
   const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
-  const [dialogName, show] = useState("");
-  const modal = streams ? "audioStreams" : dialogName;
   const [error, fail] = useState("");
+  const [compare, setCompare] = useState(0);
+  const {
+    reports,
+    resolution,
+    saveResolution,
+    preferredResolution,
+    startExport,
+    exporting,
+    exported,
+    configuring,
+    sendExport,
+  } = useVideoExport(id, p, fail, setCompare);
+  const [dialogName, setDialog] = useState("");
+  const modal = streams ? "audioStreams" : configuring ? "export" : dialogName;
+  function show(name: string) {
+    if (name === "export") {
+      setDialog("");
+      sendExport({ type: "CONFIGURE" });
+    } else {
+      sendExport({ type: "CLOSE" });
+      setDialog(name);
+    }
+  }
   const [tab, changeTab] = useState("Media");
   const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
   const [globalFolder, setGlobalFolder] = useState("");
@@ -248,7 +260,6 @@ export function Editor() {
   const at =
     useStore(clock, (frame) => (id && mode !== "paused" ? undefined : frame)) ?? clock.getState();
   const bootstrapped = useRef(false);
-  const [compare, setCompare] = useState(0);
   const [reviewState, sendReview, review] = useMachine(agentReview);
   // Undo and redo restore the original objects. Associate the resulting
   // snapshot with its review without writing chat IDs into the project.
@@ -330,11 +341,6 @@ export function Editor() {
   const media = p.assets.find((a) => a.id === current?.asset);
   const invoke = (action: string, extra: object = {}) => desktop.invoke(action, { id, ...extra });
   const [generation, refresh] = useState(0);
-  const reports = useQuery({
-    queryKey: ["reports", id],
-    enabled: Boolean(id),
-    queryFn: async () => z.array(reportSchema).parse(await invoke("reports")),
-  });
   const external = useQuery({
     queryKey: ["changed", id],
     enabled: Boolean(id),
@@ -348,76 +354,6 @@ export function Editor() {
     !!busy || !!external.data,
     fail,
   );
-  const resolution = useQuery({
-    queryKey: ["exportResolution"],
-    enabled: !!desktop,
-    networkMode: "always",
-    retry: false,
-    staleTime: Infinity,
-    queryFn: async () =>
-      z
-        .object({ exportResolution: exportResolution.default(defaultExportResolution) })
-        .parse(await window.desktop.invoke("settings")).exportResolution,
-  });
-  const saveResolution = useMutation({
-    networkMode: "always",
-    mutationFn: async (value: string) =>
-      exportResolution.parse(
-        await window.desktop.invoke("setExportResolution", { resolution: value }),
-      ),
-    onSuccess: (value) => client.setQueryData(["exportResolution"], value),
-  });
-  const preferredResolution = resolution.data ?? defaultExportResolution;
-  const render = useMutation({
-    mutationFn: async ({
-      options,
-      remember,
-      mcp,
-    }: {
-      options: ExportOptions;
-      remember: boolean;
-      mcp?: { request: string; revision: string };
-    }) => {
-      const report = reportSchema
-        .extend({ filename: z.string().optional() })
-        .nullable()
-        .parse(await invoke("export", { project: p, options, ...(mcp ? { mcp } : null) }));
-      if (!report) {
-        return null;
-      }
-      let remembered = false;
-      if (remember && options.resolution) {
-        try {
-          await saveResolution.mutateAsync(options.resolution);
-          remembered = true;
-        } catch {
-          fail("Video exported, but the default resolution couldn’t be saved.");
-        }
-      }
-      return { ...report, remembered };
-    },
-    onSettled: (report) => {
-      // Cancellation creates no version. A failed copy can still leave a
-      // completed render in the project's history.
-      if (report === null) {
-        return;
-      }
-      void reports.refetch();
-      setCompare(0);
-      if (report?.captionError) {
-        fail("MP4 saved without additional files. " + report.captionError);
-      }
-    },
-    onError: (e) => fail(e.message),
-  });
-  const { data: exported, reset: resetExport } = render;
-  useEffect(() => {
-    if (!exported) {
-      return;
-    }
-    const timer = setTimeout(resetExport, 3000);
-    return () => clearTimeout(timer);
-  }, [exported, resetExport]);
   const stop = useCallback(() => {
     actor.send({ type: "STOP" });
   }, [actor]);
@@ -612,13 +548,13 @@ export function Editor() {
     show("");
 
     refresh((g) => g + 1);
-    render.reset();
+    sendExport({ type: "RESET" });
   }
   async function switchByPath(path: string, action: "open" | "create") {
     if (
       !operations.getSnapshot().can({ type: "OPEN" }) ||
       dirty ||
-      render.isPending ||
+      exporting ||
       projectStore.getState().revision !== revision
     ) {
       throw Error("The project changed or is busy.");
@@ -678,7 +614,7 @@ export function Editor() {
       show("folder");
       return;
     }
-    if (render.isPending && ["new", "open", "reload"].includes(action)) {
+    if (exporting && ["new", "open", "reload"].includes(action)) {
       throw Error("Wait for the export to finish");
     }
     transition({
@@ -930,7 +866,7 @@ export function Editor() {
         return;
       }
       if (action === "export") {
-        if (!render.isPending && duration && !reviewing) {
+        if (!exporting && duration && !reviewing) {
           stop();
           show("export");
         }
@@ -1170,7 +1106,7 @@ export function Editor() {
                 !!modal ||
                 !!proposal ||
                 !!agentRequest ||
-                render.isPending ||
+                exporting ||
                 resolution.isLoading ||
                 saveResolution.isPending
               }
@@ -1181,7 +1117,7 @@ export function Editor() {
               preferredResolution={preferredResolution}
               exportVideo={async (options, remember, mcp) => {
                 stop();
-                const report = await render.mutateAsync({ options, remember, mcp });
+                const report = await startExport({ options, remember, mcp });
                 if (!report) {
                   return { status: "cancelled" };
                 }
@@ -1214,13 +1150,11 @@ export function Editor() {
             label="Export video"
             variant="secondary"
             className="ml-3"
-            disabled={render.isPending || !!busy || !duration || reviewing}
+            disabled={exporting || !!busy || !duration || reviewing}
             onClick={() => command("export")}
           >
             {exported ? <Check /> : <Download />}
-            <span role="status">
-              {render.isPending ? "Exporting…" : exported ? "Exported" : "Export"}
-            </span>
+            <span role="status">{exporting ? "Exporting…" : exported ? "Exported" : "Export"}</span>
           </Button>
         </div>
       </header>
@@ -1427,12 +1361,7 @@ export function Editor() {
             project={p}
             revision={revision}
             run={(action, request) => {
-              if (
-                busy ||
-                modal ||
-                render.isPending ||
-                projectStore.getState().revision !== revision
-              ) {
+              if (busy || modal || exporting || projectStore.getState().revision !== revision) {
                 return false;
               }
               runCommand(action);
@@ -2145,8 +2074,7 @@ export function Editor() {
             {...captionSources(p, plan)}
             cancel={() => show("")}
             submit={(options, remember) => {
-              show("");
-              render.mutate({ options, remember });
+              void startExport({ options, remember }).catch(() => {});
             }}
           />,
         )}
