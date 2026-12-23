@@ -109,6 +109,31 @@ class MediaTest(TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid export frame rate"):
                 process(self.root, dict(job, options=dict(options, fps=rate)))
 
+    def test_one_frame_cards_keep_their_order_and_duration(self):
+        from unittest.mock import patch
+        clips = []
+        start = 0
+        for shade, frames in zip(("22", "66", "aa", "ee"), (1, 1, 1, 15)):
+            style = dict(family="System", weight="Regular", size=64, italic=False,
+                         color="#ffffff", background="#" + shade * 3)
+            clips.append(dict(track="video", card=shade, cardStyle=style, start=start,
+                              offset=0, frames=frames, layout="fit", fade=False))
+            start += frames
+        plan = dict(width=320, height=180, duration=start, clips=clips)
+        with patch("backend.encoding.hardware_available", return_value=False):
+            for fps in (30, 60):
+                with self.subTest(fps=fps):
+                    options = dict(formats=[], source="audio", fps=fps)
+                    report = process(self.root, dict(op="export", plan=plan,
+                                                     project=dict(markers=[]), options=options))
+                    movie = self.root/"exports"/report["version"]/"video.mp4"
+                    frames = ff("-i", movie, "-vf", "crop=16:16:0:0,scale=1:1",
+                                "-pix_fmt", "gray", "-f", "rawvideo", "-")
+                    expected = [34, 102, 170] + [238] * 15
+                    self.assertEqual(len(frames), len(expected) * (fps // 30))
+                    for i, value in enumerate(frames):
+                        self.assertAlmostEqual(value, expected[i // (fps // 30)], delta=5)
+
     def test_extract_audio(self):
         import array
         media = self.root / "media"
