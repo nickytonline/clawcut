@@ -25,7 +25,9 @@ export const packet = z.strictObject({
     proposeClipEdit,
     clearAnnotations,
     setTheme,
-    videoExport,
+    videoExport
+      .extend({ expires: z.int().optional() })
+      .refine((call) => (call.arguments.path !== undefined) === (call.expires !== undefined)),
     allowDomain,
     openProject,
     createProject,
@@ -59,6 +61,14 @@ export type Review = {
   warning?: string;
   options?: ExportOptions;
 };
+
+function deadline(pending?: Review) {
+  const call = pending?.call;
+  if (call?.name === "review_upload") {
+    return call.arguments.expires;
+  }
+  return call?.name === "export_video" ? call.expires : undefined;
+}
 
 export const access = {
   review: "Review",
@@ -134,15 +144,18 @@ export const mcpReview = setup({
     }),
   },
   actions: {
+    expireReview: assign({
+      error: ({ context }) =>
+        context.pending?.call.name === "export_video"
+          ? "Export destination expired. Request a new export."
+          : "Media review expired. Request a new import.",
+    }),
     showAccess: () => {},
     accessSaved: () => {},
     clear: assign({ pending: undefined, sequence: undefined, error: undefined }),
   },
   delays: {
-    expiry: ({ context: { pending } }) =>
-      pending?.call.name === "review_upload"
-        ? Math.max(0, pending.call.arguments.expires - Date.now())
-        : 0,
+    expiry: ({ context: { pending } }) => Math.max(0, (deadline(pending) ?? 0) - Date.now()),
   },
 }).createMachine({
   context: ({ input }) => ({ ...input, mode: "review" }),
@@ -172,8 +185,8 @@ export const mcpReview = setup({
     route: {
       always: [
         {
-          guard: ({ context }) => context.pending?.call.name === "review_upload",
-          target: "upload",
+          guard: ({ context }) => deadline(context.pending) !== undefined,
+          target: "timedReview",
         },
         {
           guard: ({ context }) =>
@@ -184,19 +197,17 @@ export const mcpReview = setup({
         { target: "ready" },
       ],
     },
-    upload: {
-      after: {
-        expiry: {
-          target: "failed",
-          actions: assign({ error: "Media review expired. Request a new import." }),
-        },
-      },
+    timedReview: {
+      after: { expiry: { target: "failed", actions: "expireReview" } },
       on: {
-        APPROVE: {
-          guard: ({ context: { pending } }) =>
-            pending?.call.name === "review_upload" && pending.call.arguments.expires > Date.now(),
-          target: "applying",
-        },
+        // A suspended window can resume after the deadline but before its timer runs.
+        APPROVE: [
+          {
+            guard: ({ context }) => (deadline(context.pending) ?? 0) > Date.now(),
+            target: "applying",
+          },
+          { target: "failed", actions: "expireReview" },
+        ],
       },
     },
     awaitingPreview: { on: { PREVIEW: "rendering" } },

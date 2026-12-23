@@ -114,7 +114,7 @@ For a 1440p video with all three additional files from an imported timed transcr
 - Include any subset of `srt`, `vtt` and `txt`, such as `["txt"]` for just a transcript alongside the MP4. Omit `formats` or send `[]` for MP4 only.
 - For additional files, `audio` uses local Whisper on the finished audio. `markers` uses imported transcript phrases. Clawcut defaults to audio when available, then markers. All selected files share a folder and base name.
 
-Review returns `pending_review` for approval in Clawcut. Direct access waits for `exported` or `cancelled`. Allow enough time for rendering and local transcription in your client. Clawcut still asks before upscaling or replacing existing files. Check the returned `version`, `resolution`, `formats` and `remembered`. If `captionError` is true, the MP4 was saved without the additional files. Check **Export history** before retrying after a timeout.
+Review returns `pending_review` for approval in Clawcut. A destination supplied by the client or form expires after two minutes. If it expires, dismiss the review and request a new export. This deadline does not apply to the native Save dialog or limit rendering time. Direct access waits for `exported` or `cancelled`. Allow enough time for rendering and local transcription in your client. Clawcut still asks before upscaling or replacing existing files. Check the returned `version`, `resolution`, `formats` and `remembered`. If `captionError` is true, the MP4 was saved without the additional files. Check **Export history** before retrying after a timeout.
 
 ### Project commands
 

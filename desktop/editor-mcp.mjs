@@ -393,6 +393,8 @@ export function editorBridge(active, send, inspect, web) {
         if (!expires) {
           throw new EditorError("Finish the current export review first.");
         }
+        // Internal IPC metadata only. The client cannot choose the deadline.
+        call = { ...call, expires };
       }
       const opening = call.name === "open_project" || call.name === "create_project";
       const actor = createActor(editorRequest, { input: { session, request, name: call.name } });
