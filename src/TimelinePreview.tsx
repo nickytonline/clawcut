@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand";
 import { z } from "zod";
+import { useMachine } from "@xstate/react";
+import { previewSource } from "./preview-source";
 import { audioRows } from "./audio";
 import { fps, time } from "./model";
 import type { CardStyle, compile } from "./model";
@@ -100,8 +102,8 @@ function Source({
     const node = container.current;
     return () => node?.querySelectorAll<HTMLMediaElement>("video,audio").forEach(pause);
   }, []);
-  const [proxy, setProxy] = useState<"preparing" | "ready">();
-  const [failed, setFailed] = useState(false);
+  const [source, send] = useMachine(previewSource);
+  const proxy = clip.kind !== "image" && !source.matches("original");
   const active = at >= clip.start;
   const elapsed = Math.max(0, at - clip.start);
   const opacity = clipOpacity(clip, elapsed);
@@ -117,10 +119,10 @@ function Source({
     "data-track": clip.track,
     "data-offset": clip.offset,
     "data-end": clip.start + clip.frames,
-    onError: () => (proxy ? setFailed(true) : setProxy("preparing")),
+    onError: () => send({ type: proxy ? "PROXY_ERROR" : "SOURCE_ERROR" }),
     onLoadedData: () => {
       if (proxy) {
-        setProxy("ready");
+        send({ type: "PROXY_READY" });
       }
     },
   };
@@ -129,8 +131,8 @@ function Source({
       ref={container}
       className={"source " + clip.layout}
       data-active={active}
-      data-preparing={(proxy === "preparing" && !failed) || undefined}
-      data-failed={failed || undefined}
+      data-preparing={source.matches("preparing") || undefined}
+      data-failed={source.matches("failed") || undefined}
       aria-hidden={!active}
       style={{ opacity, visibility: active ? "visible" : "hidden" }}
     >
@@ -143,7 +145,7 @@ function Source({
           cardStyle={clip.cardStyle}
         />
       ) : clip.kind === "image" ? (
-        <img alt="" src={src} onError={() => setFailed(true)} />
+        <img alt="" src={src} onError={() => send({ type: "IMAGE_ERROR" })} />
       ) : audio ? (
         <audio {...media} data-volume={clip.track === "music" ? 0.18 : 1} />
       ) : (
