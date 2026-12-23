@@ -27,7 +27,8 @@ jobs:
         run: |
           docker info >/dev/null
           sudo loginctl enable-linger "$USER"
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
           sudo systemctl start "user@$(id -u).service"
           systemctl --user daemon-reload
           installer="$RUNNER_TEMP/openshell-install.sh"
@@ -41,5 +42,6 @@ jobs:
       - name: Stop the runner gateway
         if: always()
         run: |
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
           systemctl --user stop openshell-gateway
