@@ -3,6 +3,10 @@
 .AppleDouble
 .LSOverride
 
+# Swift camera helper
+/.build/
+/.swiftpm/
+
 # Python
 __pycache__/
 *.py[cod]
