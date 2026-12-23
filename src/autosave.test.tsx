@@ -232,3 +232,20 @@ it("pauses autosave when an external edit is detected", async () => {
   await advance(3000);
   expect(save).not.toHaveBeenCalled();
 });
+
+it("only retries a failed snapshot when re-enabled or edited", async () => {
+  const { save, command, edit, click } = await workspace();
+  save.mockRejectedValueOnce(Error("Disk full"));
+  await edit();
+  await advance(2100);
+  await command("forward");
+  await advance(2500);
+  expect(save).toHaveBeenCalledOnce();
+  await command("settings");
+  const toggle = 'dialog[aria-label="Global settings"] input[type="checkbox"]';
+  await click(toggle);
+  await advance(10);
+  await click(toggle);
+  await advance(2100);
+  expect(save).toHaveBeenCalledTimes(2);
+});
