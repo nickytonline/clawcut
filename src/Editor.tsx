@@ -96,6 +96,7 @@ import { useProjectSave } from "./useProjectSave";
 import { useMachine } from "@xstate/react";
 import { useVideoExport } from "./video-export";
 import { projectOperation, operationLabels } from "./project-operation";
+import { dialogEvent, editorDialog } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
 import { playback } from "./playback";
 import { agentReview } from "./agent-review";
@@ -184,7 +185,6 @@ export function Editor() {
   const [audioNotice, setAudioNotice] = useState("");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [revealCard, setRevealCard] = useState<string>();
-  const [assetId, setAssetId] = useState<string>();
   const [notice, sendNotice] = useMachine(noteNotice);
   const [error, fail] = useState("");
   const [compare, setCompare] = useState(0);
@@ -199,15 +199,20 @@ export function Editor() {
     configuring,
     sendExport,
   } = useVideoExport(id, p, fail, setCompare);
-  const [dialogName, setDialog] = useState("");
-  const modal = streams ? "audioStreams" : configuring ? "export" : dialogName;
-  function show(name: string) {
+  const [dialogs, sendDialog] = useMachine(editorDialog);
+  const openDialog = dialogs.context.dialog;
+  const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
+  const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
+  function show(name: string, target?: string) {
     if (name === "export") {
-      setDialog("");
+      sendDialog({ type: "CLOSE" });
       sendExport({ type: "CONFIGURE" });
-    } else {
+      return;
+    }
+    const event = name ? dialogEvent(name, target) : ({ type: "CLOSE" } as const);
+    if (event) {
       sendExport({ type: "CLOSE" });
-      setDialog(name);
+      sendDialog(event);
     }
   }
   const [tab, changeTab] = useState("Media");
@@ -740,7 +745,7 @@ export function Editor() {
       command(action);
     }
   }
-  function command(action: string) {
+  function command(action: string, target?: string) {
     if (action === "scrubAudio") {
       transport({ type: "TOGGLE_AUDIO" });
       return;
@@ -843,7 +848,7 @@ export function Editor() {
         }
         return;
       }
-      show(action);
+      show(action, target);
     } catch (error_) {
       fail(displayError(error_));
     }
@@ -1171,19 +1176,9 @@ export function Editor() {
             reveal={
               revealCard ? { id: revealCard, done: () => setRevealCard(undefined) } : undefined
             }
-            editCard={(id) => {
-              setAssetId(id);
-              command("editCard");
-            }}
+            editCard={(id) => command("editCard", id)}
             thumb={globalTab ? (a) => "cut://" + id + "/global/" + a.id + ".jpg" : thumb}
-            move={
-              id
-                ? (asset) => {
-                    setAssetId(asset.id);
-                    command("moveAsset");
-                  }
-                : undefined
-            }
+            move={id ? (asset) => command("moveAsset", asset.id) : undefined}
             promote={id ? (asset) => updateAssets({ action: "promoteAsset", asset }) : undefined}
             add={
               globalTab
@@ -1196,14 +1191,8 @@ export function Editor() {
                   }
                 : add
             }
-            rename={(asset) => {
-              setAssetId(asset.id);
-              command("renameAsset");
-            }}
-            remove={(asset) => {
-              setAssetId(asset.id);
-              command("removeAsset");
-            }}
+            rename={(asset) => command("renameAsset", asset.id)}
+            remove={(asset) => command("removeAsset", asset.id)}
             edit={edit}
             seek={seek}
             left={library.width}
