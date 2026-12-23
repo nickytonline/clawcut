@@ -2,48 +2,155 @@ import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { useMachine } from "@xstate/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { setup } from "xstate";
+import { useLayoutEffect } from "react";
+import { assertEvent, assign, fromPromise, setup, waitFor } from "xstate";
+import type { ActorRefFrom } from "xstate";
+import type { DesktopCommands } from "./desktop-ipc";
 import { z } from "zod";
 import { defaultExportResolution, reportSchema } from "./model";
-import type { ExportOptions, ExportResolution, Project } from "./model";
+import type { ExportResolution, Project } from "./model";
 
-// The dialog and MCP share a single export slot. Saving a preference keeps
-// the slot until the response can say whether the default actually changed.
-type ExportEvent = {
-  type: "CONFIGURE" | "CLOSE" | "START" | "RESET" | "CANCEL" | "FAIL" | "REMEMBER" | "DONE";
+type ExportCommand = DesktopCommands["export"];
+type Request = Pick<ExportCommand["input"], "options" | "mcp"> & { remember: boolean };
+type Job = {
+  render: () => Promise<ExportCommand["result"]>;
+  preference?: ExportResolution;
+  save: (resolution: ExportResolution) => Promise<ExportResolution>;
+  refresh: () => void;
+  fail: (message: string) => void;
 };
-export const videoExport = setup<Record<string, never>, ExportEvent>({}).createMachine({
+type Context = {
+  job?: Job;
+  report?: NonNullable<ExportCommand["result"]> & { remembered: boolean };
+  error?: Error;
+};
+type ExportEvent = { type: "CONFIGURE" | "CLOSE" | "RESET" } | { type: "START"; job: Job };
+
+function activeJob({ context }: { context: Context }) {
+  if (!context.job) {
+    throw Error("Missing export.");
+  }
+  return context.job;
+}
+
+// The dialog and MCP share a single export slot. Keep it until the response
+// can say whether the requested default actually changed.
+export const videoExport = setup({
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
+  types: {} as { context: Context; events: ExportEvent },
+  actors: {
+    render: fromPromise(({ input }: { input: Job }) => input.render()),
+    remember: fromPromise(({ input }: { input: Job }) => {
+      if (!input.preference) {
+        throw Error("Missing export resolution.");
+      }
+      return input.save(input.preference);
+    }),
+  },
+  actions: {
+    clear: assign({ job: undefined, report: undefined, error: undefined }),
+    exported: ({ context: { job, report } }) => {
+      job?.refresh();
+      const warnings = [];
+      if (report?.captionError) {
+        warnings.push("MP4 saved without additional files. " + report.captionError);
+      }
+      if (job?.preference && !report?.remembered) {
+        warnings.push("Video exported, but the default resolution couldn’t be saved.");
+      }
+      if (warnings.length) {
+        job?.fail(warnings.join(" "));
+      }
+    },
+  },
+}).createMachine({
   context: {},
   initial: "available",
+  on: { RESET: ".available.idle" },
   states: {
     available: {
       initial: "idle",
       states: {
-        idle: {},
-        exported: { after: { 3000: "idle" } },
-        failed: {},
+        idle: { entry: "clear" },
+        exported: {
+          entry: ["exported", assign({ job: undefined })],
+          after: { 3000: "idle" },
+        },
+        failed: { entry: assign({ job: undefined }) },
       },
-      on: { CONFIGURE: "configuring", START: "rendering", RESET: ".idle" },
+      on: { CONFIGURE: "configuring", START: "rendering" },
     },
-    configuring: { on: { START: "rendering", CLOSE: "available", RESET: "available" } },
+    configuring: { entry: "clear", on: { START: "rendering", CLOSE: "available" } },
     rendering: {
       tags: "busy",
-      on: {
-        CANCEL: "available",
-        FAIL: "available.failed",
-        REMEMBER: "remembering",
-        DONE: "available.exported",
+      entry: assign(({ event }) => {
+        assertEvent(event, "START");
+        return { job: event.job, report: undefined, error: undefined };
+      }),
+      invoke: {
+        src: "render",
+        input: activeJob,
+        onDone: [
+          { guard: ({ event }) => event.output === null, target: "available.idle" },
+          {
+            target: "rendered",
+            actions: assign({
+              report: ({ event }) =>
+                event.output ? { ...event.output, remembered: false } : undefined,
+            }),
+          },
+        ],
+        onError: {
+          target: "available.failed",
+          actions: [
+            assign({
+              error: ({ event }) =>
+                event.error instanceof Error ? event.error : Error(String(event.error)),
+            }),
+            ({ context }) => {
+              // A failed destination copy can still leave a version in history.
+              context.job?.refresh();
+              context.job?.fail(context.error?.message ?? "Export failed.");
+            },
+          ],
+        },
       },
     },
-    remembering: { tags: "busy", on: { DONE: "available.exported" } },
+    rendered: {
+      always: [
+        { guard: ({ context }) => !!context.job?.preference, target: "remembering" },
+        { target: "available.exported" },
+      ],
+    },
+    remembering: {
+      tags: "busy",
+      invoke: {
+        src: "remember",
+        input: activeJob,
+        onDone: {
+          target: "available.exported",
+          actions: assign({
+            report: ({ context }) => context.report && { ...context.report, remembered: true },
+          }),
+        },
+        onError: "available.exported",
+      },
+    },
   },
 });
 
-type Request = {
-  options: ExportOptions;
-  remember: boolean;
-  mcp?: { request: string; revision: string };
-};
+export async function runVideoExport(actor: ActorRefFrom<typeof videoExport>, job: Job) {
+  const event = { type: "START", job } as const;
+  if (!actor.getSnapshot().can(event)) {
+    throw Error("An export is already in progress.");
+  }
+  actor.send(event);
+  const { context } = await waitFor(actor, (state) => state.matches("available"));
+  if (context.error) {
+    throw context.error;
+  }
+  return context.report ?? null;
+}
 
 export function useVideoExport(
   id: string | undefined,
@@ -53,6 +160,8 @@ export function useVideoExport(
 ) {
   const client = useQueryClient();
   const [state, send, actor] = useMachine(videoExport);
+  // Release callers on session changes and before React disconnects the actor.
+  useLayoutEffect(() => () => send({ type: "RESET" }), [id, send]);
   const reports = useQuery({
     queryKey: ["reports", id],
     enabled: Boolean(id),
@@ -66,6 +175,8 @@ export function useVideoExport(
   });
   const resolution = useDeviceSettings((settings) => settings.exportResolution);
   const saveResolution = useMutation({
+    // Global settings can be edited while a render is running.
+    scope: { id: "exportResolution" },
     mutationFn: async (value: ExportResolution) =>
       z
         .literal(value)
@@ -74,56 +185,27 @@ export function useVideoExport(
   });
   const preferredResolution = resolution.data ?? defaultExportResolution;
   const render = useMutation({
-    mutationFn: async ({ options, remember, mcp }: Request) => {
-      const report = reportSchema
+    gcTime: 0,
+    retry: false,
+    mutationFn: async (input: ExportCommand["input"]) =>
+      reportSchema
         .extend({ filename: z.string().optional() })
         .nullable()
-        .parse(
-          await window.desktop.invoke("export", {
-            id: sessionId(id),
-            project,
-            options,
-            ...(mcp ? { mcp } : null),
-          }),
-        );
-      if (!report) {
-        return null;
-      }
-      let remembered = false;
-      if (remember && options.resolution) {
-        send({ type: "REMEMBER" });
-        try {
-          await saveResolution.mutateAsync(options.resolution);
-          remembered = true;
-        } catch {
-          fail("Video exported, but the default resolution couldn’t be saved.");
-        }
-      }
-      return { ...report, remembered };
-    },
-    onSettled: (report) => {
-      // Cancellation creates no version. A failed copy can still leave a
-      // completed render in the project's history.
-      if (report === null) {
-        send({ type: "CANCEL" });
-        return;
-      }
-      send({ type: report ? "DONE" : "FAIL" });
-      void reports.refetch();
-      resetHistory(0);
-      if (report?.captionError) {
-        fail("MP4 saved without additional files. " + report.captionError);
-      }
-    },
-    onError: (e) => fail(e.message),
+        .parse(await window.desktop.invoke("export", input)),
   });
 
-  async function startExport(request: Request) {
-    if (!actor.getSnapshot().can({ type: "START" })) {
-      throw Error("An export is already in progress.");
-    }
-    send({ type: "START" });
-    return render.mutateAsync(request);
+  function startExport({ options, remember, mcp }: Request) {
+    return runVideoExport(actor, {
+      render: () =>
+        render.mutateAsync({ id: sessionId(id), project, options, ...(mcp ? { mcp } : null) }),
+      preference: remember ? options.resolution : undefined,
+      save: saveResolution.mutateAsync,
+      refresh: () => {
+        void reports.refetch();
+        resetHistory(0);
+      },
+      fail,
+    });
   }
   return {
     reports,
