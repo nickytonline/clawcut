@@ -1,3 +1,4 @@
+import { sessionJobs } from "./session-jobs.mjs";
 import { chatgptModels, chatgptSetupError } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
@@ -131,10 +132,9 @@ async function read(root, name) {
   return fs.readFile(await inside(root, name), "utf8");
 }
 async function save(s, p) {
-  if (s.saving) {
+  if (!sessionJobs(s).begin("SAVE")) {
     throw Error("Save in progress");
   }
-  s.saving = true;
   try {
     const next = JSON.stringify(p, null, 2) + "\n";
     const file = path.join(s.root, "project.json");
@@ -155,7 +155,7 @@ async function save(s, p) {
     }
     s.raw = next;
   } finally {
-    s.saving = false;
+    sessionJobs(s).send({ type: "SAVED" });
   }
 }
 const retiring = new Set();
@@ -168,8 +168,7 @@ function retire() {
   bridge.clearUpload(previous);
   bridge.clearExport(previous);
   previous.log.record("Clawcut", "project.closed", "Project closed");
-  previous.asking?.controller.abort();
-  previous.clipJob?.controller.abort();
+  sessionJobs(previous).close();
   previous.scrubAudio?.abort();
   previous.playback.close();
   previous.globalPlayback?.close();
@@ -199,16 +198,7 @@ function syncSkills(s, items) {
 }
 
 function checkSwitch(expected) {
-  if (
-    expected &&
-    (session !== expected ||
-      dirty ||
-      expected.asking ||
-      expected.saving ||
-      expected.exporting ||
-      expected.clipJob ||
-      expected.restarting)
-  ) {
+  if (expected && (session !== expected || dirty || sessionJobs(expected).blocksSwitch)) {
     throw Error("The project changed or is busy.");
   }
 }
@@ -695,7 +685,7 @@ async function webTurn(
     call = { name: webTool, arguments: intent.arguments };
   }
   current();
-  s.asking.label = "OpenShell web request";
+  sessionJobs(s).send({ type: "LABEL", label: "OpenShell web request" });
   s.pendingImage = undefined;
   s.pendingAnimation = undefined;
   const result = await web(s, call, signal, log);
@@ -774,7 +764,7 @@ async function webTurn(
           throw Error("Connect ChatGPT and choose an available model.");
         }
         current();
-        s.asking.label = provider;
+        sessionJobs(s).send({ type: "LABEL", label: provider });
         const brief = await s.agent.ask(prompt, remote, model, {
           signal,
           log,
@@ -832,7 +822,7 @@ async function webTurn(
 // can accept by request ID only, never supply a filesystem path.
 async function addImage(s, request) {
   const image = s.pendingImage;
-  if (!image || image.request !== request || s.restarting || s.asking) {
+  if (!image || image.request !== request || sessionJobs(s).restarting || sessionJobs(s).asking) {
     throw Error("Media proposal expired. Ask again to refresh.");
   }
   s.pendingImage = undefined;
@@ -845,8 +835,8 @@ async function addAnimation(s, data) {
   if (
     !pending ||
     pending.request !== data.request ||
-    s.asking ||
-    s.restarting ||
+    sessionJobs(s).asking ||
+    sessionJobs(s).restarting ||
     Boolean(pending.assets) !== (data.replace !== undefined) ||
     JSON.stringify(projectSchema.parse(data.project)) !== pending.base
   ) {
@@ -1162,7 +1152,7 @@ async function request(event, action, data) {
       }
       return {
         stream: s.log.openShell(),
-        status: s.restarting ? "starting" : s.agent.status(),
+        status: sessionJobs(s).restarting ? "starting" : s.agent.status(),
         archiveFailed: files.failed,
       };
     }
@@ -1172,7 +1162,7 @@ async function request(event, action, data) {
       case "projectLogs":
         return {
           entries: s.log.entries,
-          status: s.restarting ? "starting" : s.agent.status(),
+          status: sessionJobs(s).restarting ? "starting" : s.agent.status(),
           archiveFailed: files.failed,
         };
       case "logDetail":
@@ -1320,9 +1310,7 @@ async function request(event, action, data) {
       return enabled;
     }
     case "dismissClipEdit":
-      if (s.clipJob?.request === data.request) {
-        s.clipJob.controller.abort();
-      }
+      sessionJobs(s).send({ type: "CANCEL_PREVIEW", request: data.request });
       if (s.mcpPreview?.request === data.request) {
         s.mcpPreview = undefined;
       }
@@ -1341,9 +1329,7 @@ async function request(event, action, data) {
       bridge.reply(s, data.request, data.value);
       return;
     case "cancelAsk":
-      if (s.asking && s.asking.request === data.request) {
-        s.asking.controller.abort();
-      }
+      sessionJobs(s).send({ type: "CANCEL_ASK", request: data.request });
       return;
     case "chatgptModels":
       return chatgptModels(s.root);
@@ -1387,10 +1373,9 @@ async function request(event, action, data) {
     case "skills":
       return syncSkills(s, await loadSkills(s.root, app.getPath("userData")));
     case "updateSkills": {
-      if (s.savingSkills || s.asking) {
+      if (!sessionJobs(s).begin("UPDATE_SKILLS")) {
         throw Error("Wait for the current request to finish.");
       }
-      s.savingSkills = true;
       try {
         let picked;
         if (data.change?.action === "saveDraft") {
@@ -1422,17 +1407,16 @@ async function request(event, action, data) {
         });
         return syncSkills(s, items);
       } finally {
-        s.savingSkills = false;
+        sessionJobs(s).send({ type: "SKILLS_DONE" });
       }
     }
     case "projectSettings":
       return agentSettings(s);
     case "allowDomain":
     case "saveProjectSettings": {
-      if (s.asking || s.restarting || s.webBusy) {
+      if (!sessionJobs(s).begin("RESTART")) {
         throw Error("Wait for the current agent request to finish.");
       }
-      s.restarting = true;
       try {
         const userData = app.getPath("userData");
         let domains = data.domains;
@@ -1476,14 +1460,16 @@ async function request(event, action, data) {
         startAgent(s);
         return action === "allowDomain" ? "applied" : await agentSettings(s);
       } finally {
-        s.restarting = false;
+        sessionJobs(s).send({ type: "RESTARTED" });
       }
     }
-    case "agentStatus":
-      if (s.asking) {
-        return { request: s.asking.request, label: s.asking.label };
+    case "agentStatus": {
+      const { asking, restarting } = sessionJobs(s);
+      if (asking) {
+        return { request: asking.request, label: asking.label };
       }
-      return s.restarting ? "restarting" : s.agent.status();
+      return restarting ? "restarting" : s.agent.status();
+    }
     case "chooseModel": {
       const modelChoice = preferredModel.parse(data.choice);
       await updateSettings({ modelChoice });
@@ -1528,7 +1514,7 @@ async function request(event, action, data) {
       dirty = z.boolean().parse(data.value);
       return;
     case "changed":
-      return !s.saving && s.raw !== (await read(s.root, "project.json"));
+      return !sessionJobs(s).saving && s.raw !== (await read(s.root, "project.json"));
     case "reload": {
       s.pendingAnimation = undefined;
       s.pendingImage = undefined;
@@ -1607,16 +1593,13 @@ async function request(event, action, data) {
     const { clipId, script } = composing ? {} : proposeClipEdit.shape.arguments.parse(data.edit);
     const request = z.uuid().parse(data.request);
     const clip = compile(p).clips.find((c) => c.id === clipId);
+    const controller = new AbortController();
     if (
       (!composing && (!clip || !["image", "video"].includes(clip.kind) || clip.frames > 300)) ||
-      s.asking ||
-      s.clipJob ||
-      s.restarting
+      !sessionJobs(s).begin("PREVIEW", { controller, request })
     ) {
       throw Error("Choose an available visual clip up to ten seconds.");
     }
-    const controller = new AbortController();
-    s.clipJob = { controller, request };
     s.mcpPreview = undefined;
     try {
       const result = composing
@@ -1638,13 +1621,13 @@ async function request(event, action, data) {
       s.mcpPreview = result;
       return composing ? result.preview : true;
     } finally {
-      s.clipJob = undefined;
+      sessionJobs(s).send({ type: "RENDERED" });
     }
   }
   if (action === "compareClip") {
     const clip = compile(p).clips.find((c) => c.id === data.clipId);
     const start = z.int().nonnegative().parse(data.start);
-    if (!clip || !["image", "video"].includes(clip.kind) || start >= clip.frames || s.comparing) {
+    if (!clip || !["image", "video"].includes(clip.kind) || start >= clip.frames) {
       throw Error("Select an available picture.");
     }
     let after, render;
@@ -1673,7 +1656,9 @@ async function request(event, action, data) {
       }
       after = compile(next).clips.find((c) => c.id === clip.id);
     }
-    s.comparing = true;
+    if (!sessionJobs(s).begin("COMPARE")) {
+      throw Error("Wait for the current comparison.");
+    }
     try {
       const pairs = await worker(
         s,
@@ -1685,16 +1670,18 @@ async function request(event, action, data) {
       }
       return pairs;
     } finally {
-      s.comparing = false;
+      sessionJobs(s).send({ type: "COMPARED" });
     }
   }
   if (action === "compareOpening") {
     const clip = compile(p).clips.find((item) => item.id === data.clipId);
     const frames = z.int().min(0).max(30).parse(data.frames);
-    if (!clip || clip.kind !== "video" || frames >= clip.frames || s.comparing) {
+    if (!clip || clip.kind !== "video" || frames >= clip.frames) {
       throw Error("Choose an available opening frame on a video clip.");
     }
-    s.comparing = true;
+    if (!sessionJobs(s).begin("COMPARE")) {
+      throw Error("Wait for the current comparison.");
+    }
     try {
       const result = await worker(
         s,
@@ -1706,7 +1693,7 @@ async function request(event, action, data) {
       }
       return result;
     } finally {
-      s.comparing = false;
+      sessionJobs(s).send({ type: "COMPARED" });
     }
   }
   if (action === "save") {
@@ -1727,20 +1714,20 @@ async function request(event, action, data) {
     if (remote === true && model !== "gpt-4.1-mini") {
       throw Error("Choose an available OpenAI API model.");
     }
-    if (s.clipJob) {
-      throw Error("Finish the current clip preview first.");
-    }
-    if (s.asking) {
-      throw Error(s.asking.label + " is still working. Wait or cancel the active request.");
-    }
-    if (s.restarting) {
-      throw Error("The agent is restarting. Try again when it’s ready.");
-    }
     const request = mediaJob.shape.request.parse(data.request);
     const controller = new AbortController();
     const providerLabel = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI API" : "Ollama";
     // Register before the first await so Stop also covers request preparation.
-    s.asking = { request, controller, label: providerLabel + " · " + model };
+    const jobs = sessionJobs(s);
+    if (!jobs.begin("ASK", { request, controller, label: providerLabel + " · " + model })) {
+      if (jobs.rendering) {
+        throw Error("Finish the current clip preview first.");
+      }
+      if (jobs.asking) {
+        throw Error(jobs.asking.label + " is still working. Wait or cancel the active request.");
+      }
+      throw Error("The agent is restarting. Try again when it’s ready.");
+    }
     const log = s.log.request();
     const started = performance.now();
     try {
@@ -1871,11 +1858,11 @@ async function request(event, action, data) {
             ? "Local skill"
             : "Local opening repair";
       if (audio || repair || inspecting) {
-        s.asking.label = localLabel;
+        jobs.send({ type: "LABEL", label: localLabel });
       } else if (placement) {
-        s.asking.label = "Local asset";
+        jobs.send({ type: "LABEL", label: "Local asset" });
       } else if (direct) {
-        s.asking.label = "Local trim";
+        jobs.send({ type: "LABEL", label: "Local trim" });
       }
       log.record(
         "Clawcut",
@@ -1965,8 +1952,8 @@ async function request(event, action, data) {
       };
       let inspection;
       if (inspecting || custom) {
-        const label = s.asking.label;
-        s.asking.label = "Inspecting clip locally";
+        const label = jobs.asking.label;
+        jobs.send({ type: "LABEL", label: "Inspecting clip locally" });
         try {
           inspection = await inspectClip(
             p,
@@ -1990,7 +1977,7 @@ async function request(event, action, data) {
             "warn",
           );
         } finally {
-          s.asking.label = label;
+          jobs.send({ type: "LABEL", label });
         }
         controller.signal.throwIfAborted();
         if (session !== s) {
@@ -2010,7 +1997,7 @@ async function request(event, action, data) {
         if (session !== s) {
           throw Error("Project changed.");
         }
-        s.asking.label = label;
+        jobs.send({ type: "LABEL", label });
       };
       const tools = {
         status,
@@ -2299,14 +2286,13 @@ async function request(event, action, data) {
       throw error;
     } finally {
       controller.abort();
-      s.asking = undefined;
+      jobs.send({ type: "ANSWERED" });
     }
   }
   if (action === "export") {
-    if (s.exporting) {
+    if (!sessionJobs(s).begin("EXPORT")) {
       throw Error("Wait for the export to finish.");
     }
-    s.exporting = true;
     try {
       const { resolution, ...options } = exportOptions.parse(
         data.options === undefined ? { formats: [], source: "audio" } : data.options,
@@ -2319,7 +2305,7 @@ async function request(event, action, data) {
         : undefined;
       return await exportVideo(s, p, compile(p, size), options, destination);
     } finally {
-      s.exporting = false;
+      sessionJobs(s).send({ type: "EXPORTED" });
     }
   }
   throw Error("Unknown action");
@@ -2431,7 +2417,7 @@ app
     if (development) {
       process.on("message", (message) => {
         // Only the dev launcher interprets this exit code as a restart.
-        if (message === "restart" && session?.asking) {
+        if (message === "restart" && session && sessionJobs(session).asking) {
           process.stderr.write(
             "Skipping development restart during an active agent request. Save a desktop source file again when ready.\n",
           );

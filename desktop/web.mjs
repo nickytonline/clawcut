@@ -1,3 +1,4 @@
+import { sessionJobs } from "./session-jobs.mjs";
 import { z } from "zod";
 import { domainName, searchHost, webSources } from "../out/domains.js";
 import { projectNetwork } from "./project-network.mjs";
@@ -206,14 +207,14 @@ export function projectWeb(active, userData, worker) {
     const agent = session.agent;
     const check = () => {
       signal.throwIfAborted();
-      if (session !== active() || agent !== session.agent || session.restarting) {
+      if (session !== active() || agent !== session.agent || sessionJobs(session).restarting) {
         throw new WebError("Project or permissions changed. Retry when the agent is ready.");
       }
     };
-    if (session.webBusy) {
+    check();
+    if (!sessionJobs(session).begin("WEB")) {
       throw new WebError("Wait for the current web request to finish.");
     }
-    session.webBusy = true;
     try {
       for (let hop = 0; hop <= 3; hop++) {
         if (!url) {
@@ -308,7 +309,7 @@ export function projectWeb(active, userData, worker) {
         "OpenShell could not finish this web request. Check the project agent and retry.",
       );
     } finally {
-      session.webBusy = false;
+      sessionJobs(session).send({ type: "WEB_DONE" });
     }
   };
 }
