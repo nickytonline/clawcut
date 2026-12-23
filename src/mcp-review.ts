@@ -67,8 +67,12 @@ export const access = {
 };
 export type Access = keyof typeof access;
 
-type Context = {
+type AccessSettings = {
   session: string;
+  readAlways: () => Promise<boolean>;
+  setAlways: (allow: boolean) => Promise<void>;
+};
+type Context = AccessSettings & {
   mode: Access;
   next?: Access;
   pending?: Review;
@@ -87,14 +91,11 @@ type Event =
 export const mcpReview = setup({
   // XState infers context and events from its type-only setup field.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
-  types: {} as { context: Context; input: string; events: Event },
+  types: {} as { context: Context; input: AccessSettings; events: Event },
   actors: {
-    settings: fromPromise(async (): Promise<Access> => {
-      const settings = await window.desktop.invoke("settings");
-      return z.object({ mcpAlways: z.literal(true) }).safeParse(settings).success
-        ? "always"
-        : "review";
-    }),
+    settings: fromPromise(async ({ input }: { input: AccessSettings }): Promise<Access> =>
+      (await input.readAlways()) ? "always" : "review",
+    ),
     preview: fromPromise(async ({ input }: { input: Context & { project: Project } }) => {
       const { pending, session, project } = input;
       if (!pending) {
@@ -127,10 +128,7 @@ export const mcpReview = setup({
     saveAccess: fromPromise(async ({ input }: { input: Context & { next: Access } }) => {
       const allow = input.next === "always";
       if (allow !== (input.mode === "always")) {
-        const result = await window.desktop.invoke("setMcpAlways", { id: input.session, allow });
-        if (result !== allow) {
-          throw Error("Access change failed");
-        }
+        await input.setAlways(allow);
       }
       return input.next;
     }),
@@ -147,13 +145,14 @@ export const mcpReview = setup({
         : 0,
   },
 }).createMachine({
-  context: ({ input }) => ({ session: input, mode: "review" }),
+  context: ({ input }) => ({ ...input, mode: "review" }),
   initial: "loading",
   states: {
     loading: {
       on: { DISMISS: {} },
       invoke: {
         src: "settings",
+        input: ({ context }) => context,
         onDone: { target: "idle", actions: assign({ mode: ({ event }) => event.output }) },
         onError: "idle",
       },

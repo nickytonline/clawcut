@@ -1,3 +1,10 @@
+import { loggingSettings } from "./device-settings";
+import {
+  settingsQuery,
+  useDeviceSettings,
+  updateSettingsCache,
+  useFolderSettings,
+} from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
@@ -98,14 +105,14 @@ import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
-const loggingSettings = z.object({ level: logLevel, overridden: z.boolean() });
 
-function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings> }) {
+function LogLevelSetting({ current }: { current: z.infer<typeof loggingSettings> }) {
+  const client = useQueryClient();
   const save = useMutation({
     mutationFn: async (level: z.infer<typeof logLevel>) =>
       loggingSettings.parse(await window.desktop.invoke("setLogLevel", { level })),
+    onSuccess: (logging) => updateSettingsCache(client, { logging }),
   });
-  const current = save.data ?? initial;
   return (
     <section className="mt-5 border-t border-(--line) pt-4">
       <label className="row font-semibold">
@@ -197,9 +204,8 @@ export function Editor() {
     }
   }
   const [tab, changeTab] = useState("Media");
-  const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
-  const [globalFolder, setGlobalFolder] = useState("");
-  const [logging, setLogging] = useState<z.infer<typeof loggingSettings>>();
+  const settings = useDeviceSettings((value) => value, modal === "settings");
+  const folders = useFolderSettings();
   const library = useSidebar(272);
   const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
   const agentLeft = layout === "left";
@@ -520,34 +526,13 @@ export function Editor() {
       return;
     }
     if (action === "settings") {
-      const settings = z
-        .object({
-          projectsDirectory: z.string(),
-          globalAssetsDirectory: z.string(),
-          logging: loggingSettings,
-        })
-        .parse(await desktop.invoke("settings"));
-      setProjectsDirectory(settings.projectsDirectory);
-      setGlobalFolder(settings.globalAssetsDirectory);
-      setLogging(settings.logging);
+      await client.fetchQuery(settingsQuery);
       show("settings");
       return;
     }
-    if (action === "chooseGlobalAssetsDirectory") {
+    if (action === "chooseProjectsDirectory" || action === "chooseGlobalAssetsDirectory") {
       fail("");
-      const folder = z.string().parse(await desktop.invoke(action));
-      if (folder !== globalFolder) {
-        setGlobalFolder(folder);
-        await client.resetQueries({ queryKey: ["globalAssets"] });
-        await client.resetQueries({ queryKey: ["projectSettings"] });
-      }
-      return;
-    }
-    if (action === "chooseProjectsDirectory") {
-      const settings = z
-        .object({ projectsDirectory: z.string() })
-        .parse(await desktop.invoke(action));
-      setProjectsDirectory(settings.projectsDirectory);
+      await folders.mutateAsync(action);
       return;
     }
     if (!id && !["new", "open"].includes(action)) {
@@ -1499,12 +1484,12 @@ export function Editor() {
             {[
               {
                 label: "Projects folder",
-                path: projectsDirectory,
+                path: settings.data?.projectsDirectory ?? "",
                 action: "chooseProjectsDirectory",
               },
               {
                 label: "Global assets folder",
-                path: globalFolder,
+                path: settings.data?.globalAssetsDirectory ?? "",
                 action: "chooseGlobalAssetsDirectory",
               },
             ].map(({ label, path, action }) => (
@@ -1518,8 +1503,9 @@ export function Editor() {
                     className="soft"
                     aria-label={"Choose " + label.toLowerCase()}
                     disabled={
-                      action === "chooseGlobalAssetsDirectory" &&
-                      (!!agentRequest || !!proposal || !!busy)
+                      folders.isPending ||
+                      (action === "chooseGlobalAssetsDirectory" &&
+                        (!!agentRequest || !!proposal || !!busy))
                     }
                     onClick={() =>
                       void files(action).catch((error_: unknown) => fail(displayError(error_)))
@@ -1590,7 +1576,7 @@ export function Editor() {
               </label>
               {saveResolution.isError && <p role="alert">Couldn’t save the export resolution.</p>}
             </section>
-            {logging && <LogLevelSetting initial={logging} />}
+            {settings.data && <LogLevelSetting current={settings.data.logging} />}
           </>,
         )}
       {modal === "desktop" &&

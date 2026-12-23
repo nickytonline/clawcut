@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
+import { useMcpAccessSettings } from "./settings-query";
 import { useEditorMcpBridge } from "./useEditorMcpBridge";
 import { access, mcpReview } from "./mcp-review";
 import type { Access, Review } from "./mcp-review";
@@ -72,11 +73,12 @@ export function EditorMcp({
 }) {
   const client = useQueryClient();
   const [choosing, setChoosing] = useState(false);
+  const accessSettings = useMcpAccessSettings(session);
   const [state, send, actor] = useMachine(
     mcpReview.provide({
       actions: { showAccess: () => setChoosing(true), accessSaved: () => setChoosing(false) },
     }),
-    { input: session },
+    { input: { session, ...accessSettings } },
   );
   const { mode, pending, error, sequence } = state.context;
   const loading = state.matches("loading");

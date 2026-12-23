@@ -2,7 +2,7 @@ import { createActor, fromPromise, waitFor } from "xstate";
 import { expect, it, vi } from "vite-plus/test";
 import { mcpReview } from "./mcp-review";
 import type { CompositionPreview } from "./composition";
-import type { Access, Review } from "./mcp-review";
+import type { Review } from "./mcp-review";
 import { sample } from "./sample";
 
 const item: Review = {
@@ -18,14 +18,13 @@ async function start(preview = Promise.resolve()) {
   const actor = createActor(
     mcpReview.provide({
       actors: {
-        settings: fromPromise(async (): Promise<Access> => "review"),
         preview: fromPromise(async (): Promise<CompositionPreview | undefined> => {
           await preview;
           return undefined;
         }),
       },
     }),
-    { input: "session" },
+    { input: { session: "session", readAlways: async () => false, setAlways: async () => {} } },
   ).start();
   await waitFor(actor, (s) => s.matches("idle"));
   actor.send({ type: "REVIEW", item });

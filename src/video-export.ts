@@ -1,9 +1,10 @@
+import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { useMachine } from "@xstate/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { setup } from "xstate";
 import { z } from "zod";
-import { defaultExportResolution, exportResolution, reportSchema } from "./model";
+import { defaultExportResolution, reportSchema } from "./model";
 import type { ExportOptions, ExportResolution, Project } from "./model";
 
 // The dialog and MCP share a single export slot. Saving a preference keeps
@@ -58,24 +59,14 @@ export function useVideoExport(
     queryFn: async () =>
       z.array(reportSchema).parse(await window.desktop.invoke("reports", { id: sessionId(id) })),
   });
-  const resolution = useQuery({
-    queryKey: ["exportResolution"],
-    enabled: !!window.desktop,
-    networkMode: "always",
-    retry: false,
-    staleTime: Infinity,
-    queryFn: async () =>
-      z
-        .object({ exportResolution: exportResolution.default(defaultExportResolution) })
-        .parse(await window.desktop.invoke("settings")).exportResolution,
-  });
+  const resolution = useDeviceSettings((settings) => settings.exportResolution);
   const saveResolution = useMutation({
     networkMode: "always",
     mutationFn: async (value: ExportResolution) =>
-      exportResolution.parse(
-        await window.desktop.invoke("setExportResolution", { resolution: value }),
-      ),
-    onSuccess: (value) => client.setQueryData(["exportResolution"], value),
+      z
+        .literal(value)
+        .parse(await window.desktop.invoke("setExportResolution", { resolution: value })),
+    onSuccess: (value) => updateSettingsCache(client, { exportResolution: value }),
   });
   const preferredResolution = resolution.data ?? defaultExportResolution;
   const render = useMutation({

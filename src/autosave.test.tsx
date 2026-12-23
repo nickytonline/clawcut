@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
+import { settingsQuery } from "./settings-query";
 import { Editor } from "./Editor";
 import { sample } from "./sample";
 import type { Project } from "./model";
@@ -22,6 +23,7 @@ async function workspace(autosave = true, changed = false) {
   };
   const save = vi.fn<(project: Project) => Promise<void>>().mockResolvedValue(undefined);
   const dirty = vi.fn();
+  const readSettings = vi.fn();
   const preference = vi.fn((enabled: boolean) => enabled);
   let dispatch!: (action: string) => void;
   vi.stubGlobal("desktop", {
@@ -35,7 +37,9 @@ async function workspace(autosave = true, changed = false) {
         case "open":
           return { id: action, project: sample() };
         case "settings":
+          readSettings();
           return {
+            exportResolution: "4K",
             autosave,
             projectsDirectory: "/demo",
             globalAssetsDirectory: "/demo/global-assets",
@@ -82,7 +86,7 @@ async function workspace(autosave = true, changed = false) {
     act(async () => el.querySelector<HTMLElement>(selector)!.click());
   const command = (action: string) => act(async () => dispatch(action));
   const edit = () => click(".ratio");
-  return { el, save, preference, dirty, click, command, edit };
+  return { el, save, preference, dirty, click, command, edit, readSettings, client };
 }
 
 let cleanup: () => Promise<void>;
@@ -91,6 +95,26 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("shares device settings across consumers, changes and project switches", async () => {
+  const { readSettings, client, command, click } = await workspace();
+  await command("settings");
+  await click('[aria-label="Choose global assets folder"]');
+  await advance(5);
+  await click('dialog[aria-label="Global settings"] input[type="checkbox"]');
+  await advance(5);
+  expect(client.getQueryData(settingsQuery.queryKey)).toMatchObject({
+    autosave: false,
+    exportResolution: "4K",
+    globalAssetsDirectory: "/shared",
+    projectsDirectory: "/demo",
+  });
+  await click('dialog[aria-label="Global settings"] button[aria-label="Close"]');
+  await command("open");
+  await advance(5);
+  await command("settings");
+  expect(readSettings).toHaveBeenCalledTimes(1);
 });
 
 it("debounces committed edits without saving or postponing for playhead changes", async () => {
@@ -130,6 +154,7 @@ it("shows and switches the global library in device settings without editing the
   );
   expect(folder.value).toBe("/demo/global-assets");
   await click('[aria-label="Choose global assets folder"]');
+  await advance(1);
   expect(folder.value).toBe("/shared");
   await advance(3000);
   expect(save).not.toHaveBeenCalled();

@@ -1,12 +1,11 @@
+import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { useEffect, useRef, useState } from "react";
 import { useMachine } from "@xstate/react";
 import { assign, setup } from "xstate";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import type { Project } from "./model";
-
-const preferenceKey = ["autosave"];
 
 type SaveEvent =
   | { type: "SCHEDULE"; project: Project; write: () => void }
@@ -60,22 +59,12 @@ export function useProjectSave(
   fail: (message: string) => void,
 ) {
   const client = useQueryClient();
-  const preference = useQuery({
-    queryKey: preferenceKey,
-    enabled: !!window.desktop,
-    networkMode: "always",
-    staleTime: Infinity,
-    retry: false,
-    queryFn: async () =>
-      z
-        .object({ autosave: z.boolean().default(true) })
-        .parse(await window.desktop.invoke("settings")).autosave,
-  });
+  const preference = useDeviceSettings((settings) => settings.autosave);
   const toggle = useMutation({
     networkMode: "always",
     mutationFn: async (enabled: boolean) =>
       z.literal(enabled).parse(await window.desktop.invoke("setAutosave", { enabled })),
-    onSuccess: (enabled) => client.setQueryData(preferenceKey, enabled),
+    onSuccess: (enabled) => updateSettingsCache(client, { autosave: enabled }),
   });
   const [saved, setSaved] = useState(project);
   const active = useRef<Promise<Project> | null>(null);

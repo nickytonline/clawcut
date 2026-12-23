@@ -1,3 +1,4 @@
+import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { Tabs } from "@base-ui/react/tabs";
 import { useState } from "react";
@@ -8,24 +9,15 @@ import { modelName } from "./model";
 
 export function useModelPreference(id?: string) {
   const client = useQueryClient();
-  const preference = useQuery({
-    queryKey: ["preferredModel"],
-    enabled: Boolean(id),
-    retry: false,
-    queryFn: async () => {
-      const settings = z
-        .object({ modelChoice: z.string().optional() })
-        .parse(await window.desktop.invoke("settings"));
-      return settings.modelChoice ?? "";
-    },
-  });
+  const preference = useDeviceSettings((settings) => settings.modelChoice ?? "", !!id);
   const saveChoice = useMutation({
     scope: { id: "preferredModel" },
+    networkMode: "always",
     mutationFn: async (choice: string) =>
       z
         .literal(choice)
         .parse(await window.desktop.invoke("chooseModel", { id: sessionId(id), choice })),
-    onSuccess: (choice) => client.setQueryData(["preferredModel"], choice),
+    onSuccess: (choice) => updateSettingsCache(client, { modelChoice: choice }),
   });
   const [selection, choose] = useState<{ id?: string; value: string }>();
   const choice = selection && selection.id === id ? selection.value : (preference.data ?? "");

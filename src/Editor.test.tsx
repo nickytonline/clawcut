@@ -3,8 +3,17 @@ import { it, expect, vi, beforeEach } from "vite-plus/test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
+import type { DeviceSettings } from "./device-settings";
 import type { Extraction } from "./model";
 import { Editor } from "./Editor";
+
+const preferences: DeviceSettings = {
+  projectsDirectory: "/demo",
+  globalAssetsDirectory: "/demo/global",
+  logging: { level: "info", overridden: false },
+  autosave: true,
+  exportResolution: "4K",
+};
 
 beforeEach(() => {
   const original = HTMLDialogElement.prototype.showModal;
@@ -639,11 +648,7 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
         case "bootstrap":
           return { id: "demo", project };
         case "settings":
-          return {
-            projectsDirectory: "/demo",
-            globalAssetsDirectory: "/demo/global",
-            logging: { level: "info", overridden: false },
-          };
+          return preferences;
         case "scrubAudio":
           return read(data);
         case "changed":
@@ -1005,7 +1010,7 @@ it.each([false, true])(
         case "bootstrap":
           return { id: "demo", project };
         case "settings":
-          return { autosave: false };
+          return { ...preferences, autosave: false };
         case "changed":
           return false;
         case "promoteAsset":
@@ -1105,12 +1110,7 @@ it("selects upload files from the toolbar and File menu before opening the nativ
         case "bootstrap":
           return { id: "demo", project };
         case "settings":
-          return {
-            exportResolution: "4K",
-            projectsDirectory: "/demo",
-            globalAssetsDirectory: "/demo/global",
-            logging: { level: "info", overridden: false },
-          };
+          return preferences;
         case "setExportResolution":
           return remember(data);
         case "export":
@@ -1244,7 +1244,7 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
       case "setMediaNameSharing":
         return data?.enabled;
       case "settings":
-        return {};
+        return preferences;
       case "chooseModel":
         return data?.choice;
       case "open":
@@ -1853,7 +1853,7 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
       case "open":
         return { id: "saved", project };
       case "settings":
-        return { modelChoice: "@chatgpt/gpt-5.5" };
+        return { ...preferences, modelChoice: "@chatgpt/gpt-5.5" };
       case "models":
         return ["test:local"];
       case "chatgptModels":
@@ -1995,7 +1995,7 @@ it("copies a global asset only after agent review and supports undo", async () =
       case "agentStatus":
         return "ready";
       case "settings":
-        return {};
+        return preferences;
       case "changed":
         return false;
       case "ask":
@@ -2096,7 +2096,7 @@ it("previews an animation and undoes adding the video without altering its sourc
       case "addAnimation":
         return derived;
       case "settings":
-        return {};
+        return preferences;
       default:
         return null;
     }
@@ -2176,7 +2176,7 @@ it.each([
       case "models":
         return ["test:local"];
       case "settings":
-        return {};
+        return preferences;
       case "conversation":
         return history;
       case "ask":
@@ -2277,7 +2277,7 @@ it("extracts a batch through the keyboard menu, picks a stream and unlinks with 
       case "bootstrap":
         return { id: "saved", project };
       case "settings":
-        return { autosave: false };
+        return { ...preferences, autosave: false };
       case "models":
       case "skills":
       case "reports":

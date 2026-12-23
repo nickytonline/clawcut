@@ -192,7 +192,15 @@ it(
             return action === "import" ? [] : null;
           case "settings":
             // Exercise explicit Save and project switching with a dirty cut.
-            return { modelChoice: model, mcpAlways, autosave: false };
+            return {
+              modelChoice: model,
+              mcpAlways,
+              autosave: false,
+              exportResolution: "4K",
+              projectsDirectory: "/demo",
+              globalAssetsDirectory: "/demo/global",
+              logging: { level: "info", overridden: false },
+            };
           case "models":
             return [model];
           case "agentStatus":
