@@ -16,7 +16,7 @@ export function isFileAction(action: string): action is FileAction {
   return Object.hasOwn(fileOperations, action);
 }
 
-export const openedProject = z.object({ id: z.string(), project: projectSchema });
+export const openedProject = z.object({ id: z.string().min(1), project: projectSchema });
 
 export function importAssets(project: Project, assets: Array<Asset>, target?: Clip): Project {
   if (!assets.length) {

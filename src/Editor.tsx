@@ -1,6 +1,5 @@
 import { sessionId } from "./desktop-ipc";
 import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
-import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
@@ -84,7 +83,7 @@ import { createProjectStore } from "./project-store";
 import type { AssetChange } from "./global-asset-operation";
 import { useGlobalAssets } from "./useGlobalAssets";
 import { useProjectFiles } from "./useProjectFiles";
-import { isFileAction, openedProject } from "./project-files";
+import { isFileAction } from "./project-files";
 import { useMachine } from "@xstate/react";
 import { useVideoExport } from "./video-export";
 import { dialogEvent, editorDialog } from "./editor-dialog";
@@ -156,6 +155,7 @@ export function Editor() {
     operations,
     transition,
     runFileCommand,
+    switchByPath,
   } = useProjectFiles({
     id,
     project: p,
@@ -413,31 +413,6 @@ export function Editor() {
 
     refresh((g) => g + 1);
     sendExport({ type: "RESET" });
-  }
-  async function switchByPath(path: string, action: "open" | "create", request: string) {
-    if (
-      !operations.getSnapshot().can({ type: "OPEN" }) ||
-      dirty ||
-      exporting ||
-      projectStore.getState().revision !== revision
-    ) {
-      throw Error("The project changed or is busy.");
-    }
-    transition({ type: "OPEN" });
-    try {
-      const result = openedProject.parse(
-        await desktop.invoke(action === "open" ? "openProjectPath" : "createProjectPath", {
-          id: sessionId(id),
-          request,
-          path,
-        }),
-      );
-      // Install the new MCP listener before acknowledging the project switch.
-      flushSync(() => reset(result.project, result.id));
-      return result.id;
-    } finally {
-      transition({ type: "FINISH" });
-    }
   }
   function runCommand({ action, frame, clipId }: EditorAction) {
     if (action === "seek" && frame !== undefined) {

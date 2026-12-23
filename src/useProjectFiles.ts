@@ -1,14 +1,18 @@
 import { useMachine } from "@xstate/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { flushSync } from "react-dom";
 import { z } from "zod";
+import type { DesktopCommands } from "./desktop-ipc";
 import { sessionId } from "./desktop-ipc";
 import { assetSchema, projectSchema } from "./model";
 import type { Clip, Project } from "./model";
 import { fileOperations, openedProject, importAssets } from "./project-files";
 import type { FileAction } from "./project-files";
-import { operationLabels, projectOperation } from "./project-operation";
+import { operationLabels, projectOperation, switchProjectFolder } from "./project-operation";
 import { useProjectSave } from "./useProjectSave";
 import { useAudioStatus } from "./useAudioCommands";
+
+type FolderCommand = DesktopCommands["openProjectPath"]["input"] & { action: "open" | "create" };
 
 type Files = {
   id?: string;
@@ -48,6 +52,28 @@ export function useProjectFiles({
     !!busy || !!external.data,
     fail,
   );
+
+  const folder = useMutation({
+    gcTime: 0,
+    retry: false,
+    mutationFn: async ({ action, ...input }: FolderCommand) =>
+      openedProject.parse(
+        await window.desktop.invoke(
+          action === "open" ? "openProjectPath" : "createProjectPath",
+          input,
+        ),
+      ),
+  });
+  function switchByPath(path: string, action: "open" | "create", request: string) {
+    return switchProjectFolder(operations, {
+      dirty: persistence.dirty || !!pendingSave(),
+      exporting,
+      isCurrent,
+      load: () => folder.mutateAsync({ id: sessionId(id), action, path, request }),
+      // Install the new MCP listener before acknowledging the project switch.
+      install: (result) => flushSync(() => open(result.project, result.id)),
+    });
+  }
 
   const picker = useMutation({
     gcTime: 0,
@@ -159,5 +185,6 @@ export function useProjectFiles({
     operations,
     transition,
     runFileCommand,
+    switchByPath,
   };
 }
