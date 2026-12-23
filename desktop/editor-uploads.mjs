@@ -90,8 +90,7 @@ export async function writeUpload(s, upload, inside, current) {
     height: preview.height,
     peaks: upload.peaks ?? [],
   });
-  const media = await inside(s.root, "media");
-  const cache = await inside(s.root, ".clawcut");
+  const [media, cache] = await Promise.all([inside(s.root, "media"), inside(s.root, ".clawcut")]);
   const file = path.join(media, id + "." + extension);
   const thumbnail = path.join(cache, id + ".jpg");
   if (!current()) {

@@ -22,35 +22,35 @@ export async function exportDestinations(root, picked, formats, pickerConfirmed 
   ) {
     throw Error("Choose a destination outside managed project files.");
   }
-  const targets = [];
-  for (const format of ["mp4", ...formats]) {
-    const filename = format === "mp4" ? video : video.slice(0, -4) + "." + format;
-    const target = path.join(directory, path.basename(filename));
-    let previous;
-    try {
-      previous = await fs.lstat(target, { bigint: true });
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        throw error;
+  return Promise.all(
+    ["mp4", ...formats].map(async (format) => {
+      const filename = format === "mp4" ? video : video.slice(0, -4) + "." + format;
+      const target = path.join(directory, path.basename(filename));
+      let previous;
+      try {
+        previous = await fs.lstat(target, { bigint: true });
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          throw error;
+        }
       }
-    }
-    if (previous) {
-      if (!previous.isFile()) {
-        throw Error("Choose a regular file to replace. Folders and links cannot be replaced.");
+      if (previous) {
+        if (!previous.isFile()) {
+          throw Error("Choose a regular file to replace. Folders and links cannot be replaced.");
+        }
+        if (folder === "media" || (folder === "exports" && /^v\d+$/.test(version))) {
+          throw Error("Choose another name to preserve project media and export history.");
+        }
       }
-      if (folder === "media" || (folder === "exports" && /^v\d+$/.test(version))) {
-        throw Error("Choose another name to preserve project media and export history.");
-      }
-    }
-    // The native Save dialog only confirms the exact path it returns.
-    targets.push({
-      format,
-      target,
-      previous,
-      confirm: !!previous && (!pickerConfirmed || filename !== picked),
-    });
-  }
-  return targets;
+      // The native Save dialog only confirms the exact path it returns.
+      return {
+        format,
+        target,
+        previous,
+        confirm: !!previous && (!pickerConfirmed || filename !== picked),
+      };
+    }),
+  );
 }
 
 export async function saveExportFile(source, { target, previous }) {

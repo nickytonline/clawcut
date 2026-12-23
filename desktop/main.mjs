@@ -1221,11 +1221,8 @@ async function request(event, action, data) {
     ) {
       throw Error("Choose an empty folder or an existing Clawcut global assets library.");
     }
-    for (const dir of ["media", ".clawcut", "exports"]) {
-      if (entries.includes(dir)) {
-        await inside(folder, dir);
-      }
-    }
+    const managed = ["media", ".clawcut", "exports"].filter((dir) => entries.includes(dir));
+    await Promise.all(managed.map((dir) => inside(folder, dir)));
     await updateSettings({ globalAssetsDirectory: folder });
     session?.globalPlayback?.close();
     if (session) {

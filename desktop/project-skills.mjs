@@ -156,13 +156,19 @@ async function readDirectory(dir) {
 // Only Clawcut's own bundled directory can confer built-in status. A project
 // skill with the same name still requires approval on this computer.
 export async function loadSkills(root, userData, builtinsDir = bundled) {
-  const { dir, approvalFile } = await locations(root, userData);
-  const approved = await fs
-    .readFile(approvalFile, "utf8")
-    .then((text) => approvals.parse(JSON.parse(text)))
-    .catch(() => []);
-  const items = await readDirectory(dir);
-  for (const item of await readDirectory(builtinsDir)) {
+  return readSkills(await locations(root, userData), builtinsDir);
+}
+
+async function readSkills({ dir, approvalFile }, builtinsDir = bundled) {
+  const [approved, items, builtins] = await Promise.all([
+    fs
+      .readFile(approvalFile, "utf8")
+      .then((text) => approvals.parse(JSON.parse(text)))
+      .catch(() => []),
+    readDirectory(dir),
+    readDirectory(builtinsDir),
+  ]);
+  for (const item of builtins) {
     if (items.length < 24 && !items.some((entry) => entry.name === item.name)) {
       items.push({ ...item, builtIn: true });
     }
@@ -269,7 +275,7 @@ async function installSkill(dir, item, markdown, folder) {
 export async function updateSkills(root, userData, input, { picked, trash, builtinsDir } = {}) {
   const change = edit.parse(input);
   const { dir, approvalFile } = await locations(root, userData);
-  const current = await loadSkills(root, userData, builtinsDir);
+  const current = await readSkills({ dir, approvalFile }, builtinsDir);
   if (change.action === "add" || change.action === "saveDraft") {
     if (current.length >= 24) {
       throw Error("A project can have up to 24 skills.");
