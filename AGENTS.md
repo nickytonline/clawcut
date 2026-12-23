@@ -22,6 +22,14 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 - Prefer small, inspectable changes that can be undone and reviewed.
 - Do not send footage, audio, or personal details to outside services.
 
+## State machines
+
+- Never implement an implicit state machine. Always use XState for application workflows in the renderer and Electron desktop process. Define the states, events and allowed transitions before wiring up the UI or IPC handlers.
+- If the current phase determines which actions are valid, model that phase explicitly. For example, only a ready preview can be approved. Keep guards, cancellation, timeouts and recovery in the machine. Derive UI status and available actions from its snapshot.
+- During implementation and review, look for combinations of flags, status strings, refs, effects or callbacks that must change together. Extend the owning machine or introduce a focused one. Do not mirror its state in React or another store.
+- Keep independent values such as form fields and panel widths local. Zustand owns the project and undo history. TanStack Query owns backend requests and cached data. Send their relevant outcomes to the workflow machine.
+- Test transitions with Vitest, including invalid events and, where applicable, cancellation, late completions, failures and retries. Keep each machine conversion and its tests in a separate Conventional Commit.
+
 ## Frontend architecture
 
 - Use Vite+ with React and TypeScript for the single page application; use TanStack Router for route structure.
@@ -32,7 +40,6 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 - Keep all controls keyboard-operable, with visible focus and accessible names for icon-only buttons.
 - Timeline notes are context for the agent: it should be able to read them and make targeted edits in response to a note or direct request.
 - Keep voice and music on independent audio tracks. V1 includes keeping, muting or extracting embedded audio. Extracted audio belongs on a separate Clip audio track, linked to its video by default until the person unlinks it.
-- Use XState for editor modes and workflows with real lifecycles. Use TanStack Query for backend requests and cached server data; keep ownership of each state clear.
 - Use Vite+ tooling, including Vitest, Oxlint, and Oxfmt.
 - Validate project, API, and agent-tool data at runtime. Valibot versus Zod is undecided; follow the PRD until that choice is made.
 - Claw Cut is an Electron app with a native menu for creating, opening, and saving project folders. Keep renderer code independent of privileged APIs; the Electron build and packaging setup remains undecided.
