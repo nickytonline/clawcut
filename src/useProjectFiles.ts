@@ -1,6 +1,7 @@
+import { useLocalCommand } from "./useLocalCommand";
 import { useSelector } from "@xstate/react";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { flushSync } from "react-dom";
+import { useQuery } from "@tanstack/react-query";
+import { useLayoutEffect } from "react";
 import { z } from "zod";
 import type { DesktopCommands } from "./desktop-ipc";
 import { sessionId } from "./desktop-ipc";
@@ -64,9 +65,14 @@ export function useProjectFiles({
     fail,
   );
 
-  const folder = useMutation({
-    gcTime: 0,
-    retry: false,
+  // Child layout effects register the new session's MCP listener first.
+  useLayoutEffect(() => {
+    if (id && operation.value === "mountingFolder") {
+      transition({ type: "FOLDER_MOUNTED", id });
+    }
+  }, [id, operation.value, transition]);
+
+  const folder = useLocalCommand({
     mutationFn: async ({ action, ...input }: FolderCommand) =>
       openedProject.parse(
         await window.desktop.invoke(
@@ -81,27 +87,23 @@ export function useProjectFiles({
       exporting,
       isCurrent,
       load: () => folder.mutateAsync({ id: sessionId(id), action, path, request }),
-      // Install the new MCP listener before acknowledging the project switch.
-      install: (result) => flushSync(() => open(result.project, result.id)),
+      install: (result) => open(result.project, result.id),
     });
   }
 
-  const picker = useMutation({
-    gcTime: 0,
+  const picker = useLocalCommand({
     mutationFn: async (action: "new" | "open") =>
       openedProject.nullable().parse(await window.desktop.invoke(action)),
   });
-  const reload = useMutation({
-    gcTime: 0,
+  const reload = useLocalCommand({
     mutationFn: async (id: string) =>
       projectSchema.parse(await window.desktop.invoke("reload", { id })),
   });
-  const importMedia = useMutation({
-    gcTime: 0,
+  const importMedia = useLocalCommand({
     mutationFn: async (one: boolean) =>
       z.array(assetSchema).parse(await window.desktop.invoke("import", { id: sessionId(id), one })),
   });
-  const beforeNew = useMutation({
+  const beforeNew = useLocalCommand({
     mutationFn: async (id: string) =>
       z
         .enum(["save", "discard", "cancel"])
