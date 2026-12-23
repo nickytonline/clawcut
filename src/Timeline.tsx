@@ -1,3 +1,5 @@
+import { useMachine } from "@xstate/react";
+import { timelineGesture } from "./timeline-gesture";
 import { useStore } from "zustand";
 import type { ComponentProps } from "react";
 import { Timecode } from "./TimelinePreview";
@@ -92,10 +94,16 @@ export function Timeline({
   const [zoom, setZoom] = useState(1),
     [snap, setSnap] = useState(true);
   const ref = useRef<HTMLDivElement>(null);
-  const scrubPointer = useRef<number | null>(null);
+  const [gesture, send, pointer] = useMachine(timelineGesture);
+  const { trim } = gesture.context;
+  function scrubbing(id: number) {
+    const current = pointer.getSnapshot();
+    return current.matches("scrubbing") && current.context.pointer === id;
+  }
   function cancelDrag({ pointerId }: React.PointerEvent) {
-    if (scrubPointer.current === pointerId) {
-      scrubPointer.current = null;
+    const active = scrubbing(pointerId);
+    send({ type: "END", pointer: pointerId });
+    if (active) {
       cancelScrub();
     }
   }
@@ -104,7 +112,6 @@ export function Timeline({
     () => [...plan.clips.map((c) => c.start), ...p.markers.map((m) => m.at), ...noteFrames],
     [plan, p.markers, noteFrames],
   );
-  const [trim, setTrim] = useState<{ id: string; from: number; to: number }>();
   const total = Math.max(plan.duration, ...plan.clips.map((c) => c.start + c.frames), fps * 5);
   const at = clock.getState();
   const percent = (n: number) => (n / total) * 100 + "%";
@@ -190,12 +197,12 @@ export function Timeline({
       seek(marker === undefined ? frame : Number(marker));
     }
   }
-  function finishTrim() {
-    if (!trim) {
+  function finishTrim({ pointerId }: React.PointerEvent) {
+    const { trim: change, pointer: owner } = pointer.getSnapshot().context;
+    if (!change || owner !== pointerId) {
       return;
     }
-    const change = trim;
-    setTrim(undefined);
+    send({ type: "END", pointer: pointerId });
     const c = plan.clips.find((c) => c.id === change.id);
     if (!c || (change.from === c.start && change.to === c.start + c.frames)) {
       return;
@@ -355,21 +362,21 @@ export function Timeline({
                   aria-valuemin={0}
                   aria-valuemax={Math.max(0, plan.duration - 1)}
                   onPointerDown={(e) => {
-                    if (e.button !== 0 || e.ctrlKey || scrubPointer.current !== null) {
+                    if (e.button !== 0 || e.ctrlKey || !pointer.getSnapshot().matches("idle")) {
                       return;
                     }
                     e.currentTarget.setPointerCapture(e.pointerId);
-                    scrubPointer.current = e.pointerId;
+                    send({ type: "SCRUB", pointer: e.pointerId });
                     scrub("start", position(e.clientX));
                   }}
                   onPointerMove={(e) => {
-                    if (scrubPointer.current === e.pointerId) {
+                    if (scrubbing(e.pointerId)) {
                       scrub("move", position(e.clientX));
                     }
                   }}
                   onPointerUp={(e) => {
-                    if (scrubPointer.current === e.pointerId) {
-                      scrubPointer.current = null;
+                    if (scrubbing(e.pointerId)) {
+                      send({ type: "END", pointer: e.pointerId });
                       scrub("end", position(e.clientX));
                     }
                   }}
@@ -582,13 +589,21 @@ export function Timeline({
                                 "Drag to trim " + edge + " point or press Enter for clip settings"
                               }
                               onPointerDown={(e) => {
-                                if (e.button !== 0 || e.ctrlKey) {
+                                if (
+                                  e.button !== 0 ||
+                                  e.ctrlKey ||
+                                  !pointer.getSnapshot().matches("idle")
+                                ) {
                                   return;
                                 }
                                 e.preventDefault();
                                 e.stopPropagation();
                                 e.currentTarget.setPointerCapture(e.pointerId);
-                                setTrim({ id: c.id, from: c.start, to: c.start + c.frames });
+                                send({
+                                  type: "TRIM",
+                                  pointer: e.pointerId,
+                                  trim: { id: c.id, from: c.start, to: c.start + c.frames },
+                                });
                               }}
                               onPointerMove={(e) => {
                                 if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -610,9 +625,14 @@ export function Timeline({
                                         Math.max(c.start + 1, f),
                                       )
                                     : c.start + c.frames;
-                                setTrim({ id: c.id, from, to });
+                                send({
+                                  type: "MOVE",
+                                  pointer: e.pointerId,
+                                  trim: { id: c.id, from, to },
+                                });
                               }}
-                              onPointerCancel={() => setTrim(undefined)}
+                              onPointerCancel={cancelDrag}
+                              onLostPointerCapture={cancelDrag}
                               onPointerUp={finishTrim}
                               onClick={(e) => e.stopPropagation()}
                             />
