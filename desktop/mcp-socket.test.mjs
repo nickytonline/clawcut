@@ -312,11 +312,15 @@ it("binds format elicitation to the current project, settings and supplied choic
     const switched = await prepare();
     state.revision = crypto.randomUUID();
     expect((await prepare(formatResponse(switched.requestState))).isError).toBe(true);
+    const { requestState } = await prepare();
+    state.assetTarget.fps = 60;
     const cancelled = await prepare({
-      requestState: (await prepare()).requestState,
+      requestState,
       inputResponses: { format: { action: "cancel" } },
     });
     expect(JSON.parse(cancelled.content[0].text)).toEqual({ status: "cancelled" });
+    state.assetTarget.fps = 30;
+    expect((await prepare(formatResponse(requestState))).isError).toBe(true);
     state.assetTarget = null;
     expect(JSON.parse((await prepare()).content[0].text).status).toBe("settings_pending");
     for (const [call] of read.mock.calls) {

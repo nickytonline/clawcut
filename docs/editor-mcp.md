@@ -158,7 +158,7 @@ After opening or creating the intended project, call `get_editor_state` once wit
 
 Include only choices the person already made. For example, `{"prepareVideo":{"resolution":"4K"}}` asks only for frame rate. Supplying both `resolution` and numeric `fps` skips the form. Omit `prepareVideo` for routine reads and revision refreshes.
 
-Clients supporting MCP form elicitation show the current Export dialog selections or, when closed, the export defaults. The form offers 1080p, 1440p and 4K and a choice of 30 or 60 fps. Form fields use string enums. A reply expires after five minutes and must match the same connection, project revision, settings and supplied choices.
+Clients supporting MCP form elicitation show the current Export dialog selections or, when closed, the export defaults. The form offers 1080p, 1440p and 4K and a choice of 30 or 60 fps. Form fields use string enums. A reply expires after five minutes and must match the same connection, project revision and supplied choices. Accepting also requires unchanged export settings. Cancelling or declining consumes the prompt even if those settings changed.
 
 - `confirmed` returns the editor state with the agreed `assetTarget`, including oriented pixel dimensions and numeric `fps`. Keep these choices for this video. Ordinary reads still report suggestions. The top-level `fps` is the timeline timebase.
 - `needs_confirmation` means the client lacks form support. Ask `assetTarget.question` in chat and wait for the answer. Call again with the confirmed choices.
