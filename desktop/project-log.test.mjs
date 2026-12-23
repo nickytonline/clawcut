@@ -55,7 +55,11 @@ it("keeps only the current sandbox's raw output, separate from all structured ex
   expect(stream.sandbox).toBe("active");
   expect(stream.lines).toHaveLength(200);
   expect(stream.lines.at(-1).line).toBe("private path 2");
-  expect(stream.lines.filter((row) => row.denied)).toEqual([{ line, denied: true }]);
+  expect(stream.lines.filter((row) => row.denied)).toMatchObject([{ line, denied: true }]);
+  const original = stream.lines[0].id;
+  active.append(line);
+  expect(stream.lines[1].id).toBe(original);
+  expect(stream.lines[0].id).not.toBe(original);
   expect(log.snapshot(false, true)).toEqual([]);
   active.close();
   expect(stream.live).toBe(false);

@@ -48,6 +48,7 @@ export function projectLog(session, changed, files) {
           const decision = denial(line);
           current.live = true;
           current.lines.unshift({
+            id: randomUUID(),
             line: line.length > 8192 ? line.slice(0, 8192) + "… [truncated]" : line,
             denied: Boolean(decision),
           });

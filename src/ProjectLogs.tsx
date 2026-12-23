@@ -6,6 +6,18 @@ import { snapshot, privateText, nativeSnapshot } from "./log-contract";
 import { z } from "zod";
 
 const logTime = new Intl.DateTimeFormat(undefined, { timeStyle: "medium", hour12: false });
+function detailLabel(event: string) {
+  return event.endsWith(".denied")
+    ? "Original prompt"
+    : event === "model.started"
+      ? "Model prompt and instructions"
+      : event === "model.completed"
+        ? "Model response"
+        : event === "request.started"
+          ? "Prompt"
+          : "Response";
+}
+
 function LogDetail({
   id,
   detailId,
@@ -18,15 +30,6 @@ function LogDetail({
   showChat: boolean;
 }) {
   const model = event.startsWith("model.");
-  const label = event.endsWith(".denied")
-    ? "Original prompt"
-    : event === "model.started"
-      ? "Model prompt and instructions"
-      : event === "model.completed"
-        ? "Model response"
-        : event === "request.started"
-          ? "Prompt"
-          : "Response";
   const [open, setOpen] = useState(showChat && !model);
   const detail = useQuery({
     queryKey: ["logDetail", id, detailId],
@@ -39,7 +42,9 @@ function LogDetail({
   });
   return (
     <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-(--secondary) hover:text-(--strong)">{label}</summary>
+      <summary className="cursor-pointer text-(--secondary) hover:text-(--strong)">
+        {detailLabel(event)}
+      </summary>
       {open &&
         (detail.data ? (
           <div className="my-2 select-text rounded bg-(--card) p-3">
@@ -58,6 +63,33 @@ function LogDetail({
         ))}
     </details>
   );
+}
+
+function isolationStatus(
+  logs: { isError: boolean; data?: z.infer<typeof snapshot> },
+  check: { isPending: boolean; isError: boolean; data?: boolean },
+) {
+  if (logs.isError) {
+    return "Could not read the project logs.";
+  }
+  if (check.isPending) {
+    return "Waiting for an OpenShell policy decision…";
+  }
+  if (check.isError) {
+    return "Could not run the isolation check.";
+  }
+  if (logs.data?.status === "unavailable") {
+    return "Agent unavailable. Check OpenShell and retry your request.";
+  }
+  if (logs.data?.status === "starting") {
+    return "Starting OpenClaw…";
+  }
+  if (check.data === undefined) {
+    return "";
+  }
+  return check.data
+    ? "OpenShell confirmed the test denial."
+    : "No matching denial received. Isolation check inconclusive.";
 }
 
 export function ProjectLogs({ id }: { id: string }) {
@@ -189,21 +221,7 @@ export function ProjectLogs({ id }: { id: string }) {
           : save.data === true
             ? "Logs exported. "
             : ""}
-        {logs.isError
-          ? "Could not read the project logs."
-          : check.isPending
-            ? "Waiting for an OpenShell policy decision…"
-            : check.isError
-              ? "Could not run the isolation check."
-              : logs.data?.status === "unavailable"
-                ? "Agent unavailable. Check OpenShell and retry your request."
-                : logs.data?.status === "starting"
-                  ? "Starting OpenClaw…"
-                  : check.data === true
-                    ? "OpenShell confirmed the test denial."
-                    : check.data === false
-                      ? "No matching denial received. Isolation check inconclusive."
-                      : ""}
+        {isolationStatus(logs, check)}
         {copy.isError ? " Copy failed." : copy.isSuccess ? " JSON copied." : ""}
       </p>
       <ol aria-label="Project events" tabIndex={0}>
@@ -345,27 +363,45 @@ export function OpenShellLogs({ id }: { id: string }) {
             ? "Log exported."
             : ""}
       </p>
-      <ol aria-label="OpenShell log lines" className="select-text" tabIndex={0}>
-        {rows.map(({ line, denied }, index) => (
-          <li
-            key={index}
-            className={denied ? "bg-amber-300/5 text-(--warning)" : "text-(--secondary)"}
-          >
-            <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{line}</code>
-          </li>
-        ))}
-        {!rows.length && (
-          <li>
-            {logs.isError || logs.data?.status === "unavailable"
-              ? "OpenShell logs unavailable."
-              : !stream
-                ? "Waiting for the project sandbox…"
-                : denials
-                  ? "No OpenShell denials recorded."
-                  : "No sandbox output yet."}
-          </li>
-        )}
-      </ol>
+      <SandboxLines
+        rows={rows}
+        denials={denials}
+        unavailable={logs.isError || logs.data?.status === "unavailable"}
+        waiting={!stream}
+      />
     </section>
+  );
+}
+
+function SandboxLines({
+  rows,
+  denials,
+  unavailable,
+  waiting,
+}: {
+  rows: NonNullable<z.infer<typeof nativeSnapshot>["stream"]>["lines"];
+  denials: boolean;
+  unavailable: boolean;
+  waiting: boolean;
+}) {
+  return (
+    <ol aria-label="OpenShell log lines" className="select-text" tabIndex={0}>
+      {rows.map(({ id, line, denied }) => (
+        <li key={id} className={denied ? "bg-amber-300/5 text-(--warning)" : "text-(--secondary)"}>
+          <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{line}</code>
+        </li>
+      ))}
+      {!rows.length && (
+        <li>
+          {unavailable
+            ? "OpenShell logs unavailable."
+            : waiting
+              ? "Waiting for the project sandbox…"
+              : denials
+                ? "No OpenShell denials recorded."
+                : "No sandbox output yet."}
+        </li>
+      )}
+    </ol>
   );
 }
