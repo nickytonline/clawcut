@@ -25,6 +25,7 @@ function formSlot(slot) {
               event.id === form.id &&
               event.revision === form.revision &&
               event.args === form.args &&
+              (event.cancel || event.target === form.target) &&
               Date.now() < form.expires,
             target: "idle",
             actions: "accept",
@@ -79,11 +80,12 @@ const connection = createMachine(
   },
 );
 
-function form(revision, call) {
+function form(revision, call, target) {
   return {
     id: randomUUID(),
     revision,
     args: JSON.stringify(call),
+    target: JSON.stringify(target),
     expires: Date.now() + formLifetime,
   };
 }
@@ -112,13 +114,21 @@ export function editorClient() {
       modern &&
       consume({ type: "ANSWER", slot: "destination", id, revision, args: JSON.stringify(call) }),
     // Format questions are part of a read and cannot authorize a write.
-    promptFormat(revision, options) {
-      const pending = form(revision, options);
+    promptFormat(revision, { choices, target }) {
+      const pending = form(revision, choices, target);
       actor.send({ type: "WAIT", slot: "format", form: pending });
       return pending.id;
     },
-    answerFormat: (id, revision, options) =>
-      consume({ type: "ANSWER", slot: "format", id, revision, args: JSON.stringify(options) }),
+    answerFormat: (id, revision, { choices, target }, action) =>
+      consume({
+        type: "ANSWER",
+        slot: "format",
+        id,
+        revision,
+        args: JSON.stringify(choices),
+        target: JSON.stringify(target),
+        cancel: action === "decline" || action === "cancel",
+      }),
     close: () => actor.stop(),
   };
 }

@@ -303,7 +303,12 @@ it("prompts for the current asset format before creation without changing export
     assetTarget: { source: "confirmed", resolution: "4K", width: 3840, height: 2160, fps: 60 },
   });
   expect(await read()).toEqual(draft);
-  await click('dialog[aria-label="Export video"] button[aria-label="Close"]');
+  elicit.mockImplementationOnce(async () => {
+    await click('dialog[aria-label="Export video"] button[aria-label="Close"]');
+    return { action: "decline" };
+  });
+  const declined = await call("get_editor_state", { prepareVideo: {} });
+  expect(JSON.parse(declined.content[0].text)).toEqual({ status: "cancelled" });
   expect((await read()).assetTarget).toEqual(initial.assetTarget);
 });
 

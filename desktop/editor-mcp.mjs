@@ -715,12 +715,15 @@ async function prepareVideo({
 
   let answer;
   if (retry) {
-    if (!modern || !client.answerFormat(params.requestState, current.revision, signature())) {
+    answer = params.inputResponses?.format;
+    if (
+      !modern ||
+      !client.answerFormat(params.requestState, current.revision, signature(), answer?.action)
+    ) {
       throw new EditorError(
         "Invalid or expired video format prompt. Read the current settings again.",
       );
     }
-    answer = params.inputResponses?.format;
   } else {
     if (!current.assetTarget) {
       return toolResult({ status: "settings_pending", assetTarget: null });
@@ -740,7 +743,7 @@ async function prepareVideo({
     answer = await server.elicitInput(form, options);
     // The export dialog can change without a project revision change.
     current = await read();
-    if (!client.answerFormat(id, current.revision, signature())) {
+    if (!client.answerFormat(id, current.revision, signature(), answer?.action)) {
       throw new EditorError("Video settings or project changed. Confirm the format again.");
     }
   }
