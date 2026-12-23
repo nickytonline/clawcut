@@ -1798,7 +1798,7 @@ async function request(event, action, data) {
           return research;
         }
       }
-      const drafting = !audio && !composing && requestsSkill(question);
+      const drafting = !audio && !composing && !activeSkill?.recipe && requestsSkill(question);
       const repair =
         !audio &&
         !composing &&

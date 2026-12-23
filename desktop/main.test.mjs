@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context, reply } from "../out/model.js";
+import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
 import { chatgptModels } from "./chatgpt.mjs";
 
@@ -1680,9 +1681,9 @@ it("replays built-in picture settings on the selected clip without a provider an
     const { id } = await shell.request(shell.event, "new");
     const p = sample();
     const request = (action, data = {}) => shell.request(shell.event, action, { id, ...data });
-    const ask = async (message, selected, requestId) => {
+    const ask = async (message, selected, requestId, provider = {}) => {
       const history = await request("conversation");
-      const skill = (await request("skills")).find((s) => message === "/" + s.name);
+      const { question, selected: skill } = resolveSkill(await request("skills"), message);
       return request("ask", {
         question: message,
         selected,
@@ -1691,10 +1692,18 @@ it("replays built-in picture settings on the selected clip without a provider an
         at: 0,
         request: requestId,
         chatId: "legacy",
-        prompt: context(p, skill ? "" : message, 0, selected, chatContext(p, history), skill),
+        prompt: context(p, question, 0, selected, chatContext(p, history, question), skill),
+        ...provider,
       });
     };
     shell.ask.mockClear();
+    const clarification = await ask("/clean-opening create a skill for this", "c1", "local", {
+      remote: true,
+      provider: "openai",
+      model: "gpt-4.1-mini",
+    });
+    expect(clarification.answer).toContain("send /clean-opening by itself");
+    expect(clarification.edits).toEqual([]);
     const replay = await ask("/clean-opening", "c1", "builtIn");
     expect(replay.edits).toEqual([{ op: "holdOpening", id: "c1", frames: 3 }]);
     expect(shell.ask).not.toHaveBeenCalled();
