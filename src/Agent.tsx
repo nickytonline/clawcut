@@ -51,6 +51,7 @@ import { CompositionReview } from "./CompositionReview";
 import { WebSources } from "./WebSources";
 import type { Asset, Project, EditorAction, EditorReply } from "./model";
 import { useStore } from "zustand";
+import { useChatScroll } from "./useChatScroll";
 import { useMachine, useSelector } from "@xstate/react";
 import { sendReview } from "./send-review";
 import type { AgentReview } from "./agent-review";
@@ -210,8 +211,6 @@ export function Agent({
       : choice || available[0];
   const missingLocal = !remote && !!choice && !models.data?.includes(choice);
   const unavailable = missingLocal || (subscription && !chatGPTModels.data?.includes(model));
-  const list = useRef<HTMLDivElement>(null);
-  const [readingHistory, setReadingHistory] = useState(false);
   const sharedText = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (inspect) {
@@ -499,30 +498,13 @@ export function Agent({
     }
     previousRequest.current = detached;
   }, [detached, refreshHistory]);
-  useEffect(() => {
-    if (list.current && !readingHistory) {
-      list.current.scrollTop = list.current.scrollHeight;
-    }
-  }, [prior.data, activeChat, inProgress, proposal, error, readingHistory]);
-  // Docking, resizing and a growing draft all change the available reading space.
-  useEffect(() => {
-    const view = list.current;
-    if (!view || typeof ResizeObserver === "undefined") {
-      return;
-    }
-    const observer = new ResizeObserver(() => {
-      if (!view.clientHeight) {
-        return;
-      }
-      if (!readingHistory) {
-        view.scrollTop = view.scrollHeight;
-      } else if (view.scrollHeight <= view.clientHeight) {
-        setReadingHistory(false);
-      }
-    });
-    observer.observe(view);
-    return () => observer.disconnect();
-  }, [readingHistory]);
+  const { list, readingHistory, onScroll, followLatest } = useChatScroll({
+    history: prior.data,
+    chat: activeChat,
+    inProgress,
+    proposal: proposal?.request,
+    error,
+  });
   function switchChat(chat: string) {
     if (inProgress || installing || chat === activeChat) {
       return;
@@ -533,7 +515,7 @@ export function Agent({
     changeDraft("");
     setError("");
     setSources(undefined);
-    setReadingHistory(false);
+    followLatest();
     chooseChat(chat);
     composer.current?.focus();
   }
@@ -654,7 +636,7 @@ export function Agent({
       togglePreview();
     }
     const chatId = activeChat ?? uid();
-    setReadingHistory(false);
+    followLatest();
     chooseChat(chatId);
     review.send({ type: "ASK", request });
     setSources(undefined);
@@ -759,12 +741,7 @@ export function Agent({
         className="conversation"
         role="log"
         aria-label="Agent conversation"
-        onScroll={(event) => {
-          const view = event.currentTarget;
-          if (view.clientHeight) {
-            setReadingHistory(view.scrollHeight - view.scrollTop - view.clientHeight > 32);
-          }
-        }}
+        onScroll={onScroll}
       >
         {!messages?.length && !inProgress ? (
           <div className="welcome">
@@ -1142,7 +1119,7 @@ export function Agent({
         )}
       </div>
       {readingHistory && (
-        <button type="button" className="latest soft" onClick={() => setReadingHistory(false)}>
+        <button type="button" className="latest soft" onClick={followLatest}>
           <ArrowDown /> Latest
         </button>
       )}
