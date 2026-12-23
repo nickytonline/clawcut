@@ -1,19 +1,16 @@
 import { useState } from "react";
 import { Film } from "lucide-react";
-import {
-  defaultExportFps,
-  exportFrameRate,
-  exportDimensions,
-  exportResolution,
-  sidecarFormat,
-} from "./model";
+import { exportFrameRate, exportDimensions, exportResolution, sidecarFormat } from "./model";
 import type { ExportOptions, ExportResolution } from "./model";
+import type { VideoFormat } from "./video-export";
 
 const labels = { srt: "SRT captions", vtt: "WebVTT captions", txt: "Plain text transcript" };
 
 export function ExportForm({
   portrait,
   preferredResolution,
+  format: { resolution, fps },
+  selectFormat,
   loading,
   audio,
   markers,
@@ -22,15 +19,14 @@ export function ExportForm({
 }: {
   portrait: boolean;
   preferredResolution: ExportResolution;
+  format: VideoFormat;
+  selectFormat: (change: Partial<VideoFormat>) => void;
   loading: boolean;
   audio: boolean;
   markers: boolean;
   submit: (options: ExportOptions, remember: boolean) => void;
   cancel: () => void;
 }) {
-  const [selection, setSelection] = useState<ExportResolution>();
-  const resolution = selection ?? preferredResolution;
-  const [fps, setFps] = useState<NonNullable<ExportOptions["fps"]>>(defaultExportFps);
   const [remember, setRemember] = useState(false);
   const [formats, setFormats] = useState<ExportOptions["formats"]>([]);
   const [useMarkers, setUseMarkers] = useState(false);
@@ -56,7 +52,7 @@ export function ExportForm({
           value={resolution}
           disabled={loading}
           onChange={(event) => {
-            setSelection(exportResolution.parse(event.target.value));
+            selectFormat({ resolution: exportResolution.parse(event.target.value) });
             setRemember(false);
           }}
         >
@@ -75,7 +71,9 @@ export function ExportForm({
         Frame rate
         <select
           value={fps}
-          onChange={(event) => setFps(exportFrameRate.parse(Number(event.target.value)))}
+          onChange={(event) =>
+            selectFormat({ fps: exportFrameRate.parse(Number(event.target.value)) })
+          }
         >
           <option value={60}>60 fps (default)</option>
           <option value={30}>30 fps</option>

@@ -321,6 +321,8 @@ function ProjectDialogs({
           <ExportForm
             portrait={p.portrait}
             preferredResolution={preferredResolution}
+            format={video.format}
+            selectFormat={video.selectFormat}
             loading={resolution.isLoading || saveResolution.isPending}
             {...captionSources(p, plan)}
             cancel={() => show("")}

@@ -3,6 +3,27 @@ import { editorClient } from "./editor-client.mjs";
 
 const call = { name: "export_video", arguments: { resolution: "1440p" } };
 
+it("keeps format and destination forms independent and expires old choices", () => {
+  vi.useFakeTimers();
+  const client = editorClient();
+  try {
+    client.read("v1");
+    const destination = client.prompt("v1", call);
+    const format = client.promptFormat("v1", {});
+    expect(client.command("v1")).toBe(false);
+    expect(client.answerFormat(destination, "v1", {})).toBe(false);
+    expect(client.answer(true, destination, "v1", call)).toBe(true);
+    expect(client.answerFormat(format, "v1", {})).toBe(true);
+    const expired = client.promptFormat("v1", {});
+    vi.advanceTimersByTime(300_001);
+    expect(client.answerFormat(expired, "v1", {})).toBe(false);
+    expect(client.command("v1")).toBe(false);
+  } finally {
+    client.close();
+    vi.useRealTimers();
+  }
+});
+
 it("consumes each connection's latest read exactly once", () => {
   const client = editorClient();
   const other = editorClient();

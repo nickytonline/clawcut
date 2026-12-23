@@ -6,6 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { nativeAdapter as adapter } from "../tests/mcp-client.mjs";
+import { publicState } from "./editor-mcp.mjs";
 import { live, openEditor, title, toolbar } from "./editor-mcp.fixture";
 
 function expectStale(result) {
@@ -196,6 +197,116 @@ it("reports the offline cut without paths, peaks or credentials", async () => {
   expect(initial.assets[0].name).toBe(project.assets[0].name);
 });
 
+it("offers a chat fallback for clients without form support", async () => {
+  const { call, tools } = await openEditor();
+  const schema = tools.find((t) => t.name === "get_editor_state").inputSchema;
+  expect(schema.properties.prepareVideo.properties.fps.enum).toEqual([30, 60]);
+  const result = await call("get_editor_state", { prepareVideo: { fps: 30 } });
+  expect(JSON.parse(result.content[0].text)).toMatchObject({
+    status: "needs_confirmation",
+    assetTarget: { fps: 30, question: expect.stringContaining("different resolution?") },
+  });
+});
+
+it("elicits only missing choices and stops on decline or cancellation", async () => {
+  const elicit = vi
+    .fn()
+    .mockResolvedValueOnce({ action: "accept", content: { fps: "30" } })
+    .mockResolvedValueOnce({ action: "decline" })
+    .mockResolvedValueOnce({ action: "cancel" });
+  const { call, read, exported, remember } = await openEditor({ elicit });
+  const prepare = async (prepareVideo) =>
+    JSON.parse((await call("get_editor_state", { prepareVideo })).content[0].text);
+  const initial = await read();
+  expect(await prepare({ resolution: "1080p", fps: 60 })).toMatchObject({
+    status: "confirmed",
+    assetTarget: { width: 1920, fps: 60 },
+  });
+  expect(elicit).not.toHaveBeenCalled();
+  expect(await prepare({ resolution: "1440p" })).toMatchObject({
+    status: "confirmed",
+    assetTarget: { resolution: "1440p", height: 1440, fps: 30 },
+  });
+  expect(elicit.mock.calls[0][0].params.requestedSchema.required).toEqual(["fps"]);
+  expect(await prepare({ fps: 60 })).toEqual({ status: "cancelled" });
+  expect(elicit.mock.calls[1][0].params.requestedSchema.required).toEqual(["resolution"]);
+  expect(await prepare({})).toEqual({ status: "cancelled" });
+  expect(await read()).toEqual(initial);
+  expect(exported).not.toHaveBeenCalled();
+  expect(remember).not.toHaveBeenCalled();
+});
+
+it("prompts for the current asset format before creation without changing export defaults", async () => {
+  const elicit = vi
+    .fn()
+    .mockResolvedValue({ action: "accept", content: { resolution: "4K", fps: "60" } });
+  const { instructions, tools, read, send, project, call } = await openEditor({ elicit });
+  for (const text of [instructions, tools.find((t) => t.name === "get_editor_state").description]) {
+    expect(text).toContain("before generating any assets");
+    expect(text).toContain("Wait for their answer");
+    expect(text).toContain("without asking again");
+  }
+  const initial = await read();
+  expect(initial.fps).toBe(30);
+  expect(initial.assetTarget).toEqual({
+    source: "exportDefaults",
+    resolution: "4K",
+    width: 3840,
+    height: 2160,
+    fps: 60,
+    question: expect.stringContaining("4K (3840 × 2160) and 60 fps"),
+  });
+  expect(
+    publicState({
+      revision: initial.revision,
+      project,
+      at: 0,
+      direct: false,
+      unsaved: false,
+      theme: "light",
+      preferredResolution: "4K",
+      exportSettingsPending: true,
+    }).assetTarget,
+  ).toBeNull();
+  await send("export");
+  const [resolution, rate] = document.querySelectorAll('dialog[aria-label="Export video"] select');
+  for (const [control, value] of [
+    [resolution, "1440p"],
+    [rate, "30"],
+  ]) {
+    await act(async () => {
+      control.value = value;
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  const draft = await read();
+  expect(draft.assetTarget).toEqual({
+    source: "exportDialog",
+    resolution: "1440p",
+    width: 2560,
+    height: 1440,
+    fps: 30,
+    question: expect.stringContaining("1440p (2560 × 1440) and 30 fps"),
+  });
+  expect(draft.exportDefaults).toEqual(initial.exportDefaults);
+  expect(elicit).not.toHaveBeenCalled();
+  const confirmed = await call("get_editor_state", { prepareVideo: {} });
+  expect(elicit.mock.calls[0][0].params.requestedSchema).toMatchObject({
+    required: ["resolution", "fps"],
+    properties: {
+      resolution: { enum: ["1080p", "1440p", "4K"], default: "1440p" },
+      fps: { enum: ["30", "60"], default: "30" },
+    },
+  });
+  expect(JSON.parse(confirmed.content[0].text)).toMatchObject({
+    status: "confirmed",
+    assetTarget: { source: "confirmed", resolution: "4K", width: 3840, height: 2160, fps: 60 },
+  });
+  expect(await read()).toEqual(draft);
+  await click('dialog[aria-label="Export video"] button[aria-label="Close"]');
+  expect((await read()).assetTarget).toEqual(initial.assetTarget);
+});
+
 it("validates export options and dispatches only the approved destination", async () => {
   const { call, read, tools, exported, picker, remember } = await openEditor();
   const initial = await read();
@@ -280,6 +391,7 @@ it("cancels a direct export or remembers its resolution only on success", async 
   });
   expect(remember).toHaveBeenCalledExactlyOnceWith("1080p");
   expect((await read()).exportDefaults.resolution).toBe("1080p");
+  expect((await read()).assetTarget).toMatchObject({ width: 1920, height: 1080, fps: 60 });
   expect((await read()).revision).toBe(beforeExport.revision);
   await exportVideo({ path: "~/Movies" });
   expect(exported).toHaveBeenLastCalledWith("~/Movies", {
@@ -860,6 +972,7 @@ it("dismisses pending review and rejects the previous revision on project switch
   expect(document.querySelector("dialog")).toBeNull();
   expectStale(await propose(prior.revision));
   expect((await read()).portrait).toBe(true);
+  expect((await read()).assetTarget).toMatchObject({ width: 2160, height: 3840, fps: 60 });
 });
 
 it("expires session access on reopen and blocks edits during a failed permission change", async () => {

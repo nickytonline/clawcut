@@ -7,8 +7,8 @@ import { assertEvent, assign, fromPromise, setup, waitFor } from "xstate";
 import type { ActorRefFrom } from "xstate";
 import type { DesktopCommands } from "./desktop-ipc";
 import { z } from "zod";
-import { defaultExportResolution, reportSchema } from "./model";
-import type { ExportResolution, Project } from "./model";
+import { defaultExportFps, defaultExportResolution, reportSchema } from "./model";
+import type { ExportOptions, ExportResolution, Project } from "./model";
 
 type ExportCommand = DesktopCommands["export"];
 type Request = Pick<ExportCommand["input"], "options" | "mcp"> & { remember: boolean };
@@ -19,12 +19,17 @@ type Job = {
   refresh: () => void;
   fail: (message: string) => void;
 };
+export type VideoFormat = Required<Pick<ExportOptions, "resolution" | "fps">>;
 type Context = {
+  selection?: Partial<VideoFormat>;
   job?: Job;
   report?: NonNullable<ExportCommand["result"]> & { remembered: boolean };
   error?: Error;
 };
-type ExportEvent = { type: "CONFIGURE" | "CLOSE" | "RESET" } | { type: "START"; job: Job };
+type ExportEvent =
+  | { type: "CONFIGURE" | "CLOSE" | "RESET" }
+  | { type: "SELECT_FORMAT"; change: Partial<VideoFormat> }
+  | { type: "START"; job: Job };
 
 function activeJob({ context }: { context: Context }) {
   if (!context.job) {
@@ -80,7 +85,19 @@ export const videoExport = setup({
       },
       on: { CONFIGURE: "configuring", START: "rendering" },
     },
-    configuring: { entry: "clear", on: { START: "rendering", CLOSE: "available" } },
+    configuring: {
+      entry: "clear",
+      exit: assign({ selection: undefined }),
+      on: {
+        SELECT_FORMAT: {
+          actions: assign({
+            selection: ({ context, event }) => ({ ...context.selection, ...event.change }),
+          }),
+        },
+        START: "rendering",
+        CLOSE: "available",
+      },
+    },
     rendering: {
       tags: "busy",
       entry: assign(({ event }) => {
@@ -213,6 +230,11 @@ export function useVideoExport(
     resolution,
     saveResolution,
     preferredResolution,
+    format: {
+      resolution: state.context.selection?.resolution ?? preferredResolution,
+      fps: state.context.selection?.fps ?? defaultExportFps,
+    },
+    selectFormat: (change: Partial<VideoFormat>) => send({ type: "SELECT_FORMAT", change }),
     startExport,
     exporting: state.hasTag("busy"),
     exported: state.matches({ available: "exported" }),

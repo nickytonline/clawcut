@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { python } from "./python.mjs";
 import { inspectUpload, writeUpload } from "./editor-uploads.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Editor } from "../src/Editor";
 import { empty, modelName } from "../src/model";
@@ -37,7 +38,7 @@ const model = modelName.parse((live && process.env.CLAWCUT_EVAL_MODEL) || "qwen3
 
 // Only the native window/IPC and unrelated desktop services are simulated.
 // The real SDK client spawns the adapter and talks to the React editor.
-export async function openEditor({ withAgent = false, mount = true } = {}) {
+export async function openEditor({ withAgent = false, mount = true, elicit } = {}) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
   const project = sample();
   project.assets[1].audio = true;
@@ -82,7 +83,13 @@ export async function openEditor({ withAgent = false, mount = true } = {}) {
     web,
   );
   const stop = await listenEditor((...args) => bridge.call(...args), home);
-  const client = new Client({ name: "test", version: "1" });
+  const client = new Client(
+    { name: "test", version: "1" },
+    elicit ? { capabilities: { elicitation: { form: {} } } } : {},
+  );
+  if (elicit) {
+    client.setRequestHandler(ElicitRequestSchema, elicit);
+  }
   const originalModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
@@ -348,6 +355,7 @@ export async function openEditor({ withAgent = false, mount = true } = {}) {
     propose,
     send,
     seek,
+    instructions: client.getInstructions(),
     tools,
     approveUpload,
     home,

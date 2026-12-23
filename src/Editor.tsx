@@ -275,6 +275,8 @@ function EditorConnection({
           unsaved={dirty}
           switchByPath={switchByPath}
           preferredResolution={preferredResolution}
+          exportDialog={video.configuring ? video.format : undefined}
+          exportSettingsPending={resolution.isLoading || saveResolution.isPending}
           exportVideo={async (options, remember, mcp) => {
             stop();
             const report = await startExport({ options, remember, mcp });

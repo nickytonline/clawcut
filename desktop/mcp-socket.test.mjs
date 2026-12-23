@@ -242,14 +242,9 @@ it("elicits a missing export path via the SDK and never exports on decline or in
   }
 });
 
-it("binds a modern export form retry to one connection, revision and set of options", async () => {
-  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-export-"));
-  const revision = crypto.randomUUID();
-  const exported = vi.fn(() => ({ status: "pending_review" }));
-  const stop = await listenEditor(
-    (call) => (call.name === "get_editor_state" ? { revision } : exported(call.arguments)),
-    home,
-  );
+async function modernClient(dispatch) {
+  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-form-"));
+  const stop = await listenEditor(dispatch, home);
   const socket = await connectSocket(await socketPath(home));
   const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
   let id = 0;
@@ -270,6 +265,74 @@ it("binds a modern export form retry to one connection, revision and set of opti
     expect(reply.error).toBeUndefined();
     return reply.result;
   };
+  return {
+    tool,
+    close: async () => {
+      socket.destroy();
+      stop();
+      await fs.rm(home, { recursive: true, force: true });
+    },
+  };
+}
+
+const formatResponse = (requestState, fps = "30") => ({
+  requestState,
+  inputResponses: { format: { action: "accept", content: { resolution: "1080p", fps } } },
+});
+
+it("binds format elicitation to the current project, settings and supplied choices", async () => {
+  const state = {
+    revision: crypto.randomUUID(),
+    portrait: true,
+    assetTarget: { source: "exportDefaults", resolution: "4K", fps: 60 },
+  };
+  const read = vi.fn(() => state);
+  const { tool, close } = await modernClient(read);
+  try {
+    const prepare = (extra = {}, prepareVideo = {}) =>
+      tool("get_editor_state", { prepareVideo }, extra);
+    const prompt = await prepare();
+    expect(prompt.resultType).toBe("input_required");
+    expect(prompt.inputRequests.format.method).toBe("elicitation/create");
+    expect(prompt.inputRequests.format.params.message).toContain("2160 × 3840");
+    const reply = formatResponse(prompt.requestState);
+    expect((await prepare(reply, { fps: 60 })).isError).toBe(true);
+    const result = await prepare(reply);
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
+      status: "confirmed",
+      assetTarget: { width: 1080, height: 1920, fps: 30 },
+    });
+    expect((await prepare(reply)).isError).toBe(true);
+    expect((await prepare(formatResponse((await prepare()).requestState, "24"))).isError).toBe(
+      true,
+    );
+    const stale = await prepare();
+    state.assetTarget.fps = 30;
+    expect((await prepare(formatResponse(stale.requestState))).isError).toBe(true);
+    const switched = await prepare();
+    state.revision = crypto.randomUUID();
+    expect((await prepare(formatResponse(switched.requestState))).isError).toBe(true);
+    const cancelled = await prepare({
+      requestState: (await prepare()).requestState,
+      inputResponses: { format: { action: "cancel" } },
+    });
+    expect(JSON.parse(cancelled.content[0].text)).toEqual({ status: "cancelled" });
+    state.assetTarget = null;
+    expect(JSON.parse((await prepare()).content[0].text).status).toBe("settings_pending");
+    for (const [call] of read.mock.calls) {
+      expect(call).toEqual({ name: "get_editor_state", arguments: {} });
+    }
+  } finally {
+    await close();
+  }
+});
+
+it("binds a modern export form retry to one connection, revision and set of options", async () => {
+  const revision = crypto.randomUUID();
+  const exported = vi.fn(() => ({ status: "pending_review" }));
+  const { tool, close } = await modernClient((call) =>
+    call.name === "get_editor_state" ? { revision } : exported(call.arguments),
+  );
   try {
     const args = { revision, resolution: "1440p" };
     await tool("get_editor_state");
@@ -298,8 +361,6 @@ it("binds a modern export form retry to one connection, revision and set of opti
     await tool("export_video", args, {}, { elicitation: { url: {} } });
     expect(exported).toHaveBeenLastCalledWith({ resolution: "1440p" });
   } finally {
-    socket.destroy();
-    stop();
-    await fs.rm(home, { recursive: true, force: true });
+    await close();
   }
 });

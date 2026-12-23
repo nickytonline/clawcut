@@ -1,5 +1,13 @@
 import { createActor, toPromise } from "xstate";
 import { approvalSlot } from "./mcp-approval.mjs";
+import {
+  formatForm,
+  suggestedTarget,
+  parseFormatAnswer,
+  stateInput,
+  targetFor,
+  videoFormat,
+} from "./asset-format.mjs";
 import { editorClient } from "./editor-client.mjs";
 import { editorRequest } from "./editor-request.mjs";
 import {
@@ -54,7 +62,9 @@ import { webCalls, webTools, WebError } from "./web.mjs";
 import { connectSocket, socketPath } from "./mcp-socket.mjs";
 
 const revision = z.uuid();
-const instructions = `Prefer Clawcut tools for project work. Read get_editor_state before each edit or command. Use propose_edits for ordinary timeline edits. For new visuals, animation, narration or music, send a program to propose_composition. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut.`;
+const videoSetup =
+  "Before building a video, call get_editor_state with prepareVideo: {} in the intended project to confirm resolution and frame rate before generating any assets, including external renders. Put explicit choices in prepareVideo without asking again. If status is needs_confirmation, ask assetTarget.question in chat. Wait for their answer even in direct mode. Stop on cancelled. Use the confirmed assetTarget for this video. Omit prepareVideo on routine reads. Match generated visuals and export_video to the agreed format. Explain any tool limits before proceeding. Top-level fps is the timeline timebase.";
+const instructions = `Prefer Clawcut tools for project work. ${videoSetup} Read get_editor_state before each edit or command. Use propose_edits for ordinary timeline edits. Use propose_composition for new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut.`;
 const filename = z
   .string()
   .min(1)
@@ -95,13 +105,17 @@ const additive = { ...update, destructiveHint: false };
 
 export function catalog(local = false) {
   const tools = Object.entries(editorTools).map(([name, { description, input }]) => {
-    const schema = local && name !== "get_editor_state" ? input.safeExtend({ revision }) : input;
+    const schema = !local
+      ? input
+      : name === "get_editor_state"
+        ? stateInput
+        : input.safeExtend({ revision });
     return {
       name,
       description:
         local && name === "get_editor_state"
           ? description +
-            " Includes export defaults and available caption sources. Use export_video to render. Prefer propose_composition for new footage using Media IDs and propose_clip_edit for existing clips. Clawcut runs both in offline OpenShell."
+            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults and captionSources. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
           : local
             ? (name === "extract_audio"
                 ? description
@@ -141,7 +155,7 @@ export function catalog(local = false) {
       {
         name: "propose_composition",
         description:
-          "Preferred workflow for creating footage, animation and sound in Clawcut. Read the revision first. Canvas 1280x720 or portrait 720x1280. Each scene may reference one image or video assetId from get_editor_state. For video, offset is the optional zero-based source frame (default 0). The range must fit. Inside frame(t), source is the fitted still or current video frame. Original sound is excluded. Use source.copy() before drawing. " +
+          "Preferred workflow for creating footage, animation and sound in Clawcut. Read the revision first. For new videos, confirm any missing assetTarget choices before generating assets. This tool only renders at 30 fps on a 1280x720 or portrait 720x1280 canvas. Each scene may reference one image or video assetId from get_editor_state. For video, offset is the optional zero-based source frame (default 0). The range must fit. Inside frame(t), source is the fitted still or current video frame. Original sound is excluded. Use source.copy() before drawing. " +
           programGuide +
           " Returns pending_review. Even in direct mode, the person chooses whether to render offline in OpenShell, then append or replace the cut.",
         inputSchema: z.toJSONSchema(proposeComposition.shape.arguments.extend({ revision }), {
@@ -203,7 +217,7 @@ export function catalog(local = false) {
       {
         name: "create_project",
         description:
-          "Create and open an empty project without dialogs in any access mode. Supply an absolute or ~/ folder path with an existing parent. The folder must be new or empty. Its name becomes the project name. Requires a fresh revision and a saved, idle editor. After opened, read the new editor state.",
+          "Create and open an empty project without dialogs in any access mode. Supply an absolute or ~/ folder path with an existing parent. The folder must be new or empty. Its name becomes the project name. Requires a fresh revision and a saved, idle editor. After opening, read get_editor_state. For a new video, pass prepareVideo with only the format choices already given to prompt for the rest before generating assets.",
         inputSchema: z.toJSONSchema(createProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
@@ -231,6 +245,8 @@ const state = z.strictObject({
   unsaved: z.boolean(),
   theme: setTheme.shape.arguments.shape.theme,
   preferredResolution: exportResolution,
+  exportDialog: videoFormat.optional(),
+  exportSettingsPending: z.boolean().optional(),
   project: projectSchema,
   at: z.int().nonnegative(),
   selected: z
@@ -238,7 +254,18 @@ const state = z.strictObject({
     .regex(/^[a-zA-Z0-9_-]{1,64}$/)
     .optional(),
 });
+function assetTarget({ exportDialog, exportSettingsPending, preferredResolution, project }) {
+  if (exportSettingsPending) {
+    return null;
+  }
+  const resolution = exportDialog?.resolution ?? preferredResolution;
+  const fps = exportDialog?.fps ?? defaultExportFps;
+  const source = exportDialog ? "exportDialog" : "exportDefaults";
+  return suggestedTarget({ resolution, fps, source }, project.portrait);
+}
+
 export function publicState(value) {
+  const current = state.parse(value);
   const {
     revision: version,
     project,
@@ -248,7 +275,7 @@ export function publicState(value) {
     unsaved,
     theme,
     preferredResolution,
-  } = state.parse(value);
+  } = current;
   const plan = compile(project);
   const sources = captionSources(project, plan);
   return {
@@ -257,6 +284,7 @@ export function publicState(value) {
     direct,
     unsaved,
     theme,
+    assetTarget: assetTarget(current),
     exportDefaults: {
       resolution: preferredResolution,
       fps: defaultExportFps,
@@ -651,6 +679,81 @@ const destinationAnswer = z.union([
   z.object({ action: z.enum(["decline", "cancel"]) }),
 ]);
 
+function toolResult(value) {
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
+}
+
+function inputRequired(key, form, requestState) {
+  return {
+    resultType: "input_required",
+    requestState,
+    inputRequests: { [key]: { method: "elicitation/create", params: form } },
+  };
+}
+
+async function prepareVideo({
+  choices,
+  read,
+  client,
+  server,
+  modern,
+  supportsForm,
+  retry,
+  params,
+  options,
+}) {
+  let current = await read();
+  const signature = () => ({ choices, target: current.assetTarget });
+  function confirmed(format) {
+    client.read(current.revision);
+    return toolResult({
+      ...current,
+      status: "confirmed",
+      assetTarget: targetFor(format, current.portrait, "confirmed"),
+    });
+  }
+
+  let answer;
+  if (retry) {
+    if (!modern || !client.answerFormat(params.requestState, current.revision, signature())) {
+      throw new EditorError(
+        "Invalid or expired video format prompt. Read the current settings again.",
+      );
+    }
+    answer = params.inputResponses?.format;
+  } else {
+    if (!current.assetTarget) {
+      return toolResult({ status: "settings_pending", assetTarget: null });
+    }
+    if (choices.resolution && choices.fps) {
+      return confirmed(choices);
+    }
+    const target = suggestedTarget(current.assetTarget, current.portrait, choices);
+    if (!supportsForm) {
+      return toolResult({ ...current, status: "needs_confirmation", assetTarget: target });
+    }
+    const form = formatForm(target, choices);
+    const id = client.promptFormat(current.revision, signature());
+    if (modern) {
+      return inputRequired("format", form, id);
+    }
+    answer = await server.elicitInput(form, options);
+    // The export dialog can change without a project revision change.
+    current = await read();
+    if (!client.answerFormat(id, current.revision, signature())) {
+      throw new EditorError("Video settings or project changed. Confirm the format again.");
+    }
+  }
+  const response = parseFormatAnswer(choices, answer);
+  if (!response.success) {
+    throw new EditorError("Invalid video format. Confirm the resolution and frame rate again.");
+  }
+  if (response.data.action !== "accept") {
+    return toolResult({ status: "cancelled" });
+  }
+  return confirmed({ ...choices, ...response.data.content });
+}
+
 function serve(socket, dispatch, list) {
   const server = new Server(identity, { capabilities, instructions });
   registerSkills(server, list);
@@ -658,8 +761,13 @@ function serve(socket, dispatch, list) {
   server.setRequestHandler(ListToolsRequestSchema, () => ({ ...complete, tools: catalog(true) }));
   server.setRequestHandler(toolRequest, async ({ params }, { signal, requestId }) => {
     const { revision: version, ...args } = params.arguments ?? {};
-    const parsed = localCall.safeParse({ name: params.name, arguments: args });
-    if (!parsed.success || (params.name === "get_editor_state" && version !== undefined)) {
+    // The local transport owns the form. The editor only receives a plain state read.
+    const stateArgs = params.name === "get_editor_state" ? stateInput.safeParse(args) : undefined;
+    const parsed = localCall.safeParse({
+      name: params.name,
+      arguments: stateArgs ? {} : args,
+    });
+    if (!parsed.success || (stateArgs && (!stateArgs.success || version !== undefined))) {
       throw new McpError(ErrorCode.InvalidParams, "Invalid editor tool or arguments");
     }
     try {
@@ -667,30 +775,36 @@ function serve(socket, dispatch, list) {
       const retry = params.requestState !== undefined || params.inputResponses !== undefined;
       const needsPath = parsed.data.name === "export_video" && !parsed.data.arguments.path;
       const capability = params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation;
+      const supportsForm = modern
+        ? capability &&
+          typeof capability === "object" &&
+          (capability.form || !Object.keys(capability).length)
+        : server.getClientCapabilities()?.elicitation?.form;
+      if (stateArgs?.data?.prepareVideo) {
+        return await prepareVideo({
+          choices: stateArgs.data.prepareVideo,
+          read: () => dispatch(parsed.data, undefined, signal),
+          client,
+          server,
+          modern,
+          supportsForm,
+          retry,
+          params,
+          options: { signal, relatedRequestId: requestId },
+        });
+      }
       if (retry) {
         if (!client.answer(modern, params.requestState, version, parsed.data)) {
           throw new EditorError(
             "Invalid or expired destination prompt. Read the current editor state again.",
           );
         }
-      } else if (
-        needsPath &&
-        modern &&
-        capability &&
-        typeof capability === "object" &&
-        (capability.form || !Object.keys(capability).length)
-      ) {
+      } else if (needsPath && modern && supportsForm) {
         const requestState = client.prompt(version, parsed.data);
         if (!requestState) {
           throw new EditorError("Read the current editor state first.");
         }
-        return {
-          resultType: "input_required",
-          requestState,
-          inputRequests: {
-            destination: { method: "elicitation/create", params: destinationForm },
-          },
-        };
+        return inputRequired("destination", destinationForm, requestState);
       } else if (params.name !== "get_editor_state" && !client.command(version)) {
         throw new EditorError("Read the current editor state first.");
       }
@@ -698,7 +812,7 @@ function serve(socket, dispatch, list) {
         let answer;
         if (retry) {
           answer = params.inputResponses?.destination;
-        } else if (!modern && server.getClientCapabilities()?.elicitation?.form) {
+        } else if (!modern && supportsForm) {
           answer = await server.elicitInput(destinationForm, {
             signal,
             relatedRequestId: requestId,
@@ -712,7 +826,7 @@ function serve(socket, dispatch, list) {
             );
           }
           if (response.data.action !== "accept") {
-            return { content: [{ type: "text", text: JSON.stringify({ status: "cancelled" }) }] };
+            return toolResult({ status: "cancelled" });
           }
           parsed.data.arguments.path = response.data.content.path;
         }
@@ -725,7 +839,7 @@ function serve(socket, dispatch, list) {
       if (params.name === "get_editor_state") {
         client.read(result.revision);
       }
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      return toolResult(result);
     } catch (error) {
       return {
         isError: true,

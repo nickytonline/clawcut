@@ -148,6 +148,25 @@ A `trim` that changes an existing title card’s duration returns `pending_revie
 - `dispatched` means a command was sent to the UI. Wait for the operation to finish and inspect the result before continuing.
 - `opened` means the editor has switched projects. A session-only access grant ends on switch. Read `get_editor_state` again to check the name and get a fresh revision.
 
+### Before generating assets for a video
+
+After opening or creating the intended project, call `get_editor_state` once with the following arguments to confirm the format before generating assets, including in direct mode.
+
+```json
+{ "prepareVideo": {} }
+```
+
+Include only choices the person already made. For example, `{"prepareVideo":{"resolution":"4K"}}` asks only for frame rate. Supplying both `resolution` and numeric `fps` skips the form. Omit `prepareVideo` for routine reads and revision refreshes.
+
+Clients supporting MCP form elicitation show the current Export dialog selections or, when closed, the export defaults. The form offers 1080p, 1440p and 4K and a choice of 30 or 60 fps. Form fields use string enums. A reply expires after five minutes and must match the same connection, project revision, settings and supplied choices.
+
+- `confirmed` returns the editor state with the agreed `assetTarget`, including oriented pixel dimensions and numeric `fps`. Keep these choices for this video. Ordinary reads still report suggestions. The top-level `fps` is the timeline timebase.
+- `needs_confirmation` means the client lacks form support. Ask `assetTarget.question` in chat and wait for the answer. Call again with the confirmed choices.
+- `cancelled` means the person declined or cancelled. Stop before generating assets.
+- `settings_pending` means the export settings are loading. Read again after they load.
+
+Confirmation leaves the project and device defaults unchanged. Explain limits before rendering. In particular, `propose_composition` and `propose_clip_edit` generate 720p at 30 fps. For higher native quality, use matching source files. Pass the agreed `resolution` and `fps` explicitly to `export_video`.
+
 ### Export a video
 
 Read `get_editor_state` for the current `revision`, `exportDefaults` and available `captionSources`. Call `export_video` with just the revision to choose a location and export an MP4 at the saved resolution (initially 4K). Supply an existing folder such as `~/Movies` to use the project name, or a full MP4 path to choose the name. Use absolute or `~/` paths on the Mac running Clawcut.

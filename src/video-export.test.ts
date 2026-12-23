@@ -30,6 +30,22 @@ function fixture() {
   return { actor, clock, report, render, save, fail, refresh, start };
 }
 
+it("only accepts format changes while configuring and clears them on exit", () => {
+  const { actor } = fixture();
+  const fps = { type: "SELECT_FORMAT", change: { fps: 30 } } as const;
+  expect(actor.getSnapshot().can(fps)).toBe(false);
+  actor.send({ type: "CONFIGURE" });
+  actor.send(fps);
+  actor.send({ type: "SELECT_FORMAT", change: { resolution: "1440p" } });
+  expect(actor.getSnapshot().context.selection).toEqual({ fps: 30, resolution: "1440p" });
+  actor.send({ type: "CLOSE" });
+  actor.send({ type: "CONFIGURE" });
+  expect(actor.getSnapshot().context.selection).toBeUndefined();
+  actor.send(fps);
+  actor.send({ type: "RESET" });
+  expect(actor.getSnapshot().context.selection).toBeUndefined();
+});
+
 it("keeps the UI and MCP slot until an opted-in preference succeeds", async () => {
   const { actor, report, render, save, refresh, start } = fixture();
   const rendering = Promise.withResolvers<Report>();

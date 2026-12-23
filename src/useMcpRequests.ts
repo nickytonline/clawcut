@@ -1,4 +1,5 @@
 import { currentAppearance, setAppearance } from "./appearance";
+import type { VideoFormat } from "./video-export";
 import type { Playhead } from "./TimelinePreview";
 import type { ActorRefFrom } from "xstate";
 import { z } from "zod";
@@ -19,6 +20,8 @@ export type McpEditor = {
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
   preferredResolution: ExportResolution;
+  exportDialog?: VideoFormat;
+  exportSettingsPending?: boolean;
   exportVideo: (
     options: ExportOptions,
     remember: boolean,
@@ -165,6 +168,8 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
       unsaved,
       theme: currentAppearance(),
       preferredResolution,
+      exportDialog: editor.exportDialog,
+      exportSettingsPending: editor.exportSettingsPending,
     }),
     dispatch(call, request, respond) {
       const current = actor.getSnapshot();

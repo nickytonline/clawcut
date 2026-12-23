@@ -3,7 +3,39 @@ import { randomUUID } from "node:crypto";
 
 const formLifetime = 300_000;
 
-// A client can read again while filling out a destination form. Each read
+function formSlot(slot) {
+  return {
+    initial: "idle",
+    on: {
+      WAIT: {
+        guard: ({ event }) => event.slot === slot,
+        target: ".waiting",
+        actions: assign({ [slot]: ({ event }) => event.form }),
+      },
+    },
+    states: {
+      idle: { entry: assign({ [slot]: undefined }) },
+      waiting: {
+        after: { [formLifetime]: "idle" },
+        on: {
+          ANSWER: {
+            // Check the clock too, in case the Mac woke before the expiry timer ran.
+            guard: ({ context: { [slot]: form }, event }) =>
+              event.slot === slot &&
+              event.id === form.id &&
+              event.revision === form.revision &&
+              event.args === form.args &&
+              Date.now() < form.expires,
+            target: "idle",
+            actions: "accept",
+          },
+        },
+      },
+    },
+  };
+}
+
+// A client can read again while filling out a form. Each read
 // authorizes one new command. A reply consumes only its own pending form.
 const connection = createMachine(
   {
@@ -26,40 +58,17 @@ const connection = createMachine(
               PROMPT: {
                 guard: "current",
                 target: "unread",
-                actions: ["accept", raise(({ event }) => ({ type: "WAIT", form: event.form }))],
+                actions: [
+                  "accept",
+                  raise(({ event }) => ({ type: "WAIT", slot: "destination", form: event.form })),
+                ],
               },
             },
           },
         },
       },
-      destination: {
-        initial: "idle",
-        on: {
-          WAIT: {
-            target: ".waiting",
-            actions: assign({ form: ({ event }) => event.form }),
-          },
-        },
-        states: {
-          idle: { entry: assign({ form: undefined }) },
-          waiting: {
-            after: { [formLifetime]: "idle" },
-            on: {
-              ANSWER: {
-                // Check the clock too, in case the Mac woke before the expiry timer ran.
-                guard: ({ context: { form }, event }) =>
-                  event.modern &&
-                  event.id === form.id &&
-                  event.revision === form.revision &&
-                  event.args === form.args &&
-                  Date.now() < form.expires,
-                target: "idle",
-                actions: "accept",
-              },
-            },
-          },
-        },
-      },
+      destination: formSlot("destination"),
+      format: formSlot("format"),
     },
   },
   {
@@ -69,6 +78,15 @@ const connection = createMachine(
     actions: { accept: ({ event }) => event.accept() },
   },
 );
+
+function form(revision, call) {
+  return {
+    id: randomUUID(),
+    revision,
+    args: JSON.stringify(call),
+    expires: Date.now() + formLifetime,
+  };
+}
 
 export function editorClient() {
   const actor = createActor(connection).start();
@@ -87,21 +105,20 @@ export function editorClient() {
     read: (revision) => actor.send({ type: "READ", revision }),
     command: (revision) => consume({ type: "COMMAND", revision }),
     prompt(revision, call) {
-      const id = randomUUID();
-      const accepted = consume({
-        type: "PROMPT",
-        revision,
-        form: {
-          id,
-          revision,
-          args: JSON.stringify(call),
-          expires: Date.now() + formLifetime,
-        },
-      });
-      return accepted ? id : undefined;
+      const pending = form(revision, call);
+      return consume({ type: "PROMPT", revision, form: pending }) ? pending.id : undefined;
     },
     answer: (modern, id, revision, call) =>
-      consume({ type: "ANSWER", modern, id, revision, args: JSON.stringify(call) }),
+      modern &&
+      consume({ type: "ANSWER", slot: "destination", id, revision, args: JSON.stringify(call) }),
+    // Format questions are part of a read and cannot authorize a write.
+    promptFormat(revision, options) {
+      const pending = form(revision, options);
+      actor.send({ type: "WAIT", slot: "format", form: pending });
+      return pending.id;
+    },
+    answerFormat: (id, revision, options) =>
+      consume({ type: "ANSWER", slot: "format", id, revision, args: JSON.stringify(options) }),
     close: () => actor.stop(),
   };
 }
