@@ -7,6 +7,7 @@ import {
   editsToolName,
   actionToolName,
   mediaServer,
+  imageToolName,
   networkToolName,
   requestedDomain,
   toolName,
@@ -161,6 +162,7 @@ async function withMediaServer(media, checkCalls) {
     await call("tools/list", {});
     await checkCalls(call);
   } finally {
+    media.close();
     server.close();
   }
 }
@@ -277,5 +279,68 @@ it.each([
     }
     expect(await request(args)).toHaveProperty("error");
     expect(project).toEqual(sample());
+  });
+});
+
+it.each(["cancel", "close", "failure"])(
+  "consumes authorization even on %s and ignores late downloads",
+  async (end) => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers();
+    const download = Promise.withResolvers();
+    const stageImage = vi.fn();
+    const media = mediaServer({
+      signal: controller.signal,
+      project: sample(),
+      question: "Import this image https://example.com/slide.png",
+      download: () => {
+        started.resolve();
+        return download.promise;
+      },
+      stageImage,
+    });
+    const decision = { tool: imageToolName, arguments: {} };
+    expect(() => media.authorize(decision)).toThrow("unavailable");
+    await withMediaServer(media, async (call) => {
+      const request = () => call("tools/call", { name: "import_image", arguments: {} });
+      media.authorize(decision);
+      const first = request();
+      await started.promise;
+      await call("tools/list", {});
+      expect(await request()).toHaveProperty("error");
+      expect(() => media.authorize(decision)).toThrow("unavailable");
+      if (end === "cancel") {
+        controller.abort();
+      } else if (end === "close") {
+        media.close();
+      } else {
+        download.reject(Error("download failed"));
+      }
+      expect(await first).toHaveProperty("error");
+      download.resolve({ data: Buffer.from("late") });
+      await call("tools/list", {});
+      expect(await request()).toHaveProperty("error");
+      expect(media.result).toBeUndefined();
+      expect(stageImage).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it("rejects a cancelled authorization before any work starts", async () => {
+  const controller = new AbortController();
+  const checkNetwork = vi.fn();
+  const media = mediaServer({
+    project: sample(),
+    question: "Check network access",
+    checkNetwork,
+    signal: controller.signal,
+  });
+  await withMediaServer(media, async (call) => {
+    media.authorize({ tool: networkToolName, arguments: {} });
+    controller.abort();
+    expect(
+      await call("tools/call", { name: "check_network_access", arguments: {} }),
+    ).toHaveProperty("error");
+    expect(checkNetwork).not.toHaveBeenCalled();
   });
 });

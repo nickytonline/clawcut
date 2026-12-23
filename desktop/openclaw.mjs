@@ -701,6 +701,7 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
     // The guest only reports a generic failure. Keep provider diagnostics on the host.
     throw signal.aborted ? error : (listener.failure ?? error);
   } finally {
+    media.close();
     server.close();
     server.closeAllConnections();
   }

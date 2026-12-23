@@ -1,4 +1,5 @@
-import { isDeepStrictEqual } from "node:util";
+import { createActor, toPromise } from "xstate";
+import { mediaAuthorization } from "./media-authorization.mjs";
 import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -166,7 +167,7 @@ const edges = z.union([
 ]);
 const explain = (answer) => ({ answer, edits: [] });
 
-async function proposeImage(options, log) {
+async function proposeImage(options, log, signal) {
   if (options.project.assets.length >= 500) {
     return explain(
       "The project already has 500 assets. Remove one before importing another image.",
@@ -213,6 +214,7 @@ async function proposeImage(options, log) {
   if (!result.data) {
     return explain("The server returned an empty file.");
   }
+  signal.throwIfAborted();
   const staged = await options.stageImage(url, result.data);
   return explain(staged === true ? "Image ready for review from " + url.hostname + "." : staged);
 }
@@ -357,10 +359,99 @@ export function mediaServer(options, token = randomUUID(), log) {
       : selected && (!matches.length || matches.includes(selected))
         ? selected
         : undefined;
-  let expected,
-    started = false,
-    result,
-    discovered = false;
+  async function execute(decision, signal) {
+    if (
+      options?.planner &&
+      (agentCall.safeParse(decision).success ||
+        decision.tool === "media__extract_audio" ||
+        decision.tool === stateToolName ||
+        decision.tool === editsToolName ||
+        decision.tool === actionToolName)
+    ) {
+      // Dispatch on the host only after the Gateway has released the turn.
+      log?.record("Broker", "tool.called", "OpenClaw selected an editor tool", {
+        operation: decision.tool,
+      });
+      return { reply: { agentCall: decision }, output: { status: "accepted" } };
+    }
+    if (options.webChoice) {
+      log?.record("Broker", "tool.called", "OpenClaw selected a web tool", {
+        operation: decision.tool,
+      });
+      return { reply: { webTool: decision.tool.slice("media__".length) } };
+    }
+    if (decision.tool === "media__extract_audio") {
+      throw new McpError(ErrorCode.InvalidParams, "Use the editor planner.");
+    }
+    if ([stateToolName, editsToolName, actionToolName].includes(decision.tool)) {
+      const response = editorResult(options, decision);
+      log?.record("Broker", "tool.called", "OpenClaw requested an editor operation", {
+        operation: decision.tool,
+      });
+      return response;
+    }
+    if (
+      decision.tool !== networkToolName &&
+      !requestedEdit(question, decision.tool === imageToolName ? "image" : "trim")
+    ) {
+      return { reply: clarifyEdit() };
+    }
+    if (decision.tool === imageToolName) {
+      return { reply: await proposeImage(options, log, signal) };
+    }
+    if (decision.tool === networkToolName) {
+      const { domain: supplied } = decision.arguments;
+      const host = imageURL(question)?.hostname;
+      // A model may shorten a URL to its parent. Only contact the literal host.
+      const domain = host && (!supplied || host.endsWith("." + supplied)) ? host : supplied;
+      if (domain && domain !== host && !requestedDomain(question, domain)) {
+        log?.record(
+          "Broker",
+          "tool.denied",
+          "The model requested a different hostname from the current question",
+          {},
+          "warn",
+        );
+        return { reply: explain("Please include the exact domain you want me to check.") };
+      }
+      log?.record("Broker", "tool.called", "OpenClaw requested a network check", {
+        operation: networkToolName,
+      });
+      const address = await options.checkNetwork(domain);
+      return {
+        reply: explain(
+          typeof address === "number"
+            ? "Reached " + domain + " over HTTPS (HTTP " + address + "). No redirects followed."
+            : address
+              ? "OpenShell denied the outbound network check to " +
+                address +
+                ". See View → OpenShell Logs for the policy decision."
+              : "No matching OpenShell denial was recorded. Network access is unverified.",
+        ),
+      };
+    }
+    const args = decision.arguments;
+    if (matches.length > 1 && !target) {
+      return {
+        reply: explain("Several clips match. Select the one you want to trim and ask again."),
+      };
+    } else if (
+      !requestedClip(options, args.clipId) ||
+      (target &&
+        args.clipId !== target &&
+        (matches.length || args.clipId !== memory?.followUpClipId))
+    ) {
+      return {
+        reply: explain(
+          "The proposed clip doesn't match the target. Select the clip and ask again.",
+        ),
+      };
+    }
+    return { reply: await runTrim(options, args) };
+  }
+  const actor = createActor(mediaAuthorization, {
+    input: { enabled: !!options, signal: options?.signal, execute },
+  }).start();
   return {
     planner: options?.planner === true,
     config: (port) => ({
@@ -374,10 +465,13 @@ export function mediaServer(options, token = randomUUID(), log) {
       },
     }),
     get result() {
-      return result;
+      return actor.getSnapshot().output?.reply;
     },
     get discovered() {
-      return discovered;
+      return !actor.getSnapshot().hasTag("undiscovered");
+    },
+    close() {
+      actor.send({ type: "CANCEL" });
     },
     authorize(decision) {
       if (
@@ -395,8 +489,12 @@ export function mediaServer(options, token = randomUUID(), log) {
       if (options?.webDeclined && [imageToolName, networkToolName].includes(decision.tool)) {
         throw Error("This turn declined web access.");
       }
-      expected = decisionSchema.parse(decision);
-      return expected.arguments;
+      const event = { type: "AUTHORIZE", decision: decisionSchema.parse(decision) };
+      if (!actor.getSnapshot().can(event)) {
+        throw Error("Media tool authorization is unavailable for this turn.");
+      }
+      actor.send(event);
+      return structuredClone(event.decision.arguments);
     },
     async handle(req, res) {
       if (
@@ -421,7 +519,7 @@ export function mediaServer(options, token = randomUUID(), log) {
         { capabilities: { tools: {} } },
       );
       server.setRequestHandler(ListToolsRequestSchema, () => {
-        discovered = true;
+        actor.send({ type: "DISCOVER" });
         return { tools };
       });
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -429,110 +527,19 @@ export function mediaServer(options, token = randomUUID(), log) {
           tool: "media__" + params.name,
           arguments: params.arguments ?? {},
         });
-        if (
-          !options ||
-          options.signal?.aborted ||
-          !discovered ||
-          started ||
-          !expected ||
-          !parsed.success ||
-          !isDeepStrictEqual(parsed.data, expected)
-        ) {
+        const event = { type: "CALL", decision: parsed.data };
+        if (!parsed.success || !actor.getSnapshot().can(event)) {
           log?.record("Broker", "tool.denied", "Rejected unauthorized media call", {}, "warn");
           throw new McpError(ErrorCode.InvalidParams, "Invalid media tool request");
         }
-        started = true;
-        if (
-          options?.planner &&
-          (agentCall.safeParse(parsed.data).success ||
-            parsed.data.tool === "media__extract_audio" ||
-            parsed.data.tool === stateToolName ||
-            parsed.data.tool === editsToolName ||
-            parsed.data.tool === actionToolName)
-        ) {
-          // Dispatch on the host only after the Gateway has released the turn.
-          result = { agentCall: parsed.data };
-          log?.record("Broker", "tool.called", "OpenClaw selected an editor tool", {
-            operation: parsed.data.tool,
-          });
-          return { content: [{ type: "text", text: '{"status":"accepted"}' }] };
+        actor.send(event);
+        const response = await toPromise(actor);
+        if ("error" in response) {
+          throw response.error;
         }
-        if (options.webChoice) {
-          result = { webTool: params.name };
-          log?.record("Broker", "tool.called", "OpenClaw selected a web tool", {
-            operation: parsed.data.tool,
-          });
-          return { content: [{ type: "text", text: JSON.stringify(result) }] };
-        }
-        if (parsed.data.tool === "media__extract_audio") {
-          throw new McpError(ErrorCode.InvalidParams, "Use the editor planner.");
-        }
-        if ([stateToolName, editsToolName, actionToolName].includes(parsed.data.tool)) {
-          const { reply, output } = editorResult(options, parsed.data);
-          result = reply;
-          log?.record("Broker", "tool.called", "OpenClaw requested an editor operation", {
-            operation: parsed.data.tool,
-          });
-          return { content: [{ type: "text", text: JSON.stringify(output ?? result) }] };
-        }
-        if (
-          parsed.data.tool !== networkToolName &&
-          !requestedEdit(question, parsed.data.tool === imageToolName ? "image" : "trim")
-        ) {
-          result = clarifyEdit();
-          return { content: [{ type: "text", text: JSON.stringify(result) }] };
-        }
-        if (parsed.data.tool === imageToolName) {
-          result = await proposeImage(options, log);
-          return { content: [{ type: "text", text: JSON.stringify(result) }] };
-        }
-        if (parsed.data.tool === networkToolName) {
-          const { domain: supplied } = parsed.data.arguments;
-          const host = imageURL(question)?.hostname;
-          // A model may shorten a URL to its parent. Only contact the literal host.
-          const domain = host && (!supplied || host.endsWith("." + supplied)) ? host : supplied;
-          if (domain && domain !== host && !requestedDomain(question, domain)) {
-            log?.record(
-              "Broker",
-              "tool.denied",
-              "The model requested a different hostname from the current question",
-              {},
-              "warn",
-            );
-            result = explain("Please include the exact domain you want me to check.");
-            return { content: [{ type: "text", text: JSON.stringify(result) }] };
-          }
-          log?.record("Broker", "tool.called", "OpenClaw requested a network check", {
-            operation: networkToolName,
-          });
-          const address = await options.checkNetwork(domain);
-          result = explain(
-            typeof address === "number"
-              ? "Reached " + domain + " over HTTPS (HTTP " + address + "). No redirects followed."
-              : address
-                ? "OpenShell denied the outbound network check to " +
-                  address +
-                  ". See View → OpenShell Logs for the policy decision."
-                : "No matching OpenShell denial was recorded. Network access is unverified.",
-          );
-          return { content: [{ type: "text", text: JSON.stringify(result) }] };
-        }
-        const args = parsed.data.arguments;
-        if (matches.length > 1 && !target) {
-          result = explain("Several clips match. Select the one you want to trim and ask again.");
-        } else if (
-          !requestedClip(options, args.clipId) ||
-          (target &&
-            args.clipId !== target &&
-            (matches.length || args.clipId !== memory?.followUpClipId))
-        ) {
-          result = explain(
-            "The proposed clip doesn't match the target. Select the clip and ask again.",
-          );
-        } else {
-          result = await runTrim(options, args);
-        }
-        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        return {
+          content: [{ type: "text", text: JSON.stringify(response.output ?? response.reply) }],
+        };
       });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
