@@ -1,3 +1,5 @@
+import { useMachine } from "@xstate/react";
+import { assetPreview } from "./asset-preview";
 import { Activity, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
@@ -420,16 +422,17 @@ export function Library({
 function AssetAudio({
   src,
   paused,
+  proxy,
   end,
   fail,
 }: {
   src: string;
   paused: boolean;
+  proxy: boolean;
   end: () => void;
   fail: () => void;
 }) {
   const audio = useRef<HTMLAudioElement>(null);
-  const [proxy, setProxy] = useState(false);
   const url = proxy ? src.replace("/media/", "/proxy/") : src;
   const reportFailure = useEffectEvent(fail);
   useLayoutEffect(() => {
@@ -440,11 +443,8 @@ function AssetAudio({
     let active = true;
     function failed() {
       if (active) {
-        if (proxy) {
-          reportFailure();
-        } else {
-          setProxy(true);
-        }
+        active = false;
+        reportFailure();
       }
     }
     player.addEventListener("error", failed);
@@ -454,7 +454,7 @@ function AssetAudio({
       player.removeEventListener("error", failed);
       player.pause();
     };
-  }, [url, paused, proxy]);
+  }, [url, paused]);
   return <audio key={url} ref={audio} src={url} onEnded={end} />;
 }
 
@@ -519,16 +519,16 @@ function AssetGrid({
     }
   }
   const current = assets.find((a) => a.id === selected);
-  const [preview, setPreview] = useState<{
-    id: string;
-    paused: boolean;
-    failed?: boolean;
-  }>();
-  const source = preview && assets.find((a) => a.id === preview.id);
-  if (preview && (!source || !audioPreview || audioPreview.playing)) {
-    setPreview(undefined);
-  }
-  const playingId = preview && !preview.paused && !preview.failed ? preview.id : undefined;
+  const [preview, send] = useMachine(assetPreview);
+  const source = assets.find((a) => a.id === preview.context.id);
+  const stopPreview = !!preview.context.id && (!source || !audioPreview || audioPreview.playing);
+  useLayoutEffect(() => {
+    if (stopPreview) {
+      send({ type: "STOP" });
+    }
+  }, [stopPreview, send]);
+  const playingId = preview.hasTag("playing") ? preview.context.id : undefined;
+  const proxy = preview.matches("proxy");
   const appendLabel = global
     ? "Copy to project"
     : current?.kind === "audio"
@@ -578,7 +578,8 @@ function AssetGrid({
         {source &&
           source.kind === "audio" &&
           audioPreview &&
-          (preview.failed ? (
+          !stopPreview &&
+          (preview.matches("failed") ? (
             <p role="alert" className="mb-2 wrap-anywhere">
               Couldn’t play {source.name}.
             </p>
@@ -591,9 +592,10 @@ function AssetGrid({
                 "/" +
                 (global ? "global/media/" + source.id : source.path)
               }
-              paused={preview.paused}
-              end={() => setPreview(undefined)}
-              fail={() => setPreview({ ...preview, failed: true })}
+              paused={!playingId}
+              proxy={proxy}
+              end={() => send({ type: "STOP" })}
+              fail={() => send({ type: proxy ? "PROXY_ERROR" : "SOURCE_ERROR" })}
             />
           ))}
         <ContextMenu.Root
@@ -678,11 +680,11 @@ function AssetGrid({
                     label={(playingId === a.id ? "Pause " : "Play ") + a.name}
                     onClick={() => {
                       audioPreview.pauseTimeline();
-                      setPreview(
-                        preview?.id === a.id && !preview.failed
-                          ? { ...preview, paused: !preview.paused }
-                          : { id: a.id, paused: false },
-                      );
+                      if (preview.context.id !== a.id || preview.matches("failed")) {
+                        send({ type: "PLAY", id: a.id });
+                      } else {
+                        send({ type: playingId ? "PAUSE" : "RESUME" });
+                      }
                     }}
                   >
                     {playingId === a.id ? (

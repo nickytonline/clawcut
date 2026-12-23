@@ -854,6 +854,17 @@ it("previews one sidebar audio asset at a time without selecting, importing or e
       audio().dispatchEvent(new Event("error"));
     });
     expect(audio().src).toBe("cut://demo/global/proxy/a4");
+    const proxy = audio();
+    await click("Pause Voiceover.wav");
+    await click("Play Voiceover.wav");
+    expect(audio()).toBe(proxy);
+    await act(async () => {
+      proxy.dispatchEvent(new Event("error"));
+    });
+    expect(audio()).toBeNull();
+    expect(el.textContent).toContain("Couldn’t play Voiceover.wav.");
+    await click("Play Voiceover.wav");
+    expect(audio().src).toBe("cut://demo/global/media/a4");
     await act(async () => {
       audio().dispatchEvent(new Event("ended"));
     });
