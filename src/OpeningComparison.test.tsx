@@ -13,6 +13,7 @@ it.each([
 ])(
   "reserves the comparison and controls while paging with portrait=$portrait",
   async ({ portrait, ratio }) => {
+    const onReady = vi.fn();
     const project = sample();
     project.portrait = portrait;
     project.clips[0].frames = 35;
@@ -41,7 +42,7 @@ it.each([
       await act(async () =>
         root.render(
           <QueryClientProvider client={client}>
-            <OpeningComparison session="test" project={project} clipId="c0" />
+            <OpeningComparison session="test" project={project} clipId="c0" onReady={onReady} />
           </QueryClientProvider>,
         ),
       );
@@ -50,7 +51,9 @@ it.each([
       const slider = el.querySelector<HTMLInputElement>('input[type="range"]')!;
       expect(viewport.style.aspectRatio).toBe(ratio);
       expect(button.disabled).toBe(true);
+      expect(onReady).toHaveBeenLastCalledWith(false);
       await show(30);
+      expect(onReady).toHaveBeenLastCalledWith(true);
       expect(viewport.querySelector("img")?.alt).toContain("frame 0");
       expect(button.disabled).toBe(false);
       await act(async () =>
@@ -60,7 +63,9 @@ it.each([
         await vi.advanceTimersByTimeAsync(140);
       });
       expect(viewport.querySelector("img")?.alt).toContain("frame 1");
+      onReady.mockClear();
       await act(async () => button.click());
+      expect(onReady).toHaveBeenCalledWith(false);
       expect(invoke).toHaveBeenLastCalledWith(
         "compareClip",
         expect.objectContaining({ start: 30 }),
@@ -72,6 +77,7 @@ it.each([
       expect(slider.matches(":disabled")).toBe(true);
       expect(el.textContent).toContain("Frames 30–34 of 35");
       await show(5);
+      expect(onReady).toHaveBeenLastCalledWith(true);
       expect(viewport.querySelector("img")?.alt).toContain("frame 30");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(150);

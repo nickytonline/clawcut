@@ -19,22 +19,28 @@ const comparisonPlayer = setup<
   { start: number; index: number; count: number; speed: number },
   PlayerEvent
 >({})
-  .extend({ delays: { frame: ({ context }) => 1000 / (context.speed * fps) } })
+  .extend({
+    actions: { reportReadiness: () => {} },
+    delays: { frame: ({ context }) => 1000 / (context.speed * fps) },
+  })
   .createMachine({
     context: { start: 0, index: 0, count: 0, speed: 0.25 },
     initial: "loading",
     on: {
       PAGE: {
         target: ".loading",
-        actions: assign({ start: ({ event }) => event.start, index: 0, count: 0 }),
+        actions: [
+          assign({ start: ({ event }) => event.start, index: 0, count: 0 }),
+          "reportReadiness",
+        ],
       },
       FRAMES: [
         {
           guard: ({ event }) => event.count > 0,
           target: ".paused",
-          actions: assign({ count: ({ event }) => event.count }),
+          actions: [assign({ count: ({ event }) => event.count }), "reportReadiness"],
         },
-        { target: ".loading", actions: assign({ count: 0, index: 0 }) },
+        { target: ".loading", actions: [assign({ count: 0, index: 0 }), "reportReadiness"] },
       ],
       SPEED: { actions: assign({ speed: ({ event }) => event.speed }) },
     },
@@ -64,6 +70,24 @@ const comparisonPlayer = setup<
     },
   });
 
+function comparisonDescription(request?: string, edits?: Reply["edits"]) {
+  return request
+    ? "Custom edit · 720p"
+    : edits
+        ?.map((e) =>
+          e.op === "layout"
+            ? "Layout · " + e.layout
+            : e.op === "fade"
+              ? e.fade
+                ? "Fade on"
+                : "Fade off"
+              : e.op === "holdOpening"
+                ? "Hold · " + e.frames + " frames"
+                : e.op,
+        )
+        .join(" · ");
+}
+
 export function OpeningComparison({
   session,
   project,
@@ -81,7 +105,11 @@ export function OpeningComparison({
   request?: string;
   onReady?: (ready: boolean) => void;
 }) {
-  const [player, send] = useMachine(comparisonPlayer);
+  const [player, send] = useMachine(
+    comparisonPlayer.provide({
+      actions: { reportReadiness: ({ context }) => onReady?.(context.count > 0) },
+    }),
+  );
   const { start, index, speed } = player.context;
   const playing = player.matches("playing");
   const preview = useQuery({
@@ -116,9 +144,6 @@ export function OpeningComparison({
   useEffect(() => {
     send({ type: "FRAMES", count });
   }, [send, count, start]);
-  useEffect(() => {
-    onReady?.(count > 0);
-  }, [onReady, count]);
   function seek(index: number) {
     send({ type: "SEEK", index });
   }
@@ -127,21 +152,6 @@ export function OpeningComparison({
   function page(n: number) {
     send({ type: "PAGE", start: n });
   }
-  const description = request
-    ? "Custom edit · 720p"
-    : edits
-        ?.map((e) =>
-          e.op === "layout"
-            ? "Layout · " + e.layout
-            : e.op === "fade"
-              ? e.fade
-                ? "Fade on"
-                : "Fade off"
-              : e.op === "holdOpening"
-                ? "Hold · " + e.frames + " frames"
-                : e.op,
-        )
-        .join(" · ");
   return (
     <section
       className="opening-comparison"
@@ -150,7 +160,7 @@ export function OpeningComparison({
       <p className="mb-3 truncate text-sm text-(--secondary)">
         {asset?.name} ·{" "}
         {frames === undefined
-          ? description
+          ? comparisonDescription(request, edits)
           : frames
             ? "Hold frame " + frames + " for " + Number((frames / fps).toFixed(3)) + " s"
             : "Restore original opening"}
