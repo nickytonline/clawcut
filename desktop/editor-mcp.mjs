@@ -44,6 +44,8 @@ import {
   projectSchema,
   reportSchema,
   exportResolution,
+  defaultExportFps,
+  exportFrameRate,
   sidecarFormat,
 } from "../out/model.js";
 import { imageData, imageLimit } from "./image-import.mjs";
@@ -164,7 +166,7 @@ export function catalog(local = false) {
       {
         name: "export_video",
         description:
-          "Export the current cut including unsaved edits. Read get_editor_state for revision, exportDefaults and captionSources. Pass path as an existing absolute or ~/ folder (uses the project name) or a full .mp4 path. Omit path to ask for it via MCP or the native Save dialog. Defaults to MP4 only at the saved resolution (initially 4K). Override resolution with 1080p, 1440p or 4K. formats accepts any subset of [srt, vtt, txt] or all three. source selects local Whisper (audio) or imported transcript (markers). Defaults to audio when available. Set rememberResolution only to explicitly change the device default after success. Review returns pending_review. Direct access waits for exported or cancelled. Replacement and upscaling still require confirmation in Clawcut.",
+          "Export the current cut including unsaved edits. Read get_editor_state for revision, exportDefaults and captionSources. Pass path as an existing absolute or ~/ folder (uses the project name) or a full .mp4 path. Omit path to ask for it via MCP or the native Save dialog. Defaults to MP4 only at the saved resolution (initially 4K). Override resolution with 1080p, 1440p or 4K. fps is 30 or 60 (default 60) at any resolution. Timeline frames remain at 30 fps. formats accepts any subset of [srt, vtt, txt] or all three. source selects local Whisper (audio) or imported transcript (markers). Defaults to audio when available. Set rememberResolution only to explicitly change the device default after success. Review returns pending_review. Direct access waits for exported or cancelled. Replacement and upscaling still require confirmation in Clawcut.",
         inputSchema: z.toJSONSchema(videoExport.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
           io: "input",
@@ -257,6 +259,7 @@ export function publicState(value) {
     theme,
     exportDefaults: {
       resolution: preferredResolution,
+      fps: defaultExportFps,
       formats: [],
       source: defaultCaptionSource(sources),
       rememberResolution: false,
@@ -497,6 +500,7 @@ export function editorBridge(active, send, inspect, web) {
                 status: z.literal("exported"),
                 version: reportSchema.shape.version,
                 resolution: exportResolution,
+                fps: exportFrameRate.optional(),
                 filename: z
                   .string()
                   .max(255)

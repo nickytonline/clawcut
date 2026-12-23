@@ -332,7 +332,9 @@ function ExportDetails({
 }) {
   return (
     <div className="my-3 wrap-anywhere">
-      <strong>Export MP4 · {options.resolution}</strong>
+      <strong>
+        Export MP4 · {options.resolution} · {options.fps} fps
+      </strong>
       <p className="mt-1">{path ?? "Choose the destination in the Save dialog."}</p>
       {options.formats.length > 0 && (
         <p>

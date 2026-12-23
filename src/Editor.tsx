@@ -286,6 +286,7 @@ function EditorConnection({
               version: report.version,
               filename: report.filename,
               resolution: options.resolution,
+              fps: options.fps,
               formats: report.sidecars?.formats ?? [],
               captionError: !!report.captionError,
               remembered: report.remembered,

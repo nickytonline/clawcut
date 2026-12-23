@@ -331,8 +331,9 @@ def upscaled_sources(root, plan):
     return list(warnings.values())
 
 
-def picture(c, w, h):
-    """Shared 30 fps clip filters for comparison, preview and export."""
+def picture(c, w, h, fps=30):
+    """Keep project edits in 30 fps units, sampling original video at the output rate."""
+    step = fps // 30
     length = c["frames"]
     hold = c.get("openingHold", 0)
     if type(hold) is not int or not 0 <= hold <= 30:
@@ -348,16 +349,17 @@ def picture(c, w, h):
         limit = (length - 1)//2 - count
         if c["fade"] != "out":
             lead = min(timing.get("leadFrames", 0), max(0, limit))
-            fade += f",fade=in:s={lead}:n={count}"
+            fade += f",fade=in:s={lead*step}:n={count*step}"
         if c["fade"] != "in":
             tail = min(timing.get("tailFrames", 0), max(0, limit))
-            fade += f",fade=out:s={length-tail-count}:n={count}"
+            fade += f",fade=out:s={(length-tail-count)*step}:n={count*step}"
     # Only the picture moves its in-point. Keep audio sample offsets intact.
     # A split within a hold can leave just one held frame on the left.
-    first = c["offset"] + hold
-    end = max(c["offset"] + length, first + 1)
-    pad = f"tpad=start_mode=clone:start={hold}," if hold else ""
-    return (f"fps=30,trim=start_frame={first}:end_frame={end},"
+    first = (c["offset"] + hold) * step
+    end = max((c["offset"] + length) * step, first + 1)
+    pad = f"tpad=start_mode=clone:start={hold*step}," if hold else ""
+    length *= step
+    return (f"fps={fps},trim=start_frame={first}:end_frame={end},"
             f"setpts=PTS-STARTPTS,{scale},{box},setsar=1,format=yuv420p,{pad}"
             f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}")
 
@@ -436,7 +438,9 @@ def compare_clip(root, job):
         return [base64.b64encode(f.read_bytes()).decode("ascii") for f in frames]
 
 
-def render(root, plan, folder, preview):
+def render(root, plan, folder, preview, fps=30):
+    if type(fps) is not int or fps not in (30, 60):
+        raise ValueError("Invalid export frame rate")
     w, h = plan["width"], plan["height"]
     if preview:
         w, h = w//2, h//2
@@ -454,10 +458,10 @@ def render(root, plan, folder, preview):
         still = "card" in c or c["kind"] == "image"
         inputs.extend(input_options(path))
         if still:
-            inputs.extend(["-loop", "1", "-framerate", 30])
+            inputs.extend(["-loop", "1", "-framerate", fps])
         inputs.extend(["-i", path])
         if c["track"] == "video":
-            graph.append(f"[{i}:V]{picture(c, w, h)}[v{i}]")
+            graph.append(f"[{i}:V]{picture(c, w, h, fps)}[v{i}]")
             video.append(f"[v{i}]")
         if c.get("audio"):
             volume = 0.18 if c["track"] == "music" else 1
@@ -467,7 +471,7 @@ def render(root, plan, folder, preview):
             audio.append(f"[a{i}]")
     tail = total - sum(c["frames"] for c in plan["clips"] if c["track"] == "video")
     if tail > 0:
-        graph.append(f"color=black:s={w}x{h}:r=30,trim=end_frame={tail},setsar=1,format=yuv420p[tail]")
+        graph.append(f"color=black:s={w}x{h}:r={fps},trim=end_frame={tail*fps//30},setsar=1,format=yuv420p[tail]")
         video.append("[tail]")
     # Some encoders inherit unknown primaries and transfer from the frames
     # even when the output options specify BT.709.
@@ -477,23 +481,28 @@ def render(root, plan, folder, preview):
     graph.append("[silent]"+"".join(audio)+f"amix=inputs={len(audio)+1}:duration=first:normalize=0[sound]")
     out = folder / "video.mp4"
     encode(ff, [*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]"],
-           ["-r", 30, "-colorspace", "bt709", "-color_primaries", "bt709",
+           ["-r", fps, "-colorspace", "bt709", "-color_primaries", "bt709",
             "-color_trc", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
            out, preview, short_edge=min(w, h))
     return out
 
 
-def inspect(path, plan):
+def inspect(path, plan, fps=30):
     meta = probe(path)
     checks = []
     for key in ["width", "height", "frames"]:
         expected = plan["duration" if key == "frames" else key]
         if meta[key] != expected:
             raise ValueError(f"Unexpected {key} {meta[key]}, expected {expected}")
-    checks.append(f"{meta['frames']} frames · {meta['width']} × {meta['height']}")
-    colors = run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                 "stream=color_space,color_transfer,color_primaries", "-of", "csv=p=0", path)
-    checks.append("BT.709" if colors.count(b"bt709") == 3 else "Review color metadata")
+    stream = json.loads(run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=nb_frames,avg_frame_rate,color_space,color_transfer,color_primaries",
+                            "-of", "json", path))["streams"][0]
+    frames = plan["duration"] * fps // 30
+    if stream.get("avg_frame_rate") != f"{fps}/1" or stream.get("nb_frames") != str(frames):
+        raise ValueError(f"Expected {frames} frames at {fps} fps")
+    checks.append(f"{frames} frames at {fps} fps · {meta['width']} × {meta['height']}")
+    colors = ("color_space", "color_transfer", "color_primaries")
+    checks.append("BT.709" if all(stream.get(k) == "bt709" for k in colors) else "Review color metadata")
     log = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(path),
                           "-vf", "scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG",
                           "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True,
@@ -594,18 +603,19 @@ def process(root, job):
         preview = job["op"] == "preview"
         options = None if preview else job.get("options")
         engine = captions.prepare(options, plan) if options else None
-        path = render(root, plan, folder, preview)
+        fps = 30 if preview else (options or {}).get("fps", 60)
+        path = render(root, plan, folder, preview, fps)
         if preview:
             import uuid
             name = uuid.uuid4().hex+".mp4"
             path.rename(root/".clawcut/tmp"/name)
             return name
-        checks = inspect(path, plan)
+        checks = inspect(path, plan, fps)
         extra = {}
         if options and options["formats"]:
             try:
                 captions.write_files(path, job, engine)
-                extra["sidecars"] = options
+                extra["sidecars"] = {k: options[k] for k in ("formats", "source")}
             except captions.CaptionError as exc:
                 extra["captionError"] = str(exc)
         beats = []

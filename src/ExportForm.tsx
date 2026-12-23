@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { Film } from "lucide-react";
-import { exportDimensions, exportResolution, sidecarFormat } from "./model";
+import {
+  defaultExportFps,
+  exportFrameRate,
+  exportDimensions,
+  exportResolution,
+  sidecarFormat,
+} from "./model";
 import type { ExportOptions, ExportResolution } from "./model";
 
 const labels = { srt: "SRT captions", vtt: "WebVTT captions", txt: "Plain text transcript" };
@@ -24,6 +30,7 @@ export function ExportForm({
 }) {
   const [selection, setSelection] = useState<ExportResolution>();
   const resolution = selection ?? preferredResolution;
+  const [fps, setFps] = useState<NonNullable<ExportOptions["fps"]>>(defaultExportFps);
   const [remember, setRemember] = useState(false);
   const [formats, setFormats] = useState<ExportOptions["formats"]>([]);
   const [useMarkers, setUseMarkers] = useState(false);
@@ -35,7 +42,7 @@ export function ExportForm({
       onSubmit={(event) => {
         event.preventDefault();
         submit(
-          { resolution, formats, source: fromMarkers ? "markers" : "audio" },
+          { resolution, fps, formats, source: fromMarkers ? "markers" : "audio" },
           remember && resolution !== preferredResolution,
         );
       }}
@@ -62,6 +69,16 @@ export function ExportForm({
               </option>
             );
           })}
+        </select>
+      </label>
+      <label className="mt-3">
+        Frame rate
+        <select
+          value={fps}
+          onChange={(event) => setFps(exportFrameRate.parse(Number(event.target.value)))}
+        >
+          <option value={60}>60 fps (default)</option>
+          <option value={30}>30 fps</option>
         </select>
       </label>
       {resolution !== preferredResolution && (

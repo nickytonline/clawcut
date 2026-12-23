@@ -204,6 +204,7 @@ it("validates export options and dispatches only the approved destination", asyn
   expect(schema.properties.resolution.enum).toEqual(["1080p", "1440p", "4K"]);
   expect(schema.properties.formats.items.enum).toEqual(["srt", "vtt", "txt"]);
   expect(initial.exportDefaults).toEqual({
+    fps: 60,
     resolution: "4K",
     formats: [],
     source: "audio",
@@ -216,6 +217,8 @@ it("validates export options and dispatches only the approved destination", asyn
     { path: "relative" },
     { path: "/tmp/../out" },
     { resolution: "8K" },
+    { fps: 24 },
+    { fps: "60" },
     { formats: ["srt", "srt"] },
     { formats: ["pdf"] },
     { overwrite: true },
@@ -228,11 +231,12 @@ it("validates export options and dispatches only the approved destination", asyn
     path: "~/Movies/Demo.mp4",
     formats: ["srt", "txt"],
     resolution: "1440p",
+    fps: 30,
   };
   pending(await exportVideo(reviewExport));
   expect(document.querySelector("dialog").textContent).toContain("~/Movies/Demo.mp4");
   expect(document.querySelector("dialog").textContent).toContain("SRT, TXT");
-  expect(document.querySelector("dialog").textContent).toContain("1440p");
+  expect(document.querySelector("dialog").textContent).toContain("1440p · 30 fps");
   await click("dialog .soft");
   expect(exported).not.toHaveBeenCalled();
   pending(await exportVideo(reviewExport));
@@ -240,6 +244,7 @@ it("validates export options and dispatches only the approved destination", asyn
   await vi.waitFor(() => expect(exported).toHaveBeenCalledOnce());
   expect(exported).toHaveBeenCalledExactlyOnceWith("~/Movies/Demo.mp4", {
     resolution: "1440p",
+    fps: 30,
     formats: ["srt", "txt"],
     source: "audio",
   });
@@ -268,6 +273,7 @@ it("cancels a direct export or remembers its resolution only on success", async 
     version: "v001",
     filename: "Demo.mp4",
     resolution: "1080p",
+    fps: 60,
     remembered: true,
     formats: ["srt", "vtt", "txt"],
     captionError: false,
@@ -279,6 +285,7 @@ it("cancels a direct export or remembers its resolution only on success", async 
   expect(exported).toHaveBeenLastCalledWith("~/Movies", {
     formats: [],
     resolution: "1080p",
+    fps: 60,
     source: "audio",
   });
 });

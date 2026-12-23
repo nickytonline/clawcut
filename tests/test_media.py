@@ -72,11 +72,42 @@ class MediaTest(TestCase):
                      self.root/".clawcut/tmp"/name)
         self.assertEqual(colors.strip(), b"bt709,bt709,bt709")
         for i in (1,2):
-            report = process(self.root,dict(op="export", plan=plan, project=dict(markers=[dict(kind="beat",at=8)])))
+            report = process(self.root, dict(op="export", plan=plan, project=dict(markers=[dict(kind="beat",at=8)]),
+                                             options=dict(fps=30, formats=[], source="audio")))
+            self.assertEqual(report["checks"][0], "30 frames at 30 fps · 640 × 360")
             self.assertEqual(report["version"],f"v{i:03}")
             self.assertTrue((self.root/"exports"/report["version"]/"beat-0.jpg").is_file())
             self.assertIn("BT.709", report["checks"])
             self.assertIn("LUFS",report["checks"][3])
+
+    def test_60fps_export_preserves_source_frames_and_edit_timing(self):
+        import json
+        from backend.media import picture
+        # Each 30 fps timeline frame contains two distinct source pictures.
+        ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=60:d=1,geq=lum='if(mod(N,2),220,35)':cb=128:cr=128",
+           "-f", "lavfi", "-i", "sine=duration=1", self.root/"media/demo.mp4")
+        clip = dict(track="video", kind="video", path="media/demo.mp4", audio=True,
+                    start=0, offset=6, frames=18, openingHold=2, layout="fit", fade=False)
+        card = dict(track="video", card="Title", start=18, offset=0, frames=12, layout="fit", fade=True)
+        self.assertIn("fade=in:s=0:n=12", picture(card, 640, 360, 60))
+        plan = dict(width=640, height=360, duration=30, clips=[clip, card])
+        options = dict(formats=[], source="audio", fps=60)
+        job = dict(op="export", plan=plan, project=dict(markers=[dict(kind="beat", at=18)]), options=options)
+        report = process(self.root, job)
+        self.assertEqual(report["checks"][0], "60 frames at 60 fps · 640 × 360")
+        movie = self.root/"exports"/report["version"]/"video.mp4"
+        streams = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", movie))["streams"]
+        self.assertEqual(streams[0]["avg_frame_rate"], "60/1")
+        for stream in streams:
+            self.assertAlmostEqual(float(stream["duration"]), 1, places=2)
+        samples = ff("-i", movie, "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+        self.assertEqual(len(samples), 60)
+        self.assertTrue(all(v < 80 for v in samples[:5]))
+        self.assertTrue(all(v > 180 for v in samples[5:36:2]))
+        self.assertTrue(all(v < 80 for v in samples[6:36:2]))
+        for rate in (24, 120, "60", True):
+            with self.assertRaisesRegex(ValueError, "Invalid export frame rate"):
+                process(self.root, dict(job, options=dict(options, fps=rate)))
 
     def test_extract_audio(self):
         import array
@@ -219,7 +250,7 @@ class MediaTest(TestCase):
         preview = process(self.root, dict(op="preview", plan=plan))
         self.assertEqual(probe(self.root / ".clawcut/tmp" / preview)["frames"], 24)
         report = process(self.root, dict(op="export", plan=plan, project=dict(markers=[])))
-        self.assertEqual(report["checks"][0], "24 frames · 640 × 360")
+        self.assertEqual(report["checks"][0], "48 frames at 60 fps · 640 × 360")
 
     def test_local_image_rejects_invalid_bytes(self):
         (self.root / "media/fake.jpg").write_bytes(b"not an image")

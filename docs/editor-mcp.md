@@ -166,6 +166,7 @@ For a 1440p video with all three additional files from an imported timed transcr
 }
 ```
 
+- Set `fps` to `60` (default) or `30` for any resolution. Timeline frame numbers in `get_editor_state` and edits still use 30 fps. The export reads original video frames at the selected rate.
 - Choose `1080p`, `1440p` or `4K`. Set `rememberResolution` to `true` with an explicit resolution to make it the device default after a successful export.
 - Include any subset of `srt`, `vtt` and `txt`, such as `["txt"]` for just a transcript alongside the MP4. Omit `formats` or send `[]` for MP4 only.
 - For additional files, `audio` uses local Whisper on the finished audio. `markers` uses imported transcript phrases. Clawcut defaults to audio when available, then markers. All selected files share a folder and base name.

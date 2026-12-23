@@ -38,7 +38,7 @@ it("renders a reviewed trim from the shared plan and keeps the original export",
     for (const p of [original, next]) {
       const plan = compile(p);
       const report = reportSchema.parse(worker({ op: "export", project: p, plan }));
-      expect(report.checks[0]).toContain(String(plan.duration) + " frames");
+      expect(report.checks[0]).toContain(String(plan.duration * 2) + " frames at 60 fps");
       expect(projectSchema.parse(report.project)).toEqual(p);
     }
     const before = reportSchema.parse(

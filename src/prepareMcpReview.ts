@@ -6,6 +6,7 @@ import {
   captionSources,
   compile,
   defaultCaptionSource,
+  defaultExportFps,
   prepareReply,
   validAction,
 } from "./model";
@@ -32,13 +33,14 @@ export function prepareMcpReview(
       const sources = captionSources(project, plan);
       const {
         formats = [],
+        fps = defaultExportFps,
         resolution = preferredResolution,
         source = defaultCaptionSource(sources),
       } = call.arguments;
       if (formats.length && !sources[source]) {
         return { reply: { error: "captions" } };
       }
-      return { item: { ...item, options: { formats, resolution, source } } };
+      return { item: { ...item, options: { formats, resolution, fps, source } } };
     }
     case "propose_composition":
       if (!validSceneSources(call.arguments.scenes, project.assets)) {

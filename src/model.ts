@@ -240,6 +240,8 @@ export const time = (f: number) =>
 export const exportResolution = z.enum(["1080p", "1440p", "4K"]);
 export type ExportResolution = z.infer<typeof exportResolution>;
 export const defaultExportResolution = "4K";
+export const exportFrameRate = z.literal([30, 60]);
+export const defaultExportFps = 60;
 export function exportDimensions(resolution: ExportResolution, portrait: boolean) {
   const [long, short] = {
     "1080p": [1920, 1080],
@@ -1131,6 +1133,7 @@ const sidecarOptions = z.strictObject({
 });
 export const exportOptions = sidecarOptions.extend({
   resolution: exportResolution.optional(),
+  fps: exportFrameRate.optional(),
 });
 export type ExportOptions = z.infer<typeof exportOptions>;
 export const reportSchema = z.object({

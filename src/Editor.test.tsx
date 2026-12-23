@@ -1320,6 +1320,8 @@ it("exports offline from the toolbar and File menu and refreshes local history",
     await act(async () => button.click());
     expect(resolution().value).toBe("4K");
     expect(resolution().textContent).toContain("3840 × 2160");
+    const frameRate = () => el.querySelectorAll<HTMLSelectElement>("dialog select")[1];
+    expect(frameRate().value).toBe("60");
     await changeResolution("1080p");
     await choose("Cancel");
     expect(renderVideo).not.toHaveBeenCalled();
@@ -1327,13 +1329,18 @@ it("exports offline from the toolbar and File menu and refreshes local history",
     expect(el.querySelectorAll("dialog input:checked")).toHaveLength(0);
     expect(resolution().value).toBe("4K");
     await changeResolution("1080p");
+    expect(frameRate().value).toBe("60");
+    await act(async () => {
+      frameRate().value = "30";
+      frameRate().dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await act(async () => el.querySelector<HTMLInputElement>("dialog input")!.click());
     await choose("Choose location…");
     await settle();
     expect(renderVideo).toHaveBeenCalledWith({
       id: "demo",
       project,
-      options: { resolution: "1080p", formats: [], source: "audio" },
+      options: { resolution: "1080p", fps: 30, formats: [], source: "audio" },
     });
     expect(el.querySelector("dialog, [role=alert]")).toBeNull();
     expect(button.textContent).toBe("Export");
@@ -1354,7 +1361,7 @@ it("exports offline from the toolbar and File menu and refreshes local history",
     expect(renderVideo).toHaveBeenLastCalledWith({
       id: "demo",
       project,
-      options: { resolution: "1440p", formats: ["vtt"], source: "audio" },
+      options: { resolution: "1440p", fps: 60, formats: ["vtt"], source: "audio" },
     });
     expect(button.disabled).toBe(true);
     expect(button.textContent).toBe("Exporting…");
