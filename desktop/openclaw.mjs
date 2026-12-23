@@ -10,7 +10,8 @@ import {
   sceneFrames,
 } from "./composition.mjs";
 import { animationPrompt, renderResponse, animationDecision, mediaCatalog } from "./animation.mjs";
-import { createMachine, createActor } from "xstate";
+import { createMachine, createActor, waitFor } from "xstate";
+import { modelRelay } from "./model-relay.mjs";
 import { startSandbox } from "./openshell.mjs";
 import { asksForEdit, refersToSelection } from "./edit-intent.mjs";
 import { imageURL } from "./image-import.mjs";
@@ -68,22 +69,18 @@ function completion(res, delta, finish = "stop") {
   res.end("data: [DONE]\n\n");
 }
 
-function callTool(res, media, decision) {
+function toolCall(media, decision) {
   const args = media.authorize(decision);
-  return completion(
-    res,
-    {
-      tool_calls: [
-        {
-          index: 0,
-          type: "function",
-          id: "call_" + randomUUID().replaceAll("-", ""),
-          function: { name: decision.tool, arguments: JSON.stringify(args) },
-        },
-      ],
-    },
-    "tool_calls",
-  );
+  return {
+    tool_calls: [
+      {
+        index: 0,
+        type: "function",
+        id: "call_" + randomUUID().replaceAll("-", ""),
+        function: { name: decision.tool, arguments: JSON.stringify(args) },
+      },
+    ],
+  };
 }
 
 const noWebTool = z.strictObject({ tool: z.literal("none"), arguments: z.strictObject({}) });
@@ -342,11 +339,178 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
     !broker.planner && !choosingWeb && (remote || (prompt && contextOnly(prompt)))
       ? undefined
       : broker;
-  let used = false;
-  let finished = false;
   const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
-  let failure;
-  let modelTimeout = 90_000;
+  async function validate(req) {
+    if (media) {
+      const request = await readJson(req, 1_000_000);
+      if (
+        !media.discovered ||
+        !allowedTools.every((name) => request.tools?.some((t) => t.function?.name === name))
+      ) {
+        throw Error("Missing Clawcut MCP tool");
+      }
+    } else {
+      req.resume();
+    }
+    // Discovery has no prompt and must never contact a provider.
+    if (prompt === undefined) {
+      return;
+    }
+    const body = modelRequest(prompt, localModel, remote, broker.planner);
+    const timeout =
+      !remote && (broker.planner || body.response_format === compositionFormat)
+        ? 270_000
+        : !remote && body.response_format === videoFormat
+          ? 180_000
+          : 90_000;
+    return { body, timeout };
+  }
+
+  // Only the host-built body goes upstream, never the Gateway's request.
+  async function provide(body, providerSignal) {
+    const system = body.messages[0].content;
+    log?.record(provider, "model.started", "Sending model prompt", {}, "info", {
+      system,
+      prompt,
+    });
+    if (remote === "chatgpt") {
+      return chatgpt(body.model, system, prompt, providerSignal);
+    }
+    const upstream = await fetch(
+      remote
+        ? "https://api.openai.com/v1/chat/completions"
+        : "http://127.0.0.1:11434/v1/chat/completions",
+      {
+        method: "POST",
+        redirect: "error",
+        signal: providerSignal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(remote ? { Authorization: "Bearer " + process.env.OPENAI_API_KEY } : null),
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!upstream.ok) {
+      throw Error("Provider error");
+    }
+    const response = await upstream.json();
+    return z.string().max(1_048_576).parse(response.choices[0].message.content);
+  }
+
+  function decide(text, started) {
+    log?.record(
+      provider,
+      "model.completed",
+      "Model response received",
+      { durationMs: Math.round(performance.now() - started) },
+      "info",
+      { response: text },
+    );
+    if (broker.planner) {
+      const decision = z
+        .union([planningDecision, reply])
+        .parse(JSON.parse(text.replaceAll(/^```(?:json)?\s*|\s*```$/g, "")));
+      if ("tool" in decision) {
+        return toolCall(media, decision);
+      }
+      return { content: JSON.stringify(decision) };
+    }
+    if (choosingWeb) {
+      const decision = webSelection.parse(
+        JSON.parse(text.replaceAll(/^```(?:json)?\s*|\s*```$/g, "")),
+      );
+      if (decision.tool !== "none") {
+        return toolCall(media, decision);
+      }
+      return { content: JSON.stringify(decision) };
+    }
+    if (media) {
+      const input = JSON.parse(prompt);
+      const { question } = input;
+      if (
+        requestsSkill(question) ||
+        videoEditIntent(question) ||
+        animationIntent(question, input)
+      ) {
+        return { content: text };
+      }
+      let decision = parseLocalDecision(JSON.parse(text), question);
+      // JSON-only models sometimes use the ordinary edit envelope. Route
+      // editor operations through the same authenticated call in either case.
+      if (
+        "edits" in decision &&
+        decision.edits.some((edit) =>
+          ["card", "retitle", "split", "fade", "place", "remove", "portrait", "beat"].includes(
+            edit.op,
+          ),
+        )
+      ) {
+        decision = { tool: editsToolName, arguments: { edits: decision.edits } };
+      }
+      if ("tool" in decision) {
+        return toolCall(media, decision);
+      }
+      if (
+        /\b(dead air|dead sound|silence|silent)\b/i.test(question) &&
+        decision.edits.some((edit) => edit.op === "trim")
+      ) {
+        return {
+          content: JSON.stringify({
+            answer:
+              "I couldn't measure the silence. Select one clip and ask to trim its quiet edges.",
+            edits: [],
+          }),
+        };
+      }
+      return { content: JSON.stringify(decision) };
+    }
+    return { content: text };
+  }
+
+  function invalid() {
+    if (broker.planner) {
+      return { delta: { content: JSON.stringify({ invalidDecision: true }) } };
+    }
+    if (choosingWeb) {
+      return {
+        failure: Error("The model returned an invalid web tool choice. No website was contacted."),
+      };
+    }
+    return {
+      delta: {
+        content: JSON.stringify({
+          answer:
+            "The local model returned an invalid response. Try asking for one edit at a time.",
+          edits: [],
+        }),
+      },
+    };
+  }
+  function providerFailure({ timedOut, durationMs, timeout }) {
+    const message = timedOut
+      ? provider +
+        " did not respond within " +
+        timeout / 1000 +
+        " seconds. Retry or choose another model."
+      : provider + " could not complete the request. Check the connection or choose another model.";
+    log?.record(provider, "model.failed", message, { durationMs }, "error");
+    return Error(message);
+  }
+
+  const actor = createActor(modelRelay, {
+    input: { validate, provide, decide, invalid: media && invalid, providerFailure },
+  }).start();
+  const cancel = () => {
+    if (actor.getSnapshot().status === "active") {
+      actor.send({ type: "CANCEL" });
+    }
+  };
+  if (signal.aborted) {
+    cancel();
+  } else {
+    signal.addEventListener("abort", cancel, { once: true });
+  }
   async function handleRequest(req, res) {
     if (req.url === "/mcp") {
       try {
@@ -356,213 +520,33 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
       }
       return;
     }
+    const event = { type: "REQUEST", request: req, result: media?.result };
+    const snapshot = actor.getSnapshot();
     if (
-      finished ||
       req.method !== "POST" ||
       req.url !== "/v1/chat/completions" ||
-      req.headers.authorization !== "Bearer " + token
+      req.headers.authorization !== "Bearer " + token ||
+      !snapshot.can(event)
     ) {
       log?.record("Broker", "request.denied", "Rejected unexpected model request", {}, "warn");
-      res.writeHead(403).end();
-      return;
+      return res.writeHead(403).end();
     }
-    let providerStarted;
-    try {
-      if (used) {
-        req.resume();
-        finished = true;
-        // The one permitted follow-up is entirely determined by the broker.
-        if (!media?.result) {
-          return res.writeHead(403).end();
-        }
-        return completion(res, {
-          content: JSON.stringify(media.result.agentCall ? { status: "accepted" } : media.result),
-        });
-      }
-      used = true;
-      if (media) {
-        const request = await readJson(req, 1_000_000);
-        if (
-          !media.discovered ||
-          !allowedTools.every((name) => request.tools?.some((t) => t.function?.name === name))
-        ) {
-          throw Error("Missing Clawcut MCP tool");
-        }
-      } else {
-        req.resume();
-      }
-      // Only the synthetic discovery turn has no prompt. It cannot reach a provider.
-      if (prompt === undefined) {
-        finished = true;
-        return completion(res, { content: JSON.stringify({ answer: "ready", edits: [] }) });
-      }
-      const started = performance.now();
-      const body = modelRequest(prompt, localModel, remote, broker.planner);
-      if (broker.planner && !remote) {
-        modelTimeout = 270_000;
-      }
-      if (!remote && body.response_format === compositionFormat) {
-        modelTimeout = 270_000;
-      } else if (!remote && body.response_format === videoFormat) {
-        modelTimeout = 180_000;
-      }
-      const system = body.messages[0].content;
-      log?.record(provider, "model.started", "Sending model prompt", {}, "info", {
-        system,
-        prompt,
-      });
-      const report = (response) =>
-        log?.record(
-          provider,
-          "model.completed",
-          "Model response received",
-          {
-            durationMs: Math.round(performance.now() - started),
-          },
-          "info",
-          { response },
-        );
-      providerStarted = started;
-      let text;
-      if (remote === "chatgpt") {
-        text = await chatgpt(body.model, system, prompt, signal);
-      } else {
-        const upstream = await fetch(
-          remote
-            ? "https://api.openai.com/v1/chat/completions"
-            : "http://127.0.0.1:11434/v1/chat/completions",
-          {
-            method: "POST",
-            redirect: "error",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(modelTimeout)]),
-            headers: {
-              "Content-Type": "application/json",
-              ...(remote ? { Authorization: "Bearer " + process.env.OPENAI_API_KEY } : null),
-            },
-            body: JSON.stringify(body),
-          },
-        );
-        if (!upstream.ok) {
-          throw Error("Provider error");
-        }
-        const response = await upstream.json();
-        text = z.string().max(1_048_576).parse(response.choices[0].message.content);
-      }
-      report(text);
-      providerStarted = undefined;
-      if (broker.planner) {
-        const decision = z
-          .union([planningDecision, reply])
-          .parse(JSON.parse(text.replaceAll(/^```(?:json)?\s*|\s*```$/g, "")));
-        if ("tool" in decision) {
-          return callTool(res, media, decision);
-        }
-        finished = true;
-        return completion(res, { content: JSON.stringify(decision) });
-      }
-      if (choosingWeb) {
-        const decision = webSelection.parse(
-          JSON.parse(text.replaceAll(/^```(?:json)?\s*|\s*```$/g, "")),
-        );
-        if (decision.tool !== "none") {
-          return callTool(res, media, decision);
-        }
-        finished = true;
-        return completion(res, { content: JSON.stringify(decision) });
-      }
-      if (media) {
-        const input = JSON.parse(prompt);
-        const { question } = input;
-        if (
-          requestsSkill(question) ||
-          videoEditIntent(question) ||
-          animationIntent(question, input)
-        ) {
-          finished = true;
-          return completion(res, { content: text });
-        }
-        let decision = parseLocalDecision(JSON.parse(text), question);
-        // JSON-only models sometimes use the ordinary edit envelope. Route
-        // editor operations through the same authenticated call in either case.
-        if (
-          "edits" in decision &&
-          decision.edits.some((edit) =>
-            ["card", "retitle", "split", "fade", "place", "remove", "portrait", "beat"].includes(
-              edit.op,
-            ),
-          )
-        ) {
-          decision = { tool: editsToolName, arguments: { edits: decision.edits } };
-        }
-        if ("tool" in decision) {
-          return callTool(res, media, decision);
-        }
-        finished = true;
-        if (
-          /\b(dead air|dead sound|silence|silent)\b/i.test(question) &&
-          decision.edits.some((edit) => edit.op === "trim")
-        ) {
-          return completion(res, {
-            content: JSON.stringify({
-              answer:
-                "I couldn't measure the silence. Select one clip and ask to trim its quiet edges.",
-              edits: [],
-            }),
-          });
-        }
-        return completion(res, { content: JSON.stringify(decision) });
-      }
-      finished = true;
-      return completion(res, { content: text });
-    } catch (error) {
-      if (
-        broker.planner &&
-        !res.headersSent &&
-        (error?.name === "ZodError" || error?.name === "SyntaxError")
-      ) {
-        finished = true;
-        return completion(res, { content: JSON.stringify({ invalidDecision: true }) });
-      }
-      if (
-        media &&
-        !choosingWeb &&
-        !res.headersSent &&
-        (error?.name === "ZodError" || error?.name === "SyntaxError")
-      ) {
-        finished = true;
-        return completion(res, {
-          content: JSON.stringify({
-            answer:
-              "The local model returned an invalid response. Try asking for one edit at a time.",
-            edits: [],
-          }),
-        });
-      }
-      if (
-        choosingWeb &&
-        !signal.aborted &&
-        (error?.name === "ZodError" || error?.name === "SyntaxError")
-      ) {
-        failure = Error("The model returned an invalid web tool choice. No website was contacted.");
-      } else if (providerStarted !== undefined && !signal.aborted) {
-        const durationMs = Math.round(performance.now() - providerStarted);
-        const timedOut = error?.name === "TimeoutError" || durationMs >= modelTimeout;
-        const message = timedOut
-          ? provider +
-            " did not respond within " +
-            modelTimeout / 1000 +
-            " seconds. Retry or choose another model."
-          : provider +
-            " could not complete the request. Check the connection or choose another model.";
-        failure = Error(message);
-        log?.record(provider, "model.failed", message, { durationMs }, "error");
-      }
-      if (res.headersSent) {
-        res.destroy();
-      } else {
-        res.writeHead(502).end("Check provider, credentials and installed model");
-      }
+    if (snapshot.matches("awaitingResult")) {
+      req.resume();
     }
+    actor.send(event);
+    const next = await waitFor(
+      actor,
+      (state) => state.status === "done" || state.matches("awaitingResult"),
+    );
+    if (next.matches("cancelled")) {
+      return res.destroy();
+    }
+    const { delta } = next.context;
+    if (!delta) {
+      return res.writeHead(502).end("Check provider, credentials and installed model");
+    }
+    return completion(res, delta, delta.tool_calls ? "tool_calls" : "stop");
   }
   const server = createServer((req, res) => {
     void handleRequest(req, res).catch(() => res.destroy());
@@ -570,7 +554,13 @@ function relay(prompt, remote, token, localModel, broker, signal, log) {
   return {
     server,
     get failure() {
-      return failure;
+      return actor.getSnapshot().context.failure;
+    },
+    close() {
+      signal.removeEventListener("abort", cancel);
+      cancel();
+      server.close();
+      server.closeAllConnections();
     },
   };
 }
@@ -701,9 +691,8 @@ async function turn(runtime, media, signal, prompt, remote, localModel, log = ru
     // The guest only reports a generic failure. Keep provider diagnostics on the host.
     throw signal.aborted ? error : (listener.failure ?? error);
   } finally {
+    listener.close();
     media.close();
-    server.close();
-    server.closeAllConnections();
   }
 }
 

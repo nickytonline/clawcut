@@ -34,7 +34,8 @@ function fixture() {
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         });
-        expect(await response.json()).toMatchObject({
+        const catalog = await response.json();
+        expect(catalog).toMatchObject({
           result: {
             tools: [
               { name: "propose_trim" },
@@ -57,7 +58,18 @@ function fixture() {
             ],
           },
         });
-        return JSON.stringify({ answer: "ready", edits: [] });
+        const discovery = await fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + config.models.providers.clawcut.apiKey },
+          body: JSON.stringify({
+            tools: catalog.result.tools.map(({ name }) => ({
+              function: { name: "media__" + name },
+            })),
+          }),
+        });
+        expect(discovery.status).toBe(200);
+        const chunk = (await discovery.text()).split("\n")[0];
+        return JSON.parse(chunk.slice(6)).choices[0].delta.content;
       })
       .mockResolvedValue(JSON.stringify({ answer: "answer", edits: [] }));
     return { ready: gate.promise, run, close, signal: controller.signal, setSkills: vi.fn() };
@@ -165,12 +177,17 @@ it("requires a current plan login and sends only the confirmed prompt to the sel
   chatgpt.mockResolvedValueOnce(JSON.stringify(reply));
   const token = startSandbox.mock.calls[0][1].models.providers.clawcut.apiKey;
   run.mockImplementationOnce(async (port) => {
-    const response = await fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
-      method: "POST",
-      headers: { authorization: "Bearer " + token },
-      body: JSON.stringify({ messages: ["private sandbox text"] }),
-    });
+    const complete = (key) =>
+      fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer " + key },
+        body: JSON.stringify({ messages: ["private sandbox text"] }),
+      });
+    expect((await complete("wrong")).status).toBe(403);
+    const response = await complete(token);
+    expect(response.status).toBe(200);
     const chunk = (await response.text()).split("\n")[0];
+    expect((await complete(token)).status).toBe(403);
     return JSON.parse(chunk.slice(6)).choices[0].delta.content;
   });
   await expect(request()).resolves.toEqual(reply);
@@ -208,13 +225,15 @@ it("routes a ChatGPT selection through authenticated MCP and rejects invented ar
       return (await response.json()).result;
     };
     const { tools } = await rpc("tools/list", {});
-    const response = await fetchLocal(base + "/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + config.models.providers.clawcut.apiKey },
-      body: JSON.stringify({
-        tools: tools.map(({ name }) => ({ function: { name: "media__" + name } })),
-      }),
-    });
+    const complete = () =>
+      fetchLocal(base + "/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + config.models.providers.clawcut.apiKey },
+        body: JSON.stringify({
+          tools: tools.map(({ name }) => ({ function: { name: "media__" + name } })),
+        }),
+      });
+    const response = await complete();
     if (!response.ok) {
       throw Error("Gateway failed");
     }
@@ -225,12 +244,18 @@ it("routes a ChatGPT selection through authenticated MCP and rejects invented ar
       return content;
     }
     const fn = calls[0].function;
-    return (
-      await rpc("tools/call", {
-        name: fn.name.slice("media__".length),
-        arguments: JSON.parse(fn.arguments),
-      })
-    ).content[0].text;
+    // A premature request must not consume the single result follow-up.
+    expect((await complete()).status).toBe(403);
+    const result = await rpc("tools/call", {
+      name: fn.name.slice("media__".length),
+      arguments: JSON.parse(fn.arguments),
+    });
+    const followUp = await complete();
+    expect(followUp.status).toBe(200);
+    const chunk = (await followUp.text()).split("\n")[0];
+    expect(JSON.parse(chunk.slice(6)).choices[0].delta.content).toBe(result.content[0].text);
+    expect((await complete()).status).toBe(403);
+    return result.content[0].text;
   });
   try {
     const { prompt } = webIntent("grab all the images from the main page of nickyt.co");
@@ -243,6 +268,7 @@ it("routes a ChatGPT selection through authenticated MCP and rejects invented ar
         JSON.stringify({ tool, arguments: { url: "https://elsewhere.example" } }),
       );
     await expect(ask()).resolves.toEqual({ webTool: "discover_web_assets" });
+    expect(chatgpt).toHaveBeenCalledOnce();
     expect(chatgpt.mock.calls[0][2]).toBe(prompt);
     await expect(ask()).rejects.toThrow("invalid web tool choice");
   } finally {
