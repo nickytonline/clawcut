@@ -25,6 +25,7 @@ function fixture(question, responses, project = sample(), history = []) {
   const selected = "c1";
   const memory = chatContext(project, history, question);
   const prompt = context(project, question, 0, selected, memory);
+  const analyze = vi.fn(async () => ({ leading: 30, trailing: 0 }));
   const tools = {
     ask: vi.fn(async () => responses.shift()),
     inspect: vi.fn(async () => evidence([8, 16, 24])),
@@ -34,11 +35,20 @@ function fixture(question, responses, project = sample(), history = []) {
   };
   return {
     ...tools,
+    analyze,
     controller,
     run: () =>
       runEditorAgent(
         prompt,
-        { question, selected, signal: controller.signal, memory, project },
+        {
+          question,
+          selected,
+          signal: controller.signal,
+          memory,
+          project,
+          analyze,
+          publish: vi.fn(),
+        },
         tools,
       ),
   };
@@ -79,6 +89,34 @@ it("keeps an authorized clip operation bound to its selected target and current 
     expect(f.render).not.toHaveBeenCalled();
   }
 });
+it.each(["reply", "propose_edits", "propose_trim"])(
+  "measures dead air locally instead of trusting boundaries from %s",
+  async (route) => {
+    const edits = [{ op: "trim", id: "c1", offset: 5, frames: 100 }];
+    const decision =
+      route === "reply"
+        ? { answer: "Trim", edits }
+        : route === "propose_edits"
+          ? call(route, { edits })
+          : call(route, { clipId: "c1", mode: "first_half" });
+    const question = "Remove the dead air from this clip.";
+    const p = sample();
+    expect(await fixture(question, [decision], p).run()).toMatchObject({
+      answer: expect.stringContaining("no usable audio"),
+      edits: [],
+    });
+    p.assets[1].audio = true;
+    const f = fixture(question, [decision], p);
+    expect((await f.run()).edits).toEqual([{ op: "trim", id: "c1", offset: 27, frames: 213 }]);
+    expect(f.analyze).toHaveBeenCalledExactlyOnceWith({
+      op: "edge-silence",
+      path: p.assets[1].path,
+      offset: 0,
+      frames: 240,
+    });
+  },
+);
+
 it.each(["applied", "undone", "dismissed", "unapplied"])(
   "does not replay a %s trim while discussing or editing the same clip",
   async (outcome) => {
