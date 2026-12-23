@@ -123,6 +123,22 @@ const sequence = {
   ],
   musicId: "a5",
 };
+it("starts appended music with the new picture even when detached audio runs longer", () => {
+  const p = sample();
+  p.clips = [
+    { ...p.clips[0], frames: 30 },
+    { ...p.clips[4], track: "clipAudio", frames: 75 },
+  ];
+  const plan = compile(
+    assembleSequence(p, { shots: [{ assetId: "a1", frames: 30 }], musicId: "a5" }, false),
+  );
+  expect(plan.duration).toBe(75);
+  expect(plan.clips.slice(-2)).toMatchObject([
+    { track: "video", start: 30 },
+    { track: "music", start: 30 },
+  ]);
+});
+
 it("builds a source-backed sequence with separate music, requiring discovery first", async () => {
   const proposal = call("propose_sequence", sequence);
   const f = fixture("Build a video from my Media library.", [

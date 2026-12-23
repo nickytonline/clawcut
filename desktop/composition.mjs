@@ -279,7 +279,9 @@ export function assembleSequence(project, value, replace) {
       id: randomUUID(),
       asset: musicId,
       track: "music",
-      start: replace ? 0 : compile(project).duration,
+      start: replace
+        ? 0
+        : project.clips.reduce((end, clip) => end + (clip.track === "video" ? clip.frames : 0), 0),
       frames,
       offset: 0,
       layout: "fit",
