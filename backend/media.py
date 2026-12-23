@@ -370,8 +370,18 @@ def picture(c, w, h, fps=30):
     end = max((c["offset"] + length) * step, first + 1)
     pad = f"tpad=start_mode=clone:start={hold*step}," if hold else ""
     length *= step
-    return (f"fps={fps},trim=start_frame={first}:end_frame={end},"
-            f"setpts=PTS-STARTPTS,{scale},{box},setsar=1,format=yuv420p,{pad}"
+    sample = f"fps={fps},trim=start_frame={first}:end_frame={end},setpts=PTS-STARTPTS"
+    if hold and fps == 60:
+        # Resolve the anchor exactly as the 30 fps comparison does. Only the
+        # frames after that picture use the finer output sampling grid.
+        anchor = c["offset"] + hold
+        sample = ("split[opening][motion];"
+                  f"[opening]fps=30,trim=start_frame={anchor}:end_frame={anchor+1},"
+                  "setpts=PTS-STARTPTS,fps=60,trim=end_frame=1[held];"
+                  f"[motion]fps=60,trim=start_frame={first+1}:end_frame={end},"
+                  "setpts=PTS-STARTPTS[rest];"
+                  "[held][rest]concat=n=2:v=1:a=0,settb=1/60,setpts=N")
+    return (f"{sample},{scale},{box},setsar=1,format=yuv420p,{pad}"
             f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}")
 
 
