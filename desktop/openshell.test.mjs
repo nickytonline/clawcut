@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { workspaceSkills } from "./sandbox/workspace-skills.mjs";
 import { startSandbox } from "./openshell.mjs";
+import { sandboxLifecycle } from "./sandbox-lifecycle.mjs";
+import { createActor, fromCallback, fromPromise, SimulatedClock, toPromise } from "xstate";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -30,6 +32,8 @@ if (process.env.OPENAI_API_KEY) process.exit(3);
 const log = ${JSON.stringify(log)};
 fs.appendFileSync(log, JSON.stringify(args)+"\\n");
 const mode = ${JSON.stringify(mode)};
+if (args.includes("create") && mode==="create-fails") process.exit(2);
+if (args.includes("create") && mode==="creating") setInterval(()=>{},1000);
 if (args.includes("exec")) {
   const send = data => console.log(JSON.stringify(data));
   send({denied:mode==="missing"?"ENOENT":"EACCES"});
@@ -40,11 +44,17 @@ if (args.includes("exec")) {
       if(mode==="missing") fs.appendFileSync(log, "leaked");
       if(mode==="skills" && (msg.skills.length!==1 || msg.skills[0].name!=="pacing" || msg.skills[0].automatic!==false)) process.exit(4);
       secret=msg.config.test;
-      send({ready:true});
+      send({ready:mode!=="bad-ready"});
+      if(mode==="unsolicited") send({turn:crypto.randomUUID(),content:"unexpected"});
     } else if(msg.skills) {
       if(msg.skills.length===0) secret="cleared";
     } else if(msg.turn) {
       if(mode==="hang") return;
+      if(mode==="recover" && !turn) {
+        turn=msg.turn;
+        send({turn,failed:true});
+        return;
+      }
       turn=msg.turn;
       send({
         turn:mode==="late"?"stale":turn,
@@ -59,7 +69,7 @@ if (args.includes("exec")) {
   );
   const sandbox = startSandbox(cli, { test: "only over stdin" }, 18_291);
   try {
-    await test(sandbox);
+    await test(sandbox, log);
   } finally {
     await sandbox.close();
     await sandbox.close();
@@ -71,15 +81,19 @@ if (args.includes("exec")) {
       .trim()
       .split("\n")
       .map((s) => JSON.parse(s));
-    expect(commands).toHaveLength(3);
-    const [create, exec, cleanup] = commands;
+    const early = mode === "creating" || mode === "create-fails";
+    expect(commands).toHaveLength(early ? 2 : 3);
+    const [create, exec] = commands;
+    const cleanup = commands.at(-1);
     const name = create[create.indexOf("--name") + 1];
     expect(name).toMatch(/^clawcut-[a-f0-9]{11}$/);
     expect(create).toContain("--no-auto-providers");
     expect(create).toContain("--policy");
     expect(create).not.toContain("--upload");
-    expect(exec).toContain(name);
-    expect(exec).toContain("/usr/local/lib/clawcut-bridge.mjs");
+    if (!early) {
+      expect(exec).toContain(name);
+      expect(exec).toContain("/usr/local/lib/clawcut-bridge.mjs");
+    }
     expect(cleanup.slice(-2)).toEqual(["delete", name]);
   }
 }
@@ -99,19 +113,22 @@ it("keeps the same sandbox and routes each turn only to its temporary listener",
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
-it.each(["missing", "bad", "late"])("fails closed on %s probe or packet", async (mode) => {
-  const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
-  await fixture(async (sandbox) => {
-    if (mode === "missing") {
-      await expect(sandbox.ready).rejects.toThrow("isolation");
-    } else {
-      await sandbox.ready;
-      await expect(sandbox.run(8111, new AbortController().signal)).rejects.toThrow();
-    }
-    expect(fetch).not.toHaveBeenCalled();
-  }, mode);
-});
+it.each(["missing", "bad-ready", "bad", "late"])(
+  "fails closed on %s probe or packet",
+  async (mode) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await fixture(async (sandbox) => {
+      if (mode === "missing" || mode === "bad-ready") {
+        await expect(sandbox.ready).rejects.toThrow("isolation");
+      } else {
+        await sandbox.ready;
+        await expect(sandbox.run(8111, new AbortController().signal)).rejects.toThrow();
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    }, mode);
+  },
+);
 it("rejects concurrent turns and tears down on cancellation", async () => {
   await fixture(async (sandbox) => {
     await sandbox.ready;
@@ -122,6 +139,28 @@ it("rejects concurrent turns and tears down on cancellation", async () => {
     await expect(first).rejects.toThrow("cancelled");
     expect(sandbox.signal.aborted).toBe(true);
   }, "hang");
+});
+
+it("closes on an unsolicited packet while idle without waiting for another turn", async () => {
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    await vi.waitFor(() => expect(sandbox.signal.aborted).toBe(true));
+    await expect(sandbox.run(8111, new AbortController().signal)).rejects.toThrow("isolation");
+  }, "unsolicited");
+});
+
+it("leaves a warm sandbox ready when a turn was cancelled before it started", async () => {
+  const fetch = vi.fn(async () => new Response("!"));
+  vi.stubGlobal("fetch", fetch);
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    await expect(sandbox.run(8111, AbortSignal.abort(Error("withdrawn")))).rejects.toThrow(
+      "withdrawn",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await sandbox.run(8112, new AbortController().signal)).toBe("only over stdin!");
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 });
 
 const pacing = {
@@ -172,4 +211,97 @@ it("restores a bundled skill when the project override is removed", async () => 
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+it("rejects early turns and cleans up exactly once when closed during creation", async () => {
+  await fixture(async (sandbox, log) => {
+    await expect(sandbox.run(8111, new AbortController().signal)).rejects.toThrow("startup");
+    await vi.waitFor(async () => {
+      expect(await readFile(log, "utf8")).toContain('"create"');
+    });
+    const rejected = expect(sandbox.ready).rejects.toThrow("Project closed");
+    await Promise.all([sandbox.close(), sandbox.close(), rejected]);
+    await expect(sandbox.run(8111, new AbortController().signal)).rejects.toThrow("Project closed");
+  }, "creating");
+});
+
+it("attempts cleanup after creation fails without launching the bridge", async () => {
+  await fixture(async (sandbox) => {
+    await expect(sandbox.ready).rejects.toThrow("Could not create");
+    expect(sandbox.signal.aborted).toBe(true);
+  }, "create-fails");
+});
+
+it("times out startup without accepting a late creation", async () => {
+  const clock = new SimulatedClock();
+  const creation = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const controller = new AbortController();
+  const bridge = vi.fn();
+  const cleanup = vi.fn(async () => {});
+  const machine = sandboxLifecycle.provide({
+    actors: {
+      create: fromPromise(() => creation.promise),
+      bridge: fromCallback(bridge),
+      cleanup: fromPromise(cleanup),
+    },
+  });
+  const actor = createActor(machine, { clock, input: { ready, controller } }).start();
+  const closed = toPromise(actor);
+  clock.increment(299_999);
+  expect(controller.signal.aborted).toBe(false);
+  clock.increment(1);
+  await expect(ready.promise).rejects.toThrow("startup timed out");
+  creation.resolve();
+  await closed;
+  expect(controller.signal.aborted).toBe(true);
+  expect(bridge).not.toHaveBeenCalled();
+  expect(cleanup).toHaveBeenCalledOnce();
+});
+
+it("recovers after a failed turn and detaches the old cancellation listener", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("!")),
+  );
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    const old = new AbortController();
+    await expect(sandbox.run(8111, old.signal)).rejects.toThrow("request failed");
+    const next = sandbox.run(8112, new AbortController().signal);
+    old.abort();
+    expect(await next).toBe("only over stdin!");
+    expect(sandbox.signal.aborted).toBe(false);
+  }, "recover");
+});
+
+it("times out a stalled turn and refuses further turns", async () => {
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    const signal = new AbortController().signal;
+    await expect(sandbox.run(8111, signal, 10)).rejects.toThrow("request timed out");
+    expect(sandbox.signal.aborted).toBe(true);
+    await expect(sandbox.run(8112, signal)).rejects.toThrow("request timed out");
+  }, "hang");
+});
+
+it("aborts forwarding on close and ignores the late response", async () => {
+  const forwarding = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url, options) => {
+      forwarding.resolve(options.signal);
+      return response.promise;
+    }),
+  );
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    const result = sandbox.run(8111, new AbortController().signal);
+    const signal = await forwarding.promise;
+    const rejected = expect(result).rejects.toThrow("Project closed");
+    await Promise.all([sandbox.close(), rejected]);
+    expect(signal.aborted).toBe(true);
+    response.resolve(new Response("late"));
+  });
 });

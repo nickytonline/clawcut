@@ -10,6 +10,8 @@ import { projectSkills } from "../out/skills.js";
 import { allowedDomains } from "../out/domains.js";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { createActor, fromCallback, fromPromise, toPromise } from "xstate";
+import { sandboxLifecycle } from "./sandbox-lifecycle.mjs";
 
 const run = promisify(execFile);
 const policy = path.join(import.meta.dirname, "sandbox", "policy.yaml");
@@ -95,83 +97,72 @@ export function startSandbox(cli, config, port, log, domains = []) {
   const controller = new AbortController();
   const { signal } = controller;
   const ready = Promise.withResolvers();
-  let active;
-  let child, check;
-  let configured = false;
-  let skills = [];
-  const send = (message) => child.stdin.write(JSON.stringify(message) + "\n");
-  const stop = (error) => controller.abort(error);
-  signal.addEventListener(
-    "abort",
-    () => {
-      ready.reject(signal.reason);
-      active?.reject(signal.reason);
-      child?.kill();
-    },
-    { once: true },
-  );
+  let check, creation;
 
-  async function exchange() {
-    const lines = createInterface({ input: child.stdout });
-    const stream = lines[Symbol.asyncIterator]();
-    const next = async () => JSON.parse((await stream.next()).value);
-    const probe = z.strictObject({ denied: z.enum(["EACCES", "EPERM"]) }).parse(await next());
+  function create() {
+    creation = withPolicy(domains, (file) =>
+      run(
+        cli,
+        [
+          ...args,
+          "create",
+          "--name",
+          name,
+          "--detach",
+          "--no-keep",
+          "--no-auto-providers",
+          "--from",
+          agentImage,
+          "--policy",
+          file,
+          "--",
+          "/usr/bin/sleep",
+          "86400",
+        ],
+        { ...options, timeout: 300_000, signal },
+      ),
+    );
+
+    return creation;
+  }
+
+  async function cleanup() {
+    // Let the local create process settle and release its temporary policy first.
+    const created = await creation.then(
+      () => true,
+      () => false,
+    );
+    // A cancelled create can still finish remotely. The bounded main process
+    // and --no-keep also remove any instance the CLI could not reach.
+    await run(cli, [...args, "delete", name], { ...options, timeout: 15_000 }).catch(() => {
+      if (created) {
+        log?.record(
+          "OpenShell",
+          "cleanup.failed",
+          "Check sandbox cleanup",
+          { sandbox: name },
+          "warn",
+        );
+      }
+    });
+  }
+
+  function recordProbe(reason) {
     log?.record(
       "Bridge",
       "probe.denied",
       "Startup check wrote to /sandbox and blocked a read of /clawcut-denied.txt",
-      { sandbox: name, operation: "FS:READ", reason: probe.denied },
+      { sandbox: name, operation: "FS:READ", reason },
     );
-    send({ config, port, skills });
-    configured = true;
-    z.strictObject({ ready: z.literal(true) }).parse(await next());
-    ready.resolve();
-    for await (const line of stream) {
-      const { turn, ...message } = JSON.parse(line);
-      if (!active || turn !== active.turn) {
-        throw Error("Unexpected OpenShell turn");
-      }
-      if ("content" in message) {
-        active.resolve(z.string().max(1_048_576).parse(message.content));
-      } else if (message.failed === true) {
-        active.reject(Error("OpenClaw request failed. Check the model and provider."));
-      } else {
-        send(await forward(message, active.port, active.signal));
-      }
-    }
-    throw Error("OpenClaw stopped");
   }
 
-  async function serve() {
-    let created = false;
+  const bridge = fromCallback(({ receive, sendBack }) => {
+    const fail = (error) => sendBack({ type: "ERROR", error });
     try {
-      await withPolicy(domains, (file) =>
-        run(
-          cli,
-          [
-            ...args,
-            "create",
-            "--name",
-            name,
-            "--detach",
-            "--no-keep",
-            "--no-auto-providers",
-            "--from",
-            agentImage,
-            "--policy",
-            file,
-            "--",
-            "/usr/bin/sleep",
-            "86400",
-          ],
-          { ...options, timeout: 300_000, signal },
-        ),
-      );
-      created = true;
       if (log) {
         check = watchDenials(cli, endpoint, name, options, signal, log);
       }
-      child = spawn(
+      const child = spawn(
         cli,
         [
           ...args,
@@ -188,42 +179,64 @@ export function startSandbox(cli, config, port, log, domains = []) {
         ],
         options,
       );
-      child.on("error", stop);
-      child.stdin.on("error", stop);
+      child.on("error", fail);
+      child.once("exit", () => fail(Error("OpenClaw stopped")));
+      child.stdin.on("error", fail);
       child.stderr.resume();
-      await exchange();
-    } catch (error) {
-      stop(
-        Error(
-          created
-            ? "OpenShell isolation check or OpenClaw execution failed. Check the policy and rebuild the agent image."
-            : "Could not create an OpenShell sandbox. Check the local gateway and run npm run setup:openclaw.",
-          { cause: error },
-        ),
-      );
-    } finally {
-      // A cancelled create can still finish remotely. The bounded main process
-      // and --no-keep also remove any instance the CLI could not reach.
-      await run(cli, [...args, "delete", name], { ...options, timeout: 15_000 }).catch(() => {
-        if (created) {
-          log?.record(
-            "OpenShell",
-            "cleanup.failed",
-            "Check sandbox cleanup",
-            { sandbox: name },
-            "warn",
-          );
+      const lines = createInterface({ input: child.stdout });
+      const stream = lines[Symbol.asyncIterator]();
+      async function read() {
+        const { value, done } = await stream.next();
+        if (done) {
+          throw Error("OpenClaw stopped");
+        }
+        sendBack({ type: "PACKET", message: JSON.parse(value) });
+      }
+      receive((event) => {
+        if (event.type === "READ") {
+          void read().catch(fail);
+        } else {
+          child.stdin.write(JSON.stringify(event.message) + "\n");
         }
       });
+      return () => {
+        lines.close();
+        child.kill();
+      };
+    } catch (error) {
+      fail(error);
     }
+  });
+  const machine = sandboxLifecycle.provide({
+    actors: {
+      create: fromPromise(create),
+      cleanup: fromPromise(cleanup),
+      bridge,
+      cancellation: fromCallback(({ input, sendBack }) => {
+        const cancel = () => sendBack({ type: "CANCEL" });
+        input.addEventListener("abort", cancel, { once: true });
+        return () => input.removeEventListener("abort", cancel);
+      }),
+      forward: fromPromise(({ input, signal }) => {
+        const { turn: _turn, ...message } = input.message;
+        return forward(message, input.request.port, signal);
+      }),
+    },
+  });
+  const actor = createActor(machine, {
+    input: { config, port, controller, ready, recordProbe },
+  }).start();
+  const closed = toPromise(actor);
+  function monitor(...args) {
+    signal.throwIfAborted();
+    if (!check) {
+      throw Error("OpenShell network monitor unavailable.");
+    }
+    return check(...args);
   }
-
-  const cancel = () => stop(Error("Agent request cancelled."));
-  const timeout = setTimeout(() => stop(Error("OpenClaw startup timed out.")), 300_000);
-  const closed = serve();
   return {
     signal,
-    ready: ready.promise.finally(() => clearTimeout(timeout)),
+    ready: ready.promise,
     setSkills(items) {
       // Send only the approved Markdown over the isolated bridge, never file
       // paths, scripts, untrusted YAML metadata or a project directory mount.
@@ -236,47 +249,30 @@ export function startSandbox(cli, config, port, log, domains = []) {
           instructions,
           automatic: automatic && !manualOnly,
         }));
-      if (JSON.stringify(skills) !== JSON.stringify(next)) {
-        skills = next;
-        if (configured && !signal.aborted) {
-          send({ skills });
-        }
-      }
+      actor.send({ type: "SKILLS", skills: next });
     },
-    check: (events, domain) => check(events, domain),
-    download: (events, image) => check(events, image.hostname, image),
-    web(events, url, asset, requestSignal) {
-      if (!check) {
-        throw Error("OpenShell network monitor unavailable.");
-      }
-      return check(events, url.hostname, url, { asset, signal: requestSignal });
-    },
+    check: (events, domain) => monitor(events, domain),
+    download: (events, image) => monitor(events, image.hostname, image),
+    web: (events, url, asset, requestSignal) =>
+      monitor(events, url.hostname, url, { asset, signal: requestSignal }),
     async run(hostPort, requestSignal, timeout = 135_000) {
       signal.throwIfAborted();
       requestSignal.throwIfAborted();
-      if (active) {
-        throw Error("Wait for the current request");
+      if (!actor.getSnapshot().can({ type: "RUN" })) {
+        throw Error("Wait for the current request or sandbox startup");
       }
-      const turn = randomUUID();
-      const timer = setTimeout(() => stop(Error("OpenClaw request timed out.")), timeout);
-      requestSignal.addEventListener("abort", cancel, { once: true });
-      active = {
+      const request = {
         ...Promise.withResolvers(),
-        turn,
+        turn: randomUUID(),
         port: hostPort,
-        signal: AbortSignal.any([signal, requestSignal]),
+        signal: requestSignal,
+        timeout,
       };
-      try {
-        send({ turn });
-        return await active.promise;
-      } finally {
-        clearTimeout(timer);
-        requestSignal.removeEventListener("abort", cancel);
-        active = undefined;
-      }
+      actor.send({ type: "RUN", request });
+      return request.promise;
     },
     close() {
-      stop(Error("Project closed."));
+      actor.send({ type: "CLOSE" });
       return closed;
     },
   };
