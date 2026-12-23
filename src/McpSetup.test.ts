@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { instructions } from "./McpSetup";
+import { instructions } from "./mcp-client";
 
 const adapter = "/Users/Pat's Mac/Clawcut/out/clawcut-mcp";
 const launch = String.raw`'/Users/Pat'\''s Mac/Clawcut/out/clawcut-mcp'`;

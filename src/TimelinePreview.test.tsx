@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createStore } from "zustand";
 import { it, expect, vi } from "vite-plus/test";
-import { TimelinePreview, clipOpacity } from "./TimelinePreview";
+import { TimelinePreview } from "./TimelinePreview";
+import { clipOpacity } from "./preview-tracks";
 import { compile } from "./model";
 import { sample } from "./sample";
 

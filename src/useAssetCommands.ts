@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ActorRefFrom } from "xstate";
-import type { readCard } from "./CardFields";
+import type { readCard } from "./card-fields";
 import type { AssetChange, AssetOperation } from "./global-asset-operation";
 import {
   addClip,

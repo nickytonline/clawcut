@@ -29,7 +29,8 @@ import {
 import { time, noteFrame, friendlyName, libraryAssets } from "./model";
 import type { Project, Note, Asset, LibraryAsset, Clip } from "./model";
 import { CardFace } from "./CardFields";
-import { Button, Divider, Wave, isElement } from "./ui";
+import { Button, Divider, Wave } from "./ui";
+import { isElement } from "./dom";
 
 type MediaType = "all" | LibraryAsset["kind"];
 const mediaTypes = [
@@ -221,7 +222,7 @@ export function RenameAssetForm({
   save: (name: string) => void;
   cancel: () => void;
 }) {
-  const [draft, setDraft] = useState(asset.name);
+  const [draft, setDraft] = useState(() => asset.name);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     input.current?.select();

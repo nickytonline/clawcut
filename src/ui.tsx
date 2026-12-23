@@ -5,9 +5,7 @@ import { X } from "lucide-react";
 import { assign, setup } from "xstate";
 import { Button } from "./components/ui/button";
 export { Button };
-export function isElement(target: EventTarget | null): target is Element {
-  return !!target && "nodeType" in target && target.nodeType === Node.ELEMENT_NODE;
-}
+
 type HoldEvent = { type: "PRESS" | "RELEASE"; input: string | number } | { type: "CANCEL" };
 const seekHold = setup<{ input?: string | number }, HoldEvent>({})
   .extend({

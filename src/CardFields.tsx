@@ -3,36 +3,7 @@ import { cardStyle, fps, systemCardStyle } from "./model";
 import type { CardAsset, CardStyle, Clip } from "./model";
 import { Title } from "./TimelinePreview";
 
-export function styleFields(data: FormData) {
-  return {
-    family: data.get("family"),
-    size: Number(data.get("size")),
-    weight: data.get("weight"),
-    subtitleSize: Number(data.get("subtitleSize")),
-    italic: data.has("italic"),
-    color: data.get("color"),
-    subtitleColor: data.get("subtitleColor"),
-    background: data.get("background"),
-  };
-}
-
-export function readCard(data: FormData) {
-  const start = data.has("fadeIn");
-  const end = data.has("fadeOut");
-  return {
-    card: String(data.get("card")).trim(),
-    subtitle: String(data.get("subtitle")).trim() || undefined,
-    cardStyle: styleFields(data),
-    fade: start === end ? start : start ? "in" : "out",
-    frames: Number(data.get("frames")),
-    cardTiming: {
-      fadeFrames: Number(data.get("fadeFrames")),
-      leadFrames: Number(data.get("leadFrames")),
-      tailFrames: Number(data.get("tailFrames")),
-    },
-  };
-}
-
+import { styleFields } from "./card-fields";
 type Face = { text: string; subtitle?: string; style?: CardStyle; portrait?: boolean };
 
 // Lightweight thumbnails and browser sample. Desktop previews use the export renderer.

@@ -6,7 +6,7 @@ import type { Playhead } from "./usePlaybackEngine";
 import { z } from "zod";
 import { useMachine } from "@xstate/react";
 import { previewSource } from "./preview-source";
-import { previewTracks } from "./preview-tracks";
+import { clipOpacity, previewTracks } from "./preview-tracks";
 import { time } from "./model";
 import type { CardStyle, compile } from "./model";
 
@@ -15,7 +15,7 @@ type Item = Plan["clips"][number];
 export type { Playhead };
 
 export function Timecode({ clock }: { clock: Playhead }) {
-  return time(useStore(clock));
+  return <>{time(useStore(clock))}</>;
 }
 
 // Only mount the current and next source on each track. Keep the same
@@ -26,21 +26,6 @@ function upcoming(track: Array<Item>, at: number) {
     return [];
   }
   return track.slice(index, index + (track[index].start > at ? 1 : 2));
-}
-
-export function clipOpacity(clip: Item, elapsed: number) {
-  const { frames, fade } = clip;
-  if (!fade || frames < 4) {
-    return 1;
-  }
-  const { fadeFrames = 9, leadFrames = 0, tailFrames = 0 } = clip.cardTiming ?? {};
-  const count = Math.min(fadeFrames, Math.floor(frames / 2));
-  const limit = Math.max(0, Math.floor((frames - 1) / 2) - count);
-  return Math.min(
-    1,
-    fade === "out" ? 1 : Math.max(0, elapsed - Math.min(limit, leadFrames)) / count,
-    fade === "in" ? 1 : Math.max(0, frames - elapsed - Math.min(limit, tailFrames)) / count,
-  );
 }
 
 export function Title({

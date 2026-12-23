@@ -1,4 +1,4 @@
-import type { mcpTools } from "./McpTools";
+import type { mcpTools } from "./mcp-client";
 import type { z } from "zod";
 import type { DeviceSettings, loggingSettings, settingInputs } from "./device-settings";
 import type { setupStatus } from "./chatgpt-sign-in";

@@ -30,7 +30,8 @@ import {
 import { audioRows } from "./audio";
 import { linkedPair, updateClip, fps, noteFrame, time, reorder, shiftedHold } from "./model";
 import type { Project, Clip, Asset, LibraryAsset, compile } from "./model";
-import { Button, Wave, isElement } from "./ui";
+import { Button, Wave } from "./ui";
+import { isElement } from "./dom";
 function PlayheadSlider({ clock, ...props }: ComponentProps<"div"> & { clock: Playhead }) {
   const at = useStore(clock);
   return <div {...props} aria-valuetext={time(at)} aria-valuenow={at} />;

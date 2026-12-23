@@ -2,8 +2,9 @@ import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { createStore, useStore } from "zustand";
 import { GlobalSettings } from "./GlobalSettings";
-import { CardFields, CardFace, readCard } from "./CardFields";
-import { Timecode, TimelinePreview, clipOpacity } from "./TimelinePreview";
+import { CardFields, CardFace } from "./CardFields";
+import { Timecode, TimelinePreview } from "./TimelinePreview";
+import { clipOpacity } from "./preview-tracks";
 import { z } from "zod";
 import {
   FolderOpen,
@@ -71,7 +72,8 @@ import { Timeline } from "./Timeline";
 import { sample } from "./sample";
 import { createProjectStore } from "./project-store";
 import { useAssetCommands } from "./useAssetCommands";
-import { AssetDialogs, cardUsage } from "./AssetDialogs";
+import { AssetDialogs } from "./AssetDialogs";
+import { cardUsage, readCard } from "./card-fields";
 import { useProjectCommands } from "./useProjectCommands";
 import { useProjectHistory } from "./useProjectHistory";
 import { useProjectFiles } from "./useProjectFiles";

@@ -1,5 +1,5 @@
 import { useHotkeys } from "@tanstack/react-hotkeys";
-import { isElement } from "./ui";
+import { isElement } from "./dom";
 
 const bindings = [
   ["S", "split"],

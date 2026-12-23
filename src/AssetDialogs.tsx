@@ -1,13 +1,9 @@
 import type { ReactNode } from "react";
-import { CardFields, readCard, styleFields } from "./CardFields";
+import { CardFields } from "./CardFields";
+import { cardUsage, readCard, styleFields } from "./card-fields";
 import { RenameAssetForm } from "./Library";
-import type { CardAsset, LibraryAsset, Project } from "./model";
+import type { LibraryAsset } from "./model";
 import type { useAssetCommands } from "./useAssetCommands";
-
-export function cardUsage(project: Project, card?: CardAsset) {
-  const placements = card ? project.clips.filter((c) => c.asset === card.id).length : 0;
-  return { placements, saveCardLabel: placements > 1 ? "Update all " + placements : "Save card" };
-}
 
 function Confirm({
   cancel,
@@ -114,7 +110,12 @@ export function AssetDialogs({
   if (modal === "renameAsset" && target) {
     return dialog(
       global ? "Rename global asset" : "Rename asset",
-      <RenameAssetForm asset={target} cancel={cancel} save={(name) => rename(target, name)} />,
+      <RenameAssetForm
+        key={target.id}
+        asset={target}
+        cancel={cancel}
+        save={(name) => rename(target, name)}
+      />,
     );
   }
   if (modal === "moveAsset" && target && target.kind !== "card") {

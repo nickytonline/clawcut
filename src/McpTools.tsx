@@ -1,25 +1,6 @@
 import { ChevronRight, Eye, Globe, Pencil, Search } from "lucide-react";
 import { useState } from "react";
-import { z } from "zod";
-
-export const mcpTools = z.array(
-  z.strictObject({
-    name: z.string().min(1),
-    description: z.string().min(1),
-    annotations: z.discriminatedUnion("readOnlyHint", [
-      z.strictObject({ readOnlyHint: z.literal(true), openWorldHint: z.boolean() }),
-      z.strictObject({
-        readOnlyHint: z.literal(false),
-        openWorldHint: z.boolean(),
-        destructiveHint: z.boolean(),
-        idempotentHint: z.boolean(),
-      }),
-    ]),
-  }),
-);
-
-type Tool = z.infer<typeof mcpTools>[number];
-
+import type { Tool } from "./mcp-client";
 const externalAccessHint =
   "May interact with external services or change network permissions. Called openWorldHint in MCP.";
 

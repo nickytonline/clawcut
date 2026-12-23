@@ -4,6 +4,21 @@ import type { compile } from "./model";
 type Plan = ReturnType<typeof compile>;
 type Item = Plan["clips"][number];
 
+export function clipOpacity(clip: Item, elapsed: number) {
+  const { frames, fade } = clip;
+  if (!fade || frames < 4) {
+    return 1;
+  }
+  const { fadeFrames = 9, leadFrames = 0, tailFrames = 0 } = clip.cardTiming ?? {};
+  const count = Math.min(fadeFrames, Math.floor(frames / 2));
+  const limit = Math.max(0, Math.floor((frames - 1) / 2) - count);
+  return Math.min(
+    1,
+    fade === "out" ? 1 : Math.max(0, elapsed - Math.min(limit, leadFrames)) / count,
+    fade === "in" ? 1 : Math.max(0, frames - elapsed - Math.min(limit, tailFrames)) / count,
+  );
+}
+
 // Starting a second decoder early at a split can queue the same samples twice.
 // Keep continuous audio on one player without changing the editable clips.
 function continuousAudio(track: Array<Item>) {
