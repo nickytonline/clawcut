@@ -1,5 +1,5 @@
 import { sessionJobs } from "./session-jobs.mjs";
-import { chatgptModels, chatgptSetupError } from "./chatgpt.mjs";
+import { chatgptModels, chatgptSetupStatus } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -1330,8 +1330,8 @@ async function request(event, action, data) {
       return;
     case "chatgptModels":
       return chatgptModels(s.root);
-    case "chatgptSetupError":
-      return chatgptSetupError(s.root, z.number().int().nonnegative().parse(data.since));
+    case "chatgptSetupStatus":
+      return chatgptSetupStatus(s.root, z.number().int().nonnegative().parse(data.since));
     case "connectChatGPT": {
       // Launch Services opens a separate shell which does not inherit Electron's environment.
       const script = path.join(
@@ -1355,13 +1355,14 @@ async function request(event, action, data) {
         defaultId: 0,
         cancelId: 0,
       });
-      if (consent.response !== 1) {
-        return false;
+      if (consent.response !== 1 || session !== s) {
+        return null;
       }
+      const since = Date.now();
       if (await shell.openPath(script)) {
         throw Error("Run npm run setup:chatgpt in a terminal.");
       }
-      return true;
+      return since;
     }
     case "showLogs":
       return showLogs(s, "project");

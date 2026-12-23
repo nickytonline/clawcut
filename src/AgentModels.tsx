@@ -2,6 +2,8 @@ import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { Tabs } from "@base-ui/react/tabs";
 import { useState } from "react";
+import { useMachine } from "@xstate/react";
+import { chatGPTSignIn, setupStatus } from "./chatgpt-sign-in";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, ExternalLink, RefreshCw } from "lucide-react";
 import { z } from "zod";
@@ -40,13 +42,11 @@ export function useOllamaModels(id?: string) {
   });
 }
 
-export function useChatGPTModels(id?: string, watch = false) {
+export function useChatGPTModels(id?: string) {
   return useQuery({
     queryKey: ["chatgptModels", id],
     enabled: Boolean(id),
     retry: false,
-    // Setup runs in Terminal. Only watch the local model list while the dialog is open.
-    refetchInterval: watch ? 1500 : false,
     queryFn: async () =>
       modelName.array().parse(await window.desktop.invoke("chatgptModels", { id: sessionId(id) })),
   });
@@ -134,74 +134,130 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
       <Tabs.Panel value="openai" keepMounted className="overflow-y-auto px-1 pb-1">
         <section aria-label="ChatGPT subscription">
           <h3>ChatGPT subscription</h3>
-          <ChatGPTSubscription id={id} choice={choice} onChoose={onChoose} />
+          <ChatGPTSubscription key={id} id={id} choice={choice} onChoose={onChoose} />
         </section>
       </Tabs.Panel>
     </Tabs.Root>
   );
 }
 
-function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
-  const connect = useMutation({
-    mutationFn: async () =>
-      z.boolean().parse(await window.desktop.invoke("connectChatGPT", { id })),
-  });
-  const failure = useQuery({
-    queryKey: ["chatgptSetupError", id, connect.submittedAt],
-    enabled: connect.data === true,
+function useChatGPTSignIn(id: string) {
+  const client = useQueryClient();
+  const models = useChatGPTModels(id);
+  const { mutateAsync: launch } = useMutation({
     retry: false,
-    refetchInterval: (query) => (query.state.data ? false : 1500),
-    queryFn: async () =>
+    mutationFn: async () =>
       z
-        .enum(["certificate", "failed"])
+        .int()
+        .nonnegative()
         .nullable()
-        .parse(
-          await window.desktop.invoke("chatgptSetupError", { id, since: connect.submittedAt }),
-        ),
+        .parse(await window.desktop.invoke("connectChatGPT", { id })),
   });
-  const models = useChatGPTModels(id, connect.data && !failure.data);
+  const [state, send] = useMachine(chatGPTSignIn, {
+    input: {
+      launch: () => launch(),
+      check: (since) =>
+        client.fetchQuery({
+          queryKey: ["chatgptSetupStatus", id, since],
+          retry: false,
+          gcTime: 0,
+          queryFn: async () =>
+            setupStatus.parse(await window.desktop.invoke("chatgptSetupStatus", { id, since })),
+        }),
+      refreshModels: () => void models.refetch(),
+    },
+  });
+  return { models, state, send };
+}
+
+function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
+  const { models, state, send } = useChatGPTSignIn(id);
   const available = models.data ?? [];
+  const waiting = state.matches("waiting");
+  function feedback() {
+    if (state.matches("opening")) {
+      return { status: "Choose Open Terminal to continue." };
+    }
+    if (waiting) {
+      return {
+        status:
+          "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically.",
+      };
+    }
+    if (state.matches({ available: "launchFailed" })) {
+      return {
+        error: (
+          <>
+            Couldn’t open Terminal. Run <code>npm run setup:chatgpt</code> in the Clawcut
+            repository, then refresh models.
+          </>
+        ),
+      };
+    }
+    if (state.matches({ available: "certificate" })) {
+      return {
+        error:
+          "Sign-in stopped because OpenClaw couldn’t verify the certificate for auth.openai.com. Check your network’s certificate settings before retrying.",
+      };
+    }
+    if (state.matches({ available: "failed" })) {
+      return { error: "ChatGPT sign-in didn’t finish. Check Terminal for details and try again." };
+    }
+    if (state.matches({ available: "timedOut" })) {
+      return {
+        error:
+          "Clawcut stopped waiting after 10 minutes. Check Terminal and refresh models when setup finishes.",
+      };
+    }
+    if (models.isError) {
+      return { error: "Couldn’t read the model list. Try refreshing." };
+    }
+    if (models.isFetching && !available.length) {
+      return { status: "Loading ChatGPT models…" };
+    }
+    if (!available.length) {
+      return { status: "Signing in won’t change your selected model." };
+    }
+    if (state.matches({ available: "connected" })) {
+      return { status: "ChatGPT is connected. Your model selection hasn’t changed." };
+    }
+    return {
+      status: onChoose
+        ? "Choose a model for the Agent panel."
+        : "ChatGPT models are available in the Agent panel.",
+    };
+  }
+  const { error, status } = feedback();
   return (
     <>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"
           className="soft"
-          disabled={connect.isPending || models.isPending}
-          onClick={() => connect.mutate()}
+          disabled={!state.can({ type: "CONNECT" }) || models.isPending}
+          onClick={() => send({ type: "CONNECT" })}
         >
           <ExternalLink />
           {available.length ? "Check connection" : "Connect to ChatGPT"}
         </button>
-        <button type="button" className="soft" onClick={() => void models.refetch()}>
-          <RefreshCw /> Refresh models
-        </button>
+        {waiting ? (
+          <button type="button" className="soft" onClick={() => send({ type: "STOP_WAITING" })}>
+            Stop waiting
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="soft"
+            disabled={!state.can({ type: "REFRESH" }) || models.isFetching}
+            onClick={() => send({ type: "REFRESH" })}
+          >
+            <RefreshCw /> Refresh models
+          </button>
+        )}
       </div>
-      {connect.isError && (
-        <p role="alert">
-          Couldn’t open Terminal. Run <code>npm run setup:chatgpt</code> in the Clawcut repository,
-          then refresh models.
-        </p>
-      )}
-      {failure.data ? (
-        <p role="alert" className="mt-3 mb-0">
-          {failure.data === "certificate"
-            ? "Sign-in stopped because OpenClaw couldn’t verify the certificate for auth.openai.com. Check your network’s certificate settings before retrying."
-            : "ChatGPT sign-in didn’t finish. Check Terminal for details and try again."}
-        </p>
-      ) : (
-        <p role="status" className="mt-3 mb-0">
-          {models.isError
-            ? "Couldn’t read the model list. Try refreshing."
-            : available.length
-              ? onChoose
-                ? "Choose a model for the Agent panel."
-                : "ChatGPT models are available in the Agent panel."
-              : connect.data
-                ? "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically."
-                : "Signing in won’t change your selected model."}
-        </p>
-      )}
+      <p role={error ? "alert" : "status"} className="mt-3 mb-0">
+        {error ?? status}
+      </p>
       {available.length > 0 && (
         <ModelList names={available} prefix="@chatgpt/" choice={choice} onChoose={onChoose} />
       )}

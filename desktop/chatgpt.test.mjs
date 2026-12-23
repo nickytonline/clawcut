@@ -1,5 +1,15 @@
 import { it, expect, vi } from "vite-plus/test";
-import { catalog, chatgpt, output, profile, signedIn } from "./chatgpt.mjs";
+import fs from "node:fs/promises";
+import {
+  catalog,
+  chatgpt,
+  chatgptSetupStatus,
+  inventory,
+  setupFailure,
+  output,
+  profile,
+  signedIn,
+} from "./chatgpt.mjs";
 import { execFile } from "node:child_process";
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 
@@ -62,4 +72,33 @@ it("runs only stateless inference with the confirmed prompt on stdin and no API 
   expect(options.env).not.toHaveProperty("OPENAI_API_KEY");
   expect(options.signal).toBe(signal);
   expect(stdin.end).toHaveBeenCalledWith("instructions\n\nprivate text");
+});
+
+it("requires fresh setup results even when reconnecting to the same models", async () => {
+  const root = "/project";
+  let models = [selected];
+  let written = 10;
+  let failed = 10;
+  vi.spyOn(fs, "realpath").mockImplementation(async (file) => file);
+  vi.spyOn(fs, "stat").mockImplementation(async (file) => ({
+    isFile: () => true,
+    size: 12,
+    mtimeMs: file === inventory ? written : failed,
+  }));
+  vi.spyOn(fs, "readFile").mockImplementation(async (file) =>
+    file === setupFailure ? "certificate" : JSON.stringify(models),
+  );
+  try {
+    expect(await chatgptSetupStatus(root, 20)).toBe("waiting");
+    written = 25;
+    models = [];
+    expect(await chatgptSetupStatus(root, 20)).toBe("waiting");
+    models = [selected];
+    expect(await chatgptSetupStatus(root, 20)).toBe("connected");
+    failed = 30;
+    expect(await chatgptSetupStatus(root, 28)).toBe("certificate");
+    expect(await chatgptSetupStatus(root, 31)).toBe("waiting");
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

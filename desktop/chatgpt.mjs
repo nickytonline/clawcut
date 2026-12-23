@@ -13,7 +13,7 @@ export const home = path.join(homedir(), ".clawcut", "chatgpt");
 export const profile = "openai:clawcut";
 export const inventory = path.join(home, "clawcut-models.json");
 export const setupFailure = path.join(home, "clawcut-signin-error");
-export async function chatgptSetupError(root, since) {
+async function chatgptSetupError(root, since) {
   try {
     const real = await fs.realpath(setupFailure);
     if (real !== setupFailure || real === root || real.startsWith(root + path.sep)) {
@@ -76,13 +76,26 @@ export function catalog(data) {
     ),
   ];
 }
-export async function chatgptModels(root) {
+export async function chatgptSetupStatus(root, since) {
+  const error = await chatgptSetupError(root, since);
+  if (error) {
+    return error;
+  }
+  // A connection check can rediscover exactly the same models. Only a
+  // nonempty inventory written after this launch confirms completion.
+  return (await chatgptModels(root, since)).length ? "connected" : "waiting";
+}
+
+export async function chatgptModels(root, since) {
   try {
     for (const entry of [cli, home, inventory]) {
       const real = await fs.realpath(entry);
       if (real === root || real.startsWith(root + path.sep)) {
         return [];
       }
+    }
+    if (since !== undefined && (await fs.stat(inventory)).mtimeMs < since) {
+      return [];
     }
     return model.array().parse(JSON.parse(await fs.readFile(inventory, "utf8")));
   } catch {

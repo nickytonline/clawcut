@@ -12,6 +12,7 @@ const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
   nativeLogs: { senderFrame: { url: "" } },
   logs: { senderFrame: { url: "" } },
+  openPath: vi.fn(),
   saveDialog: vi.fn(),
   fetch: vi.fn(),
   dialog: vi.fn(),
@@ -97,7 +98,7 @@ vi.mock("electron", () => ({
     },
   },
   net: { fetch: shell.fetch },
-  shell: {},
+  shell: { openPath: shell.openPath },
   protocol: {
     registerSchemesAsPrivileged: vi.fn(),
     handle: (scheme, handler) => {
@@ -2237,3 +2238,30 @@ it("reviews /extract-audio locally, creates a single WAV, persists links and reu
     await fs.rm(folder, { recursive: true, force: true });
   }
 });
+
+it.runIf(process.platform === "darwin")(
+  "starts watching ChatGPT setup only after consent and a successful Terminal launch",
+  async () => {
+    await import("./main.mjs");
+    const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-sign-in-"));
+    try {
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id } = await shell.request(shell.event, "new");
+      const connect = () => shell.request(shell.event, "connectChatGPT", { id });
+      shell.openPath.mockClear();
+      shell.remote.mockResolvedValueOnce({ response: 0 });
+      expect(await connect()).toBeNull();
+      expect(shell.openPath).not.toHaveBeenCalled();
+      shell.remote.mockResolvedValueOnce({ response: 1 });
+      shell.openPath.mockResolvedValueOnce("launch failed");
+      await expect(connect()).rejects.toThrow("setup:chatgpt");
+      shell.remote.mockResolvedValueOnce({ response: 1 });
+      shell.openPath.mockResolvedValueOnce("");
+      const start = Date.now();
+      expect(await connect()).toBeGreaterThanOrEqual(start);
+      expect(shell.openPath).toHaveBeenCalledTimes(2);
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  },
+);

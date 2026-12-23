@@ -556,6 +556,11 @@ project in the desktop app.
    the list leaves your draft and provider choice intact. **Check connection**
    checks access again. **Refresh models** reloads the list after a terminal setup.
 
+You can switch settings tabs while Clawcut checks for new models. Closing
+settings or choosing **Stop waiting** stops the checks. They also stop after
+ten minutes. Setup can still finish in Terminal. Choose **Refresh models**
+to load the results afterward.
+
 On the **Ollama** tab, choose **Refresh Ollama models** after installing or removing
 a local model. Choose a model here or in the composer. Clawcut remembers
 your selection across projects on this device.

@@ -1239,14 +1239,15 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
   const { sample } = await import("./sample");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const local = ["test:local"];
   let catalog: Array<string> = [];
-  let certificateFailure = false;
+  const setup = vi.fn<() => string>().mockReturnValue("waiting");
   const connect = vi
-    .fn<() => Promise<boolean>>()
-    .mockResolvedValueOnce(false)
-    .mockResolvedValue(true);
+    .fn<() => Promise<number | null>>()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(100)
+    .mockResolvedValueOnce(200)
+    .mockResolvedValue(300);
   const invoke = vi.fn(async (action: string, data?: { choice?: string; enabled?: boolean }) => {
     switch (action) {
       case "mediaNameSharing":
@@ -1265,8 +1266,8 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
         return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
       case "chatgptModels":
         return catalog;
-      case "chatgptSetupError":
-        return certificateFailure ? "certificate" : null;
+      case "chatgptSetupStatus":
+        return setup();
       case "connectChatGPT":
         return connect();
       case "agentStatus":
@@ -1348,39 +1349,53 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
       "Use your plan without an API key",
     );
     expect(picker.value).toBe("test:local");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await click("Connect to ChatGPT");
-    await settle();
+    await advance(25);
     expect(el.querySelector("dialog")?.textContent).not.toContain("Finish sign-in");
     await click("Connect to ChatGPT");
-    await settle();
+    await advance(25);
     expect(invoke).toHaveBeenCalledWith("connectChatGPT", { id: "saved" });
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
     await click("Ollama");
     await click("OpenAI");
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
-    certificateFailure = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await settle();
+    expect(button("Connect to ChatGPT").disabled).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("chatgptSetupStatus", { id: "saved", since: 100 });
+    setup.mockReturnValue("certificate");
+    await advance(1500);
+    await advance(25);
     expect(
       el.querySelector('dialog [aria-label="ChatGPT subscription"] [role=alert]')?.textContent,
     ).toContain("auth.openai.com");
     expect(el.querySelector("dialog")?.textContent).not.toContain("Finish sign-in");
     expect(picker.value).toBe("test:local");
-    certificateFailure = false;
+    setup.mockReturnValue("waiting");
     await click("Connect to ChatGPT");
-    await settle();
+    await advance(25);
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
+    expect(invoke).toHaveBeenCalledWith("chatgptSetupStatus", { id: "saved", since: 200 });
     catalog = ["gpt-5.5", "gpt-5.6"];
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await settle();
+    setup.mockReturnValue("connected");
+    await advance(1500);
+    await advance(25);
     expect(picker.value).toBe("test:local");
     expect(picker.textContent).toContain("ChatGPT · gpt-5.5");
     expect(button("Check connection").disabled).toBe(false);
     expect(button("Connect to ChatGPT")).toBeUndefined();
+    const checks = setup.mock.calls.length;
+    await advance(4500);
+    expect(setup).toHaveBeenCalledTimes(checks);
+    // An earlier model list must not finish a new connection check.
+    setup.mockReturnValue("waiting");
+    await click("Check connection");
+    await advance(25);
+    expect(button("Check connection").disabled).toBe(true);
+    await click("Stop waiting");
+    await advance(25);
+    expect(button("Check connection").disabled).toBe(false);
+    expect(picker.value).toBe("test:local");
+    vi.useRealTimers();
     await click("gpt-5.6");
     expect(el.querySelector("dialog")).toBeNull();
     expect(draft.value).toBe("Summarize this");

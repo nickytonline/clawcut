@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { DeviceSettings, loggingSettings, settingInputs } from "./device-settings";
+import type { setupStatus } from "./chatgpt-sign-in";
 import type { CompositionPreview } from "./composition";
 import type { DomainRule } from "./domains";
 import type { proposeClipEdit, proposeComposition } from "./editor-tools";
@@ -121,8 +122,8 @@ export type DesktopCommands = {
   >;
   models: Command<Session, Array<string>>;
   chatgptModels: Command<Session, Array<string>>;
-  connectChatGPT: Command<Session, boolean>;
-  chatgptSetupError: Command<Session & { since: number }, "certificate" | "failed" | null>;
+  connectChatGPT: Command<Session, number | null>;
+  chatgptSetupStatus: Command<Session & { since: number }, z.infer<typeof setupStatus>>;
   skills: Command<Session, Array<Skill>>;
   updateSkills: Command<Session & { change: SkillChange }, Array<Skill> | null>;
   conversation: Command<Session, Conversation>;
