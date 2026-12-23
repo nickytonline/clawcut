@@ -105,6 +105,7 @@ import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
 import { useProjectSave } from "./useProjectSave";
 import { useMachine } from "@xstate/react";
+import { projectOperation, operationLabels } from "./project-operation";
 import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
@@ -194,20 +195,18 @@ export function Editor() {
     setSelected(id);
     setSelection(ids);
   }
-  const [streams, setStreams] = useState<{
-    clipIds: Array<string>;
-    count: number;
-    revision: string;
-  }>();
+  const [operation, transition, operations] = useMachine(projectOperation);
+  const busy = operationLabels[operation.value];
+  const streams = operation.matches("choosingStream") ? operation.context.streams : undefined;
   const [audioNotice, setAudioNotice] = useState("");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [revealCard, setRevealCard] = useState<string>();
   const [assetId, setAssetId] = useState<string>();
   const [showReopenNotice, setShowReopenNotice] = useState(false);
   const [reopenNoticeDismissed, setReopenNoticeDismissed] = useState(false);
-  const [modal, show] = useState(""),
-    [error, fail] = useState(""),
-    [busy, status] = useState("");
+  const [dialogName, show] = useState("");
+  const modal = streams ? "audioStreams" : dialogName;
+  const [error, fail] = useState("");
   const [tab, changeTab] = useState("Media");
   const [projectsDirectory, setProjectsDirectory] = useState("Documents/Clawcut");
   const [globalFolder, setGlobalFolder] = useState("");
@@ -551,7 +550,6 @@ export function Editor() {
       stop();
       fail("");
       show("");
-      status("Updating assets…");
     },
     onSuccess: async (asset, change) => {
       if (change.action === "importGlobalAsset" && asset) {
@@ -582,8 +580,14 @@ export function Editor() {
       changeTab("Global");
     },
     onError: (error) => fail(displayError(error)),
-    onSettled: () => status(""),
+    onSettled: () => transition({ type: "FINISH" }),
   });
+  function updateAssets(change: Parameters<typeof globalEdit.mutate>[0]) {
+    if (operations.getSnapshot().can({ type: "UPDATE_ASSETS" })) {
+      transition({ type: "UPDATE_ASSETS" });
+      globalEdit.mutate(change);
+    }
+  }
   function add(a: LibraryAsset, t: Clip["track"] = "voice", pos?: number) {
     try {
       const next = addClip(p, a, t, pos);
@@ -611,10 +615,15 @@ export function Editor() {
     render.reset();
   }
   async function switchByPath(path: string, action: "open" | "create") {
-    if (busy || dirty || render.isPending || projectStore.getState().revision !== revision) {
+    if (
+      !operations.getSnapshot().can({ type: "OPEN" }) ||
+      dirty ||
+      render.isPending ||
+      projectStore.getState().revision !== revision
+    ) {
       throw Error("The project changed or is busy.");
     }
-    status("Opening…");
+    transition({ type: "OPEN" });
     try {
       const result = z
         .object({ id: z.string(), project: projectSchema })
@@ -623,7 +632,7 @@ export function Editor() {
       flushSync(() => reset(result.project, result.id));
       return result.id;
     } finally {
-      status("");
+      transition({ type: "FINISH" });
     }
   }
   async function files(action: string) {
@@ -631,7 +640,7 @@ export function Editor() {
       show("desktop");
       return;
     }
-    if (busy) {
+    if (!operations.getSnapshot().matches("idle")) {
       return;
     }
     if (action === "settings") {
@@ -672,13 +681,14 @@ export function Editor() {
     if (render.isPending && ["new", "open", "reload"].includes(action)) {
       throw Error("Wait for the export to finish");
     }
-    status(
-      action === "save"
-        ? "Saving…"
-        : action === "import" || action === "replace"
-          ? "Preparing media…"
-          : "Opening…",
-    );
+    transition({
+      type:
+        action === "save"
+          ? "SAVE"
+          : action === "import" || action === "replace"
+            ? "IMPORT"
+            : "OPEN",
+    });
     try {
       // Finish a background write before deciding what still needs saving or discarding.
       const writing = pendingSave();
@@ -691,6 +701,7 @@ export function Editor() {
         return;
       }
       if (action === "new" && id && p !== onDisk) {
+        transition({ type: "CONFIRM_NEW" });
         const choice = z
           .enum(["save", "discard", "cancel"])
           .parse(await invoke("beforeNewProject"));
@@ -698,13 +709,13 @@ export function Editor() {
           return;
         }
         if (choice === "save") {
-          status("Saving…");
+          transition({ type: "SAVE_FIRST" });
           await save(p);
           if (projectStore.getState().revision !== revision) {
             return;
           }
-          status("Opening…");
         }
+        transition({ type: "CONTINUE" });
         // Discard only takes effect when reset installs a new project.
       }
       if (action === "new" || action === "open" || action === "bootstrap") {
@@ -750,11 +761,12 @@ export function Editor() {
         }
       }
     } finally {
-      status("");
+      transition({ type: "FINISH" });
     }
   }
   async function extract(clipIds: Array<string>, stream?: number) {
-    if (busy || reviewing) {
+    const type = stream === undefined ? "CHECK_AUDIO" : "EXTRACT";
+    if (!operations.getSnapshot().can({ type }) || reviewing) {
       return;
     }
     if (!id || !desktop) {
@@ -764,6 +776,7 @@ export function Editor() {
     stop();
     fail("");
     setAudioNotice("");
+    transition({ type });
     try {
       const input = { clipIds, stream };
       const info = planAudio(p, input);
@@ -771,7 +784,6 @@ export function Editor() {
         setAudioNotice(info.message);
         return;
       }
-      status("Checking audio…");
       if (stream === undefined) {
         const count = z
           .int()
@@ -782,13 +794,13 @@ export function Editor() {
           throw Error("Project changed. Select the clips again.");
         }
         if (count > 1) {
-          setStreams({ clipIds, count, revision });
-          show("audioStreams");
+          show("");
+          transition({ type: "CHOOSE", streams: { clipIds, count, revision } });
           return;
         }
+        transition({ type: "EXTRACT" });
       }
       show("");
-      status("Extracting audio…");
       const next = projectSchema.parse(await invoke("extractAudio", { project: p, input }));
       if (projectStore.getState().revision !== revision) {
         throw Error("Project changed. Select the clips again.");
@@ -802,7 +814,7 @@ export function Editor() {
     } catch (error_) {
       fail(displayError(error_));
     } finally {
-      status("");
+      transition({ type: "FINISH" });
     }
   }
   function runCommand({ action, frame, clipId }: EditorAction) {
@@ -828,7 +840,7 @@ export function Editor() {
     }
     fail("");
     try {
-      if (busy) {
+      if (!operations.getSnapshot().matches("idle")) {
         return;
       }
       if (action === "projectSettings" || action === "agentSettings") {
@@ -996,6 +1008,9 @@ export function Editor() {
     <Modal
       title={title}
       close={() => {
+        if (streams) {
+          transition({ type: "CANCEL" });
+        }
         show("");
         fail("");
       }}
@@ -1268,9 +1283,7 @@ export function Editor() {
                   }
                 : undefined
             }
-            promote={
-              id ? (asset) => globalEdit.mutate({ action: "promoteAsset", asset }) : undefined
-            }
+            promote={id ? (asset) => updateAssets({ action: "promoteAsset", asset }) : undefined}
             add={
               globalTab
                 ? (asset) => {
@@ -1278,7 +1291,7 @@ export function Editor() {
                       fail("Show the original or apply the proposed edit before editing.");
                       return;
                     }
-                    globalEdit.mutate({ action: "importGlobalAsset", assetId: asset.id });
+                    updateAssets({ action: "importGlobalAsset", assetId: asset.id });
                   }
                 : add
             }
@@ -1555,7 +1568,7 @@ export function Editor() {
             cancel={() => show("")}
             save={(name) =>
               globalTab
-                ? globalEdit.mutate({ action: "renameGlobalAsset", assetId: targetAsset.id, name })
+                ? updateAssets({ action: "renameGlobalAsset", assetId: targetAsset.id, name })
                 : edit({
                     ...p,
                     assets: p.assets.map((a) =>
@@ -1592,7 +1605,7 @@ export function Editor() {
                 type="button"
                 className="primary"
                 onClick={() =>
-                  globalEdit.mutate(
+                  updateAssets(
                     globalTab
                       ? { action: "importGlobalAsset", assetId: targetAsset.id, move: true }
                       : { action: "promoteAsset", asset: targetAsset, move: true },
@@ -1622,7 +1635,7 @@ export function Editor() {
                 type="button"
                 className="primary"
                 onClick={() =>
-                  globalEdit.mutate({ action: "deleteGlobalAsset", assetId: targetAsset.id })
+                  updateAssets({ action: "deleteGlobalAsset", assetId: targetAsset.id })
                 }
               >
                 Delete global asset
