@@ -57,7 +57,7 @@ export function useProjectFiles({
     queryFn: async () =>
       z.boolean().parse(await window.desktop.invoke("changed", { id: sessionId(id) })),
   });
-  const { saved, pendingSave, save, ...persistence } = useProjectSave(
+  const { getSaved, pendingSave, save, ...persistence } = useProjectSave(
     id,
     project,
     !!busy || !!external.data,
@@ -117,7 +117,7 @@ export function useProjectFiles({
         id,
         project,
         exporting,
-        saved,
+        saved: getSaved(),
         writing: pendingSave(),
         isCurrent,
         confirmNew: beforeNew.mutateAsync,

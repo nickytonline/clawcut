@@ -142,7 +142,7 @@ export function Editor() {
     autosave,
     dirty,
     saving,
-    setSaved,
+    resetSave,
     save,
     pendingSave,
     external,
@@ -389,7 +389,7 @@ export function Editor() {
     audio.dismiss();
     setCompare(0);
     stop();
-    setSaved(project);
+    resetSave(project, key);
     projectStore.getState().reset(project);
     setId(key);
     select(undefined);

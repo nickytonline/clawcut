@@ -1,56 +1,12 @@
 import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { useMachine } from "@xstate/react";
-import { assign, setup } from "xstate";
+import { pendingSave, projectSave, saveProject } from "./project-save";
+import type { DesktopCommands } from "./desktop-ipc";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import type { Project } from "./model";
-
-type SaveEvent =
-  | { type: "SCHEDULE"; project: Project; write: () => void }
-  | { type: "FAILED"; project: Project }
-  | { type: "PAUSE" | "DISABLE" | "WRITE" | "SAVED" };
-
-// A failed snapshot stays blocked until a different edit, an explicit save,
-// or disabling autosave. Pausing for an unrelated operation is not a retry.
-const saveMachine = setup<{ failed?: Project; write?: () => void }, SaveEvent>({}).createMachine({
-  context: {},
-  initial: "idle",
-  states: {
-    idle: { entry: assign({ write: undefined }), on: { SCHEDULE: "waiting", WRITE: "writing" } },
-    waiting: {
-      entry: assign({
-        write: ({ event }) => (event.type === "SCHEDULE" ? event.write : undefined),
-      }),
-      after: { 2000: { target: "writing", actions: ({ context }) => context.write?.() } },
-      on: {
-        SCHEDULE: { target: "waiting", reenter: true },
-        PAUSE: "idle",
-        DISABLE: "idle",
-        WRITE: "writing",
-      },
-    },
-    writing: {
-      entry: assign({ write: undefined }),
-      on: {
-        SAVED: "idle",
-        FAILED: { target: "failed", actions: assign({ failed: ({ event }) => event.project }) },
-      },
-    },
-    failed: {
-      exit: assign({ failed: undefined }),
-      on: {
-        SCHEDULE: {
-          guard: ({ context, event }) => context.failed !== event.project,
-          target: "waiting",
-        },
-        WRITE: "writing",
-        DISABLE: "idle",
-      },
-    },
-  },
-});
 
 export function useProjectSave(
   id: string | undefined,
@@ -65,59 +21,37 @@ export function useProjectSave(
       z.literal(enabled).parse(await window.desktop.invoke("setAutosave", { enabled })),
     onSuccess: (enabled) => updateSettingsCache(client, { autosave: enabled }),
   });
-  const [saved, setSaved] = useState(project);
-  const active = useRef<Promise<Project> | null>(null);
+  const { mutate: reportDirty } = useMutation({
+    gcTime: 0,
+    mutationFn: (input: DesktopCommands["dirty"]["input"]) => window.desktop.invoke("dirty", input),
+  });
   const { mutateAsync: write } = useMutation({
     gcTime: 0,
-    mutationFn: async (snapshot: Project) => {
-      await window.desktop.invoke("save", { id: sessionId(id), project: snapshot });
-      return snapshot;
-    },
-    onSuccess: (snapshot) => {
-      setSaved(snapshot);
-      send({ type: "SAVED" });
-    },
-    onError: (_error, snapshot) => send({ type: "FAILED", project: snapshot }),
+    retry: false,
+    mutationFn: (input: DesktopCommands["save"]["input"]) => window.desktop.invoke("save", input),
   });
-  const [state, send, actor] = useMachine(saveMachine);
+  const [state, send, actor] = useMachine(projectSave, {
+    input: { id, saved: project, write, fail },
+  });
+  const { saved } = state.context;
   const saving = state.matches("writing");
-  async function save(snapshot: Project) {
-    if (!actor.getSnapshot().can({ type: "WRITE" })) {
-      throw Error("A save is already in progress.");
-    }
-    send({ type: "WRITE" });
-    return write(snapshot);
-  }
   // Undo can return to the previous disk snapshot while a newer one is being written.
   const dirty = project !== saved || saving;
   useEffect(() => {
     if (id) {
-      void window.desktop.invoke("dirty", { id, value: dirty });
+      reportDirty({ id, value: dirty });
     }
-  }, [id, dirty]);
+  }, [id, dirty, reportDirty]);
 
   useEffect(() => {
-    if (!id || !preference.data || project === saved) {
-      send({ type: "DISABLE" });
-    } else if (paused || toggle.isPending || saving) {
-      send({ type: "PAUSE" });
-    } else {
-      send({
-        type: "SCHEDULE",
-        project,
-        write: () => {
-          active.current = write(project)
-            .catch((error: unknown) => {
-              fail("Autosave failed. " + (error instanceof Error ? error.message : String(error)));
-              return saved;
-            })
-            .finally(() => {
-              active.current = null;
-            });
-        },
-      });
-    }
-  }, [id, preference.data, paused, toggle.isPending, saving, project, saved, send, write, fail]);
+    send({
+      type: "SYNC",
+      id,
+      project,
+      enabled: !!preference.data,
+      paused: paused || toggle.isPending,
+    });
+  }, [id, project, preference.data, paused, toggle.isPending, send]);
 
   return {
     autosave: {
@@ -130,11 +64,11 @@ export function useProjectSave(
           ? "Couldn’t load your autosave preference. Save manually or turn autosave on."
           : undefined,
     },
-    saved,
-    setSaved,
     dirty,
     saving,
-    save,
-    pendingSave: () => active.current,
+    resetSave: (project: Project, id: string) => send({ type: "RESET", id, project }),
+    getSaved: () => actor.getSnapshot().context.saved,
+    save: (project: Project) => saveProject(actor, { id: sessionId(id), project }),
+    pendingSave: () => pendingSave(actor),
   };
 }
