@@ -1,11 +1,7 @@
-import { sessionId } from "./desktop-ipc";
 import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
-import { useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
 import { GlobalSettings } from "./GlobalSettings";
-import { settingsQuery, useFolderSettings } from "./settings-query";
-import type { FolderAction } from "./settings-query";
 import { CardFields, CardFace, readCard, styleFields } from "./CardFields";
 import { Timecode, TimelinePreview, clipOpacity } from "./TimelinePreview";
 import { z } from "zod";
@@ -82,8 +78,9 @@ import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
 import type { AssetChange } from "./global-asset-operation";
 import { useGlobalAssets } from "./useGlobalAssets";
+import { useProjectCommands } from "./useProjectCommands";
+import { useProjectHistory } from "./useProjectHistory";
 import { useProjectFiles } from "./useProjectFiles";
-import { isFileAction } from "./project-files";
 import { useMachine } from "@xstate/react";
 import { useVideoExport } from "./video-export";
 import { dialogEvent, editorDialog } from "./editor-dialog";
@@ -110,8 +107,6 @@ export function Editor() {
   const [projectStore] = useState(() => createProjectStore(sample()));
   const p = useStore(projectStore, (state) => state.project);
   const revision = useStore(projectStore, (state) => state.revision);
-  const canUndo = useStore(projectStore, (state) => state.past.length > 0);
-  const canRedo = useStore(projectStore, (state) => state.future.length > 0);
   const [id, setId] = useState<string>();
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -132,6 +127,7 @@ export function Editor() {
   const [compare, setCompare] = useState(0);
   const {
     reports,
+    revealExport,
     resolution,
     saveResolution,
     preferredResolution,
@@ -183,7 +179,6 @@ export function Editor() {
     }
   }
   const [tab, changeTab] = useState("Media");
-  const folders = useFolderSettings();
   const library = useSidebar(272);
   const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
   const agentLeft = layout === "left";
@@ -202,19 +197,11 @@ export function Editor() {
   const at =
     useStore(clock, (frame) => (id && mode !== "paused" ? undefined : frame)) ?? clock.getState();
   const [reviewState, sendReview, review] = useMachine(agentReview);
-  // Undo and redo restore the original objects. Associate the resulting
-  // snapshot with its review without writing chat IDs into the project.
-  const [agentEdits] = useState(() => new WeakMap<Project, string>());
-  const client = useQueryClient();
-  const outcomeKey = ["reviewOutcome", id];
-  const updatingHistory = useIsMutating({ mutationKey: outcomeKey }) > 0;
-  const record = useMutation({
-    mutationKey: outcomeKey,
-    mutationFn: async (data: { request: string; outcome: "applied" | "undone" | "dismissed" }) =>
-      desktop.invoke("reviewOutcome", { id: sessionId(id), ...data }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["conversation", id] }),
-    onError: () => fail("Could not save the review outcome to chat history."),
-  });
+  const { canUndo, canRedo, restore, record, recordEdit, updatingHistory } = useProjectHistory(
+    projectStore,
+    id,
+    fail,
+  );
   const { proposal, job, request: agentRequest, returnFrame } = reviewState.context;
   const pending = proposal?.revision === revision ? proposal : undefined;
   const reviewing = !!pending && reviewState.matches({ review: "preview" });
@@ -429,12 +416,16 @@ export function Editor() {
       command(action);
     }
   }
-  function chooseFolder(action: FolderAction) {
-    if (operations.getSnapshot().matches("idle")) {
-      fail("");
-      folders.mutate(action, { onError: reportError });
-    }
-  }
+  const { openProjectWindow, handleFileCommand, chooseFolder, choosingFolder } = useProjectCommands(
+    {
+      id,
+      operations,
+      runFileCommand,
+      stop,
+      show,
+      fail: reportError,
+    },
+  );
   function command(action: string, target?: string) {
     if (action === "scrubAudio") {
       transport({ type: "TOGGLE_AUDIO" });
@@ -445,17 +436,7 @@ export function Editor() {
       if (!operations.getSnapshot().matches("idle")) {
         return;
       }
-      if (action === "projectSettings" || action === "agentSettings") {
-        stop();
-        show(!desktop ? "desktop" : id ? action : "folder");
-        return;
-      }
-      const logAction = action === "logs" || action === "openShellLogs";
-      if (logAction && id && desktop) {
-        show("");
-        void desktop
-          .invoke(action === "logs" ? "showLogs" : "showOpenShellLogs", { id })
-          .catch((error_: unknown) => fail(displayError(error_)));
+      if (openProjectWindow(action)) {
         return;
       }
       if (action === "play") {
@@ -470,25 +451,12 @@ export function Editor() {
         seek(action === "home" ? 0 : duration);
         return;
       }
-      if (reviewing && !logAction && !["shortcuts", "history"].includes(action)) {
+      if (reviewing && !["shortcuts", "history"].includes(action)) {
         fail("Show the original or apply the proposed edit first.");
         return;
       }
       stop();
-      if (action === "settings" || action === "chooseProjectsDirectory" || isFileAction(action)) {
-        if (!desktop) {
-          show("desktop");
-          return;
-        }
-        if (action === "settings") {
-          void client.fetchQuery(settingsQuery).then(() => show("settings"), reportError);
-        } else if (action === "chooseProjectsDirectory") {
-          chooseFolder(action);
-        } else if (!id && action !== "open" && action !== "new") {
-          show("folder");
-        } else {
-          runFileCommand(action, picked);
-        }
+      if (handleFileCommand(action, picked)) {
         return;
       }
       if (action === "unlink" && picked) {
@@ -497,14 +465,8 @@ export function Editor() {
       }
       if (action === "undo" || action === "redo") {
         audio.dismiss();
-        const back = action === "undo";
-        const state = projectStore.getState();
-        const target = state[back ? "undo" : "redo"]();
+        const target = restore(action);
         if (target) {
-          const request = agentEdits.get(back ? state.project : target);
-          if (request) {
-            record.mutate({ request, outcome: back ? "undone" : "applied" });
-          }
           applyProject(target);
           show("");
         }
@@ -527,7 +489,7 @@ export function Editor() {
         showNotes();
         return;
       }
-      if ((action === "export" || logAction) && !id) {
+      if (action === "export" && !id) {
         show(desktop ? "folder" : "desktop");
         return;
       }
@@ -948,7 +910,7 @@ export function Editor() {
             composer={composer}
             review={review}
             updatingHistory={updatingHistory}
-            dismissed={(request) => record.mutate({ request, outcome: "dismissed" })}
+            dismissed={(request) => record(request, "dismissed")}
             togglePreview={togglePreview}
             pausePlayback={stop}
             key={id}
@@ -959,7 +921,7 @@ export function Editor() {
                 return false;
               }
               runCommand(action);
-              record.mutate({ request, outcome: "applied" });
+              record(request, "applied");
               return true;
             }}
             selected={selected}
@@ -971,8 +933,7 @@ export function Editor() {
               if (projectStore.getState().revision !== revision || !edit(next)) {
                 return false;
               }
-              agentEdits.set(projectStore.getState().project, request);
-              record.mutate({ request, outcome: "applied" });
+              recordEdit(request);
               return true;
             }}
             save={() => command(desktop ? "folder" : "desktop")}
@@ -1189,7 +1150,7 @@ export function Editor() {
             scrubAudio={scrubAudio}
             onScrubAudioChange={(enabled) => transport({ type: "SET_AUDIO", enabled })}
             chooseFolder={chooseFolder}
-            choosingFolder={folders.isPending}
+            choosingFolder={choosingFolder}
             globalFolderLocked={!!agentRequest || !!proposal || !!busy}
             saveResolution={saveResolution}
           />,
@@ -1560,11 +1521,7 @@ export function Editor() {
             choose={setCompare}
             id={id}
             p={p}
-            reveal={(v) =>
-              void desktop
-                .invoke("show", { id: sessionId(id), version: v })
-                .catch((error_: unknown) => fail(displayError(error_)))
-            }
+            reveal={revealExport}
           />,
         )}
     </main>

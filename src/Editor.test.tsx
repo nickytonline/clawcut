@@ -1122,6 +1122,7 @@ it("exports offline from the toolbar and File menu and refreshes local history",
   const pending = new Promise<typeof report>((resolve) => {
     finish = resolve;
   });
+  const show = vi.fn<(action: string, data: unknown) => void>();
   const remember = vi.fn<(data: unknown) => string>().mockReturnValue("1440p");
   const renderVideo = vi
     .fn<(data: unknown) => Promise<typeof report | null>>()
@@ -1139,6 +1140,10 @@ it("exports offline from the toolbar and File menu and refreshes local history",
           return remember(data);
         case "export":
           return renderVideo(data);
+        case "show":
+        case "showLogs":
+        case "showOpenShellLogs":
+          return show(action, data);
         case "reports":
           return renderVideo.mock.calls.length === 2 ? [report] : [];
         case "changed":
@@ -1168,6 +1173,10 @@ it("exports offline from the toolbar and File menu and refreshes local history",
     );
     await settle();
     expect(client.getQueryData(["reports", "demo"])).toEqual([]);
+    await act(async () => dispatch("logs"));
+    await act(async () => dispatch("openShellLogs"));
+    expect(show).toHaveBeenCalledWith("showLogs", { id: "demo" });
+    expect(show).toHaveBeenCalledWith("showOpenShellLogs", { id: "demo" });
     const button = el.querySelector<HTMLButtonElement>('[aria-label="Export video"]')!;
     const choose = async (title: string) => {
       const control = [...el.querySelectorAll<HTMLButtonElement>("dialog button")].find(
@@ -1245,6 +1254,8 @@ it("exports offline from the toolbar and File menu and refreshes local history",
       el.querySelector<HTMLButtonElement>('[aria-label="Export history"]')!.click(),
     );
     expect(el.querySelector("dialog")?.textContent).toContain("v001");
+    await choose("Show in folder");
+    expect(show).toHaveBeenLastCalledWith("show", { id: "demo", version: "v001" });
     await act(async () => onlineManager.setOnline(true));
     await settle();
     expect(renderVideo).toHaveBeenCalledTimes(2);
@@ -1535,7 +1546,8 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
   const { sample } = await import("./sample");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const invoke = vi.fn(async (action: string) => {
+  const outcomes = vi.fn<(data: object) => void>();
+  const invoke = vi.fn(async (action: string, data: object) => {
     switch (action) {
       case "open":
         return { id: "folder", project: sample() };
@@ -1560,6 +1572,8 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
         ];
       case "changed":
         return false;
+      case "reviewOutcome":
+        return outcomes(data);
       case "ask":
         return {
           answer: "Remove one second",
@@ -1673,6 +1687,16 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
       el.querySelector<HTMLButtonElement>(".proposal .primary")!.click();
     });
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:35:00");
+    expect(outcomes).toHaveBeenCalledExactlyOnceWith({
+      id: "folder",
+      request: expect.any(String),
+      outcome: "applied",
+    });
+    const applied = outcomes.mock.calls[0][0];
+    await act(async () => dispatch("undo"));
+    expect(outcomes).toHaveBeenLastCalledWith({ ...applied, outcome: "undone" });
+    await act(async () => dispatch("redo"));
+    expect(outcomes).toHaveBeenLastCalledWith(applied);
     await act(async () => dispatch("undo"));
     expect(el.querySelector(".timer")?.textContent).toContain("00:00:36:00");
     await act(async () => el.querySelector<HTMLButtonElement>(".ruler .pin")!.click());

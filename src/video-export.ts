@@ -59,6 +59,11 @@ export function useVideoExport(
     queryFn: async () =>
       z.array(reportSchema).parse(await window.desktop.invoke("reports", { id: sessionId(id) })),
   });
+  const reveal = useMutation({
+    mutationKey: ["showExport", id],
+    mutationFn: (version: string) => window.desktop.invoke("show", { id: sessionId(id), version }),
+    onError: (error) => fail(error.message),
+  });
   const resolution = useDeviceSettings((settings) => settings.exportResolution);
   const saveResolution = useMutation({
     mutationFn: async (value: ExportResolution) =>
@@ -122,6 +127,7 @@ export function useVideoExport(
   }
   return {
     reports,
+    revealExport: reveal.mutate,
     resolution,
     saveResolution,
     preferredResolution,
