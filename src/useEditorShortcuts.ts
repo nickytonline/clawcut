@@ -1,64 +1,63 @@
-import { useEffect, useEffectEvent } from "react";
+import { useHotkeys } from "@tanstack/react-hotkeys";
 import { isElement } from "./ui";
 
-export const shortcuts: Record<string, string> = {
-  s: "split",
-  n: "note",
-  m: "beat",
-  Enter: "clip",
-  Backspace: "delete",
-  Delete: "delete",
-  ArrowLeft: "back",
-  ArrowRight: "forward",
-  " ": "play",
-  Home: "home",
-  End: "end",
-  "?": "shortcuts",
-};
+const bindings = [
+  ["S", "split"],
+  ["N", "note"],
+  ["M", "beat"],
+  ["Enter", "clip"],
+  ["Backspace", "delete"],
+  ["Delete", "delete"],
+  ["ArrowLeft", "back"],
+  ["ArrowRight", "forward"],
+  ["Space", "play"],
+  ["Home", "home"],
+  ["End", "end"],
+  ["?", "shortcuts"],
+] as const;
+
+export const shortcuts = Object.fromEntries(bindings);
 
 export function useEditorShortcuts(
   blocked: boolean,
   onCommand: (action: string) => void,
   exitFullScreen: () => void,
 ) {
-  const key = useEffectEvent((e: KeyboardEvent) => {
-    const target = isElement(e.target) ? e.target : null;
-    if (
-      e.defaultPrevented ||
-      blocked ||
-      target?.closest('dialog, [role="menu"], input, textarea, select, [contenteditable=true]')
-    ) {
-      return;
-    }
-    if (e.key === "Escape") {
-      exitFullScreen();
-      return;
-    }
-    if (target?.matches("button") && [" ", "Enter"].includes(e.key)) {
-      return;
-    }
-    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      if (!e.repeat) {
-        onCommand("scrubAudio");
+  function command(action: string) {
+    return (event: KeyboardEvent) => {
+      const target = isElement(event.target) ? event.target : null;
+      // Dialogs and menus own every key, including printable shortcuts.
+      if (
+        target?.closest('dialog, [role="menu"], input, textarea, select, [contenteditable=true]')
+      ) {
+        return;
       }
-      return;
-    }
-    const action =
-      e.metaKey || e.ctrlKey
-        ? e.key.toLowerCase() === "z"
-          ? e.shiftKey
-            ? "redo"
-            : "undo"
-          : ""
-        : shortcuts[e.key];
-    if (action) {
-      e.preventDefault();
+      if (action === "exitFullScreen") {
+        exitFullScreen();
+        return;
+      }
+      event.preventDefault();
       onCommand(action);
-    }
-  });
-  useEffect(() => {
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
+    };
+  }
+  useHotkeys(
+    [
+      ...bindings.map(([hotkey, action]) => ({ hotkey, callback: command(action) })),
+      { hotkey: "Shift+S", callback: command("scrubAudio"), options: { requireReset: true } },
+      { hotkey: { default: "Control+Z", alternates: ["Meta+Z"] }, callback: command("undo") },
+      {
+        hotkey: { default: "Control+Shift+Z", alternates: ["Shift+Meta+Z"] },
+        callback: command("redo"),
+      },
+      { hotkey: "Escape", callback: command("exitFullScreen") },
+    ],
+    {
+      target: window,
+      enabled: !blocked,
+      ignoreInputs: true,
+      ignoreDefaultPrevented: true,
+      preventDefault: false,
+      stopPropagation: false,
+    },
+  );
 }

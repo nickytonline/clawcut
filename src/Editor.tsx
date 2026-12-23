@@ -1615,7 +1615,7 @@ export function Editor() {
           }).map(([k, v]) => (
             <div className="row py-1 capitalize" key={k}>
               {v}
-              <kbd>{k === " " ? "Space" : k}</kbd>
+              <kbd>{k}</kbd>
             </div>
           )),
         )}
