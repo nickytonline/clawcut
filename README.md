@@ -745,6 +745,22 @@ App checks compare pull requests and pushes to main with their base commit.
 Manual workflow runs scan the full project. Findings are advisory in both
 places. The npm script disables telemetry and remote supply-chain checks.
 
+When reviewing React Doctor findings, check who owns the data and when
+the next operation may start.
+
+- Project edits live in Zustand. Saving, dirty notifications, file pickers
+  and clipboard writes often have no query to refresh. Sign-in and reload
+  refresh their queries when the workflow completes.
+- MCP edits and folder switches must install the new revision or listener
+  before acknowledging the request. Test consecutive tool calls before
+  changing synchronous updates.
+- Media jobs run in order to limit worker load and allow cancellation and
+  cleanup. Independent metadata reads can run concurrently. OpenShell
+  validates its policy before creating a temporary folder, and its HTTP
+  bridge forwards the original status and response body, including errors.
+- Caption diagnostics on timeline players refer to accessible playback.
+  Exporting SRT or WebVTT files does not add captions to the editor preview.
+
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
