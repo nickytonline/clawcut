@@ -8,10 +8,10 @@ import sys
 from PIL import Image, ImageOps
 
 if __package__:
-    from .media import ff, probe, picture, input_options
+    from .media import audio_range, ff, probe, picture, input_options
     from .encoding import encode
 else:
-    from media import ff, probe, picture, input_options
+    from media import audio_range, ff, probe, picture, input_options
     from encoding import encode
 
 
@@ -75,9 +75,8 @@ def extract_clip(size, path, clip):
     args += ["-i", path, "-map", "0:V:0", "-vf", picture(clip, *size),
             "-frames:v", count, "-pix_fmt", "rgb24", "-f", "rawvideo", "source.rgb"]
     if clip["audio"]:
-        start = clip["offset"] * 1600
         args += ["-map", "0:a:0", "-af",
-                 f"aresample=48000,atrim=start_sample={start}:end_sample={start + count*1600},asetpts=PTS-STARTPTS",
+                 f"{audio_range(clip['offset'], count)},asetpts=PTS-STARTPTS",
                  "-ac", "2", "-f", "s16le", "sound.raw"]
     ff(*args)
     if Path("source.rgb").stat().st_size != size[0]*size[1]*3*count:

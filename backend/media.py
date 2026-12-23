@@ -122,6 +122,18 @@ upload_formats = {
 }
 
 
+def aligned_audio(rate=48000):
+    # A late audio stream has no samples for the initial gap. Fill it with
+    # silence so sample zero matches the source clock before counting samples.
+    return f"aresample={rate}:first_pts=0"
+
+
+def audio_range(offset, frames):
+    # Timeline frames are always 1/30 s, even for 60 fps exports.
+    return (f"{aligned_audio()},atrim=start_sample={1600*offset}:"
+            f"end_sample={1600*(offset+frames)}")
+
+
 def prepare(root, relative, *, upload=False):
     path = source(root, relative)
     if upload:
@@ -140,7 +152,7 @@ def prepare(root, relative, *, upload=False):
     if meta["audio"]:
         limit = ["-t", 300] if upload else []
         raw = run("ffmpeg", "-v", "error", *options, "-i", path, *limit, "-vn", "-ac", 1,
-                  "-ar", 800, "-f", "u8", "pipe:1")
+                  "-af", aligned_audio(800), "-f", "u8", "pipe:1")
         step = max(1, math.ceil(len(raw) / 600))
         for i in range(0, len(raw), step):
             chunk = raw[i:i+step]
@@ -165,7 +177,7 @@ def extract_audio(root, job):
         (tmp / "media").mkdir()
         relative = "media/" + key + ".wav"
         ff("-xerror", *safe, "-i", path, "-map", f"0:a:{stream}", "-vn",
-           "-af", f"aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}",
+           "-af", f"{aligned_audio()},apad=whole_len={samples},atrim=end_sample={samples}",
            "-ac", 2, "-c:a", "pcm_s24le", "-rf64", "auto", tmp / relative)
         result = prepare(tmp, relative)
         if result["frames"] != meta["frames"]:
@@ -184,8 +196,7 @@ def edge_silence(root, job):
         return {"reason": "no-audio"}
     # Match the render graph's sample range. Use the peak across all channels
     # so opposite stereo phases cannot cancel out and look like silence.
-    filters = (f"aresample=48000,atrim=start_sample={1600*offset}:"
-               f"end_sample={1600*(offset+frames)},asetpts=N/SR/TB,"
+    filters = (f"{audio_range(offset, frames)},asetpts=N/SR/TB,"
                "asetnsamples=n=1600:p=0,"
                "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,"
                "ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-")
@@ -465,8 +476,7 @@ def render(root, plan, folder, preview, fps=30):
             video.append(f"[v{i}]")
         if c.get("audio"):
             volume = 0.18 if c["track"] == "music" else 1
-            graph.append(f"[{i}:a:0]aresample=48000,atrim=start_sample={1600*c['offset']}:"
-                         f"end_sample={1600*(c['offset']+length)},asetpts=PTS-STARTPTS,"
+            graph.append(f"[{i}:a:0]{audio_range(c['offset'], length)},asetpts=PTS-STARTPTS,"
                          f"volume={volume},adelay={1600*c['start']}S:all=1[a{i}]")
             audio.append(f"[a{i}]")
     tail = total - sum(c["frames"] for c in plan["clips"] if c["track"] == "video")
@@ -570,7 +580,7 @@ def process(root, job):
             raise ValueError("Invalid scrub audio position")
         # Ten seconds of mono PCM per request, regardless of recording length.
         raw = ff(*safe, "-ss", block * 10, "-i", path, "-map", "0:a:0", "-vn",
-                 "-t", 10, "-ac", 1, "-ar", 12000, "-f", "s16le", "pipe:1")
+                 "-t", 10, "-ac", 1, "-af", aligned_audio(12000), "-f", "s16le", "pipe:1")
         return base64.b64encode(raw).decode("ascii")
     if job["op"] == "preview-card":
         image = BytesIO()

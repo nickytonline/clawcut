@@ -1,8 +1,11 @@
 import array
+import base64
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
+from backend.animation import extract_clip
 from backend.media import ff, process
 
 
@@ -45,3 +48,64 @@ class ExportContentTest(TestCase):
         for track, start in [("voice", 0), ("music", 24000)]:
             with self.subTest(track=track):
                 self.assertGreater(max(samples[start+2400:start+14400]), 100)
+
+
+class DelayedAudioTest(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.root = Path(temp.name).resolve()
+        (cls.root / "media").mkdir()
+        cls.source = "media/late.mov"
+        # The first second has no audio packets. The next two have distinct tones.
+        ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3",
+           "-itsoffset", 1, "-f", "lavfi", "-i",
+           "aevalsrc='0.12*sin(2*PI*if(lt(t,1),440,880)*t)':s=48000:d=2",
+           "-c:v", "libx264", "-c:a", "pcm_s16le", cls.root / cls.source)
+        cls.clip = dict(track="video", kind="video", path=cls.source, audio=True,
+                        start=0, offset=30, frames=60, layout="fit", fade=False)
+
+    def assert_tones(self, raw, expected, rate=48000):
+        samples = array.array("h", raw)
+        for second, hz in enumerate(expected):
+            # Count rising zero crossings in the middle half-second, away from AAC edges.
+            start = second * rate + rate // 4
+            window = samples[start:start + rate // 2]
+            self.assertEqual(len(window), rate // 2)
+            if hz == 0:
+                self.assertFalse(any(window))
+            else:
+                crossings = sum(a < 0 <= b for a, b in zip(window, window[1:]))
+                self.assertAlmostEqual(crossings * 2, hz, delta=4)
+
+    def test_trim_preserves_both_tones_in_export(self):
+        plan = dict(width=320, height=180, duration=60, clips=[self.clip])
+        for fps in (30, 60):
+            with self.subTest(fps=fps):
+                report = process(self.root, dict(op="export", plan=plan, project=dict(markers=[]),
+                                                 options=dict(fps=fps, formats=[], source="audio")))
+                video = self.root / "exports" / report["version"] / "video.mp4"
+                self.assert_tones(ff("-i", video, "-vn", "-ac", 1, "-f", "s16le", "-"), [440, 880])
+
+    def test_extraction_preserves_the_silent_lead_in(self):
+        process(self.root, dict(op="extract_audio", path=self.source, stream=0, id="track"))
+        audio = self.root / "media/track.wav"
+        self.assert_tones(ff("-i", audio, "-ac", 1, "-f", "s16le", "-"), [0, 440, 880])
+
+    def test_analysis_counts_the_delay_as_silence(self):
+        result = process(self.root, dict(op="edge-silence", path=self.source, offset=0, frames=90))
+        self.assertEqual(result, dict(leading=30, trailing=0))
+
+    def test_waveform_and_scrubbing_follow_source_time(self):
+        peaks = process(self.root, dict(op="prepare", path=self.source))["peaks"]
+        self.assertFalse(any(peaks[:150]))
+        self.assertGreater(max(peaks[250:]), 0)
+        block = process(self.root, dict(op="scrub-audio", path=self.source, block=0))
+        self.assert_tones(base64.b64decode(block), [0, 440, 880], rate=12000)
+
+    def test_clip_edit_preserves_both_tones(self):
+        with TemporaryDirectory() as scratch, chdir(scratch):
+            extract_clip((160, 90), self.root / self.source, self.clip)
+            stereo = array.array("h", Path("sound.raw").read_bytes())
+            self.assert_tones(stereo[::2], [440, 880])
