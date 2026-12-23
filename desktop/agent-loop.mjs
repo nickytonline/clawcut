@@ -9,7 +9,7 @@ import {
   clarifyEdit,
 } from "./edit-intent.mjs";
 import { visualTarget } from "./visual-edit.mjs";
-import { planningDecision } from "./media-mcp.mjs";
+import { planningDecision, runTrim, silenceRequest } from "./media-mcp.mjs";
 
 const steps = 8;
 const answer = (text) => ({ answer: text, edits: [] });
@@ -88,6 +88,7 @@ const labels = {
   propose_sequence: "Previewing the cut",
   extract_audio: "Checking audio sources",
   propose_edits: "Checking proposed edits",
+  propose_trim: "Checking the trim",
   request_action: "Checking the command",
 };
 
@@ -113,6 +114,17 @@ export async function runEditorAgent(
     previous,
     lastIssue;
   const authorized = allowsPreview(question);
+  function checkEdits(edits) {
+    if (!requestedEdits(options, edits)) {
+      return clarifyEdit();
+    }
+    if (silenceRequest(question) && edits.some((edit) => edit.op === "trim")) {
+      if (edits.length !== 1) {
+        return answer("Please request a quiet-edge trim on one clip at a time.");
+      }
+      return runTrim(options, { clipId: edits[0].id, mode: "edge_silence" });
+    }
+  }
   const read = async (clip, word) => {
     const key = clip.id + "|" + (word ?? "");
     if (!inspections.has(key)) {
@@ -143,11 +155,8 @@ export async function runEditorAgent(
     if (input.composition && decision.edits?.length) {
       return clarifyEdit();
     }
-    if (!decision.agentCall && decision.edits?.length && !requestedEdits(options, decision.edits)) {
-      return clarifyEdit();
-    }
     if (!decision.agentCall) {
-      return decision;
+      return decision.edits?.length ? (checkEdits(decision.edits) ?? decision) : decision;
     }
     const { tool, arguments: args } = planningDecision.parse(decision.agentCall);
     const name = tool.slice("media__".length);
@@ -218,9 +227,19 @@ export async function runEditorAgent(
       }
       return { ...answer("Review this command before running it."), command: args };
     }
-    if (name === "propose_edits") {
-      if (!requestedEdits(options, args.edits)) {
+    if (name === "propose_trim") {
+      if (!requestedEdit(question, "trim") || !requestedClip(options, args.clipId)) {
         return clarifyEdit();
+      }
+      return runTrim(
+        options,
+        silenceRequest(question) ? { clipId: args.clipId, mode: "edge_silence" } : args,
+      );
+    }
+    if (name === "propose_edits") {
+      const checked = checkEdits(args.edits);
+      if (checked) {
+        return checked;
       }
       try {
         return prepareReply(

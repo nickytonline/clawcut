@@ -94,6 +94,8 @@ export const toolDecision = z.discriminatedUnion("tool", [
 ]);
 
 const tools = [tool, network, imageTool, ...catalog(), ...agentWebTools, ...agentTools];
+export const silenceRequest = (question) =>
+  /\b(dead air|dead sound|silence|silent|quiet edges)\b/i.test(question);
 export const planningDecision = z.union([agentCall, toolDecision]);
 export const allowedTools = tools.map(({ name }) => "media__" + name);
 
@@ -139,10 +141,7 @@ function editorResult(options, { tool, arguments: args }) {
       };
     }
   } else if (requestedEdits(options, args.edits)) {
-    if (
-      args.edits.some((edit) => edit.op === "trim") &&
-      /\b(dead air|dead sound|silence|silent|quiet edges)\b/i.test(question)
-    ) {
+    if (args.edits.some((edit) => edit.op === "trim") && silenceRequest(question)) {
       return { reply: explain("Quiet edges must be measured by the local audio analysis tool.") };
     }
     try {
@@ -446,6 +445,10 @@ export function mediaServer(options, token = randomUUID(), log) {
           "The proposed clip doesn't match the target. Select the clip and ask again.",
         ),
       };
+    }
+    // Keep the validated target, but let the planner run the trim once after this turn.
+    if (options.planner) {
+      return { reply: { agentCall: decision }, output: { status: "accepted" } };
     }
     return { reply: await runTrim(options, args) };
   }

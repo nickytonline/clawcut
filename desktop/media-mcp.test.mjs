@@ -167,6 +167,24 @@ async function withMediaServer(media, checkCalls) {
   }
 }
 
+it("passes the authorized trim to the planner without starting a second analysis", async () => {
+  const decision = { tool: toolName, arguments: { clipId: "c4", mode: "edge_silence" } };
+  const publish = vi.fn();
+  const media = mediaServer({
+    project: sample(),
+    selected: "c4",
+    question: "Trim dead air from this clip.",
+    planner: true,
+    publish,
+  });
+  await withMediaServer(media, async (call) => {
+    const args = media.authorize(decision);
+    await call("tools/call", { name: "propose_trim", arguments: args });
+    expect(media.result).toEqual({ agentCall: decision });
+    expect(publish).not.toHaveBeenCalled();
+  });
+});
+
 it("accepts only the current planner step once and keeps inspection on the host", async () => {
   const options = { project: sample(), question: "Find Projects in this clip", selected: "c1" };
   const decision = { tool: "media__inspect_clip", arguments: { clipId: "c1", word: "Projects" } };
