@@ -14,7 +14,7 @@ import { inspectUpload, writeUpload } from "./editor-uploads.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Editor } from "../src/Editor";
-import { empty } from "../src/model";
+import { empty, modelName } from "../src/model";
 import { placeAudio, planAudio } from "../src/audio";
 import { sample } from "../src/sample";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
@@ -28,7 +28,7 @@ import { testClient, nativeAdapter as adapter } from "../tests/mcp-client.mjs";
 
 const title = { op: "card", text: "Demo", frames: 90, position: "start" };
 const live = process.env.CLAWCUT_LIVE_EDITOR_MCP === "1";
-const model = "qwen3:14b";
+const model = modelName.parse((live && process.env.CLAWCUT_EVAL_MODEL) || "qwen3:14b");
 
 const pending = (result) =>
   expect(JSON.parse(result.content[0].text)).toEqual({ status: "pending_review" });
