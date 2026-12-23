@@ -1,6 +1,14 @@
 import { useMachine } from "@xstate/react";
 import { assetPreview } from "./asset-preview";
-import { Activity, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  Activity,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Menu } from "@base-ui/react/menu";
@@ -26,7 +34,7 @@ import {
   FileText,
   Trash2,
 } from "lucide-react";
-import { time, noteFrame, friendlyName, libraryAssets } from "./model";
+import { compile, time, noteFrame, friendlyName, libraryAssets } from "./model";
 import type { Project, Note, Asset, LibraryAsset, Clip } from "./model";
 import { CardFace } from "./CardFields";
 import { Button, Divider, Wave } from "./ui";
@@ -324,6 +332,7 @@ export function Library({
   resize: (width: number) => void;
 }) {
   const global = tab === "Global";
+  const plan = useMemo(() => (p.notes.length ? compile(p) : undefined), [p]);
   const openNotes = p.notes.filter((n) => n.status === "open").length;
   const updateNote = (next: Note, modified: boolean) => {
     const updated = edit({
@@ -353,37 +362,23 @@ export function Library({
         </button>
         {sidebarTrigger}
       </div>
-      {tab !== "Notes" &&
-        (global && !globals ? (
-          <p className="p-3">Open a project in the desktop app to use Global assets.</p>
-        ) : global && globals?.status === "error" ? (
-          <div className="p-3">
-            <p role="alert">Couldn’t load global assets.</p>
-            <button type="button" className="soft mt-2" onClick={globals.retry}>
-              Retry
-            </button>
-          </div>
-        ) : global && globals?.status === "pending" ? (
-          <p role="status" className="p-3">
-            Loading global assets…
-          </p>
-        ) : (
-          <AssetGrid
-            key={global ? "global" : "project"}
-            global={global}
-            items={global ? (globals?.items ?? []) : libraryAssets(p)}
-            reveal={global ? undefined : reveal}
-            editCard={editCard}
-            command={command}
-            thumb={thumb}
-            audioPreview={audioPreview}
-            add={add}
-            remove={remove}
-            rename={rename}
-            promote={promote}
-            move={move}
-          />
-        ))}
+      {tab !== "Notes" && (
+        <LibraryAssets
+          global={global}
+          globals={globals}
+          project={p}
+          reveal={reveal}
+          editCard={editCard}
+          command={command}
+          thumb={thumb}
+          audioPreview={audioPreview}
+          add={add}
+          remove={remove}
+          rename={rename}
+          promote={promote}
+          move={move}
+        />
+      )}
       <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
         <div className="grow overflow-auto p-3">
           <div className="row mb-3">
@@ -397,7 +392,7 @@ export function Library({
             <NoteCard
               key={n.id}
               note={n}
-              frame={noteFrame(p, n)}
+              frame={noteFrame(p, n, plan)}
               selection={activeNote?.id === n.id ? activeNote : undefined}
               open={() => openNote(n.id)}
               finish={() => finishNote(n.id)}
@@ -431,6 +426,50 @@ export function Library({
       />
     </aside>
   );
+}
+
+function LibraryAssets({
+  global,
+  globals,
+  project,
+  reveal,
+  ...actions
+}: Omit<ComponentProps<typeof AssetGrid>, "items"> & {
+  globals: ComponentProps<typeof Library>["globals"];
+  project: Project;
+}) {
+  if (!global) {
+    return (
+      <AssetGrid
+        key="project"
+        global={false}
+        items={libraryAssets(project)}
+        reveal={reveal}
+        {...actions}
+      />
+    );
+  }
+  if (!globals) {
+    return <p className="p-3">Open a project in the desktop app to use Global assets.</p>;
+  }
+  if (globals.status === "error") {
+    return (
+      <div className="p-3">
+        <p role="alert">Couldn’t load global assets.</p>
+        <button type="button" className="soft mt-2" onClick={globals.retry}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (globals.status === "pending") {
+    return (
+      <p role="status" className="p-3">
+        Loading global assets…
+      </p>
+    );
+  }
+  return <AssetGrid key="global" global items={globals.items ?? []} {...actions} />;
 }
 
 function AssetAudio({
@@ -472,6 +511,49 @@ function AssetAudio({
   return <audio key={url} ref={audio} src={url} onEnded={end} />;
 }
 
+function matchingAssets(items: Array<LibraryAsset>, type: MediaType, query: string) {
+  return items.filter(
+    (a) =>
+      (type === "all" || a.kind === type) &&
+      (a.name.toLowerCase().includes(query) ||
+        a.originalName?.toLowerCase().includes(query) ||
+        (a.kind === "card" &&
+          (a.card.toLowerCase().includes(query) || a.subtitle?.toLowerCase().includes(query)))),
+  );
+}
+
+function useAssetFilter(
+  items: Array<LibraryAsset>,
+  reveal: ComponentProps<typeof Library>["reveal"],
+) {
+  const [selected, select] = useState<string>();
+  const [search, setSearch] = useState("");
+  const [type, setType] = useState<MediaType>("all");
+  const toReveal = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!reveal) {
+      return;
+    }
+    toReveal.current?.querySelector("button")?.focus({ preventScroll: true });
+    toReveal.current?.scrollIntoView?.({ block: "nearest" });
+    reveal.done();
+  }, [reveal]);
+  const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
+  const query = search.trim().toLowerCase();
+  const assets = matchingAssets(items, type, query);
+  if (reveal) {
+    if (selected !== reveal.id) {
+      select(reveal.id);
+    }
+    if ((query || type !== "all") && !assets.some((a) => a.id === reveal.id)) {
+      setSearch("");
+      setType("all");
+    }
+  }
+  const current = assets.find((a) => a.id === selected);
+  return { search, setSearch, type, setType, typeLabel, assets, current, select, toReveal };
+}
+
 function AssetGrid({
   items,
   global,
@@ -501,38 +583,8 @@ function AssetGrid({
   global: boolean;
   items: Array<LibraryAsset>;
 }) {
-  const [selected, select] = useState<string>();
-  const [search, setSearch] = useState("");
-  const [type, setType] = useState<MediaType>("all");
-  const toReveal = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!reveal) {
-      return;
-    }
-    toReveal.current?.querySelector("button")?.focus({ preventScroll: true });
-    toReveal.current?.scrollIntoView?.({ block: "nearest" });
-    reveal.done();
-  }, [reveal]);
-  const typeLabel = mediaTypes.find((item) => item.value === type)?.label;
-  const query = search.trim().toLowerCase();
-  const assets = items.filter(
-    (a) =>
-      (type === "all" || a.kind === type) &&
-      (a.name.toLowerCase().includes(query) ||
-        a.originalName?.toLowerCase().includes(query) ||
-        (a.kind === "card" &&
-          (a.card.toLowerCase().includes(query) || a.subtitle?.toLowerCase().includes(query)))),
-  );
-  if (reveal) {
-    if (selected !== reveal.id) {
-      select(reveal.id);
-    }
-    if ((query || type !== "all") && !assets.some((a) => a.id === reveal.id)) {
-      setSearch("");
-      setType("all");
-    }
-  }
-  const current = assets.find((a) => a.id === selected);
+  const { search, setSearch, type, setType, typeLabel, assets, current, select, toReveal } =
+    useAssetFilter(items, reveal);
   const [preview, send] = useMachine(assetPreview);
   const source = assets.find((a) => a.id === preview.context.id);
   const stopPreview = !!preview.context.id && (!source || !audioPreview || audioPreview.playing);
@@ -543,11 +595,6 @@ function AssetGrid({
   }, [stopPreview, send]);
   const playingId = preview.hasTag("playing") ? preview.context.id : undefined;
   const proxy = preview.matches("proxy");
-  const appendLabel = global
-    ? "Copy to project"
-    : current?.kind === "audio"
-      ? "Append to Voice"
-      : "Append to timeline";
   return (
     <>
       <div className="row p-3 gap-2">
@@ -674,7 +721,7 @@ function AssetGrid({
                       : " · Drag to timeline or right-click for actions")
                   }
                   aria-label={"Select " + a.name}
-                  aria-pressed={selected === a.id}
+                  aria-pressed={current?.id === a.id}
                   aria-haspopup="menu"
                   aria-keyshortcuts="Shift+F10 F2"
                   onClick={() => select(a.id)}
@@ -757,52 +804,18 @@ function AssetGrid({
               </div>
             ))}
           </ContextMenu.Trigger>
-          <ContextMenu.Portal>
-            <ContextMenu.Positioner className="timeline-menu-position" collisionPadding={8}>
-              <ContextMenu.Popup className="timeline-menu" aria-label="Asset actions">
-                {current && (
-                  <>
-                    {global && current.kind !== "card" && move && (
-                      <ContextMenu.Item onClick={() => move(current)}>
-                        <ArrowRightLeft /> Move to project…
-                      </ContextMenu.Item>
-                    )}
-                    <ContextMenu.Item onClick={() => add(current)}>
-                      {global ? <Copy /> : <Plus />} {appendLabel}
-                    </ContextMenu.Item>
-                    {!global && current.kind === "audio" && (
-                      <ContextMenu.Item onClick={() => add(current, "music")}>
-                        <Music2 /> Append to Music
-                      </ContextMenu.Item>
-                    )}
-                    <ContextMenu.Separator />
-                    {current.kind === "card" && editCard && (
-                      <ContextMenu.Item onClick={() => editCard(current.id)}>
-                        <Type /> Edit card…
-                      </ContextMenu.Item>
-                    )}
-                    <ContextMenu.Item onClick={() => rename(current)}>
-                      <Pencil /> Rename <kbd aria-hidden="true">F2</kbd>
-                    </ContextMenu.Item>
-                    {!global && current.kind !== "card" && move && (
-                      <ContextMenu.Item onClick={() => move(current)}>
-                        <ArrowRightLeft /> Move to Global assets…
-                      </ContextMenu.Item>
-                    )}
-                    {!global && current.kind !== "card" && promote && (
-                      <ContextMenu.Item onClick={() => promote(current)}>
-                        <BookPlus /> Copy to Global assets
-                      </ContextMenu.Item>
-                    )}
-                    <ContextMenu.Separator />
-                    <ContextMenu.Item onClick={() => remove(current)}>
-                      <Trash2 /> {global ? "Delete global asset…" : "Delete asset…"}
-                    </ContextMenu.Item>
-                  </>
-                )}
-              </ContextMenu.Popup>
-            </ContextMenu.Positioner>
-          </ContextMenu.Portal>
+          {current && (
+            <AssetMenu
+              current={current}
+              global={global}
+              add={add}
+              move={move}
+              rename={rename}
+              promote={promote}
+              remove={remove}
+              editCard={editCard}
+            />
+          )}
         </ContextMenu.Root>
         {items.length > 0 && !assets.length && (
           <div className="grid justify-items-center gap-2 py-6 text-(--dim)">
@@ -829,37 +842,113 @@ function AssetGrid({
       {current && (
         <div className="px-3 py-2">
           <button type="button" className="soft w-full asset-action" onClick={() => add(current)}>
-            {global ? <Copy /> : <Plus />} {appendLabel}
+            {global ? <Copy /> : <Plus />} {appendLabel(global, current)}
           </button>
         </div>
       )}
-      {global ? (
-        <p className="p-3 text-(--dim) text-[12px] border-t border-(--line)">
-          {items.length
-            ? "Select an asset to copy it, or right-click for more actions."
-            : "Promote an item from Assets to reuse it in any project on this device."}
-        </p>
-      ) : (
-        <div className="library-foot">
-          <button type="button" onClick={() => command("card")}>
-            <Type />
-            Add card
-          </button>
-          <button type="button" onClick={() => command("transcript")}>
-            <FileText />
-            Transcript
-          </button>
-          <Button
-            className="col-span-2"
-            label="Delete all assets"
-            disabled={!items.length}
-            onClick={() => command("removeAllAssets")}
-          >
-            <Trash2 />
-            Delete all assets
-          </Button>
-        </div>
-      )}
+      <LibraryFooter global={global} empty={!items.length} command={command} />
     </>
+  );
+}
+
+function LibraryFooter({
+  global,
+  empty,
+  command,
+}: {
+  global: boolean;
+  empty: boolean;
+  command: (action: string) => void;
+}) {
+  return global ? (
+    <p className="p-3 text-(--dim) text-[12px] border-t border-(--line)">
+      {!empty
+        ? "Select an asset to copy it, or right-click for more actions."
+        : "Promote an item from Assets to reuse it in any project on this device."}
+    </p>
+  ) : (
+    <div className="library-foot">
+      <button type="button" onClick={() => command("card")}>
+        <Type />
+        Add card
+      </button>
+      <button type="button" onClick={() => command("transcript")}>
+        <FileText />
+        Transcript
+      </button>
+      <Button
+        className="col-span-2"
+        label="Delete all assets"
+        disabled={empty}
+        onClick={() => command("removeAllAssets")}
+      >
+        <Trash2 />
+        Delete all assets
+      </Button>
+    </div>
+  );
+}
+
+function appendLabel(global: boolean, current: LibraryAsset) {
+  return global
+    ? "Copy to project"
+    : current.kind === "audio"
+      ? "Append to Voice"
+      : "Append to timeline";
+}
+
+function AssetMenu({
+  current,
+  global,
+  add,
+  move,
+  rename,
+  promote,
+  remove,
+  editCard,
+}: Pick<
+  ComponentProps<typeof AssetGrid>,
+  "global" | "add" | "move" | "rename" | "promote" | "remove" | "editCard"
+> & { current: LibraryAsset }) {
+  const moveItem = current.kind !== "card" && move && (
+    <ContextMenu.Item onClick={() => move(current)}>
+      <ArrowRightLeft /> {global ? "Move to project…" : "Move to Global assets…"}
+    </ContextMenu.Item>
+  );
+  return (
+    <ContextMenu.Portal>
+      <ContextMenu.Positioner className="timeline-menu-position" collisionPadding={8}>
+        <ContextMenu.Popup className="timeline-menu" aria-label="Asset actions">
+          {global && moveItem}
+          <ContextMenu.Item onClick={() => add(current)}>
+            {global ? <Copy /> : <Plus />} {appendLabel(global, current)}
+          </ContextMenu.Item>
+          {!global && current.kind === "audio" && (
+            <ContextMenu.Item onClick={() => add(current, "music")}>
+              <Music2 /> Append to Music
+            </ContextMenu.Item>
+          )}
+          <ContextMenu.Separator />
+          {current.kind === "card" && editCard && (
+            <ContextMenu.Item onClick={() => editCard(current.id)}>
+              <Type /> Edit card…
+            </ContextMenu.Item>
+          )}
+          <ContextMenu.Item onClick={() => rename(current)}>
+            <Pencil /> Rename <kbd aria-hidden="true">F2</kbd>
+          </ContextMenu.Item>
+          {!global && moveItem}
+          {!global && current.kind !== "card" && promote && (
+            <ContextMenu.Item onClick={() => promote(current)}>
+              <BookPlus /> Copy to Global assets
+            </ContextMenu.Item>
+          )}
+          <ContextMenu.Separator />
+          <ContextMenu.Item onClick={() => remove(current)}>
+            <Trash2 /> {global ? "Delete global asset…" : "Delete asset…"}
+          </ContextMenu.Item>
+        </ContextMenu.Popup>
+      </ContextMenu.Positioner>
+    </ContextMenu.Portal>
   );
 }

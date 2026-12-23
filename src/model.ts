@@ -1093,7 +1093,7 @@ export function context(
         fade,
       }),
     ),
-    notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n) })),
+    notes: p.notes.map((n) => ({ ...n, at: noteFrame(p, n, plan) })),
     beats: p.markers.filter((m) => m.kind === "beat").map((m) => m.at),
     ...memory,
     brief: undefined,
