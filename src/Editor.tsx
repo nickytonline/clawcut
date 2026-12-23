@@ -49,6 +49,7 @@ import {
   Settings,
 } from "lucide-react";
 import {
+  mediaJob,
   linkedPair,
   updateClip,
   unlink,
@@ -103,7 +104,8 @@ import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
 import { useProjectSave } from "./useProjectSave";
-import { createMediaStore } from "./media-store";
+import { useMachine } from "@xstate/react";
+import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
 const scrubAudioKey = "clawcut.scrubAudio";
@@ -248,7 +250,7 @@ export function Editor() {
     useStore(clock, (frame) => (id && mode !== "paused" ? undefined : frame)) ?? clock.getState();
   const bootstrapped = useRef(false);
   const [compare, setCompare] = useState(0);
-  const [review] = useState(createMediaStore);
+  const [reviewState, sendReview, review] = useMachine(agentReview);
   // Undo and redo restore the original objects. Associate the resulting
   // snapshot with its review without writing chat IDs into the project.
   const [agentEdits] = useState(() => new WeakMap<Project, string>());
@@ -262,21 +264,18 @@ export function Editor() {
     onSuccess: () => client.invalidateQueries({ queryKey: ["conversation", id] }),
     onError: () => fail("Could not save the review outcome to chat history."),
   });
-  const { proposal, previewing, job, request: agentRequest } = useStore(review);
+  const { proposal, job, request: agentRequest, returnFrame } = reviewState.context;
   const pending = proposal?.revision === revision ? proposal : undefined;
-  const reviewing = !!pending && previewing;
+  const reviewing = !!pending && reviewState.matches({ review: "preview" });
   const shown = reviewing ? pending.next : p;
   const plan = useMemo(() => compile(shown), [shown]),
     duration = plan.duration;
-  const beforePreview = useRef(0);
   function togglePreview() {
     if (!pending) {
       return;
     }
     stop();
-    if (!reviewing) {
-      beforePreview.current = clock.getState();
-    }
+    const previous = clock.getState();
     const target = pending.edits.find(
       (edit) => edit.op === "trim" || edit.op === "card" || edit.op === "insert",
     );
@@ -285,15 +284,20 @@ export function Editor() {
       target?.op === "card"
         ? next.clips.find((c) => c.card && !p.clips.some((old) => old.id === c.id))
         : next.clips.find((c) => c.id === target?.id);
-    const frame = reviewing ? beforePreview.current : (item?.start ?? 0);
+    const frame = reviewing ? (returnFrame ?? 0) : (item?.start ?? 0);
     setAt(Math.max(0, Math.min(frame, next.duration - 1)));
-    review.setState({ previewing: !reviewing });
+    sendReview(reviewing ? { type: "ORIGINAL" } : { type: "PREVIEW", frame: previous });
   }
   useEffect(() => {
     if (id) {
-      return desktop?.onMediaJob?.((value) => review.receive(id, value));
+      return desktop?.onMediaJob?.((value) => {
+        const event = mediaJob.safeParse(value);
+        if (event.success && event.data.session === id) {
+          sendReview({ type: "JOB", job: event.data });
+        }
+      });
     }
-  }, [desktop, id, review]);
+  }, [desktop, id, sendReview]);
   const current = plan.clips.find(
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
@@ -590,7 +594,7 @@ export function Editor() {
     }
   }
   function reset(project: Project, key: string) {
-    review.reset();
+    sendReview({ type: "RESET" });
     setAudioNotice("");
     setCompare(0);
     stop();

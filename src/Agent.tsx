@@ -1,5 +1,5 @@
 import type { Playhead } from "./TimelinePreview";
-import { useState, useRef, useEffect } from "react";
+import { useCallback, useState, useRef, useEffect } from "react";
 import type { ReactNode, RefObject } from "react";
 import { z } from "zod";
 import { Menu } from "@base-ui/react/menu";
@@ -51,7 +51,8 @@ import { CompositionReview } from "./CompositionReview";
 import { WebSources } from "./WebSources";
 import type { Asset, Project, EditorAction, EditorReply } from "./model";
 import { useStore } from "zustand";
-import type { MediaStore } from "./media-store";
+import { useSelector } from "@xstate/react";
+import type { AgentReview } from "./agent-review";
 import { Button, Modal } from "./ui";
 import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
@@ -136,7 +137,7 @@ export function Agent({
   edit: (p: Project, request: string) => boolean;
   updatingHistory: boolean;
   dismissed: (request: string) => void;
-  review: MediaStore;
+  review: AgentReview;
   togglePreview: () => void;
   pausePlayback: () => void;
   save: () => void;
@@ -311,7 +312,16 @@ export function Agent({
         ]
       : []),
   ];
-  const { proposal, previewing, job } = useStore(review);
+  const state = useSelector(review, (snapshot) => snapshot);
+  const { proposal, job } = state.context;
+  const previewing = state.matches({ review: "preview" });
+  const installing = state.hasTag("installing");
+  const comparing = state.hasTag("comparison");
+  const comparisonReady = state.matches({ review: { comparing: "ready" } });
+  const onFrames = useCallback(
+    (ready: boolean) => review.send({ type: "FRAMES", ready }),
+    [review],
+  );
   function dismiss() {
     if (proposal) {
       dismissed(proposal.request);
@@ -319,13 +329,10 @@ export function Agent({
     if (previewing) {
       togglePreview();
     }
-    review.reset();
+    review.send({ type: "RESET" });
   }
   const [sources, setSources] = useState<EditorReply["web"]>();
   const [error, setError] = useState("");
-  const sending = useRef(false);
-  const [comparisonReady, setComparisonReady] = useState(false);
-  const [comparison, compare] = useState<string>();
   const opening =
     proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening"
       ? proposal.edits[0]
@@ -415,7 +422,7 @@ export function Agent({
     },
     onSuccess: async (proposal, v) => {
       if (proposal === null) {
-        review.finish(v.request);
+        review.send({ type: "FINISH", request: v.request });
         changeDraft(v.question);
         composer.current?.focus();
         return;
@@ -425,7 +432,8 @@ export function Agent({
       const placement =
         proposal?.composition && !proposal.composition.reviewOnly && sequenceIntent(v.question);
       if (placement === "append" || placement === "replace") {
-        const current = () => review.getState().request === v.request && isCurrent(v.revision);
+        const current = () =>
+          review.getSnapshot().context.request === v.request && isCurrent(v.revision);
         if (!current()) {
           throw Error("The project changed during rendering. Ask again to refresh.");
         }
@@ -433,10 +441,13 @@ export function Agent({
         if (!current() || !edit(next, v.request)) {
           throw Error("The sequence was not applied. Check the current project and try again.");
         }
-        review.finish(v.request);
+        review.send({ type: "FINISH", request: v.request });
         return;
       }
-      review.finish(v.request, proposal);
+      review.send({ type: "FINISH", request: v.request, proposal });
+      if (review.getSnapshot().context.proposal !== proposal) {
+        return;
+      }
       const picture = proposal && visualRecipe(proposal.edits);
       if (
         proposal &&
@@ -445,18 +456,16 @@ export function Agent({
           (picture && proposal.p.clips.some((c) => c.id === picture.id && !c.card && c.asset)))
       ) {
         pausePlayback();
-        setComparisonReady(false);
-        compare(v.request);
+        review.send({ type: "COMPARE" });
       }
     },
     onError: (e, v) => {
-      review.finish(v.request);
+      review.send({ type: "FINISH", request: v.request });
       setError(e.message.replace(/^Error invoking remote method 'editor': (?:Error: )?/, ""));
       changeDraft(v.question);
     },
     onSettled: async () => {
       await agent.refetch();
-      sending.current = false;
     },
   });
   const inProgress = task.isPending || status === "thinking";
@@ -466,12 +475,20 @@ export function Agent({
     onSuccess: async () => {
       await agent.refetch();
     },
-    onError: (e) => setError(e.message),
+    onError: (e, request) => {
+      if (review.getSnapshot().context.request === request) {
+        review.send({ type: "CANCEL_FAILED" });
+      }
+      setError(e.message);
+    },
   });
-  const stopping = !!requestId && stop.variables === requestId && !stop.isError;
+  const stopping =
+    state.matches({ asking: "stopping" }) ||
+    (!task.isPending && !!requestId && stop.variables === requestId && !stop.isError);
   function stopRequest() {
     if (requestId && !stopping) {
       setError("");
+      review.send({ type: "CANCEL" });
       stop.mutate(requestId);
     }
   }
@@ -509,7 +526,7 @@ export function Agent({
     return () => observer.disconnect();
   }, [readingHistory]);
   function switchChat(chat: string) {
-    if (inProgress || addMedia.isPending || chat === activeChat) {
+    if (inProgress || installing || chat === activeChat) {
       return;
     }
     dismiss();
@@ -573,25 +590,43 @@ export function Agent({
     },
     onSuccess: (next, input) => {
       const request = typeof input === "string" ? input : input.request;
-      if (review.getState().proposal?.request !== request || proposal?.revision !== revision) {
+      if (review.getSnapshot().context.proposal?.request !== request) {
+        return;
+      }
+      if (!isCurrent(revision) || proposal?.revision !== revision) {
+        review.send({ type: "INSTALL_FAILED" });
         setError("Project changed. Ask again to refresh.");
         return;
       }
 
       if (edit(next, request)) {
-        compare(undefined);
-        review.reset();
+        review.send({ type: "RESET" });
+      } else {
+        review.send({ type: "INSTALL_FAILED" });
       }
     },
-    onError: (e) => setError(e.message),
+    onError: (e, input) => {
+      const request = typeof input === "string" ? input : input.request;
+      if (review.getSnapshot().context.proposal?.request !== request) {
+        return;
+      }
+      review.send({ type: "INSTALL_FAILED" });
+      setError(e.message);
+    },
   });
+  function install(input: string | { request: string; replace: boolean }) {
+    if (review.getSnapshot().can({ type: "INSTALL" })) {
+      review.send({ type: "INSTALL" });
+      addMedia.mutate(input);
+    }
+  }
   const unknownSkill = !!id && skills.isSuccess && explicit && !activeSkill;
   const waiting =
     (!!referenceId && !reference) ||
     (unavailable && !localOnly) ||
     (remote && !localOnly && sharing.pending) ||
     unknownSkill ||
-    addMedia.isPending ||
+    installing ||
     inProgress ||
     status === "restarting" ||
     updatingHistory ||
@@ -601,11 +636,15 @@ export function Agent({
       save();
       return;
     }
-    if (!text.trim() || waiting || sending.current) {
+    if (!text.trim() || waiting) {
       return;
     }
     if (!localOnly && remote && !directSend && !(confirmed && confirming)) {
       setConfirming(true);
+      return;
+    }
+    const request = uid();
+    if (!review.getSnapshot().can({ type: "ASK", request })) {
       return;
     }
     const requestFrame = clock.getState();
@@ -616,13 +655,11 @@ export function Agent({
     if (previewing) {
       togglePreview();
     }
-    const request = uid();
     const chatId = activeChat ?? uid();
     setReadingHistory(false);
     chooseChat(chatId);
-    review.reset(request);
+    review.send({ type: "ASK", request });
     setSources(undefined);
-    sending.current = true;
     task.mutate({
       request,
       chatId,
@@ -708,7 +745,7 @@ export function Agent({
             <ChatPicker
               history={prior.data}
               active={activeChat}
-              disabled={inProgress || addMedia.isPending}
+              disabled={inProgress || installing}
               onSelect={switchChat}
               composer={composer}
             />
@@ -867,7 +904,7 @@ export function Agent({
                     <button
                       type="button"
                       className="soft"
-                      disabled={addMedia.isPending || Boolean(text.trim())}
+                      disabled={installing || Boolean(text.trim())}
                       onClick={() => {
                         changeDraft(task.variables?.question ?? "");
                         composer.current?.focus();
@@ -1036,7 +1073,7 @@ export function Agent({
                 className="primary"
                 onClick={() => {
                   pausePlayback();
-                  compare(proposal.request);
+                  review.send({ type: "COMPARE" });
                 }}
               >
                 Review sequence
@@ -1047,7 +1084,7 @@ export function Agent({
                 className="primary"
                 onClick={() => {
                   pausePlayback();
-                  compare(proposal.request);
+                  review.send({ type: "COMPARE" });
                 }}
               >
                 {compareTitle}
@@ -1058,7 +1095,7 @@ export function Agent({
                 className="primary"
                 onClick={() => {
                   if (proposal.command && run(proposal.command, proposal.request)) {
-                    review.reset();
+                    review.send({ type: "RESET" });
                   }
                 }}
               >
@@ -1071,14 +1108,14 @@ export function Agent({
               <button
                 className="primary"
                 type="button"
-                disabled={addMedia.isPending}
-                onClick={() => addMedia.mutate(proposal.request)}
+                disabled={installing}
+                onClick={() => install(proposal.request)}
               >
                 {proposal.extraction
-                  ? addMedia.isPending
+                  ? installing
                     ? "Extracting audio…"
                     : "Extract audio"
-                  : addMedia.isPending
+                  : installing
                     ? "Adding…"
                     : "Add to assets"}
               </button>
@@ -1091,7 +1128,7 @@ export function Agent({
                     if (!edit(proposal.next, proposal.request)) {
                       return;
                     }
-                    review.reset();
+                    review.send({ type: "RESET" });
                   } catch (error_) {
                     setError(String(error_));
                   }
@@ -1100,7 +1137,7 @@ export function Agent({
                 Apply edits
               </button>
             )}
-            <button type="button" disabled={addMedia.isPending} onClick={dismiss}>
+            <button type="button" disabled={installing} onClick={dismiss}>
               Dismiss
             </button>
           </div>
@@ -1111,12 +1148,12 @@ export function Agent({
           <ArrowDown /> Latest
         </button>
       )}
-      {proposal?.composition && comparison === proposal.request && id && (
+      {proposal?.composition && comparing && id && (
         <Modal
           title="Review sequence"
           close={() => {
-            if (!addMedia.isPending) {
-              compare(undefined);
+            if (!installing) {
+              review.send({ type: "CLOSE" });
             }
           }}
         >
@@ -1124,8 +1161,8 @@ export function Agent({
             session={id}
             project={project}
             preview={proposal.composition}
-            disabled={proposal.revision !== revision || addMedia.isPending}
-            apply={(replace) => addMedia.mutate({ request: proposal.request, replace })}
+            disabled={proposal.revision !== revision || installing}
+            apply={(replace) => install({ request: proposal.request, replace })}
           />
           {proposal.revision !== revision && (
             <p role="alert">Timeline changed. Ask again to refresh.</p>
@@ -1134,8 +1171,8 @@ export function Agent({
           <button
             type="button"
             className="soft mt-2"
-            disabled={addMedia.isPending}
-            onClick={() => compare(undefined)}
+            disabled={installing}
+            onClick={() => review.send({ type: "CLOSE" })}
           >
             Keep editing
           </button>
@@ -1529,73 +1566,64 @@ export function Agent({
           </div>
         )}
       </div>
-      {id &&
-        comparisonId &&
-        proposal &&
-        proposal.request === comparison &&
-        proposal.revision === revision && (
-          <Modal
-            title={compareTitle}
-            close={() => {
-              if (!addMedia.isPending) {
-                compare(undefined);
-              }
-            }}
-          >
-            <OpeningComparison
-              session={id}
-              project={proposal.p}
-              clipId={comparisonId}
-              frames={opening?.frames}
-              edits={proposal.edits}
-              request={proposal.animation?.replaceClip ? proposal.request : undefined}
-              onReady={setComparisonReady}
-            />
-            {addMedia.isError && (
-              <p role="alert">This render is unavailable. Try the edit again.</p>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                className="soft"
-                disabled={addMedia.isPending}
-                onClick={() => {
-                  compare(undefined);
-                  if (
-                    proposal.animation?.replaceClip &&
-                    !text &&
-                    task.variables?.request === proposal.request
-                  ) {
-                    const original = task.variables.question;
-                    changeDraft(/^edit:/i.test(original) ? original : "Edit: " + original);
-                  }
-                  composer.current?.focus();
-                }}
-              >
-                Keep editing
-              </button>
-              <button
-                type="button"
-                className="primary"
-                disabled={
-                  addMedia.isPending || (!!proposal.animation?.replaceClip && !comparisonReady)
+      {id && comparisonId && proposal && comparing && proposal.revision === revision && (
+        <Modal
+          title={compareTitle}
+          close={() => {
+            if (!installing) {
+              review.send({ type: "CLOSE" });
+            }
+          }}
+        >
+          <OpeningComparison
+            session={id}
+            project={proposal.p}
+            clipId={comparisonId}
+            frames={opening?.frames}
+            edits={proposal.edits}
+            request={proposal.animation?.replaceClip ? proposal.request : undefined}
+            onReady={onFrames}
+          />
+          {addMedia.isError && <p role="alert">This render is unavailable. Try the edit again.</p>}
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              className="soft"
+              disabled={installing}
+              onClick={() => {
+                review.send({ type: "CLOSE" });
+                if (
+                  proposal.animation?.replaceClip &&
+                  !text &&
+                  task.variables?.request === proposal.request
+                ) {
+                  const original = task.variables.question;
+                  changeDraft(/^edit:/i.test(original) ? original : "Edit: " + original);
                 }
-                onClick={() => {
-                  if (proposal.animation?.replaceClip) {
-                    addMedia.mutate(proposal.request);
-                    return;
-                  }
-                  if (edit(proposal.next, proposal.request)) {
-                    compare(undefined);
-                    review.reset();
-                  }
-                }}
-              >
-                Apply change
-              </button>
-            </div>
-          </Modal>
-        )}
+                composer.current?.focus();
+              }}
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={installing || (!!proposal.animation?.replaceClip && !comparisonReady)}
+              onClick={() => {
+                if (proposal.animation?.replaceClip) {
+                  install(proposal.request);
+                  return;
+                }
+                if (edit(proposal.next, proposal.request)) {
+                  review.send({ type: "RESET" });
+                }
+              }}
+            >
+              Apply change
+            </button>
+          </div>
+        </Modal>
+      )}
       {sharingOpen && remote && !localOnly && !unavailable && (
         <Modal title="Sharing & send options" close={() => setSharingOpen(false)}>
           <div className="sharing-details">
