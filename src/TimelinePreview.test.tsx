@@ -396,3 +396,99 @@ it("previews both, neither or a single card fade with black frames at the edges"
     expect(opacity(125)).toBe(fade && fade !== "in" ? 0 : 1);
   }
 });
+
+it("isolates late play failures, retry and frame cleanup across sessions and projects", async () => {
+  const project = sample();
+  project.assets[0].audio = true;
+  project.clips = [project.clips[0]];
+  const plan = compile(project);
+  const clock = createStore(() => 15);
+  const stop = vi.fn();
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const render = (playing: boolean, id = "first") =>
+    act(async () =>
+      root.render(
+        <TimelinePreview
+          id={id}
+          plan={plan}
+          muted={false}
+          playing={playing}
+          clock={clock}
+          stop={stop}
+        />,
+      ),
+    );
+  const interrupted = Promise.withResolvers<void>();
+  const failure = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<void>();
+  const media = HTMLMediaElement.prototype;
+  vi.spyOn(media, "readyState", "get").mockReturnValue(4);
+  vi.spyOn(media, "duration", "get").mockReturnValue(60);
+  const play = vi
+    .spyOn(media, "play")
+    .mockReturnValueOnce(interrupted.promise)
+    .mockReturnValueOnce(failure.promise)
+    .mockReturnValue(pending.promise);
+  let tick!: FrameRequestCallback;
+  const cancel = vi.fn();
+  const close = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    tick = callback;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  vi.stubGlobal(
+    "AudioContext",
+    class {
+      close = close;
+    },
+  );
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render(true);
+    const first = el.querySelector("video")!;
+    const previousTick = tick;
+    await render(false);
+    expect(close).toHaveBeenCalledOnce();
+    await render(true);
+    expect(el.querySelector("video")).toBe(first);
+    await act(async () => {
+      interrupted.reject(Error("Delayed permission error"));
+      previousTick(4000);
+    });
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(stop).not.toHaveBeenCalled();
+    expect(clock.getState()).toBe(15);
+    await act(async () => failure.reject(Error("Decoder unavailable")));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    await render(false);
+    const retry = el.querySelector<HTMLButtonElement>(".retry-preview")!;
+    expect(retry.dataset.error).toBe("true");
+    await act(async () => retry.click());
+    expect(retry.dataset.error).toBeUndefined();
+    expect(el.querySelector("video")).not.toBe(first);
+    expect(el.querySelector("video")?.currentTime).toBe(0.5);
+    await render(true);
+    await render(true, "second");
+    expect(el.querySelector("video")?.src).toContain("cut://second/media/");
+    expect(close).toHaveBeenCalledTimes(3);
+    await act(async () => root.unmount());
+    await act(async () => {
+      pending.reject(Error("Decoder stopped"));
+      tick(5000);
+    });
+    expect(close).toHaveBeenCalledTimes(4);
+    expect(cancel).toHaveBeenCalledTimes(4);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(clock.getState()).toBe(15);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
