@@ -6,7 +6,18 @@ import type { VideoFormat } from "./video-export";
 
 const labels = { srt: "SRT captions", vtt: "WebVTT captions", txt: "Plain text transcript" };
 
+type Coverage = { done: number; total: number };
+function captionMessage(coverage?: Coverage) {
+  if (!coverage?.total) {
+    return "For additional files, Whisper transcribes the finished audio on this device. This takes extra time.";
+  }
+  return coverage.done === coverage.total
+    ? "Dialogue processed. Export reuses local timings when possible. Overlapping speech or missing cues require a pass on the finished mix."
+    : "Transcript incomplete. For additional files, Whisper will transcribe the finished mix locally.";
+}
+
 export function ExportForm({
+  coverage,
   portrait,
   preferredResolution,
   format: { resolution, fps },
@@ -17,6 +28,7 @@ export function ExportForm({
   submit,
   cancel,
 }: {
+  coverage?: Coverage;
   portrait: boolean;
   preferredResolution: ExportResolution;
   format: VideoFormat;
@@ -142,7 +154,7 @@ export function ExportForm({
         {fromMarkers
           ? "Uses the imported transcript at its original timeline times."
           : audio
-            ? "For additional files, Whisper transcribes the finished audio on this device. This takes extra time."
+            ? captionMessage(coverage)
             : "Add audio or import a timed transcript to include these files."}
       </p>
       <div className="mt-5 flex justify-end gap-2">

@@ -1,0 +1,173 @@
+import { it, expect, vi } from "vite-plus/test";
+import { createActor, SimulatedClock, waitFor } from "xstate";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { transcriptionMachine } from "./transcription.mjs";
+import { transcriptStore } from "./transcript-store.mjs";
+import { readSpeech, exportSpeech, progress } from "./transcript-view.mjs";
+import { compile } from "../out/model.js";
+const asset = { id: "a", frames: 120, audio: true, path: "media/a.wav", kind: "audio" };
+const voice = { id: "v", track: "voice", asset: "a", start: 0, offset: 0, frames: 120 };
+const project = { assets: [asset], clips: [{ track: "video", card: "Demo", frames: 210 }, voice] };
+const sync = { type: "SYNC", project, busy: false, revision: "a" };
+const words = [
+  { start: 100, end: 800, text: " First" },
+  { start: 1500, end: 1900, text: " second" },
+];
+const wait = (actor, value) => waitFor(actor, (s) => s.matches(value), { timeout: 2000 });
+async function fixture(t) {
+  const home = await fs.mkdtemp(path.join(tmpdir(), "speech-"));
+  const store = transcriptStore(home);
+  const file = path.join(home, "audio");
+  await fs.writeFile(file, "synthetic");
+  const engine = { version: "test", transcribe: vi.fn(async () => words) };
+  const clock = new SimulatedClock();
+  const actor = createActor(transcriptionMachine, {
+    clock,
+    input: { store, resolve: async () => file, engine },
+  }).start();
+  t.onTestFinished(async () => {
+    actor.stop();
+    await store.close();
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const tick = () => clock.increment(1201);
+  actor.send(sync);
+  tick();
+  await wait(actor, "queued");
+  return { actor, engine, store, tick, file };
+}
+it("restores committed SQLite chunks after edits and reuses identical content", async (t) => {
+  const { actor, engine, tick } = await fixture(t);
+  tick();
+  await wait(actor, "complete");
+  actor.send({ ...sync, revision: "b", project: { assets: [], clips: [] } });
+  expect(actor.getSnapshot().value).toBe("idle");
+  actor.send({ ...sync, revision: "c" });
+  tick();
+  const { context } = await wait(actor, "complete");
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+  expect(context.cache.get("a").chunks.get(0)).toEqual(words);
+});
+it("retains a running job across a trim but cancels for playback and ignores late results", async (t) => {
+  const { actor, engine, tick } = await fixture(t);
+  const pending = Promise.withResolvers();
+  engine.transcribe.mockReturnValueOnce(pending.promise);
+  tick();
+  await vi.waitFor(() => expect(engine.transcribe).toHaveBeenCalledOnce());
+  const edit = {
+    ...sync,
+    revision: "b",
+    project: { ...project, clips: [project.clips[0], { ...voice, offset: 30, frames: 90 }] },
+  };
+  actor.send(edit);
+  expect(actor.getSnapshot().value).toBe("running");
+  actor.send({ ...edit, busy: true });
+  expect(engine.transcribe.mock.calls[0][2].aborted).toBe(true);
+  pending.resolve([]);
+  actor.send({ ...edit, busy: false });
+  tick();
+  const { context } = await wait(actor, "complete");
+  expect(context.version).toBe(2);
+  expect(exportSpeech(context.plan, context.cache)).toEqual([
+    { words: [{ start: 0.5, end: 0.9, word: " second" }] },
+  ]);
+});
+it("pauses, handles missing Whisper and retries a failed job without labeling it silent", async (t) => {
+  const { actor, engine, tick } = await fixture(t);
+  actor.send({ type: "PAUSE" });
+  tick();
+  expect(engine.transcribe).not.toHaveBeenCalled();
+  engine.transcribe
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(Error("failure"))
+    .mockResolvedValueOnce([]);
+  for (const state of ["unavailable", "failed", "complete"]) {
+    actor.send({ type: "RESUME" });
+    tick();
+    const { context } = await wait(actor, state);
+    expect(progress(context.plan, context.cache).done).toBe(state === "complete" ? 120 : 0);
+  }
+});
+it("maps repeated words through actual audible ranges and excludes music and mutes", () => {
+  const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+  const plan = compile({
+    ...project,
+    clips: [
+      ...project.clips,
+      { ...voice, id: "v2", start: 120, offset: 30, frames: 90 },
+      { ...voice, id: "mute", muted: true },
+      { ...voice, track: "music" },
+    ],
+  });
+  const result = readSpeech(plan, [asset], cache, { search: "second" });
+  expect(result.phrases.map((p) => p.start)).toEqual([3, 135]);
+  expect(result.phrases.map((p) => p.matchStart)).toEqual([45, 135]);
+  expect(readSpeech(plan, [asset], cache, { search: "second", end: 45 }).phrases).toEqual([]);
+  expect(result.coverage).toEqual({ done: 210, total: 210 });
+  expect(readSpeech(plan, [asset], cache, { assetId: "a" }).phrases).toHaveLength(1);
+  expect(() => readSpeech(plan, [asset], cache, { assetId: "other" })).toThrow();
+  expect(exportSpeech(plan, new Map())).toBeUndefined();
+});
+
+it("keeps the timeline revision when exporting, aborts on removal and never publishes a discarded result", async (t) => {
+  const { actor, engine, tick } = await fixture(t);
+  const pending = Promise.withResolvers();
+  engine.transcribe.mockReturnValueOnce(pending.promise);
+  actor.send({ type: "EXPORT", active: true });
+  tick();
+  expect(engine.transcribe).not.toHaveBeenCalled();
+  actor.send({ type: "EXPORT", active: false });
+  tick();
+  await vi.waitFor(() => expect(engine.transcribe).toHaveBeenCalledOnce());
+  expect(actor.getSnapshot().context.revision).toBe(sync.revision);
+  actor.send({ ...sync, revision: "gone", project: { assets: [], clips: [] } });
+  expect(engine.transcribe.mock.calls[0][2].aborted).toBe(true);
+  pending.resolve(words);
+  await pending.promise;
+  expect(actor.getSnapshot().context.cache.size).toBe(0);
+  actor.send({ ...sync, revision: "restored" });
+  tick();
+  const { context } = await wait(actor, "queued");
+  expect(context.cache.get("a").chunks.size).toBe(0);
+});
+
+it("rejects results for replaced recordings and retries the new source", async (t) => {
+  const { actor, engine, tick, file } = await fixture(t);
+  engine.transcribe.mockImplementationOnce(async () => {
+    await fs.writeFile(file, "changed recording");
+    return words;
+  });
+  tick();
+  const stale = await wait(actor, "failed");
+  expect(progress(stale.context.plan, stale.context.cache).done).toBe(0);
+  actor.send({ type: "RESUME" });
+  tick();
+  await wait(actor, "queued");
+  tick();
+  await wait(actor, "complete");
+  expect(engine.transcribe).toHaveBeenCalledTimes(2);
+});
+
+it("prioritizes audible ranges, persists partial coverage and skips music-only sources", async (t) => {
+  const { actor, engine, tick } = await fixture(t);
+  const long = { ...asset, frames: 7200 };
+  const music = { ...asset, id: "song", path: "media/song.wav" };
+  const clips = [
+    project.clips[0],
+    { ...voice, offset: 3900 },
+    { ...voice, id: "music", asset: "song", track: "music" },
+  ];
+  actor.send({ ...sync, revision: "long", project: { assets: [music, long], clips } });
+  tick();
+  await wait(actor, "queued");
+  tick();
+  const { context } = await wait(actor, "queued");
+  expect(context.assets).toEqual([long]);
+  expect(engine.transcribe.mock.calls[0][1]).toBe(3600);
+  expect(progress(context.plan, context.cache)).toEqual({ done: 120, total: 120 });
+  expect(
+    readSpeech(context.plan, context.assets, context.cache, { assetId: "a" }).coverage,
+  ).toEqual({ done: 3600, total: 7200 });
+});

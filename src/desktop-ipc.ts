@@ -62,6 +62,19 @@ type Ask = Request &
 // Only actions available to the sandboxed renderer belong here. IPC still crosses
 // a trust boundary, so keep runtime parsing and sender checks in the handlers.
 export type DesktopCommands = {
+  transcriptControl: Command<
+    Session & {
+      event:
+        | { type: "SYNC"; revision: string; project: Project; busy: boolean }
+        | { type: "PAUSE" | "RESUME" }
+        | { type: "ACCESS"; shared: boolean; local: boolean };
+    },
+    void
+  >;
+  transcriptPage: Command<
+    Session & { revision: string; query: { search?: string; offset?: number; assetId?: string } },
+    unknown
+  >;
   settings: Command<void, DeviceSettings>;
   setAutosave: Preference<"setAutosave", boolean>;
   setExportResolution: Preference<"setExportResolution", ExportResolution>;

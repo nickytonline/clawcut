@@ -1,3 +1,7 @@
+import { startTranscription } from "./transcription.mjs";
+import { transcriptStore } from "./transcript-store.mjs";
+import { whisperEngine } from "./transcript-engine.mjs";
+import { transcriptUpdates } from "./transcript-updates.mjs";
 import { readMetadata } from "./read-metadata.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
 import { chatgptModels, chatgptSetupStatus } from "./chatgpt.mjs";
@@ -90,6 +94,25 @@ const bridge = editorBridge(
   web,
 );
 let stopMcp;
+let speechStore;
+const updates = transcriptUpdates(() => session);
+function createTranscription(s) {
+  speechStore ??= transcriptStore(app.getPath("userData"));
+  return startTranscription(
+    {
+      store: speechStore,
+      resolve: (name) => inside(s.root, name),
+      engine: whisperEngine(s, worker),
+    },
+    (status) => {
+      if (session !== s || win.isDestroyed()) {
+        return;
+      }
+      win.webContents.send("transcript-update", { id: s.id, status });
+      updates.changed();
+    },
+  );
+}
 const logWindows = new Map();
 const logDirectory = path.join(app.getPath("userData"), "logs");
 const files = logFiles(logDirectory);
@@ -168,6 +191,8 @@ function retire(next, request) {
   }
   const previous = session;
   session = undefined;
+  previous.speech?.stop();
+  updates.changed();
   bridge.retire(previous, next, request);
   previous.log.record("Clawcut", "project.closed", "Project closed");
   sessionJobs(previous).close();
@@ -236,6 +261,7 @@ async function shutdown(code) {
   stopMcp?.();
   retire();
   await Promise.allSettled(retiring);
+  await speechStore?.close();
   await files.flush();
   app.exit(code);
 }
@@ -1049,7 +1075,13 @@ async function exportVideo(s, project, plan, options, destination) {
   const started = performance.now();
   s.log.record("Clawcut", "export.started", "Export started");
   try {
-    const report = reportSchema.parse(await worker(s, { op: "export", plan, project, options }));
+    const speech =
+      options.formats.length && options.source === "audio"
+        ? await s.speech?.export(plan).catch(() => undefined)
+        : undefined;
+    const report = reportSchema.parse(
+      await worker(s, { op: "export", plan, project, options, speech }),
+    );
     if (session !== s) {
       throw Error("The project changed during export.");
     }
@@ -1259,6 +1291,30 @@ async function request(event, action, data) {
     throw Error("Open a project folder first");
   }
   switch (action) {
+    case "transcriptControl": {
+      const event = z
+        .discriminatedUnion("type", [
+          z.strictObject({
+            type: z.literal("SYNC"),
+            project: projectSchema,
+            revision: z.uuid(),
+            busy: z.boolean(),
+          }),
+          z.strictObject({ type: z.literal("ACCESS"), shared: z.boolean(), local: z.boolean() }),
+          z.strictObject({ type: z.enum(["RESUME", "PAUSE"]) }),
+        ])
+        .parse(data.event);
+      if (event.type === "SYNC") {
+        s.speech ??= createTranscription(s);
+      }
+      s.speech?.send(event);
+      return;
+    }
+    case "transcriptPage":
+      if (!s.speech) {
+        throw Error("Transcription not started.");
+      }
+      return s.speech.read(data.query, "editor", z.uuid().parse(data.revision));
     case "openProjectPath":
     case "createProjectPath": {
       const create = action === "createProjectPath";
@@ -2016,6 +2072,14 @@ async function request(event, action, data) {
         status,
         labelsAllowed: !remote || data.names !== undefined,
         remote: Boolean(remote),
+        transcriptStatus: () => {
+          const speech = s.speech?.status();
+          if (speech && speech.revision === data.revision) {
+            const { status, local, version, done, total } = speech;
+            return { status, available: local, version, done, total };
+          }
+        },
+        transcript: (args) => s.speech?.read(args, "local", data.revision),
         listGlobals: () => globals.list(),
         ask: (step) => s.agent.ask(step, remote, model, { ...options, planner: true }),
         inspect: (clip, terms) =>
@@ -2307,6 +2371,7 @@ async function request(event, action, data) {
       throw Error("Wait for the export to finish.");
     }
     try {
+      s.speech?.send({ type: "EXPORT", active: true });
       const { resolution, ...options } = exportOptions.parse(
         data.options === undefined ? { formats: [], source: "audio" } : data.options,
       );
@@ -2318,6 +2383,7 @@ async function request(event, action, data) {
         : undefined;
       return await exportVideo(s, p, compile(p, size), options, destination);
     } finally {
+      s.speech?.send({ type: "EXPORT", active: false });
       sessionJobs(s).send({ type: "EXPORTED" });
     }
   }
@@ -2395,6 +2461,7 @@ app
         bridge.call,
         undefined,
         skillCatalog(() => session, app.getPath("userData")),
+        updates,
       )
         .then((close) => {
           if (win.isDestroyed()) {

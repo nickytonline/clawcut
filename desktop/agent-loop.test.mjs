@@ -37,7 +37,7 @@ function fixture(question, responses, project = sample(), history = []) {
     ...tools,
     analyze,
     controller,
-    run: () =>
+    run: (extra = {}) =>
       runEditorAgent(
         prompt,
         {
@@ -49,7 +49,7 @@ function fixture(question, responses, project = sample(), history = []) {
           analyze,
           publish: vi.fn(),
         },
-        tools,
+        { ...tools, ...extra },
       ),
   };
 }
@@ -279,5 +279,18 @@ it("offers a bounded audio batch only for an explicit extraction request", async
     "Make a title",
   ]) {
     expect((await fixture(question, [proposal], p).run()).extraction).toBeUndefined();
+  }
+});
+
+it("allows only local transcript observations and never forwards them to a remote planner", async () => {
+  for (const remote of [true, false]) {
+    const f = fixture("Where did I mention deployment?", [
+      call("get_transcript", { search: "deployment" }),
+      { answer: "Done", edits: [] },
+    ]);
+    const transcript = vi.fn(() => ({ phrases: [{ text: "local secret" }] }));
+    await f.run({ transcript, remote });
+    expect(transcript).toHaveBeenCalledTimes(remote ? 0 : 1);
+    expect(f.ask.mock.calls[1][0].includes("local secret")).toBe(!remote);
   }
 });

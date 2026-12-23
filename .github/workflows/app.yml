@@ -45,3 +45,38 @@ jobs:
         run: npm test
       - name: Build the renderer
         run: node_modules/.bin/vp build
+
+  whisper:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      CLAWCUT_TEST_WHISPER: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.1"
+      # Use a separate Python with PyTorch wheels for the test-only CLI.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            .github/workflows/app.yml
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/whisper/base.pt
+          key: whisper-base-ed3a0b6b1c0edf87
+      - name: Prepare local speech recognition
+        run: |
+          command -v ffmpeg || brew install ffmpeg
+          python -m pip install -r requirements.txt openai-whisper==20250625
+          python -c 'import whisper; whisper.load_model("base", device="cpu")'
+      - run: npm ci --ignore-scripts
+      - run: npm run build:model
+      - name: Locate synthetic speech in the edited video
+        run: node_modules/.bin/vp test run desktop/transcript-media.test.mjs

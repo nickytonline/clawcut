@@ -151,6 +151,16 @@ Select a video clip and use **Agent → Prompts → Fix clipped opening**. You c
 
 The repair holds the whole picture, including any background motion. A three-frame hold replaces frames 0–2 with frame 3. Sound and duration are unchanged. The local broker suggests a tenth of a second for an unspecified clipped opening. Check the comparison to decide whether that frame works. Clawcut does not automatically detect missing lettering or reconstruct text.
 
+## Find recorded speech
+
+Choose **Background transcript** from the project menu and enable access
+for the local Ollama agent. Ask “Where did I mention deployment?” The
+agent can request timed phrases in the current cut or in an original
+recording. Check progress before relying on a missing match. The grant
+ends when the project closes. Remote planners cannot read generated speech
+through this tool. Review chat context before switching providers.
+See [Captions and transcripts](editing.md#captions-and-transcripts).
+
 ## Inspect a clip locally
 
 Select an image or video clip up to ten seconds long and choose **Agent → Prompts → Inspect clip**. Send the prompt to check up to six frames with the timeline crop, offset, opening hold and fade applied. Clawcut reports the area with the greatest brightness change and likely text positions. This read-only command works without a model and leaves the timeline untouched.

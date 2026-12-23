@@ -1,3 +1,4 @@
+import { useTranscript } from "./Transcript";
 import { useState, useCallback, useMemo, useRef } from "react";
 import { createStore, useStore } from "zustand";
 import { z } from "zod";
@@ -132,6 +133,7 @@ function useEditorPlayback(p: Project, id: string | undefined, revision: string)
     scrubAudio,
     scrubNotice,
     playing,
+    scrubbing,
     hearScrub,
     at,
     review,
@@ -421,7 +423,14 @@ export function useEditorWorkspace() {
     const warning = cardDurationWarning(p, next);
     return (!warning || confirm(warning + "\n\nChange duration?")) && edit(next);
   }
+  const speech = useTranscript(
+    id,
+    revision,
+    p,
+    preview.playing || preview.scrubbing || !!files.busy || exporting,
+  );
   return {
+    speech,
     desktop,
     p,
     id,

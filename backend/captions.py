@@ -13,7 +13,7 @@ class CaptionError(ValueError):
     """A recoverable transcription failure after the video has rendered."""
 
 
-def prepare(options, plan):
+def prepare(options, plan, *, cached=False):
     formats = options["formats"]
     if (not isinstance(formats, list) or any(f not in ("srt", "vtt", "txt") for f in formats)
             or len(set(formats)) != len(formats) or options["source"] not in ("audio", "markers")):
@@ -22,17 +22,24 @@ def prepare(options, plan):
         return None
     if not any(c.get("audio") and c["start"] < plan["duration"] for c in plan["clips"]):
         raise ValueError("Add or unmute audio before transcribing.")
+    if cached:
+        return None
+    engine = local_engine()
+    if not engine:
+        raise ValueError("Install the local Whisper CLI and cache its base model, "
+                         "or import a timed transcript before exporting additional files.")
+    return engine
+
+
+def local_engine():
     # Pass an existing checkpoint path, never a model name that can trigger a download.
     cli = shutil.which("whisper")
     cache = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
     model = cache / "whisper" / "base.pt"
-    if not cli or not model.is_file():
-        raise ValueError("Install the local Whisper CLI and cache its base model, "
-                         "or import a timed transcript before exporting additional files.")
-    return cli, model.absolute()
+    return (cli, model.absolute()) if cli and model.is_file() else None
 
 
-def transcribe(video, engine):
+def recognize(video, engine):
     cli, model = engine
     # Whisper's intermediate JSON includes words and tokens. Never publish it.
     with tempfile.TemporaryDirectory(dir=video.parent) as tmp:
@@ -43,9 +50,26 @@ def transcribe(video, engine):
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=True, timeout=7200)
             result = json.loads((Path(tmp) / "video.json").read_text(encoding="utf-8"))
-            return list(speech_cues(result["segments"]))
+            return result["segments"]
         except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, OverflowError) as exc:
             raise CaptionError("Local transcription failed. Check Whisper and its base model.") from exc
+
+
+def transcribe(video, engine):
+    return list(speech_cues(recognize(video, engine)))
+
+
+def timed_words(segments, origin, first, last):
+    # Overlap gives the recognizer context. Assign a word to the window
+    # containing its midpoint. Times are absolute source milliseconds.
+    for segment in segments:
+        words = segment.get("words") or [dict(start=segment["start"], end=segment["end"],
+                                             word=segment["text"])]
+        for word in words:
+            start = origin + round(word["start"] * 1000)
+            end = origin + round(word["end"] * 1000)
+            if start < end and first <= (start + end) / 2 < last and word["word"].strip():
+                yield dict(start=start, end=end, text=word["word"])
 
 
 def speech_cues(segments):
@@ -108,8 +132,12 @@ def serialize(cues, fmt):
 def write_files(video, job, engine):
     fps = job["plan"]["fps"]
     duration = round(job["plan"]["duration"] * 1000 / fps)
-    raw = (transcribe(video, engine) if engine else
-           marker_cues(job["project"]["markers"], fps))
+    if job.get("speech") is not None and job["options"]["source"] == "audio":
+        # Preserve clip boundaries and the CLI's original word spacing.
+        raw = speech_cues(job["speech"])
+    else:
+        raw = (transcribe(video, engine) if engine else
+               marker_cues(job["project"]["markers"], fps))
     cues = []
     previous = 0
     for start, end, text in raw:

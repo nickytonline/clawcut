@@ -8,6 +8,11 @@ contextBridge.exposeInMainWorld("desktop", {
     ipcRenderer.on("editor-call", listener);
     return () => ipcRenderer.off("editor-call", listener);
   },
+  onTranscript: (callback) => {
+    const listener = (_, message) => callback(message);
+    ipcRenderer.on("transcript-update", listener);
+    return () => ipcRenderer.off("transcript-update", listener);
+  },
   onMediaJob: (callback) => {
     const listener = (_, job) => callback(job);
     ipcRenderer.on("media-job", listener);

@@ -13,6 +13,7 @@ import {
   Settings,
 } from "lucide-react";
 import { captionSources, fps, time, uid } from "./model";
+import { Transcript } from "./Transcript";
 import { ExportForm } from "./ExportForm";
 import { Modal } from "./ui";
 import { HistoryView } from "./HistoryView";
@@ -233,6 +234,8 @@ function SettingsDialogs({
 }
 
 function ProjectDialogs({
+  speech,
+  revision,
   id,
   p,
   modal,
@@ -252,6 +255,9 @@ function ProjectDialogs({
         [FolderOpen, "Open project", "open"],
         [Save, "Save project", "save"],
         [Upload, "Add media", "import"],
+        ...(id && window.desktop?.onTranscript
+          ? [[FileText, "Background transcript", "speech"] as const]
+          : []),
         [FileText, "Import transcript", "transcript"],
         [Settings, "Global settings", "settings"],
         [Settings, "Project settings", "projectSettings"],
@@ -273,6 +279,22 @@ function ProjectDialogs({
   return (
     <>
       {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "speech" &&
+        id &&
+        dialog(
+          "Background transcript",
+          <Transcript
+            key={id}
+            id={id}
+            revision={revision}
+            speech={speech}
+            project={p}
+            jump={(frame) => {
+              show("");
+              preview.seek(frame);
+            }}
+          />,
+        )}
       <AssetDialogs modal={modal} dialog={dialog} {...assets.dialogs} />
       {modal === "desktop" &&
         dialog(
@@ -319,6 +341,7 @@ function ProjectDialogs({
         dialog(
           "Export video",
           <ExportForm
+            coverage={speech.status}
             portrait={p.portrait}
             preferredResolution={preferredResolution}
             format={video.format}

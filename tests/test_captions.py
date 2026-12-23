@@ -1,4 +1,5 @@
 import json
+import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -19,6 +20,30 @@ class CaptionTests(TestCase):
         ])
         self.options = dict(source="audio", formats=["srt", "vtt", "txt"])
         self.job = dict(op="export", options=self.options, plan=self.plan, project=dict(markers=[]))
+
+    def test_cached_dialogue_skips_whisper_for_all_formats(self):
+        (self.root / "media").mkdir()
+        with wave.open(str(self.root / "media" / "voice.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", ""))
+            wav.writeframes(bytes(96000))
+        self.plan["clips"].append(dict(track="voice", kind="audio", path="media/voice.wav", audio=True,
+                                       start=0, offset=0, frames=90, layout="fit"))
+        self.job["speech"] = [dict(words=[dict(start=0.2, end=0.7, word=" Done")])]
+        with (patch("backend.captions.local_engine") as prepare,
+              patch("backend.captions.transcribe") as transcribe):
+            result = process(self.root, self.job)
+            prepare.assert_not_called()
+            transcribe.assert_not_called()
+        folder = self.root / "exports" / result["version"]
+        self.assertIn("00:00:00,200 --> 00:00:00,700", (folder / "video.srt").read_text())
+        self.assertIn("00:00:00.200 --> 00:00:00.700", (folder / "video.vtt").read_text())
+        self.assertEqual((folder / "video.txt").read_text(), "Done\n")
+
+    def test_boundary_words_have_one_owner_and_source_timestamps(self):
+        segments = [dict(words=[dict(start=0.7, end=1.3, word=" boundary")])]
+        self.assertEqual(list(captions.timed_words(segments, 119000, 0, 120000)), [])
+        self.assertEqual(list(captions.timed_words(segments, 119000, 120000, 240000)),
+                         [dict(start=119700, end=120300, text=" boundary")])
 
     def test_one_local_pass_for_all_requested_files(self):
         video = self.root / "video.mp4"

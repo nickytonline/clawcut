@@ -4,9 +4,12 @@ import datetime
 from io import BytesIO
 import json
 import math
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import wave
 import sys
 import tempfile
 
@@ -580,6 +583,34 @@ def process(root, job):
         if directory.is_symlink():
             raise ValueError("Unsafe project directory")
         directory.mkdir(exist_ok=True)
+    if job["op"] == "transcribe":
+        path = source(root, job["path"])
+        at, length = job["at"], job["frames"]
+        if (type(at) is not int or type(length) is not int or
+                not 0 <= at < 648000 or not 1 <= length <= 3600):
+            raise ValueError("Invalid transcription window")
+        engine = captions.local_engine()
+        if not engine:
+            return {"unavailable": True}
+        if hasattr(os, "nice"):
+            try:
+                os.nice(10)
+            except PermissionError:
+                # Some app containers disallow even lowering scheduling priority.
+                pass
+        start = max(0, at - 30)
+        with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as tmp:
+            audio = Path(tmp) / "video.wav"
+            ff(*safe, "-ss", start / 30, "-i", path, "-map", "0:a:0", "-vn",
+               "-t", (at + length + 30 - start) / 30, "-af", aligned_audio(16000),
+               "-ac", 1, "-ar", 16000, audio)
+            # Very short or absent audio at the tail is also completed coverage.
+            with wave.open(str(audio)) as wav:
+                if not wav.getnframes():
+                    return []
+            return list(captions.timed_words(captions.recognize(audio, engine),
+                                             round(start * 1000 / 30), at * 1000 / 30,
+                                             (at + length) * 1000 / 30))
     if job["op"] == "check-resolution":
         return upscaled_sources(root, job["plan"])
     if job["op"] == "proxy":
@@ -623,7 +654,7 @@ def process(root, job):
         folder = Path(scratch)
         preview = job["op"] == "preview"
         options = None if preview else job.get("options")
-        engine = captions.prepare(options, plan) if options else None
+        engine = captions.prepare(options, plan, cached=job.get("speech") is not None) if options else None
         fps = 30 if preview else (options or {}).get("fps", 60)
         path = render(root, plan, folder, preview, fps)
         if preview:
@@ -668,6 +699,13 @@ def process(root, job):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(process(Path(sys.argv[1]), json.load(sys.stdin))))
+        job = json.load(sys.stdin)
+        if job.get("op") == "transcribe":
+            # The broker cancels the whole process group. Unwind the context
+            # managers as well so partial audio and CLI JSON are removed.
+            def cancel_transcription(_signum, _stack):
+                raise SystemExit(1)
+            signal.signal(signal.SIGTERM, cancel_transcription)
+        print(json.dumps(process(Path(sys.argv[1]), job)))
     except Exception as exc:
         sys.exit(str(exc))

@@ -1,0 +1,235 @@
+import { assign, createActor, fromPromise, setup } from "xstate";
+import { compile } from "../out/model.js";
+import { chunkFrames, contentKey, fingerprint, timedWords } from "./transcript-engine.mjs";
+import { audible, exportSpeech, progress, readSpeech, sources } from "./transcript-view.mjs";
+
+// Finish audible ranges across all sources before filling in unused takes.
+// Missing Whisper still allows previously indexed recordings to be restored.
+function nextJob({ assets, cache, plan, failed, unavailable }) {
+  const playing = audible(plan);
+  for (const activeOnly of [true, false]) {
+    for (const asset of assets) {
+      if (failed.has(asset.id)) {
+        continue;
+      }
+      const ranges = activeOnly
+        ? playing.filter((c) => c.asset === asset.id)
+        : [{ offset: 0, frames: asset.frames }];
+      if (!ranges.length) {
+        continue;
+      }
+      const entry = cache.get(asset.id);
+      if (!entry) {
+        return { asset };
+      }
+      if (unavailable || entry.chunks.size === Math.ceil(asset.frames / chunkFrames)) {
+        continue;
+      }
+      for (const { offset, frames } of ranges) {
+        for (
+          let at = Math.floor(offset / chunkFrames) * chunkFrames;
+          at < offset + frames;
+          at += chunkFrames
+        ) {
+          if (!entry.chunks.has(at)) {
+            return { asset, entry, at };
+          }
+        }
+      }
+    }
+  }
+}
+
+// Each invocation either restores cached windows or commits exactly one.
+// A cancelled invocation can never publish a late result into another cut.
+async function processJob({ input, signal }) {
+  const {
+    job: { asset, entry, at },
+    store,
+    resolve,
+    engine,
+  } = input;
+  const file = await resolve(asset.path);
+  const stamp = await fingerprint(file);
+  if (!entry || stamp !== entry.stamp) {
+    const key = await contentKey(file, asset, engine.version, signal);
+    const rows = await store.load(key);
+    const chunks = new Map(rows.map(([frame, words]) => [frame, timedWords.parse(words)]));
+    if (stamp !== (await fingerprint(await resolve(asset.path)))) {
+      throw Error("Source changed");
+    }
+    return { key, stamp, chunks, path: asset.path, frames: asset.frames };
+  }
+  const words = await engine.transcribe(asset, at, signal);
+  signal.throwIfAborted();
+  if (words === null) {
+    return null;
+  }
+  if (stamp !== (await fingerprint(await resolve(asset.path)))) {
+    throw Error("Source changed");
+  }
+  signal.throwIfAborted();
+  await store.put(entry.key, at, words);
+  return { ...entry, chunks: new Map(entry.chunks).set(at, words) };
+}
+
+const sync = assign(({ context, event }) => {
+  const { project, busy, revision } = event;
+  if (context.revision === revision) {
+    return { busy };
+  }
+  const plan = compile(project);
+  const assets = sources(project, plan);
+  const cache = new Map();
+  for (const a of assets) {
+    const entry = context.cache.get(a.id);
+    if (entry?.path === a.path && entry.frames === a.frames) {
+      cache.set(a.id, entry);
+    }
+  }
+  const failed = new Set(assets.filter((a) => context.failed.has(a.id)).map((a) => a.id));
+  return { assets, cache, plan, busy, revision, failed };
+});
+const failed = assign(({ context }) => ({
+  failed: new Set(context.failed).add(context.job.asset.id),
+}));
+const publish = assign(({ context, event }) => ({
+  cache: new Map(context.cache).set(context.job.asset.id, event.output),
+  version: context.version + 1,
+}));
+
+export const transcriptionMachine = setup({
+  actors: { process: fromPromise(processJob) },
+  guards: {
+    paused: ({ context: c }) => c.busy || c.paused || c.exporting,
+    missing: ({ context: c }) => !!nextJob(c),
+    unavailable: ({ context: c }) => c.unavailable,
+  },
+}).createMachine({
+  id: "transcription",
+  initial: "idle",
+  context: ({ input }) => ({
+    ...input,
+    assets: [],
+    plan: { clips: [], duration: 0 },
+    cache: new Map(),
+    failed: new Set(),
+    version: 0,
+    paused: false,
+    busy: false,
+    exporting: false,
+    shared: false,
+    local: false,
+    unavailable: false,
+  }),
+  on: {
+    SYNC: { target: ".schedule", actions: sync },
+    ACCESS: { actions: assign(({ event }) => ({ shared: event.shared, local: event.local })) },
+    PAUSE: { target: ".schedule", actions: assign({ paused: true }) },
+    RESUME: {
+      target: ".schedule",
+      actions: assign({ paused: false, failed: () => new Set(), unavailable: false }),
+    },
+    EXPORT: { target: ".schedule", actions: assign({ exporting: ({ event }) => event.active }) },
+  },
+  states: {
+    idle: {},
+    paused: {},
+    complete: {},
+    failed: {},
+    unavailable: {},
+    schedule: {
+      entry: assign({ job: undefined }),
+      always: [
+        { guard: ({ context: c }) => !c.assets.length, target: "idle" },
+        { guard: "paused", target: "paused" },
+        { guard: "missing", target: "queued" },
+        { guard: "unavailable", target: "unavailable" },
+        { guard: ({ context: c }) => !!c.failed.size, target: "failed" },
+        { target: "complete" },
+      ],
+    },
+    queued: { after: { 1200: "running" } },
+    running: {
+      entry: assign({ job: ({ context }) => nextJob(context) }),
+      on: {
+        SYNC: [
+          {
+            guard: ({ context: c, event: e }) =>
+              !e.busy &&
+              sources(e.project, compile(e.project)).some(
+                (a) =>
+                  a.id === c.job.asset.id &&
+                  a.path === c.job.asset.path &&
+                  a.frames === c.job.asset.frames,
+              ),
+            actions: sync,
+          },
+          { target: "schedule", actions: sync },
+        ],
+      },
+      invoke: {
+        src: "process",
+        input: ({ context }) => context,
+        onDone: [
+          {
+            guard: ({ event }) => event.output === null,
+            target: "schedule",
+            actions: assign({ unavailable: true }),
+          },
+          { target: "schedule", actions: publish },
+        ],
+        onError: { target: "schedule", actions: failed },
+      },
+    },
+  },
+});
+
+export function startTranscription(input, notify) {
+  const actor = createActor(transcriptionMachine, { input });
+  const snapshot = () => actor.getSnapshot();
+  function status() {
+    const { context: c, value } = snapshot();
+    return {
+      status: value,
+      revision: c.revision,
+      version: c.version,
+      paused: c.paused,
+      local: c.local,
+      shared: c.shared,
+      ...progress(c.plan, c.cache),
+      sources: c.assets.length,
+      ready: c.assets.filter(
+        (a) => c.cache.get(a.id)?.chunks.size === Math.ceil(a.frames / chunkFrames),
+      ).length,
+    };
+  }
+  actor.subscribe(() => notify(status()));
+  actor.start();
+  return {
+    send: (event) => actor.send(event),
+    stop: () => actor.stop(),
+    status,
+    read(args, recipient, revision) {
+      const c = snapshot().context;
+      if (c.revision !== revision || (recipient !== "editor" && !c[recipient])) {
+        throw Error("Transcript access unavailable.");
+      }
+      return { ...readSpeech(c.plan, c.assets, c.cache, args), revision, version: c.version };
+    },
+    async export(plan) {
+      const { cache } = snapshot().context;
+      for (const clip of audible(plan)) {
+        const source = cache.get(clip.asset);
+        if (
+          !source ||
+          source.path !== clip.path ||
+          source.stamp !== (await fingerprint(await input.resolve(clip.path)))
+        ) {
+          return;
+        }
+      }
+      return exportSpeech(plan, cache);
+    },
+  };
+}
