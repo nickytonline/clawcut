@@ -243,10 +243,13 @@ describe("project operations", () => {
     expect(() => projectSchema.parse(p)).toThrow();
   });
   it("omits media names, paths, project titles, cards and transcript text from prompts", () => {
-    const p = sample();
+    const p = apply(sample(), [
+      { op: "card", text: "Private title", frames: 90, position: "start" },
+    ]);
+    expect(p.clips[0].card).toBe("Private title");
     p.markers.push({ id: "phrase", text: "classified", at: 1, kind: "phrase" });
     const text = context(p, "What should change?", 0);
-    expect(text).not.toMatch(/classified|Orbit|media\/|Dashboard/);
+    expect(text).not.toMatch(/classified|Orbit|media\/|Dashboard|Private title/);
     expect(text).toContain(p.notes[0].text);
   });
 });

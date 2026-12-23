@@ -1211,5 +1211,6 @@ it(
       await fs.rm(home, { recursive: true, force: true });
     }
   },
-  live ? 360_000 : 15_000,
+  // The offline run includes real media probes and an 8 MiB upload over stdio.
+  live ? 360_000 : 30_000,
 );
