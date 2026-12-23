@@ -10,7 +10,7 @@ function fixture() {
   const project = sample();
   Object.assign(project.assets[0], { audio: true, audioStreams: 2 });
   const store = createProjectStore(project);
-  const operations = createActor(projectOperation).start();
+  const operations = createActor(projectOperation, { input: undefined }).start();
   onTestFinished(() => {
     operations.stop();
   });
@@ -51,10 +51,9 @@ it("holds the project from checking through one default extraction and reports s
   const audio = start(["c0", "c1"]);
   start();
   audio.send({ type: "CHOOSE", stream: 1 });
-  operations.send({ type: "FINISH" });
   await waitFor(audio, (state) => state.matches("extracting"));
   expect(probe).toHaveBeenCalledOnce();
-  expect(operations.getSnapshot().can({ type: "OPEN" })).toBe(false);
+  expect(operations.getSnapshot().matches("extractingAudio")).toBe(true);
   expect(extract).toHaveBeenCalledExactlyOnceWith({ clipIds: ["c0", "c1"], stream: undefined });
   audio.send({ type: "CANCEL" });
   request.resolve(next);
@@ -69,8 +68,7 @@ it("keeps the choice until cancellation and accepts only a valid stream from the
   probe.mockResolvedValue(2);
   const first = start();
   await waitFor(first, (state) => state.matches("choosing"));
-  operations.send({ type: "FINISH" });
-  expect(operations.getSnapshot().can({ type: "OPEN" })).toBe(false);
+  expect(operations.getSnapshot().matches("extractingAudio")).toBe(true);
   first.send({ type: "CANCEL" });
   await idle();
   expect(operations.getSnapshot().children.audio).toBeUndefined();

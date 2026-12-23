@@ -1,4 +1,4 @@
-import { assertEvent, fromPromise, setup, toPromise } from "xstate";
+import { assertEvent, assign, fromPromise, setup, toPromise } from "xstate";
 import type { ActorRefFrom } from "xstate";
 import type { DesktopCommands } from "./desktop-ipc";
 import { audioOperation } from "./audio-operation";
@@ -10,6 +10,13 @@ import { globalAssetOperation } from "./global-asset-operation";
 import type { AssetOperation } from "./global-asset-operation";
 
 type Opened = DesktopCommands["openProjectPath"]["result"];
+type Bootstrap = {
+  load: () => Promise<Opened | null>;
+  isCurrent: () => boolean;
+  open: (project: Opened["project"], id: string) => void;
+  fail: (error: unknown) => void;
+};
+
 type FolderSwitch = {
   dirty: boolean;
   exporting: boolean;
@@ -28,7 +35,6 @@ const switchFolder = fromPromise<string, FolderSwitch>(async ({ input, signal })
 });
 
 type Event =
-  | { type: "OPEN" | "FINISH" }
   | { type: "FILE_COMMAND"; input: FileOperation }
   | { type: "SWITCH_FOLDER"; input: FolderSwitch }
   | { type: "UPDATE_ASSETS"; input: AssetOperation }
@@ -39,17 +45,58 @@ type Event =
 export const projectOperation = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
   types: {} as {
+    input: Bootstrap | undefined;
+    context: { bootstrap?: Bootstrap };
     events: Event;
     children: { audio: "audioOperation"; folder: "switchFolder"; file: "fileOperation" };
   },
-  actors: { globalAssetOperation, audioOperation, switchFolder, fileOperation },
+  actors: {
+    bootstrap: fromPromise<Opened | null, Bootstrap["load"]>(({ input }) => input()),
+    globalAssetOperation,
+    audioOperation,
+    switchFolder,
+    fileOperation,
+  },
 }).createMachine({
-  context: {},
-  initial: "idle",
+  context: ({ input }) => ({ bootstrap: input }),
+  initial: "bootstrapping",
   states: {
+    bootstrapping: {
+      always: { guard: ({ context }) => !context.bootstrap, target: "idle" },
+      invoke: {
+        src: "bootstrap",
+        input: ({ context }) => {
+          // Strict Mode can restart this actor with the same input. Share only
+          // this invocation's request, which can create a desktop session.
+          const load = async () => context.bootstrap?.load() ?? null;
+          let request: Promise<Opened | null> | undefined;
+          return () => (request ??= load());
+        },
+        onDone: {
+          target: "idle",
+          actions: ({ context: { bootstrap }, event: { output } }) => {
+            if (output && bootstrap?.isCurrent()) {
+              try {
+                bootstrap.open(output.project, output.id);
+              } catch (error) {
+                bootstrap.fail(error);
+              }
+            }
+          },
+        },
+        onError: {
+          target: "idle",
+          actions: ({ context: { bootstrap }, event }) => {
+            if (bootstrap?.isCurrent()) {
+              bootstrap.fail(event.error);
+            }
+          },
+        },
+      },
+    },
     idle: {
+      entry: assign({ bootstrap: undefined }),
       on: {
-        OPEN: "opening",
         SWITCH_FOLDER: {
           guard: ({ event: { input } }) => !input.dirty && !input.exporting && input.isCurrent(),
           target: "switchingFolder",
@@ -66,7 +113,6 @@ export const projectOperation = setup({
         EXTRACT_AUDIO: "extractingAudio",
       },
     },
-    opening: { on: { FINISH: "idle" } },
     runningFileCommand: {
       invoke: {
         id: "file",
@@ -136,7 +182,7 @@ export async function switchProjectFolder(
 
 export const operationLabels = {
   idle: "",
-  opening: "Opening…",
+  bootstrapping: "Opening…",
   switchingFolder: "Opening…",
   runningFileCommand: "Opening…",
   updatingAssets: "Updating assets…",

@@ -5,7 +5,7 @@ import { openedProject } from "./project-files";
 import { sample } from "./sample";
 
 function fixture() {
-  const actor = createActor(projectOperation).start();
+  const actor = createActor(projectOperation, { input: undefined }).start();
   onTestFinished(() => {
     actor.stop();
   });
@@ -24,8 +24,6 @@ it("requires an idle, saved project with a current revision", async () => {
   await expect(switchProjectFolder(actor, { ...input, exporting: true })).rejects.toThrow("busy");
   isCurrent.mockReturnValueOnce(false);
   await expect(start()).rejects.toThrow("changed");
-  actor.send({ type: "OPEN" });
-  await expect(start()).rejects.toThrow("busy");
   expect(load).not.toHaveBeenCalled();
 });
 
@@ -34,8 +32,6 @@ it("holds the project exclusively until the new listener is installed", async ()
   const pending = Promise.withResolvers<typeof result>();
   load.mockReturnValueOnce(pending.promise);
   const first = start();
-  actor.send({ type: "FINISH" });
-  actor.send({ type: "OPEN" });
   await expect(start()).rejects.toThrow("busy");
   expect(actor.getSnapshot().matches("switchingFolder")).toBe(true);
   expect(load).toHaveBeenCalledOnce();

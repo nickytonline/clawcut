@@ -5,9 +5,9 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createDesktopQueryClient } from "./desktop-query";
 import { createActor } from "xstate";
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { agentReview } from "./agent-review";
-import { projectOperation } from "./project-operation";
+import { sample } from "./sample";
 import { useDesktopCommands, useMediaJobEvents } from "./useDesktopEvents";
 import { useProjectBootstrap } from "./useProjectBootstrap";
 
@@ -60,20 +60,25 @@ it("keeps the menu subscription current and scopes media jobs to the active proj
   expect(stopJobs).toHaveBeenCalledTimes(2);
 });
 
-it("starts one desktop session in Strict Mode and releases the project on an invalid response", async () => {
-  const operations = createActor(projectOperation).start();
-  const invoke = vi.fn(async () => ({ id: "missing-project" }));
+async function mountBootstrap() {
+  const pending = Promise.withResolvers<unknown>();
+  const invoke = vi.fn(() => pending.promise);
   vi.stubGlobal("desktop", { invoke });
   const open = vi.fn();
   const fail = vi.fn();
   function Host() {
-    useProjectBootstrap(operations, open, fail);
-    return null;
+    const [state] = useProjectBootstrap(() => true, open, fail);
+    return state.value;
   }
   const client = createDesktopQueryClient();
-  const root = createRoot(document.createElement("div"));
-  try {
-    await act(async () =>
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  onTestFinished(async () => {
+    await act(async () => root.unmount());
+    client.clear();
+  });
+  const render = () =>
+    act(async () =>
       root.render(
         <StrictMode>
           <QueryClientProvider client={client}>
@@ -82,15 +87,61 @@ it("starts one desktop session in Strict Mode and releases the project on an inv
         </StrictMode>,
       ),
     );
+  await render();
+  expect(el.textContent).toBe("bootstrapping");
+  return {
+    pending,
+    invoke,
+    open,
+    fail,
+    render,
+    el,
+    unmount: () => act(async () => root.render(null)),
+  };
+}
+
+it("opens one desktop session across Strict Mode replay and rerenders", async () => {
+  const { pending, invoke, open, fail, render, el } = await mountBootstrap();
+  await render();
+  const project = sample();
+  await act(async () => pending.resolve({ id: "starter", project }));
+  await render();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("bootstrap");
+  expect(open).toHaveBeenCalledExactlyOnceWith(project, "starter");
+  expect(fail).not.toHaveBeenCalled();
+  expect(el.textContent).toBe("idle");
+});
+
+it.each(["invalid", "rejected", "empty"])(
+  "releases the project after an %s bootstrap response",
+  async (outcome) => {
+    const { pending, invoke, open, fail, el } = await mountBootstrap();
+    await act(async () => {
+      if (outcome === "rejected") {
+        pending.reject(Error("Cannot open starter"));
+      } else {
+        pending.resolve(outcome === "invalid" ? { id: "missing-project" } : null);
+      }
+    });
     expect(invoke).toHaveBeenCalledExactlyOnceWith("bootstrap");
     expect(open).not.toHaveBeenCalled();
-    expect(fail).toHaveBeenCalledTimes(1);
-    expect(operations.getSnapshot().matches("idle")).toBe(true);
-  } finally {
-    await act(async () => root.unmount());
-    client.clear();
-    operations.stop();
-  }
+    expect(fail).toHaveBeenCalledTimes(outcome === "empty" ? 0 : 1);
+    expect(el.textContent).toBe("idle");
+  },
+);
+
+it.each(["success", "failure"])("ignores late bootstrap %s after unmount", async (outcome) => {
+  const { pending, open, fail, unmount } = await mountBootstrap();
+  await unmount();
+  await act(async () => {
+    if (outcome === "failure") {
+      pending.reject(Error("Late failure"));
+    } else {
+      pending.resolve({ id: "late", project: sample() });
+    }
+  });
+  expect(open).not.toHaveBeenCalled();
+  expect(fail).not.toHaveBeenCalled();
 });
 
 const session = crypto.randomUUID();

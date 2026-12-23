@@ -1,4 +1,4 @@
-import { useMachine, useSelector } from "@xstate/react";
+import { useSelector } from "@xstate/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { assetSchema, projectSchema } from "./model";
 import type { Clip, Project } from "./model";
 import { fileOperations, openedProject } from "./project-files";
 import type { FileAction } from "./project-files";
-import { operationLabels, projectOperation, switchProjectFolder } from "./project-operation";
+import { operationLabels, switchProjectFolder } from "./project-operation";
 import { useProjectBootstrap } from "./useProjectBootstrap";
 import { useProjectSave } from "./useProjectSave";
 import { useAudioStatus } from "./useAudioCommands";
@@ -36,8 +36,7 @@ export function useProjectFiles({
   onSaved,
   fail,
 }: Files) {
-  const [operation, transition, operations] = useMachine(projectOperation);
-  useProjectBootstrap(operations, open, fail);
+  const [operation, transition, operations] = useProjectBootstrap(isCurrent, open, fail);
   const { streams, busy: audioBusy } = useAudioStatus(operation.children.audio);
   const fileBusy = useSelector(operation.children.file, (snapshot) => {
     if (!snapshot) {

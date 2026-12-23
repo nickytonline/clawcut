@@ -5,11 +5,7 @@ import type { Project } from "./model";
 import { projectOperation } from "./project-operation";
 import { sample } from "./sample";
 
-function fixture() {
-  const actor = createActor(projectOperation).start();
-  onTestFinished(() => {
-    actor.stop();
-  });
+function fixture(bootstrap?: () => Promise<{ project: Project; id: string } | null>) {
   const project = sample();
   const result = { id: "next", project: sample() };
   const input = {
@@ -29,6 +25,17 @@ function fixture() {
     edit: vi.fn(),
     fail: vi.fn(),
   };
+  const actor = createActor(projectOperation, {
+    input: bootstrap && {
+      load: bootstrap,
+      isCurrent: input.isCurrent,
+      open: input.open,
+      fail: input.fail,
+    },
+  }).start();
+  onTestFinished(() => {
+    actor.stop();
+  });
   function start(action: FileOperation["action"], options?: Partial<FileOperation>) {
     actor.send({ type: "FILE_COMMAND", input: { ...input, action, ...options } });
     return actor.getSnapshot().children.file;
@@ -37,14 +44,49 @@ function fixture() {
   return { actor, start, idle, result, ...input };
 }
 
+it("blocks file commands during bootstrap and allows manual open after initialization fails", async () => {
+  const error = Error("Cannot initialize project");
+  const { actor, start, idle, load, open, fail, result } = fixture(async () => ({
+    id: "starter",
+    project: sample(),
+  }));
+  open.mockImplementationOnce(() => {
+    throw error;
+  });
+  expect(actor.getSnapshot().matches("bootstrapping")).toBe(true);
+  start("open");
+  await idle();
+  expect(load).not.toHaveBeenCalled();
+  expect(fail).toHaveBeenCalledExactlyOnceWith(error);
+  start("open");
+  await idle();
+  expect(load).toHaveBeenCalledExactlyOnceWith("open");
+  expect(open).toHaveBeenLastCalledWith(result.project, result.id);
+});
+
+it.each(["success", "failure"])(
+  "ignores bootstrap %s after the project changes",
+  async (outcome) => {
+    const pending = Promise.withResolvers<{ project: Project; id: string }>();
+    const { idle, isCurrent, result, open, fail } = fixture(() => pending.promise);
+    isCurrent.mockReturnValue(false);
+    if (outcome === "success") {
+      pending.resolve(result);
+    } else {
+      pending.reject(Error("Stale failure"));
+    }
+    await idle();
+    expect(open).not.toHaveBeenCalled();
+    expect(fail).not.toHaveBeenCalled();
+  },
+);
+
 it("serializes commands through confirmation and save before opening a new folder", async () => {
-  const { actor, start, idle, save, load, confirmNew, importMedia, open, result, project } =
-    fixture();
+  const { start, idle, save, load, confirmNew, importMedia, open, result, project } = fixture();
   const write = Promise.withResolvers<Project>();
   save.mockReturnValueOnce(write.promise);
   const command = start("new")!;
   await waitFor(command, (snapshot) => snapshot.matches("saving"));
-  actor.send({ type: "FINISH" });
   start("import");
   expect(confirmNew).toHaveBeenCalledExactlyOnceWith("original");
   expect(save).toHaveBeenCalledExactlyOnceWith(project);

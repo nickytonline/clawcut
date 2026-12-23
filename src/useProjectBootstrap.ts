@@ -1,39 +1,23 @@
-import { useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
-import type { ActorRefFrom } from "xstate";
+import { useMachine } from "@xstate/react";
 import { openedProject } from "./project-files";
 import type { Project } from "./model";
-import type { projectOperation } from "./project-operation";
+import { projectOperation } from "./project-operation";
 
 const starter = openedProject.nullable();
 
 export function useProjectBootstrap(
-  operations: ActorRefFrom<typeof projectOperation>,
+  isCurrent: () => boolean,
   open: (project: Project, id: string) => void,
-  onError: (error: unknown) => void,
+  fail: (error: unknown) => void,
 ) {
   const desktop = window.desktop;
-  const started = useRef(false);
-  // Opening the starter can create a project and launch its desktop session.
-  // It must run once per editor, including when Strict Mode replays effects.
-  const { mutate } = useMutation({
+  const { mutateAsync: load } = useMutation({
+    gcTime: 0,
     retry: false,
     mutationFn: async () => starter.parse(await desktop.invoke("bootstrap")),
-    onSuccess: (result) => {
-      if (result) {
-        open(result.project, result.id);
-      }
-    },
-    onError,
-    onSettled: () => operations.send({ type: "FINISH" }),
   });
-
-  useEffect(() => {
-    if (!desktop || started.current || !operations.getSnapshot().can({ type: "OPEN" })) {
-      return;
-    }
-    started.current = true;
-    operations.send({ type: "OPEN" });
-    mutate();
-  }, [desktop, operations, mutate]);
+  return useMachine(projectOperation, {
+    input: desktop ? { load, isCurrent, open, fail } : undefined,
+  });
 }

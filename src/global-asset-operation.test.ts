@@ -20,7 +20,7 @@ function fixture() {
   });
   const fail = vi.fn();
   const changeTab = vi.fn();
-  const actor = createActor(projectOperation).start();
+  const actor = createActor(projectOperation, { input: undefined }).start();
   onTestFinished(() => {
     actor.stop();
   });
@@ -69,8 +69,6 @@ it("holds the project through the previous write, exact save and deletion", asyn
   mutate.mockResolvedValueOnce(copy).mockReturnValueOnce(removing.promise);
   start();
   start();
-  actor.send({ type: "FINISH" });
-  actor.send({ type: "OPEN" });
   await vi.waitFor(() => expect(pendingSave).toHaveBeenCalledOnce());
   expect(actor.getSnapshot().matches("updatingAssets")).toBe(true);
   expect(save).not.toHaveBeenCalled();
@@ -83,7 +81,7 @@ it("holds the project through the previous write, exact save and deletion", asyn
   await vi.waitFor(() =>
     expect(mutate).toHaveBeenLastCalledWith({ action: "deleteGlobalAsset", assetId: "shared" }),
   );
-  expect(actor.getSnapshot().can({ type: "OPEN" })).toBe(false);
+  expect(actor.getSnapshot().matches("updatingAssets")).toBe(true);
   removing.resolve(undefined);
   await idle();
   expect(mutate).toHaveBeenCalledTimes(2);
