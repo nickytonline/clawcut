@@ -1,11 +1,12 @@
 import { appearanceLabels, currentAppearance, setAppearance } from "./appearance";
 import type { Playhead } from "./TimelinePreview";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
-import { access, packet, mcpReview } from "./mcp-review";
+import { useEditorMcpBridge } from "./useEditorMcpBridge";
+import { access, mcpReview } from "./mcp-review";
 import type { Access, Review } from "./mcp-review";
 import {
   projectSchema,
@@ -86,14 +87,7 @@ export function EditorMcp({
     (state.matches("loadingFrames") || state.matches("ready") || state.matches("applying"));
   const ready = state.matches("ready");
   const onReady = useCallback((ready: boolean) => send({ type: "FRAMES", ready }), [send]);
-  const current = useRef<string | undefined>(undefined);
   const direct = mode !== "review";
-  useLayoutEffect(() => {
-    current.current = busy ? undefined : revision;
-    return () => {
-      current.current = undefined;
-    };
-  }, [revision, busy]);
   function dismiss() {
     if (!actor.getSnapshot().can({ type: "DISMISS" })) {
       return;
@@ -173,7 +167,7 @@ export function EditorMcp({
       assetId = asset.id;
       next = { ...project, assets: [...project.assets, asset] };
     }
-    if (current.current !== item.revision) {
+    if (!isCurrent(item.revision)) {
       throw Error("Editor changed");
     }
     if (item.call.name === "export_video" && item.options) {
@@ -202,33 +196,21 @@ export function EditorMcp({
         : { status: "applied" };
   }
 
-  useLayoutEffect(() =>
-    window.desktop?.onEditorCall?.((message) => {
-      const parsed = packet.safeParse(message);
-      if (!parsed.success || parsed.data.session !== session) {
-        return;
-      }
-      const { request, revision: expected, call } = parsed.data;
-      const respond = (value: object) =>
-        void window.desktop.invoke("editorResult", { id: session, request, value }).catch(() => {});
-      if (call.name === "get_editor_state") {
-        respond({
-          revision,
-          project,
-          at: clock.getState(),
-          selected,
-          direct,
-          unsaved,
-          theme: currentAppearance(),
-          preferredResolution,
-        });
-        return;
-      }
-      if (expected !== revision) {
-        respond({ error: "stale" });
-        return;
-      }
-      if (!actor.getSnapshot().matches("idle") || busy || choosing) {
+  const isCurrent = useEditorMcpBridge({
+    session,
+    revision,
+    busy,
+    read: () => ({
+      project,
+      at: clock.getState(),
+      selected,
+      direct,
+      unsaved,
+      theme: currentAppearance(),
+      preferredResolution,
+    }),
+    dispatch(call, request, respond) {
+      if (!actor.getSnapshot().matches("idle") || choosing) {
         respond({ error: "busy" });
         return;
       }
@@ -363,8 +345,8 @@ export function EditorMcp({
       } catch {
         respond({ error: true });
       }
-    }),
-  );
+    },
+  });
   const toggle = (
     <button
       type="button"

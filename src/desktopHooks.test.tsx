@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useEditorMcpBridge } from "./useEditorMcpBridge";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -89,4 +90,50 @@ it("starts one desktop session in Strict Mode and releases the project on an inv
     client.clear();
     operations.stop();
   }
+});
+
+const session = crypto.randomUUID();
+const request = crypto.randomUUID();
+const read = { session, request, call: { name: "get_editor_state", arguments: {} } };
+const write = { session, request, call: { name: "set_theme", arguments: { theme: "dark" } } };
+
+it("keeps one MCP listener through edits and rejects commands from stale revisions", async () => {
+  const unsubscribe = vi.fn();
+  const onEditorCall = vi.fn((_handle: (message: unknown) => void) => unsubscribe);
+  const invoke = vi.fn(async () => true);
+  vi.stubGlobal("desktop", { onEditorCall, invoke });
+  const dispatch = vi.fn();
+  function Host({ revision, selected }: { revision: string; selected: string }) {
+    useEditorMcpBridge({ session, revision, busy: false, read: () => ({ selected }), dispatch });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const first = crypto.randomUUID();
+  const second = crypto.randomUUID();
+  try {
+    await act(async () => root.render(<Host revision={first} selected="one" />));
+    const receive = onEditorCall.mock.calls[0][0];
+    await act(async () => root.render(<Host revision={second} selected="two" />));
+    expect(onEditorCall).toHaveBeenCalledTimes(1);
+    receive({ ...read, session: crypto.randomUUID() });
+    expect(invoke).not.toHaveBeenCalled();
+    receive(read);
+    expect(invoke).toHaveBeenLastCalledWith("editorResult", {
+      id: session,
+      request,
+      value: { revision: second, selected: "two" },
+    });
+    receive({ ...write, revision: first });
+    expect(invoke).toHaveBeenLastCalledWith("editorResult", {
+      id: session,
+      request,
+      value: { error: "stale" },
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    receive({ ...write, revision: second });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
