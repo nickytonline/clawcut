@@ -44,6 +44,7 @@ export async function inspectClip(project, clip, question, analyze, signal) {
     ),
   );
   signal.throwIfAborted();
+  const samples = new Set(result.samples);
   if (
     result.width !== (project.portrait ? 720 : 1280) ||
     result.height !== (project.portrait ? 1280 : 720) ||
@@ -54,7 +55,7 @@ export async function inspectClip(project, clip, question, analyze, signal) {
         y >= b ||
         r > result.width ||
         b > result.height ||
-        seen.some((i) => !result.samples.includes(i)),
+        seen.some((i) => !samples.has(i)),
     )
   ) {
     throw Error("Invalid visual inspection.");

@@ -37,7 +37,7 @@ export const assetSchema = z
     height: z.int().nonnegative(),
     peaks: z.array(z.number().min(0).max(1)).max(1024),
   })
-  .refine((a) => a.path.split("/")[1].startsWith(a.id + "."), "Asset path must match ID");
+  .refine((a) => a.path.startsWith("media/" + a.id + "."), "Asset path must match ID");
 const layout = z.enum(["fit", "fill", "inset"]);
 const track = z.enum(["video", "clipAudio", "voice", "music"]);
 const cardText = z.string().trim().min(1, "Enter card text.").max(160);
@@ -143,11 +143,14 @@ export const projectSchema = z
       error("Duplicate IDs");
     }
     const linked = new Set<string>();
+    const assets = new Map(p.assets.map((a) => [a.id, a]));
+    const cards = new Set(p.cards?.map((card) => card.id));
+    const clips = new Map(p.clips.map((c) => [c.id, c]));
     for (const c of p.clips) {
-      const a = p.assets.find((a) => a.id === c.asset);
+      const a = c.asset ? assets.get(c.asset) : undefined;
       if (
         c.card
-          ? c.track !== "video" || (c.asset && !p.cards?.some((card) => card.id === c.asset))
+          ? c.track !== "video" || (c.asset && !cards.has(c.asset))
           : !a || (a.kind === "audio") !== (c.track !== "video")
       ) {
         error("Use an asset on a compatible track");
@@ -159,16 +162,15 @@ export const projectSchema = z
         error("Card settings require a title card");
       }
       if (c.linkedTo) {
-        const video = p.clips.find((v) => v.id === c.linkedTo);
+        const video = clips.get(c.linkedTo);
+        const source = video?.asset ? assets.get(video.asset) : undefined;
         if (
           c.track !== "clipAudio" ||
           c.start !== 0 ||
           !video ||
           video.track !== "video" ||
-          !video.asset ||
-          !p.assets.some(
-            (source) => source.id === video.asset && source.kind === "video" && source.audio,
-          ) ||
+          source?.kind !== "video" ||
+          !source.audio ||
           !a?.audio ||
           !video.muted ||
           video.frames !== c.frames ||
@@ -256,9 +258,10 @@ export function compile(p: Project, resolution: ExportResolution = "1080p") {
       duration += c.frames;
     }
   }
+  const assets = new Map(p.assets.map((a) => [a.id, a]));
   const clips = p.clips.map((c) => {
     const start = starts.get(c.linkedTo ?? c.id) ?? c.start;
-    const asset = p.assets.find((a) => a.id === c.asset);
+    const asset = c.asset ? assets.get(c.asset) : undefined;
     // A detached recording can outlast the picture. Keep the existing cut-off
     // for independent background music and voice beds.
     if (c.track === "clipAudio" || asset?.extractedFrom) {

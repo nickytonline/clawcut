@@ -5,6 +5,7 @@ import {
   context,
   noteFrame,
   projectSchema,
+  assetSchema,
   split,
   time,
   addClip,
@@ -22,6 +23,19 @@ import {
   removeClips,
 } from "./model";
 import { sample } from "./sample";
+it("rejects malformed or mismatched media paths without throwing during safeParse", () => {
+  const asset = sample().assets[0];
+  for (const path of [
+    "",
+    "missing-directory.mp4",
+    "media/other.mp4",
+    "media/" + asset.id + "x.mp4",
+  ]) {
+    expect(assetSchema.safeParse({ ...asset, path }).success).toBe(false);
+  }
+  expect(assetSchema.safeParse(asset).success).toBe(true);
+});
+
 describe("linked title cards", () => {
   const title = {
     id: "intro",

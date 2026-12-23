@@ -54,12 +54,12 @@ export async function extractAudio(session, project, input, worker, inside, curr
 
 export async function audioStreams(session, project, input, worker) {
   const plan = planAudio(project, input);
-  const assets = [
-    ...new Set(plan.eligible.map((id) => project.clips.find((c) => c.id === id).asset)),
-  ];
+  // Both maps are keyed by the original video, including reused recordings.
   let count = 1;
-  for (const id of assets) {
-    const source = project.assets.find((a) => a.id === id);
+  for (const source of project.assets) {
+    if (!plan.sources.has(source.id) && !plan.existing.has(source.id)) {
+      continue;
+    }
     const streams =
       source.audioStreams ?? (await worker(session, { op: "audio_streams", path: source.path }));
     count = Math.max(count, z.int().min(1).max(256).parse(streams));

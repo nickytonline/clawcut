@@ -28,6 +28,19 @@ function setup() {
   return { project, wav, plan, extracted: placeAudio(project, plan, [wav]) };
 }
 
+it("reuses the first matching extraction for the requested stream", () => {
+  const { project, wav } = setup();
+  const other = {
+    ...wav,
+    id: "other",
+    path: "media/other.wav",
+    extractedFrom: { asset: "a1", stream: 1 },
+  };
+  project.assets.push(other, wav, { ...wav, id: "duplicate", path: "media/duplicate.wav" });
+  expect(planAudio(project, { clipIds: ["c1"] }).existing.get("a1")).toBe(wav);
+  expect(planAudio(project, { clipIds: ["c1"], stream: 1 }).existing.get("a1")).toBe(other);
+});
+
 it("extracts a full source once, aligns multiple trimmed uses, and undoes and redoes the batch", () => {
   const { project, wav } = setup();
   const cut = split(project, "c1", 400);

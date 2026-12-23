@@ -65,7 +65,8 @@ export function replacementCheck(before, after, updated) {
   const original = seen(before),
     remaining = seen(after),
     replacement = seen(updated);
-  const missed = original.filter((i) => !replacement.includes(i));
+  const replaced = new Set(replacement);
+  const missed = original.filter((i) => !replaced.has(i));
   const passed =
     before.ocr &&
     after.ocr &&
@@ -100,6 +101,7 @@ export async function runEditorAgent(
   const { project, signal, question, selected, reference } = options;
   const input = JSON.parse(prompt);
   const plan = compile(project);
+  const clips = new Map(plan.clips.map((c) => [c.id, c]));
   const target = visualTarget(project, question, selected, input.playhead, reference);
   const observations = [];
   const inspections = new Map();
@@ -192,7 +194,7 @@ export async function runEditorAgent(
       continue;
     }
     if (name === "inspect_clip") {
-      const clip = plan.clips.find((c) => c.id === args.clipId);
+      const clip = clips.get(args.clipId);
       if (
         !clip ||
         (args.clipId !== target?.id && /\b(?:this|selected) (?:video )?clip\b/i.test(question)) ||

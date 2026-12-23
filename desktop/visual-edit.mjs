@@ -10,11 +10,9 @@ export function visualTarget(project, question, selected, at, reference) {
   if (!reference && refersToSelection(question)) {
     return clips.find((c) => c.id === selected);
   }
-  const names = namedClips(project, question);
-  if (reference || names.length) {
-    const matches = clips.filter((c) =>
-      reference ? c.asset === reference.id : names.includes(c.id),
-    );
+  const names = new Set(namedClips(project, question));
+  if (reference || names.size) {
+    const matches = clips.filter((c) => (reference ? c.asset === reference.id : names.has(c.id)));
     return matches.length === 1 ? matches[0] : matches.find((c) => c.id === selected);
   }
   if (/\b(?:first (?:video )?clip|intro)\b/i.test(question)) {

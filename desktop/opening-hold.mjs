@@ -40,12 +40,10 @@ export function openingRepair(project, question, selected, at, reference) {
   }
   const clips = compile(project).clips;
   const first = /\b(?:intro|first (?:video )?clip)\b/.test(text);
-  const named = namedClips(project, question);
-  const matches = clips.filter((c) =>
-    reference ? c.asset === reference.id : named.includes(c.id),
-  );
+  const named = new Set(namedClips(project, question));
+  const matches = clips.filter((c) => (reference ? c.asset === reference.id : named.has(c.id)));
   const clip =
-    reference || named.length
+    reference || named.size
       ? matches.length === 1
         ? matches[0]
         : matches.find((c) => c.id === selected)

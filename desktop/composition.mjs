@@ -144,6 +144,7 @@ export async function renderComposition(
     throw Error("Make room in Media for the new clips first.");
   }
   const tmp = await fs.mkdtemp(path.join(tmpdir(), "composition-"));
+  const sources = new Map(project.assets.map((a) => [a.id, a]));
   const files = new Map(),
     assets = [];
   let total = 0,
@@ -153,7 +154,7 @@ export async function renderComposition(
     for (const [index, scene] of scenes.entries()) {
       signal.throwIfAborted();
       progress?.(index + 1, scenes.length);
-      const source = project.assets.find((a) => a.id === scene.assetId);
+      const source = sources.get(scene.assetId);
       const file = source ? await resolveAsset(source) : null;
       const video =
         source?.kind === "video"
@@ -298,11 +299,12 @@ export async function previewSequence(project, request, sequence, render) {
   const draft = assembleSequence(project, sequence, true);
   const plan = compile(draft);
   const bytes = await render(plan);
+  const names = new Map(project.assets.map((a) => [a.id, a.name]));
   const scenes = sequence.shots.map(({ assetId, frames, card }) => ({
     frames,
     assetId,
     name:
-      (card ?? project.assets.find((a) => a.id === assetId).name)
+      (card ?? names.get(assetId) ?? "Clip")
         .replaceAll(/[/\\\p{Cc}\p{Cf}]/gu, " ")
         .trim()
         .slice(0, 80) || "Clip",

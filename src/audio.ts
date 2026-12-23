@@ -6,6 +6,14 @@ export function planAudio(p: Project, input: Extraction) {
   const { clipIds, stream = 0 } = extraction.parse(input);
   const plan = compile(p);
   const targets = new Set(clipIds);
+  const assets = new Map(p.assets.map((a) => [a.id, a]));
+  const recordings = new Map<string, Asset>();
+  for (const asset of p.assets) {
+    const origin = asset.extractedFrom;
+    if (asset.kind === "audio" && origin?.stream === stream && !recordings.has(origin.asset)) {
+      recordings.set(origin.asset, asset);
+    }
+  }
   const sources = new Map<string, Asset>();
   const existing = new Map<string, Asset>();
   const eligible: Array<string> = [];
@@ -15,7 +23,7 @@ export function planAudio(p: Project, input: Extraction) {
     if (!targets.delete(clip.id)) {
       continue;
     }
-    const source = p.assets.find((a) => a.id === clip.asset);
+    const source = clip.asset ? assets.get(clip.asset) : undefined;
     if (
       source?.kind !== "video" ||
       !source.audio ||
@@ -24,12 +32,7 @@ export function planAudio(p: Project, input: Extraction) {
       silent.push(clip.id);
       continue;
     }
-    const wav = p.assets.find(
-      (a) =>
-        a.kind === "audio" &&
-        a.extractedFrom?.asset === source.id &&
-        a.extractedFrom.stream === stream,
-    );
+    const wav = recordings.get(source.id);
     if (
       plan.clips.some(
         (c) =>
@@ -82,8 +85,9 @@ export function placeAudio(p: Project, plan: ReturnType<typeof planAudio>, creat
     audio.set(asset.extractedFrom.asset, asset);
   }
   const added: Array<Clip> = [];
+  const eligible = new Set(plan.eligible);
   const clips = p.clips.map((c) => {
-    if (!plan.eligible.includes(c.id)) {
+    if (!eligible.has(c.id)) {
       return c;
     }
     const wav = c.asset && audio.get(c.asset);
