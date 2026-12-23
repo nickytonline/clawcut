@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
@@ -88,6 +88,7 @@ import { useVideoExport } from "./video-export";
 import { projectOperation, operationLabels } from "./project-operation";
 import { dialogEvent, editorDialog } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
+import { useSamplePlayback } from "./usePlaybackEngine";
 import { playback } from "./playback";
 import { shortcuts, useEditorShortcuts } from "./useEditorShortcuts";
 import { useDesktopCommands, useMediaJobEvents } from "./useDesktopEvents";
@@ -354,25 +355,7 @@ export function Editor() {
     }
     transport({ type: "PLAY" });
   }
-  useEffect(() => {
-    if (!playing || id) {
-      return;
-    }
-    const start = performance.now();
-    const startFrame = clock.getState();
-    let handle = 0;
-    function tick(now: number) {
-      const frame = startFrame + Math.floor(((now - start) * fps) / 1000);
-      setAt(Math.min(frame, duration - 1));
-      if (frame >= duration) {
-        stop();
-      } else {
-        handle = requestAnimationFrame(tick);
-      }
-    }
-    handle = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(handle);
-  }, [playing, duration, stop, id, setAt, clock]);
+  useSamplePlayback(clock, playing && !id, duration, stop);
   function applyProject(next: Project) {
     setAt(Math.max(0, Math.min(clock.getState(), compile(next).duration - 1)));
     if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
