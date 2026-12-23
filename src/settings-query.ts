@@ -29,11 +29,13 @@ export async function updateSettingsCache(client: QueryClient, change: Partial<D
   client.setQueryData(queryKey, (previous) => previous && { ...previous, ...change });
 }
 
+export type FolderAction = "chooseProjectsDirectory" | "chooseGlobalAssetsDirectory";
+
 export function useFolderSettings() {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always",
-    mutationFn: async (action: "chooseProjectsDirectory" | "chooseGlobalAssetsDirectory") => {
+    mutationFn: async (action: FolderAction) => {
       if (action === "chooseProjectsDirectory") {
         return z
           .object({ projectsDirectory: z.string() })

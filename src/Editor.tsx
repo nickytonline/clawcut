@@ -1,17 +1,12 @@
-import { loggingSettings } from "./device-settings";
-import {
-  settingsQuery,
-  useDeviceSettings,
-  updateSettingsCache,
-  useFolderSettings,
-} from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
-import { AppearanceSetting } from "./AppearanceSetting";
+import { GlobalSettings } from "./GlobalSettings";
+import { settingsQuery, useFolderSettings } from "./settings-query";
+import type { FolderAction } from "./settings-query";
 import { CardFields, CardFace, readCard, styleFields } from "./CardFields";
 import { Timecode, TimelinePreview, clipOpacity } from "./TimelinePreview";
 import { z } from "zod";
@@ -51,8 +46,6 @@ import {
   updateClip,
   unlink,
   projectSchema,
-  logLevel,
-  exportResolution,
   captionSources,
   assetSchema,
   addClip,
@@ -105,40 +98,6 @@ import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
-
-function LogLevelSetting({ current }: { current: z.infer<typeof loggingSettings> }) {
-  const client = useQueryClient();
-  const save = useMutation({
-    mutationFn: async (level: z.infer<typeof logLevel>) =>
-      loggingSettings.parse(await window.desktop.invoke("setLogLevel", { level })),
-    onSuccess: (logging) => updateSettingsCache(client, { logging }),
-  });
-  return (
-    <section className="mt-5 border-t border-(--line) pt-4">
-      <label className="row font-semibold">
-        Log level
-        <select
-          aria-describedby="log-level-description"
-          value={current.level}
-          disabled={current.overridden || save.isPending}
-          onChange={(event) => save.mutate(logLevel.parse(event.target.value))}
-        >
-          {logLevel.options.map((level) => (
-            <option key={level} value={level}>
-              {level === "info" ? "Info (default)" : level[0].toUpperCase() + level.slice(1)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p id="log-level-description" className="mt-2 text-(--secondary)">
-        {current.overridden
-          ? "CLAWCUT_LOG_LEVEL sets the level for this session."
-          : "Applies to new Clawcut events across all projects. Debug and Trace include ChatGPT sign-in diagnostics."}
-      </p>
-      {save.isError && <p role="alert">Couldn’t save the log level. Try again.</p>}
-    </section>
-  );
-}
 
 const errorDetails = z.object({
   message: z.string(),
@@ -224,7 +183,6 @@ export function Editor() {
     }
   }
   const [tab, changeTab] = useState("Media");
-  const settings = useDeviceSettings((value) => value, modal === "settings");
   const folders = useFolderSettings();
   const library = useSidebar(272);
   const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
@@ -597,6 +555,12 @@ export function Editor() {
   function reportError(error: unknown) {
     fail(displayError(error));
   }
+  function chooseFolder(action: FolderAction) {
+    if (operations.getSnapshot().matches("idle")) {
+      fail("");
+      folders.mutate(action, { onError: reportError });
+    }
+  }
   function command(action: string, target?: string) {
     if (action === "scrubAudio") {
       transport({ type: "TOGGLE_AUDIO" });
@@ -645,7 +609,7 @@ export function Editor() {
         if (action === "settings") {
           void client.fetchQuery(settingsQuery).then(() => show("settings"), reportError);
         } else if (action === "chooseProjectsDirectory") {
-          folders.mutate(action, { onError: reportError });
+          chooseFolder(action);
         } else if (!id && action !== "open" && action !== "new") {
           show("folder");
         } else {
@@ -1379,113 +1343,15 @@ export function Editor() {
       {modal === "settings" &&
         dialog(
           "Global settings",
-          <>
-            <p className="mb-4 text-(--secondary)">
-              These settings apply to every project on this device.
-            </p>
-            <AppearanceSetting />
-            {(
-              [
-                {
-                  label: "Projects folder",
-                  path: settings.data?.projectsDirectory ?? "",
-                  action: "chooseProjectsDirectory",
-                },
-                {
-                  label: "Global assets folder",
-                  path: settings.data?.globalAssetsDirectory ?? "",
-                  action: "chooseGlobalAssetsDirectory",
-                },
-              ] as const
-            ).map(({ label, path, action }) => (
-              <section className="folder-setting" key={action}>
-                <div className="row">
-                  <label className="font-semibold" htmlFor={action}>
-                    {label}
-                  </label>
-                  <button
-                    type="button"
-                    className="soft"
-                    aria-label={"Choose " + label.toLowerCase()}
-                    disabled={
-                      folders.isPending ||
-                      (action === "chooseGlobalAssetsDirectory" &&
-                        (!!agentRequest || !!proposal || !!busy))
-                    }
-                    onClick={() => {
-                      if (operations.getSnapshot().matches("idle")) {
-                        fail("");
-                        folders.mutate(action, { onError: reportError });
-                      }
-                    }}
-                  >
-                    <FolderOpen /> Choose folder…
-                  </button>
-                </div>
-                <textarea id={action} aria-label={label} readOnly rows={1} value={path} />
-                {action === "chooseGlobalAssetsDirectory" && (
-                  <p className="mt-2 text-(--secondary)">
-                    All projects and their agents use this library. Switching folders leaves
-                    existing files in place.
-                  </p>
-                )}
-              </section>
-            ))}
-            <section className="mt-5 border-t border-(--line) pt-4">
-              <label className="flex items-center gap-2 font-semibold">
-                <input
-                  type="checkbox"
-                  aria-describedby="autosave-description"
-                  checked={autosave.checked}
-                  disabled={autosave.disabled}
-                  onChange={(event) => autosave.set(event.target.checked)}
-                />
-                Autosave
-              </label>
-              <p id="autosave-description" className="mt-1 text-(--secondary)">
-                Save changes to any project on this device after two seconds without edits.
-              </p>
-              {autosave.error && <p role="alert">{autosave.error}</p>}
-            </section>
-            <section className="mt-5 border-t border-(--line) pt-4">
-              <label className="flex items-center gap-2 font-semibold">
-                <input
-                  type="checkbox"
-                  aria-describedby="scrub-audio-description"
-                  aria-keyshortcuts="Shift+S"
-                  checked={scrubAudio}
-                  onChange={(event) =>
-                    transport({ type: "SET_AUDIO", enabled: event.target.checked })
-                  }
-                />
-                Play audio while scrubbing
-              </label>
-              <p id="scrub-audio-description" className="mt-1 text-(--secondary)">
-                Hear audio as you drag the playhead unless the preview is muted. Toggle with
-                <kbd className="ml-1">Shift + S</kbd>.
-              </p>
-            </section>
-            <section className="mt-5 border-t border-(--line) pt-4">
-              <label className="row font-semibold">
-                Default export resolution
-                <select
-                  value={preferredResolution}
-                  disabled={resolution.isLoading || saveResolution.isPending}
-                  onChange={(event) =>
-                    saveResolution.mutate(exportResolution.parse(event.target.value))
-                  }
-                >
-                  {exportResolution.options.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {saveResolution.isError && <p role="alert">Couldn’t save the export resolution.</p>}
-            </section>
-            {settings.data && <LogLevelSetting current={settings.data.logging} />}
-          </>,
+          <GlobalSettings
+            autosave={autosave}
+            scrubAudio={scrubAudio}
+            onScrubAudioChange={(enabled) => transport({ type: "SET_AUDIO", enabled })}
+            chooseFolder={chooseFolder}
+            choosingFolder={folders.isPending}
+            globalFolderLocked={!!agentRequest || !!proposal || !!busy}
+            saveResolution={saveResolution}
+          />,
         )}
       {modal === "desktop" &&
         dialog(
