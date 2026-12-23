@@ -68,7 +68,7 @@ export function EditorMcp({
     remember: boolean,
     mcp?: { request: string; revision: string },
   ) => Promise<object>;
-  switchByPath: (path: string, action: "open" | "create") => Promise<string>;
+  switchByPath: (path: string, action: "open" | "create", request: string) => Promise<string>;
   unsaved: boolean;
 }) {
   const client = useQueryClient();
@@ -279,7 +279,7 @@ export function EditorMcp({
           }
           const action = call.name === "open_project" ? "open" : "create";
           send({ type: "DIRECT" });
-          void switchByPath(call.arguments.path, action)
+          void switchByPath(call.arguments.path, action, request)
             .then(
               (id) =>
                 window.desktop.invoke("editorResult", {

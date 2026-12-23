@@ -1,3 +1,5 @@
+import { createActor, toPromise } from "xstate";
+import { editorRequest } from "./editor-request.mjs";
 import {
   capabilities,
   complete,
@@ -301,6 +303,13 @@ export function editorBridge(active, send, inspect, web) {
     }
   }
   const bridge = {
+    retire(session, next, request) {
+      clearUpload(session);
+      clearExport(session);
+      for (const actor of pending.values()) {
+        actor.send({ type: "RETIRE", session, next, request });
+      }
+    },
     clearExport,
     takeExport(session, request, version) {
       if (
@@ -437,23 +446,24 @@ export function editorBridge(active, send, inspect, web) {
       }
       let reviewingExport = false;
       let reviewingUpload = false;
-      const gate = Promise.withResolvers();
-      const cancel = () => gate.reject(new EditorError("The editor request expired."));
       const opening = call.name === "open_project" || call.name === "create_project";
-      const timeout = setTimeout(
-        cancel,
-        call.name === "extract_audio" || call.name === "export_video"
-          ? 7_200_000
-          : call.name === "allow_domain" || opening
-            ? 30_000
-            : 5000,
-      );
-      pending.set(request, { session, gate, opening });
-      signal?.addEventListener("abort", cancel, { once: true });
+      const actor = createActor(editorRequest, { input: { session, request, name: call.name } });
+      const cancel = () => actor.send({ type: "CANCEL" });
       try {
+        // Decoding an upload or checking a web revision may have yielded.
+        if (pending.size >= 8) {
+          throw new EditorError("Editor busy. Try again.");
+        }
         signal?.throwIfAborted();
+        actor.subscribe({ complete: () => pending.delete(request) });
+        pending.set(request, actor);
+        const result = toPromise(actor.start());
+        signal?.addEventListener("abort", cancel, { once: true });
         send({ session: session.id, request, revision: version, call });
-        const response = await gate.promise;
+        const { error, value: response } = await result;
+        if (error) {
+          throw new EditorError(error);
+        }
         if (opening && response?.status === "opened" && active() !== session) {
           return { status: "opened" };
         }
@@ -589,19 +599,13 @@ export function editorBridge(active, send, inspect, web) {
         if (!reviewingUpload) {
           clearUpload(session, request);
         }
-        clearTimeout(timeout);
         signal?.removeEventListener("abort", cancel);
-        pending.delete(request);
+        actor.stop();
       }
     },
     reply(session, request, value) {
-      const entry = pending.get(request);
-      if (
-        entry &&
-        active() === session &&
-        (entry.session === session || (entry.opening && value?.status === "opened"))
-      ) {
-        entry.gate.resolve(value);
+      if (active() === session) {
+        pending.get(request)?.send({ type: "REPLY", session, value });
       }
     },
   };

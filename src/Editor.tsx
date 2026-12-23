@@ -458,7 +458,7 @@ export function Editor() {
     refresh((g) => g + 1);
     sendExport({ type: "RESET" });
   }
-  async function switchByPath(path: string, action: "open" | "create") {
+  async function switchByPath(path: string, action: "open" | "create", request: string) {
     if (
       !operations.getSnapshot().can({ type: "OPEN" }) ||
       dirty ||
@@ -472,6 +472,7 @@ export function Editor() {
       const result = openedProject.parse(
         await desktop.invoke(action === "open" ? "openProjectPath" : "createProjectPath", {
           id: sessionId(id),
+          request,
           path,
         }),
       );

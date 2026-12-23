@@ -160,14 +160,13 @@ async function save(s, p) {
   }
 }
 const retiring = new Set();
-function retire() {
+function retire(next, request) {
   if (!session) {
     return;
   }
   const previous = session;
   session = undefined;
-  bridge.clearUpload(previous);
-  bridge.clearExport(previous);
+  bridge.retire(previous, next, request);
   previous.log.record("Clawcut", "project.closed", "Project closed");
   sessionJobs(previous).close();
   previous.scrubAudio?.abort();
@@ -208,11 +207,11 @@ function createPlayback(root) {
     worker({ root }, { op: "proxy", path: source }, signal),
   );
 }
-async function activate(next, expected) {
+async function activate(next, expected, request) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   checkSwitch(expected);
-  retire();
+  retire(next, request);
   next.playback = createPlayback(next.root);
   session = next;
   for (const [kind, window] of logWindows) {
@@ -250,7 +249,7 @@ async function choose(create) {
   }
   return loadProject(result.filePaths[0], create);
 }
-async function loadProject(folder, create, expected) {
+async function loadProject(folder, create, expected, request) {
   if (create && expected) {
     // Create only the requested leaf. Never follow a destination symlink.
     projectSchema.shape.name.parse(path.basename(folder));
@@ -279,7 +278,7 @@ async function loadProject(folder, create, expected) {
   if (create) {
     await save(next, p);
   }
-  await activate(next, expected);
+  await activate(next, expected, request);
   // A settings write failure must not leave the renderer on the previous project.
   await updateSettings({ lastProject: root }).catch(() => {
     next.log.record("Clawcut", "settings.failed", "Could not remember the last project");
@@ -1264,7 +1263,7 @@ async function request(event, action, data) {
       const destination = folder.startsWith("~/")
         ? path.join(app.getPath("home"), folder.slice(2))
         : folder;
-      return loadProject(destination, create, s);
+      return loadProject(destination, create, s, z.uuid().optional().parse(data.request));
     }
     case "beforeNewProject": {
       const { response } = await dialog.showMessageBox(win, {

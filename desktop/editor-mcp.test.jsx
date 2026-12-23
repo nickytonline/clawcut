@@ -109,13 +109,16 @@ it(
             if (action === "openProjectPath") {
               expect(data.path).toBe(home);
             }
-            bridge.clearUpload(session);
+            const previous = session;
             session = {
               log,
               root: home,
               id: randomUUID(),
               project: JSON.parse(await fs.readFile(path.join(home, "project.json"), "utf8")),
             };
+            if (previous) {
+              bridge.retire(previous, session, data?.request);
+            }
             return session;
           }
           case "allowDomain":
@@ -130,8 +133,11 @@ it(
             if (!name) {
               return null;
             }
-            bridge.clearUpload(session);
+            const previous = session;
             session = { id: randomUUID(), root: home, log, project: empty(name) };
+            if (previous) {
+              bridge.retire(previous, session, data?.request);
+            }
             return session;
           }
           case "dismissMcpUpload":

@@ -72,8 +72,8 @@ export type DesktopCommands = {
   bootstrap: Command<void, Opened | null>;
   new: Command<void, Opened | null>;
   open: Command<void, Opened | null>;
-  openProjectPath: Command<Session & { path: string }, Opened>;
-  createProjectPath: Command<Session & { path: string }, Opened>;
+  openProjectPath: Command<Request & { path: string }, Opened>;
+  createProjectPath: Command<Request & { path: string }, Opened>;
   beforeNewProject: Command<Session, "save" | "discard" | "cancel">;
   save: Command<Cut, void>;
   changed: Command<Session, boolean>;
