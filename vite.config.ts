@@ -13,7 +13,16 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
-          groups: [{ name: "react", test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ }],
+          groups: [
+            {
+              name: "react",
+              test: /node_modules[\\/](?:react|react-dom|scheduler|use-sync-external-store)[\\/]/,
+            },
+            { name: "domains", test: /node_modules[\\/]tldts(?:-core)?[\\/]/ },
+            { name: "ui", test: /node_modules[\\/](?:@base-ui|@floating-ui)[\\/]/ },
+            { name: "tanstack", test: /node_modules[\\/]@tanstack[\\/]/ },
+            { name: "zod", test: /node_modules[\\/]zod[\\/]/ },
+          ],
         },
       },
       onwarn(warning, warn) {
