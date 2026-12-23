@@ -1,5 +1,6 @@
 import { createActor, toPromise } from "xstate";
 import { approvalSlot } from "./mcp-approval.mjs";
+import { editorClient } from "./editor-client.mjs";
 import { editorRequest } from "./editor-request.mjs";
 import {
   capabilities,
@@ -638,8 +639,7 @@ const destinationAnswer = z.union([
 function serve(socket, dispatch, list) {
   const server = new Server(identity, { capabilities, instructions });
   registerSkills(server, list);
-  let seen;
-  let prompt;
+  const client = editorClient();
   server.setRequestHandler(ListToolsRequestSchema, () => ({ ...complete, tools: catalog(true) }));
   server.setRequestHandler(toolRequest, async ({ params }, { signal, requestId }) => {
     const { revision: version, ...args } = params.arguments ?? {};
@@ -650,51 +650,39 @@ function serve(socket, dispatch, list) {
     try {
       const modern = params._meta?.["io.modelcontextprotocol/protocolVersion"] !== undefined;
       const retry = params.requestState !== undefined || params.inputResponses !== undefined;
+      const needsPath = parsed.data.name === "export_video" && !parsed.data.arguments.path;
+      const capability = params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation;
       if (retry) {
-        if (
-          !modern ||
-          !prompt ||
-          params.requestState !== prompt.id ||
-          version !== prompt.version ||
-          prompt.args !== JSON.stringify(parsed.data) ||
-          Date.now() >= prompt.expires
-        ) {
+        if (!client.answer(modern, params.requestState, version, parsed.data)) {
           throw new EditorError(
             "Invalid or expired destination prompt. Read the current editor state again.",
           );
         }
-        prompt = undefined;
-      } else if (params.name !== "get_editor_state") {
-        if (!seen || version !== seen) {
+      } else if (
+        needsPath &&
+        modern &&
+        capability &&
+        typeof capability === "object" &&
+        (capability.form || !Object.keys(capability).length)
+      ) {
+        const requestState = client.prompt(version, parsed.data);
+        if (!requestState) {
           throw new EditorError("Read the current editor state first.");
         }
-        seen = undefined;
+        return {
+          resultType: "input_required",
+          requestState,
+          inputRequests: {
+            destination: { method: "elicitation/create", params: destinationForm },
+          },
+        };
+      } else if (params.name !== "get_editor_state" && !client.command(version)) {
+        throw new EditorError("Read the current editor state first.");
       }
-      if (parsed.data.name === "export_video" && !parsed.data.arguments.path) {
-        const capability =
-          params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation;
+      if (needsPath) {
         let answer;
         if (retry) {
           answer = params.inputResponses?.destination;
-        } else if (
-          modern &&
-          capability &&
-          typeof capability === "object" &&
-          (capability.form || !Object.keys(capability).length)
-        ) {
-          prompt = {
-            id: randomUUID(),
-            version,
-            args: JSON.stringify(parsed.data),
-            expires: Date.now() + 300_000,
-          };
-          return {
-            resultType: "input_required",
-            requestState: prompt.id,
-            inputRequests: {
-              destination: { method: "elicitation/create", params: destinationForm },
-            },
-          };
         } else if (!modern && server.getClientCapabilities()?.elicitation?.form) {
           answer = await server.elicitInput(destinationForm, {
             signal,
@@ -720,7 +708,7 @@ function serve(socket, dispatch, list) {
           : parsed.data;
       const result = await dispatch(call, version, signal);
       if (params.name === "get_editor_state") {
-        seen = result.revision;
+        client.read(result.revision);
       }
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     } catch (error) {
@@ -743,7 +731,10 @@ function serve(socket, dispatch, list) {
     maxBufferSize: 4 * Math.ceil(imageLimit / 3) + 65_536,
   });
   server.onerror = () => socket.destroy();
-  socket.once("close", () => void server.close());
+  socket.once("close", () => {
+    client.close();
+    void server.close();
+  });
   void server.connect(transport).catch(() => socket.destroy());
 }
 
