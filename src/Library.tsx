@@ -151,8 +151,9 @@ function NoteCard({
           if (!editing || !text.trim()) {
             return;
           }
-          if (text.trim() !== note.text || status !== note.status) {
-            if (!update({ ...note, text: text.trim(), status }, dirty)) {
+          const textChanged = text.trim() !== note.text;
+          if (textChanged || status !== note.status) {
+            if (!update({ ...note, text: text.trim(), status }, textChanged)) {
               return;
             }
           }
