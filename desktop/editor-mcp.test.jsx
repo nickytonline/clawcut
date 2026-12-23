@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { it, expect, vi } from "vite-plus/test";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -234,6 +236,25 @@ it("elicits only missing choices and stops on decline or cancellation", async ()
   expect(await read()).toEqual(initial);
   expect(exported).not.toHaveBeenCalled();
   expect(remember).not.toHaveBeenCalled();
+});
+
+it("uses the full format deadline and distinguishes SDK timeout from editor failure", async () => {
+  const { call } = await openEditor({ elicit: vi.fn() });
+  const prompt = vi.spyOn(Server.prototype, "elicitInput");
+  try {
+    prompt.mockRejectedValueOnce(new McpError(ErrorCode.RequestTimeout, "Request timed out"));
+    const result = await call("get_editor_state", { prepareVideo: {} });
+    const { timeout } = prompt.mock.calls[0][1];
+    expect(timeout).toBeGreaterThan(290_000);
+    expect(timeout).toBeLessThanOrEqual(300_000);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("format prompt expired");
+    prompt.mockRejectedValueOnce(new Error("Disconnected"));
+    const failed = await call("get_editor_state", { prepareVideo: {} });
+    expect(failed.content[0].text).toContain("Editor unavailable");
+  } finally {
+    prompt.mockRestore();
+  }
 });
 
 it("prompts for the current asset format before creation without changing export defaults", async () => {

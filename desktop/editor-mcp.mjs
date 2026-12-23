@@ -691,6 +691,21 @@ function inputRequired(key, form, requestState) {
   };
 }
 
+async function elicitFormat(server, form, options, timeout) {
+  const expired = "Video format prompt expired. Confirm the format again.";
+  if (!timeout) {
+    throw new EditorError(expired);
+  }
+  try {
+    return await server.elicitInput(form, { ...options, timeout });
+  } catch (error) {
+    if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
+      throw new EditorError(expired);
+    }
+    throw error;
+  }
+}
+
 async function prepareVideo({
   choices,
   read,
@@ -737,7 +752,7 @@ async function prepareVideo({
     if (modern) {
       return inputRequired("format", form, id);
     }
-    answer = await server.elicitInput(form, options);
+    answer = await elicitFormat(server, form, options, client.formatTimeLeft(id));
     // The export dialog can change without a project revision change.
     current = await read();
     if (!client.answerFormat(id, current.revision, signature())) {
