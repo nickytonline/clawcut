@@ -1,10 +1,12 @@
 import { appearanceLabels, currentAppearance, setAppearance } from "./appearance";
 import type { Playhead } from "./TimelinePreview";
-import { useCallback } from "react";
+import { useCallback, useImperativeHandle, useState } from "react";
+import type { Ref } from "react";
+import type { ActorRefFrom } from "xstate";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMachine } from "@xstate/react";
+import { useMachine, useSelector } from "@xstate/react";
 import { useMcpAccessSettings } from "./settings-query";
 import { useEditorMcpBridge } from "./useEditorMcpBridge";
 import { access, mcpReview } from "./mcp-review";
@@ -29,6 +31,7 @@ import { validSceneSources } from "./composition";
 import { AudioReview } from "./AudioReview";
 import { planAudio } from "./audio";
 import { Modal } from "./ui";
+import { McpSetup } from "./McpSetup";
 
 const scope = (
   <p className="mt-2 text-xs text-(--secondary)">
@@ -40,7 +43,75 @@ const scope = (
   </p>
 );
 
+type McpActor = ActorRefFrom<typeof mcpReview>;
+
+// The session-keyed bridge owns the actor. Both settings and the toolbar
+// use its current snapshot, including the lock during a permission write.
+export function useMcpSetup() {
+  const [actor, setActor] = useState<McpActor | null>(null);
+  const state = useSelector(actor ?? undefined, (snapshot) =>
+    snapshot?.hasTag("accessDialog") ? snapshot : undefined,
+  );
+  const available = useSelector(actor ?? undefined, (snapshot) =>
+    snapshot?.can({ type: "OPEN_ACCESS" }),
+  );
+  return {
+    ref: setActor,
+    connect:
+      actor && available ? () => actor.send({ type: "OPEN_ACCESS", tab: "connect" }) : undefined,
+    panel: actor && state ? <AccessPanel actor={actor} /> : null,
+    dismissible: !state || state.can({ type: "DISMISS" }),
+    close: () => actor?.send({ type: "DISMISS" }),
+  };
+}
+
+function AccessPanel({ actor }: { actor: McpActor }) {
+  const state = useSelector(actor, (snapshot) => snapshot);
+  const { session, mode, tab, error } = state.context;
+  return (
+    <McpSetup
+      session={session}
+      tab={tab}
+      setTab={(tab) => actor.send({ type: "TAB", tab })}
+      saving={state.hasTag("working")}
+      mode={access[mode]}
+    >
+      <p>
+        Choose how all local MCP clients can control Clawcut. The built-in Agent has separate
+        approvals.
+      </p>
+      <div className="grid gap-2">
+        {(["review", "session", "always"] as const).map((key) => (
+          <button
+            key={key}
+            type="button"
+            className="mcp-choice"
+            aria-pressed={mode === key}
+            disabled={!state.can({ type: "ACCESS", mode: key })}
+            onClick={() => actor.send({ type: "ACCESS", mode: key })}
+          >
+            <span className="w-32 shrink-0 font-semibold">{access[key]}</span>
+            <span className="font-normal text-(--secondary)">
+              {
+                {
+                  review: "Ask before applying edits and commands.",
+                  session: "Allow direct control until you switch projects, reload or quit.",
+                  always: "Allow direct control across projects and restarts on this Mac.",
+                }[key]
+              }
+            </span>
+          </button>
+        ))}
+      </div>
+      {scope}
+      {state.hasTag("working") && <p role="status">Saving MCP access…</p>}
+      {error && <p role="alert">{error}</p>}
+    </McpSetup>
+  );
+}
+
 export function EditorMcp({
+  ref,
   session,
   project,
   revision,
@@ -54,6 +125,7 @@ export function EditorMcp({
   switchByPath,
   unsaved,
 }: {
+  ref: Ref<McpActor>;
   session: string;
   revision: string;
   project: Project;
@@ -74,6 +146,7 @@ export function EditorMcp({
   const client = useQueryClient();
   const accessSettings = useMcpAccessSettings(session);
   const [state, send, actor] = useMachine(mcpReview, { input: { session, ...accessSettings } });
+  useImperativeHandle(ref, () => actor, [actor]);
   const { mode, pending, error, sequence } = state.context;
   const dismissible = state.can({ type: "DISMISS" });
   const working = state.hasTag("working");
@@ -353,41 +426,15 @@ export function EditorMcp({
           : "border-(--line) text-(--secondary)")
       }
       aria-haspopup="dialog"
-      title="Local MCP access"
+      title="Connect an agent or manage local MCP access"
       disabled={!state.can({ type: "OPEN_ACCESS" })}
-      onClick={() => send({ type: "OPEN_ACCESS" })}
+      onClick={() => send({ type: "OPEN_ACCESS", tab: direct ? "access" : "connect" })}
     >
       MCP · {access[mode]}
     </button>
   );
   if (!pending) {
-    return (
-      <>
-        {toggle}
-        {state.hasTag("accessDialog") && (
-          <Modal title="Local MCP access" close={dismiss} dismissible={dismissible}>
-            <p>Review edits and commands or give local clients direct control.</p>
-            {scope}
-            {working && <p role="status">Saving MCP access…</p>}
-            {error && <p role="alert">{error}</p>}
-            <div className="row mt-4">
-              {(["review", "session", "always"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className="soft"
-                  aria-pressed={mode === key}
-                  disabled={!state.can({ type: "ACCESS", mode: key })}
-                  onClick={() => send({ type: "ACCESS", mode: key })}
-                >
-                  {access[key]}
-                </button>
-              ))}
-            </div>
-          </Modal>
-        )}
-      </>
-    );
+    return toggle;
   }
   const { call } = pending;
   const exporting = working && call.name === "export_video";

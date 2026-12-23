@@ -6,26 +6,78 @@ A local client can read the timeline, propose edits, undo changes and export ove
 
 ## Connect a local client
 
-Configure a stdio server in your client. Replace both paths with absolute paths on your Mac. Run `which node` in a shell with Node 26 active to find the executable.
+Choose **MCP → Connect an agent** or **Connect an external agent via MCP** in Agent Settings or an empty Agent chat. Copy the command or settings for your client. Use **Back to all agents** to pick another guide. Setup leaves the current access mode unchanged. The status describes the local server. To verify the client connection, start a new session and ask “Describe my Clawcut timeline without changing it.”
+
+From Agent Settings, setup opens inside the same dialog. Choose **Back to Agent Settings** to return to your tab and draft. **Close** or **Escape** closes the dialog.
+
+### Manual setup
+
+The Mac adapter uses Go’s standard library. It runs without a language runtime on the client's PATH. Development and production have separate executable paths. The setup dialog checks that the matching file is executable before offering a command.
+
+From the repository root, set `ADAPTER` to the staged helper for a local production build (`npm run build` or `npm start`).
+
+```sh
+ADAPTER="$PWD/out/production/Contents/Helpers/clawcut-mcp"
+```
+
+For development (`npm run dev`), point it to the development helper.
+
+```sh
+ADAPTER="$PWD/out/clawcut-mcp"
+```
+
+When the macOS app is packaged, the packager must copy the matching executable to [Contents/Helpers](https://developer.apple.com/library/archive/technotes/tn2206/_index.html) and sign it before signing the enclosing app. For an app installed at `/Applications/Clawcut.app`, the command will be `/Applications/Clawcut.app/Contents/Helpers/clawcut-mcp`. The dialog resolves the running app's location. The current build only stages the helper.
+
+Run the command for your client on the same Mac.
+
+| Client | Command |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `claude mcp add --transport stdio --scope user clawcut -- "$ADAPTER"` |
+| [Codex](https://developers.openai.com/codex/mcp/) | `codex mcp add clawcut -- "$ADAPTER"` |
+| [OpenClaw](https://docs.openclaw.ai/cli/mcp/registry) (separate local gateway) | `openclaw mcp add clawcut --command "$ADAPTER"` |
+| [Pi](https://docs.pi.dev/latest/mcp) | `pi mcp add clawcut -- "$ADAPTER"` |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `gemini mcp add --scope user clawcut "$ADAPTER"` |
+| [OpenCode](https://opencode.ai/docs/mcp-servers) | `opencode mcp add clawcut -- "$ADAPTER"` |
+
+In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers), use the generated `code --add-mcp` command. Start Clawcut's server from **MCP: List Servers** in the Command Palette.
+
+For JSON clients, merge the `clawcut` entry below into your existing `mcpServers`. Use the absolute path to the executable on your Mac.
+
+- [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `~/.cursor/mcp.json`.
+- [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers) opens the file from **Settings → Developer → Edit Config**. Quit and reopen Claude after saving.
+- [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) uses `~/.copilot/mcp-config.json`. Include `"tools": ["*"]` alongside `command` and `args` to expose the Clawcut tools.
+- In Windsurf, open the MCP configuration from Cascade settings and refresh the server list after saving.
 
 ```json
 {
   "mcpServers": {
     "clawcut": {
-      "command": "/absolute/path/to/node",
-      "args": ["/absolute/path/to/clawcut/desktop/mcp-stdio.mjs"]
+      "command": "/absolute/path/to/clawcut/out/production/Contents/Helpers/clawcut-mcp",
+      "args": []
     }
   }
 }
 ```
 
+Existing clients that run `desktop/mcp-stdio.mjs` with Node still work. To switch, replace the Node command with the executable path, clear the old script argument and reconnect. If you move the repository, update the executable path too.
+
 Each adapter connects to `~/.clawcut-mcp/editor.sock`. The directory has mode 0700 and the socket has mode 0600. Quit the first editor before starting another. Reconnect your client after restarting Electron.
 
 **Any process running as your macOS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can create or open a project by path without a prompt, even in Review. They cannot enumerate projects, read arbitrary files or change their own review mode.
 
+## Browse tools and hints
+
+Open **MCP → Tools** while the local server is running. Search names and descriptions, or filter by **Read only**, **Write** or **External access**. Expand a tool for its full description and the [MCP annotations](https://modelcontextprotocol.io/specification/latest/schema#toolannotations) advertised through `tools/list`.
+
+- `readOnlyHint` is true for inspections and web reads. False means a call may make changes, including a proposal that requires review.
+- **External access** (`openWorldHint`) flags tools that can interact with external services or change network permissions. A read-only web search still sends a query.
+- For writes, `destructiveHint` indicates possible changes to existing data. `idempotentHint` indicates whether repeating the same call has no additional effect.
+
+Hints describe possible effects. Clawcut still enforces review, revision checks and project permissions.
+
 ## Choose how to review requests
 
-Use the MCP button in the toolbar. Edit requests also offer approval just once or a wider grant.
+Use **MCP → Access** in the toolbar. Changes apply immediately and leave the dialog open. Switch back to **Connect an agent** to resume the same guide. Edit requests also offer approval just once or a wider grant.
 
 | Choice | Effect |
 | --- | --- |

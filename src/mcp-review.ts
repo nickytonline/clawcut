@@ -1,4 +1,4 @@
-import { assign, assertEvent, fromPromise, setup } from "xstate";
+import { assign, assertEvent, fromPromise, setup, stateIn } from "xstate";
 import { z } from "zod";
 import { assetSchema, imagePreview } from "./model";
 import type { Project, ExportOptions } from "./model";
@@ -76,6 +76,7 @@ export const access = {
   always: "Always allow",
 };
 export type Access = keyof typeof access;
+export type McpTab = "connect" | "tools" | "access";
 
 type AccessSettings = {
   session: string;
@@ -84,6 +85,7 @@ type AccessSettings = {
 };
 type Context = AccessSettings & {
   mode: Access;
+  tab: McpTab;
   next?: Access;
   pending?: Review;
   sequence?: CompositionPreview;
@@ -91,7 +93,9 @@ type Context = AccessSettings & {
 };
 type Approval = { type: "APPROVE"; mode: Access; apply: () => Promise<object> };
 type Event =
-  | { type: "DIRECT" | "DONE" | "DISMISS" | "OPEN_ACCESS" }
+  | { type: "DIRECT" | "DONE" | "DISMISS" }
+  | { type: "OPEN_ACCESS"; tab?: "connect" | "access" }
+  | { type: "TAB"; tab: McpTab }
   | { type: "ACCESS"; mode: Access }
   | { type: "REVIEW"; item: Review }
   | { type: "PREVIEW"; project: Project }
@@ -152,11 +156,12 @@ export const mcpReview = setup({
     }),
     clear: assign({ pending: undefined, sequence: undefined, error: undefined }),
   },
+  guards: { fromDialog: stateIn({ savingAccess: "fromDialog" }) },
   delays: {
     expiry: ({ context: { pending } }) => Math.max(0, (deadline(pending) ?? 0) - Date.now()),
   },
 }).createMachine({
-  context: ({ input }) => ({ ...input, mode: "review" }),
+  context: ({ input }) => ({ ...input, mode: "review", tab: "access" }),
   initial: "loading",
   states: {
     loading: {
@@ -171,7 +176,10 @@ export const mcpReview = setup({
     idle: {
       on: {
         DISMISS: { actions: "clear" },
-        OPEN_ACCESS: "choosingAccess",
+        OPEN_ACCESS: {
+          target: "choosingAccess",
+          actions: assign({ tab: ({ event }) => event.tab ?? "access" }),
+        },
         DIRECT: "direct",
         REVIEW: {
           target: "route",
@@ -182,7 +190,9 @@ export const mcpReview = setup({
     choosingAccess: {
       tags: "accessDialog",
       on: {
+        TAB: { actions: assign({ tab: ({ event }) => event.tab }) },
         ACCESS: {
+          guard: ({ context }) => context.tab === "access",
           target: "savingAccess.fromDialog",
           actions: assign({ next: ({ event }) => event.mode }),
         },
@@ -283,14 +293,22 @@ export const mcpReview = setup({
       invoke: {
         src: "saveAccess",
         input: ({ context }) => ({ ...context, next: context.next ?? context.mode }),
-        onDone: {
-          target: "idle",
-          actions: assign({ mode: ({ event }) => event.output, next: undefined }),
-        },
+        onDone: [
+          {
+            guard: "fromDialog",
+            target: "choosingAccess",
+            actions: assign({ mode: ({ event }) => event.output, next: undefined }),
+          },
+          {
+            target: "idle",
+            actions: assign({ mode: ({ event }) => event.output, next: undefined }),
+          },
+        ],
         onError: {
           target: "choosingAccess",
           actions: assign({
             next: undefined,
+            tab: "access",
             error: "Could not save MCP access. Your previous setting still applies.",
           }),
         },

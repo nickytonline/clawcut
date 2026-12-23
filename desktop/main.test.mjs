@@ -1428,6 +1428,19 @@ it("remembers explicit provider choices independently of the project and project
     shell.dialog.mockResolvedValueOnce({ filePaths: [path.join(dir, "project")] });
     await fs.mkdir(path.join(dir, "project"));
     const { id } = await request("new");
+    await expect(request("mcpSetup", { id: "other" })).rejects.toThrow();
+    expect(await request("mcpSetup", { id })).toMatchObject({
+      adapter: null,
+      mode: process.platform === "darwin" ? "packaged" : "unsupported",
+      running: false,
+      tools: expect.arrayContaining([
+        {
+          name: "get_editor_state",
+          description: expect.stringContaining("Inspect"),
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+      ]),
+    });
     await expect(request("setMcpAlways", { id, allow: "true" })).rejects.toThrow();
     await expect(request("setMcpAlways", { id: "other", allow: true })).rejects.toThrow();
     expect(await request("setMcpAlways", { id, allow: true })).toBe(true);

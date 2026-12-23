@@ -1,0 +1,16 @@
+version: 2
+project_name: clawcut-mcp
+# Keep snapshots separate from the Vite renderer and the running editor.
+dist: out/goreleaser
+builds:
+  - id: clawcut-mcp
+    dir: cmd/clawcut-mcp
+    main: .
+    binary: clawcut-mcp
+    env: [CGO_ENABLED=0]
+    goos: [darwin]
+    goarch: [arm64, amd64]
+    flags: [-trimpath, -buildvcs=false]
+    ldflags: [-s -w]
+release:
+  disable: true

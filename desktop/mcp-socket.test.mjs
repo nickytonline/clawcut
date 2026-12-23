@@ -11,6 +11,8 @@ import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 import { connectSocket, socketPath } from "./mcp-socket.mjs";
 import { editorCall } from "../out/editor-tools.js";
 
+import { testClient, nodeClient, nativeAdapter } from "../tests/mcp-client.mjs";
+
 const dispatch = () => ({});
 
 it("restricts socket access and refuses to replace an active endpoint or unrelated file", async () => {
@@ -30,6 +32,26 @@ it("restricts socket access and refuses to replace an active endpoint or unrelat
     }
     await expect(listenEditor(dispatch, home)).rejects.toThrow("Another Clawcut");
     (await connectSocket(file)).destroy();
+    if (process.platform === "darwin") {
+      for (const [entry, unsafeMode, safeMode] of [
+        [file, 0o666, 0o600],
+        [directory, 0o755, 0o700],
+      ]) {
+        await fs.chmod(entry, unsafeMode);
+        try {
+          const rejected = spawnSync(nativeAdapter, [], {
+            env: { HOME: home },
+            timeout: 2000,
+            encoding: "utf8",
+          });
+          expect(rejected.status).toBe(1);
+          expect(rejected.stdout).toBe("");
+          expect(rejected.stderr).toContain("private editor socket");
+        } finally {
+          await fs.chmod(entry, safeMode);
+        }
+      }
+    }
     if (process.getuid() !== 0) {
       // Exercise the kernel denial when directory traversal isn't granted.
       await fs.chmod(directory, 0o600);
@@ -41,7 +63,7 @@ it("restricts socket access and refuses to replace an active endpoint or unrelat
     }
     stop();
     await expect(connectSocket(file)).rejects.toMatchObject({ code: "ENOENT" });
-    const closed = spawnSync(process.execPath, [path.join(import.meta.dirname, "mcp-stdio.mjs")], {
+    const closed = spawnSync(testClient.command, testClient.args, {
       env: { HOME: home },
       encoding: "utf8",
     });
@@ -61,6 +83,33 @@ it("restricts socket access and refuses to replace an active endpoint or unrelat
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+it.each([
+  ...(process.platform === "darwin" ? [{ name: "Go", ...testClient }] : []),
+  { name: "legacy Node", ...nodeClient },
+])(
+  "discovers tools through the $name adapter and exits when the editor closes",
+  async ({ command, args }) => {
+    const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
+    const stop = await listenEditor(dispatch, home);
+    const client = new Client({ name: "adapter-test", version: "1" });
+    try {
+      await client.connect(
+        new StdioClientTransport({ command, args, cwd: home, env: { HOME: home, PATH: "" } }),
+      );
+      const { tools } = await client.listTools();
+      expect(tools[0].name).toBe("get_editor_state");
+      const closed = Promise.withResolvers();
+      client.onclose = () => closed.resolve();
+      stop();
+      await closed.promise;
+    } finally {
+      await client.close();
+      stop();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  },
+);
 
 it.each([
   ["get_editor_state", { project: "/tmp/example" }],
@@ -165,8 +214,7 @@ it("elicits a missing export path via the SDK and never exports on decline or in
   try {
     await client.connect(
       new StdioClientTransport({
-        command: process.execPath,
-        args: [path.join(import.meta.dirname, "mcp-stdio.mjs")],
+        ...testClient,
         env: { HOME: home },
       }),
     );

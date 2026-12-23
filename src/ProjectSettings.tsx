@@ -3,8 +3,9 @@ import { Tabs } from "@base-ui/react/tabs";
 import { AppearanceSetting } from "./AppearanceSetting";
 import { ProjectSkills } from "./ProjectSkills";
 import { AgentModels } from "./AgentModels";
-import { Globe, Plus, BookOpen, Cpu, X, FolderLock } from "lucide-react";
+import { Globe, Plus, Plug, BookOpen, Cpu, X, FolderLock } from "lucide-react";
 import { useState } from "react";
+import type { Ref } from "react";
 import { z } from "zod";
 import type { DomainRule } from "./domains";
 import { systemCardStyle } from "./model";
@@ -21,6 +22,8 @@ const settings = z.strictObject({
 export default function ProjectSettings({
   id,
   view = "projectSettings",
+  connectMcp,
+  settingsTrigger,
   editCardDefaults,
   cardDefaults = systemCardStyle,
   choice,
@@ -28,6 +31,8 @@ export default function ProjectSettings({
 }: {
   id: string;
   view?: "agentSettings" | "projectSettings";
+  connectMcp?: () => void;
+  settingsTrigger?: Ref<HTMLButtonElement>;
   editCardDefaults?: () => void;
   cardDefaults?: CardStyle;
   choice?: string;
@@ -122,6 +127,13 @@ export default function ProjectSettings({
           </div>
         </Tabs.Panel>
       </Tabs.Root>
+      {view === "agentSettings" && connectMcp && (
+        <div className="mt-3 shrink-0 border-t border-(--line) pt-3">
+          <button type="button" className="soft" ref={settingsTrigger} onClick={connectMcp}>
+            <Plug /> Connect an external agent via MCP
+          </button>
+        </div>
+      )}
     </section>
   );
 }

@@ -24,7 +24,8 @@ import { createProjectAgent } from "./openclaw.mjs";
 import { openingRepair } from "./opening-hold.mjs";
 import { projectLog } from "./project-log.mjs";
 
-const adapter = path.join(import.meta.dirname, "mcp-stdio.mjs");
+import { testClient, nativeAdapter as adapter } from "../tests/mcp-client.mjs";
+
 const title = { op: "card", text: "Demo", frames: 90, position: "start" };
 const live = process.env.CLAWCUT_LIVE_EDITOR_MCP === "1";
 const model = "qwen3:14b";
@@ -32,6 +33,12 @@ const model = "qwen3:14b";
 const pending = (result) =>
   expect(JSON.parse(result.content[0].text)).toEqual({ status: "pending_review" });
 const click = async (selector) => act(async () => document.querySelector(selector).click());
+const mcpTab = async (name) =>
+  act(async () => {
+    Array.from(document.querySelectorAll(".mcp-setup [role=tab]"))
+      .find((t) => t.textContent.trim() === name)
+      .click();
+  });
 const settle = async () =>
   act(async () => {
     await delay(25);
@@ -48,7 +55,7 @@ it(
     await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
     const log = projectLog(randomUUID());
     const agent = live ? createProjectAgent(home, log) : undefined;
-    let session, receive, command;
+    let session, receive, command, advertisedTools;
     let mcpAlways = false;
     await fs.mkdir(path.join(home, "media"));
     await fs.mkdir(path.join(home, ".clawcut", "tmp"), { recursive: true });
@@ -105,6 +112,15 @@ it(
       },
       async invoke(action, data) {
         switch (action) {
+          case "mcpSetup":
+            return {
+              adapter,
+              mode: "development",
+              running: true,
+              tools: advertisedTools,
+            };
+          case "projectSettings":
+            return { folder: home, globalAssetsDirectory: home, domains: [], approved: true };
           case "openProjectPath":
           case "bootstrap":
           case "open": {
@@ -269,12 +285,43 @@ it(
     try {
       await client.connect(
         new StdioClientTransport({
-          command: process.execPath,
-          args: [adapter],
+          ...testClient,
           env: { HOME: home },
         }),
       );
       const { tools } = await client.listTools();
+      advertisedTools = tools.map(({ name, description, annotations }) => ({
+        name,
+        description,
+        annotations,
+      }));
+      const reads = new Set([
+        "get_editor_state",
+        "discover_web_assets",
+        "fetch_webpage",
+        "web_search",
+      ]);
+      for (const { name, annotations } of tools) {
+        expect(annotations.readOnlyHint, name).toBe(reads.has(name));
+        expect(annotations.openWorldHint, name).toBe(
+          name.includes("web") || name === "allow_domain",
+        );
+        if (!annotations.readOnlyHint) {
+          expect(annotations.destructiveHint, name).toBe(
+            ![
+              "import_image",
+              "import_media",
+              "import_web_asset",
+              "allow_domain",
+              "create_project",
+              "open_project",
+            ].includes(name),
+          );
+          expect(annotations.idempotentHint, name).toBe(
+            ["allow_domain", "set_theme", "clear_annotations"].includes(name),
+          );
+        }
+      }
       expect(tools.map((t) => t.name)).toEqual([
         "get_editor_state",
         "extract_audio",
@@ -312,6 +359,68 @@ it(
         await settle();
         expect(receive).toBeTypeOf("function");
       });
+      await click(".welcome button[aria-haspopup=dialog]");
+      await settle();
+      expect(document.querySelector("dialog").textContent).toContain("Local MCP server running");
+      await click('dialog img[src="./agents/codex-color.svg"]');
+      expect(document.querySelector("dialog code").textContent).toBe(
+        "codex mcp add clawcut -- '" + adapter.replaceAll("'", String.raw`'\''`) + "'",
+      );
+      await mcpTab("Tools");
+      const rows = Array.from(document.querySelectorAll("dialog .mcp-tool"));
+      expect(rows).toHaveLength(tools.length);
+      expect(document.querySelector('dialog option[value="external"]').textContent).toBe(
+        "External access",
+      );
+      for (const [index, tool] of tools.entries()) {
+        const badge = rows[index].querySelector('summary [title*="openWorldHint"]');
+        expect(!!badge).toBe(tool.annotations.openWorldHint);
+        if (badge) {
+          expect(badge.textContent).toContain("External access");
+          expect(rows[index].querySelector("dl").textContent).toContain(badge.title);
+        }
+        expect(rows[index].textContent).toContain(tool.description);
+        expect(rows[index].querySelector("summary").textContent).toContain(
+          tool.annotations.readOnlyHint ? "Read only" : "Write",
+        );
+      }
+      await mcpTab("Connect an agent");
+      expect(document.querySelector("dialog code").textContent).toContain("codex mcp add");
+      await act(async () =>
+        Array.from(document.querySelectorAll("dialog button"))
+          .find((button) => button.textContent.trim() === "Back to all agents")
+          .click(),
+      );
+      expect(document.querySelectorAll("dialog .mcp-choice")).toHaveLength(12);
+      await click('dialog button[aria-label="Close"]');
+      await click('button[aria-label="Agent settings"]');
+      const settings = 'dialog[aria-label="Agent Settings"]';
+      const connect = settings + " .project-settings > div:last-child > button";
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      await settle();
+      expect(document.querySelector(connect)?.textContent).toContain("Connect an external agent");
+      await click(settings + " [role=tab]:nth-child(4)");
+      const settingsDialog = document.querySelector(settings);
+      await click(connect);
+      expect(document.querySelectorAll("dialog")).toHaveLength(1);
+      expect(document.querySelector("dialog")).toBe(settingsDialog);
+      await click('dialog img[src="./agents/cursor.svg"]');
+      await mcpTab("Access");
+      await click(".mcp-setup button[aria-pressed]:nth-child(2)");
+      expect((await read()).direct).toBe(true);
+      await mcpTab("Connect an agent");
+      expect(document.querySelector(".mcp-setup code").textContent).toContain("mcpServers");
+      await mcpTab("Access");
+      await click(".mcp-setup button[aria-pressed]:first-child");
+      await click(".mcp-settings > button");
+      expect(document.activeElement).toBe(document.querySelector(connect));
+      expect(
+        document.querySelector(settings + " [role=tab][aria-selected=true]").textContent,
+      ).toContain("File access");
+      await click(settings + ' button[aria-label="Close"]');
+      expect((await read()).direct).toBe(false);
       const initial = await read();
       expect(initial).toMatchObject({
         direct: false,
@@ -817,8 +926,15 @@ it(
         expect((await read()).clips).toEqual(initial.clips);
       }
       const access = async (index) => {
-        await click('[title="Local MCP access"]');
-        await click("dialog button.soft:nth-child(" + index + ")");
+        await click('header button[title="Connect an agent or manage local MCP access"]');
+        await mcpTab("Access");
+        await click("dialog button.mcp-choice[aria-pressed]:nth-child(" + index + ")");
+        expect(
+          document.querySelector(
+            "dialog button.mcp-choice[aria-pressed=true]:nth-child(" + index + ")",
+          ),
+        ).toBeTruthy();
+        await click('dialog button[aria-label="Close"]');
       };
       await access(1);
       expect((await read()).direct).toBe(false);
@@ -905,8 +1021,12 @@ it(
       expect((await read()).direct).toBe(true);
       const write = Promise.withResolvers();
       saveAccess.mockReturnValueOnce(write.promise);
-      await access(1);
-      const dialog = document.querySelector('dialog[aria-label="Local MCP access"]');
+      await click('header button[title="Connect an agent or manage local MCP access"]');
+      const dialog = document.querySelector('dialog[aria-label="Model Context Protocol"]');
+      expect(dialog.querySelector('[role="tab"][aria-selected="true"]').textContent).toContain(
+        "Access",
+      );
+      await click(".mcp-setup button[aria-pressed]:first-child");
       const cancel = new Event("cancel", { cancelable: true });
       await act(async () => {
         dialog.dispatchEvent(cancel);
@@ -925,8 +1045,9 @@ it(
       await settle();
       expect(dialog.querySelector('[role="alert"]').textContent).toContain("previous setting");
       await expectBusy();
-      await click("dialog button.soft:nth-child(1)");
+      await click(".mcp-setup button[aria-pressed]:first-child");
       expect(mcpAlways).toBe(false);
+      await click('dialog button[aria-label="Close"]');
       expect((await read()).direct).toBe(false);
       await access(3);
       expect(mcpAlways).toBe(true);
