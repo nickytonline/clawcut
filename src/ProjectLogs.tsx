@@ -1,3 +1,4 @@
+import { useLocalCommand } from "./useLocalCommand";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Copy, Download, Eraser, ShieldCheck } from "lucide-react";
 import { useState } from "react";
@@ -110,7 +111,7 @@ export function ProjectLogs({ id }: { id: string }) {
   const [denials, filter] = useState(false);
   const [includeText, include] = useState(false);
   const [showChat, setShowChat] = useState(false);
-  const save = useMutation({
+  const save = useLocalCommand({
     mutationFn: async () =>
       z.boolean().parse(await window.desktop.invoke("exportLogs", { id, denials, includeText })),
   });
@@ -136,7 +137,7 @@ export function ProjectLogs({ id }: { id: string }) {
   const entries = (logs.data?.entries ?? []).filter(
     (item) => !denials || item.event.endsWith(".denied"),
   );
-  const copy = useMutation({
+  const copy = useLocalCommand({
     mutationFn: () => navigator.clipboard.writeText(JSON.stringify(entries, null, 2)),
   });
   const clear = useMutation({
@@ -252,7 +253,7 @@ export function OpenShellLogs({ id }: { id: string }) {
   const stream = logs.data?.stream;
   const rows = stream?.lines.filter((row) => !denials || row.denied) ?? [];
   const unavailable = logs.isError || logs.data?.status === "unavailable";
-  const save = useMutation({
+  const save = useLocalCommand({
     mutationFn: async () =>
       z.boolean().parse(
         await window.desktop.invoke("exportOpenShellLogs", {

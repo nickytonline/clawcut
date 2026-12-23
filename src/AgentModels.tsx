@@ -1,3 +1,4 @@
+import { useLocalCommand } from "./useLocalCommand";
 import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { Tabs } from "@base-ui/react/tabs";
@@ -144,8 +145,7 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
 function useChatGPTSignIn(id: string) {
   const client = useQueryClient();
   const models = useChatGPTModels(id);
-  const { mutateAsync: launch } = useMutation({
-    retry: false,
+  const { mutateAsync: launch } = useLocalCommand({
     mutationFn: async () =>
       z
         .int()

@@ -1,4 +1,5 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocalCommand } from "./useLocalCommand";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ActorRefFrom } from "xstate";
 import type { Clip } from "./model";
 import { isFileAction } from "./project-files";
@@ -20,7 +21,7 @@ export function useProjectCommands({ id, operations, runFileCommand, stop, show,
   const desktop = window.desktop;
   const client = useQueryClient();
   const folders = useFolderSettings();
-  const logs = useMutation({
+  const logs = useLocalCommand({
     mutationKey: ["showLogs", id],
     mutationFn: ({ action, id }: { action: "logs" | "openShellLogs"; id: string }) =>
       desktop.invoke(action === "logs" ? "showLogs" : "showOpenShellLogs", { id }),

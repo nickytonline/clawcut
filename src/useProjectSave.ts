@@ -1,3 +1,4 @@
+import { useLocalCommand } from "./useLocalCommand";
 import { useDeviceSettings, updateSettingsCache } from "./settings-query";
 import { sessionId } from "./desktop-ipc";
 import { useEffect } from "react";
@@ -21,13 +22,10 @@ export function useProjectSave(
       z.literal(enabled).parse(await window.desktop.invoke("setAutosave", { enabled })),
     onSuccess: (enabled) => updateSettingsCache(client, { autosave: enabled }),
   });
-  const { mutate: reportDirty } = useMutation({
-    gcTime: 0,
+  const { mutate: reportDirty } = useLocalCommand({
     mutationFn: (input: DesktopCommands["dirty"]["input"]) => window.desktop.invoke("dirty", input),
   });
-  const { mutateAsync: write } = useMutation({
-    gcTime: 0,
-    retry: false,
+  const { mutateAsync: write } = useLocalCommand({
     mutationFn: (input: DesktopCommands["save"]["input"]) => window.desktop.invoke("save", input),
   });
   const [state, send, actor] = useMachine(projectSave, {

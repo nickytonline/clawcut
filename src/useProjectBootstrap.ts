@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useLocalCommand } from "./useLocalCommand";
 import { useMachine } from "@xstate/react";
 import { openedProject } from "./project-files";
 import type { Project } from "./model";
@@ -12,9 +12,7 @@ export function useProjectBootstrap(
   fail: (error: unknown) => void,
 ) {
   const desktop = window.desktop;
-  const { mutateAsync: load } = useMutation({
-    gcTime: 0,
-    retry: false,
+  const { mutateAsync: load } = useLocalCommand({
     mutationFn: async () => starter.parse(await desktop.invoke("bootstrap")),
   });
   return useMachine(projectOperation, {
