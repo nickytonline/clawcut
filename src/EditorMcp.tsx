@@ -1,20 +1,12 @@
 import { appearanceLabels, currentAppearance, setAppearance } from "./appearance";
 import type { Playhead } from "./TimelinePreview";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  allowDomain,
-  clearAnnotations,
-  setTheme,
-  videoExport,
-  openProject,
-  createProject,
-  editorCall,
-  proposeComposition,
-  proposeClipEdit,
-} from "./editor-tools";
+import { useMachine } from "@xstate/react";
+import { access, packet, mcpReview } from "./mcp-review";
+import type { Access, Review } from "./mcp-review";
 import {
   projectSchema,
   applyRenderedClip,
@@ -23,7 +15,6 @@ import {
   defaultCaptionSource,
   compile,
   assetSchema,
-  imagePreview,
   fps,
   prepareReply,
   validAction,
@@ -32,63 +23,10 @@ import {
 import type { Project, EditorAction, ExportOptions, ExportResolution } from "./model";
 import { OpeningComparison } from "./OpeningComparison";
 import { CompositionReview } from "./CompositionReview";
-import { compositionPreview, validSceneSources } from "./composition";
-import type { CompositionPreview } from "./composition";
+import { validSceneSources } from "./composition";
 import { AudioReview } from "./AudioReview";
 import { planAudio } from "./audio";
 import { Modal } from "./ui";
-
-const packet = z.strictObject({
-  request: z.uuid(),
-  session: z.uuid(),
-  revision: z.uuid().optional(),
-  call: z.union([
-    editorCall,
-    proposeComposition,
-    proposeClipEdit,
-    clearAnnotations,
-    setTheme,
-    videoExport,
-    allowDomain,
-    openProject,
-    createProject,
-    z.strictObject({
-      name: z.literal("review_upload"),
-      arguments: z.strictObject({
-        name: assetSchema.shape.name,
-        preview: z.union([
-          imagePreview,
-          imagePreview.extend({ kind: z.literal("video"), frames: assetSchema.shape.frames }),
-          z.strictObject({
-            kind: z.literal("audio"),
-            frames: assetSchema.shape.frames,
-            width: z.literal(0),
-            height: z.literal(0),
-          }),
-        ]),
-        expires: z.int(),
-      }),
-    }),
-  ]),
-});
-type Review = {
-  revision: string;
-  request: string;
-  call: Exclude<
-    z.infer<typeof packet>["call"],
-    { name: "get_editor_state" | "create_project" | "open_project" }
-  >;
-  next?: Project;
-  warning?: string;
-  options?: ExportOptions;
-};
-
-const access = {
-  review: "Review",
-  session: "This session",
-  always: "Always allow",
-};
-type Access = keyof typeof access;
 
 const scope = (
   <p className="mt-2 text-xs text-(--secondary)">
@@ -132,18 +70,22 @@ export function EditorMcp({
   unsaved: boolean;
 }) {
   const client = useQueryClient();
-  const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<Access>("review");
   const [choosing, setChoosing] = useState(false);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState<Review>();
-  const [rendering, setRendering] = useState(false);
-  const [sequence, setSequence] = useState<CompositionPreview>();
-  const [rendered, setRendered] = useState(false);
-  const [ready, setReady] = useState(false);
-  const previewRequest = useRef<string | undefined>(undefined);
-  const occupied = useRef(false);
+  const [state, send, actor] = useMachine(
+    mcpReview.provide({
+      actions: { showAccess: () => setChoosing(true), accessSaved: () => setChoosing(false) },
+    }),
+    { input: session },
+  );
+  const { mode, pending, error, sequence } = state.context;
+  const loading = state.matches("loading");
+  const working = state.hasTag("working");
+  const rendering = state.matches("rendering");
+  const rendered =
+    pending?.call.name === "propose_clip_edit" &&
+    (state.matches("loadingFrames") || state.matches("ready") || state.matches("applying"));
+  const ready = state.matches("ready");
+  const onReady = useCallback((ready: boolean) => send({ type: "FRAMES", ready }), [send]);
   const current = useRef<string | undefined>(undefined);
   const direct = mode !== "review";
   useLayoutEffect(() => {
@@ -152,49 +94,14 @@ export function EditorMcp({
       current.current = undefined;
     };
   }, [revision, busy]);
-  useLayoutEffect(() => {
-    let active = true;
-    void window.desktop
-      .invoke("settings")
-      .then((value) => {
-        if (active && z.object({ mcpAlways: z.literal(true) }).safeParse(value).success) {
-          setMode("always");
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [session]);
-  useLayoutEffect(() => {
-    if (pending?.call.name !== "review_upload") {
-      return;
-    }
-    const timeout = setTimeout(
-      () => setError("Media review expired. Request a new import."),
-      Math.max(0, pending.call.arguments.expires - Date.now()),
-    );
-    return () => clearTimeout(timeout);
-  }, [pending]);
-
   function dismiss() {
-    if (working) {
+    if (!actor.getSnapshot().can({ type: "DISMISS" })) {
       return;
     }
     if (
       pending?.call.name === "propose_clip_edit" ||
       pending?.call.name === "propose_composition"
     ) {
-      setSequence(undefined);
-      previewRequest.current = undefined;
-      setRendering(false);
-      setRendered(false);
-      setReady(false);
       void window.desktop
         .invoke("dismissClipEdit", { id: session, request: pending.request })
         .catch(() => {});
@@ -209,73 +116,10 @@ export function EditorMcp({
         .invoke("dismissMcpUpload", { id: session, request: pending.request })
         .catch(() => {});
     }
-    occupied.current = false;
-    setPending(undefined);
-    setChoosing(false);
-    setError("");
-  }
-
-  async function changeAccess(next: Access) {
-    setError("");
-    if ((next === "always") !== (mode === "always")) {
-      setWorking(true);
-      try {
-        const allow = next === "always";
-        const result = await window.desktop.invoke("setMcpAlways", { id: session, allow });
-        if (result !== allow) {
-          throw Error();
-        }
-      } catch {
-        setChoosing(true);
-        setError("Could not save MCP access. Your previous setting still applies.");
-        return;
-      } finally {
-        setWorking(false);
-      }
-    }
-    setMode(next);
+    send({ type: "DISMISS" });
     setChoosing(false);
   }
 
-  async function renderClip(item: Review) {
-    if (
-      (item.call.name !== "propose_clip_edit" && item.call.name !== "propose_composition") ||
-      previewRequest.current
-    ) {
-      return;
-    }
-    previewRequest.current = item.request;
-    setRendering(true);
-    try {
-      const composing = item.call.name === "propose_composition";
-      const value = await window.desktop.invoke(
-        composing ? "previewComposition" : "previewClipEdit",
-        {
-          id: session,
-          project,
-          request: item.request,
-          edit: item.call.arguments,
-        },
-      );
-      if (previewRequest.current === item.request) {
-        if (composing) {
-          setSequence(compositionPreview.parse(value));
-        } else {
-          setRendered(z.literal(true).parse(value));
-        }
-      }
-    } catch {
-      if (previewRequest.current === item.request) {
-        setError(
-          "Couldn’t prepare this edit. Check OpenShell or ask the client for a revised edit.",
-        );
-      }
-    } finally {
-      if (previewRequest.current === item.request) {
-        setRendering(false);
-      }
-    }
-  }
   async function apply(item: Review, replace?: boolean) {
     if (item.call.name === "allow_domain") {
       const status = z
@@ -384,7 +228,7 @@ export function EditorMcp({
         respond({ error: "stale" });
         return;
       }
-      if (occupied.current || busy || choosing || working || loading) {
+      if (!actor.getSnapshot().matches("idle") || busy || choosing) {
         respond({ error: "busy" });
         return;
       }
@@ -450,7 +294,7 @@ export function EditorMcp({
             return;
           }
           const action = call.name === "open_project" ? "open" : "create";
-          occupied.current = true;
+          send({ type: "DIRECT" });
           void switchByPath(call.arguments.path, action)
             .then(
               (id) =>
@@ -463,7 +307,7 @@ export function EditorMcp({
             )
             .catch(() => {})
             .finally(() => {
-              occupied.current = false;
+              send({ type: "DONE" });
             });
           return;
         } else if (call.name === "clear_annotations") {
@@ -485,13 +329,13 @@ export function EditorMcp({
             ? cardDurationWarning(project, next, call.arguments.edits)
             : undefined;
         const item = { call, next, revision, request, warning, options };
-        occupied.current = true;
         if (
           direct &&
           !warning &&
           call.name !== "propose_clip_edit" &&
           call.name !== "propose_composition"
         ) {
+          send({ type: "DIRECT" });
           void apply(item)
             .then(
               (value) => respond(skipped ? { ...value, skipped } : value),
@@ -506,11 +350,11 @@ export function EditorMcp({
                 }),
             )
             .finally(() => {
-              occupied.current = false;
+              send({ type: "DONE" });
             });
           return;
         }
-        setPending(item);
+        send({ type: "REVIEW", item });
         respond({
           status: "pending_review",
           ...(skipped ? { skipped } : null),
@@ -555,7 +399,7 @@ export function EditorMcp({
                   className="soft"
                   aria-pressed={mode === key}
                   disabled={working}
-                  onClick={() => void changeAccess(key)}
+                  onClick={() => send({ type: "ACCESS", mode: key })}
                 >
                   {access[key]}
                 </button>
@@ -570,24 +414,9 @@ export function EditorMcp({
   const exporting = working && call.name === "export_video";
   const stale = !exporting && (busy || revision !== pending.revision);
   const disabled = stale || working || !!error;
-  async function approve(next: Access, replace?: boolean) {
-    if (!pending || disabled) {
-      return;
-    }
-    setWorking(true);
-    try {
-      await apply(pending, replace);
-      setSequence(undefined);
-      previewRequest.current = undefined;
-      setRendered(false);
-      setReady(false);
-      occupied.current = false;
-      setPending(undefined);
-      await changeAccess(next);
-    } catch {
-      setError("Could not apply this request. Dismiss it and try again.");
-    } finally {
-      setWorking(false);
+  function approve(next: Access, replace?: boolean) {
+    if (pending && !disabled) {
+      send({ type: "APPROVE", mode: next, apply: () => apply(pending, replace) });
     }
   }
   if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
@@ -654,7 +483,7 @@ export function EditorMcp({
               project={project}
               clipId={clipId}
               request={pending.request}
-              onReady={setReady}
+              onReady={onReady}
             />
           )}
           {sequence && !stale && (
@@ -687,7 +516,7 @@ export function EditorMcp({
                 type="button"
                 className="primary"
                 disabled={stale || rendering || !!error}
-                onClick={() => void renderClip(pending)}
+                onClick={() => send({ type: "PREVIEW", project })}
               >
                 Render preview
               </button>
