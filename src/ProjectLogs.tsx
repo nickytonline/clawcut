@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Copy, Download, Eraser, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useDesktopCommands } from "./useDesktopEvents";
 import { z } from "zod";
 
 const logTime = new Intl.DateTimeFormat(undefined, { timeStyle: "medium", hour12: false });
@@ -99,16 +100,11 @@ export function ProjectLogs({ id }: { id: string }) {
     refetchIntervalInBackground: true,
     retry: false,
   });
-  const { refetch } = logs;
-  useEffect(
-    () =>
-      window.desktop.listen((action) => {
-        if (action === "refreshLogs") {
-          void refetch();
-        }
-      }),
-    [refetch],
-  );
+  useDesktopCommands((action) => {
+    if (action === "refreshLogs") {
+      void logs.refetch();
+    }
+  });
   const check = useMutation({
     mutationFn: async () =>
       z.boolean().parse(await window.desktop.invoke("checkIsolation", { id })),
@@ -130,7 +126,7 @@ export function ProjectLogs({ id }: { id: string }) {
         check.reset();
         save.reset();
         copy.reset();
-        await refetch();
+        await logs.refetch();
       }
     },
   });

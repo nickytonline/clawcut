@@ -1,13 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useState,
-  useEffect,
-  useEffectEvent,
-  useCallback,
-  useMemo,
-  useRef,
-} from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
@@ -48,7 +39,6 @@ import {
   Settings,
 } from "lucide-react";
 import {
-  mediaJob,
   linkedPair,
   updateClip,
   unlink,
@@ -79,7 +69,7 @@ import {
 } from "./model";
 import type { Project, Clip, Asset, CardAsset, LibraryAsset, EditorAction } from "./model";
 import { ExportForm } from "./ExportForm";
-import { Button, Modal, Divider, SeekButton, isElement } from "./ui";
+import { Button, Modal, Divider, SeekButton } from "./ui";
 import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
 import { HistoryView } from "./HistoryView";
 import { Library, RenameAssetForm } from "./Library";
@@ -99,6 +89,9 @@ import { projectOperation, operationLabels } from "./project-operation";
 import { dialogEvent, editorDialog } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
 import { playback } from "./playback";
+import { shortcuts, useEditorShortcuts } from "./useEditorShortcuts";
+import { useDesktopCommands, useMediaJobEvents } from "./useDesktopEvents";
+import { useProjectBootstrap } from "./useProjectBootstrap";
 import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
@@ -138,20 +131,6 @@ function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings>
   );
 }
 
-const keys: Record<string, string> = {
-  s: "split",
-  n: "note",
-  m: "beat",
-  Enter: "clip",
-  Backspace: "delete",
-  Delete: "delete",
-  ArrowLeft: "back",
-  ArrowRight: "forward",
-  " ": "play",
-  Home: "home",
-  End: "end",
-  "?": "shortcuts",
-};
 const errorDetails = z.object({
   message: z.string(),
   issues: z.array(z.object({ message: z.string() })).optional(),
@@ -236,7 +215,6 @@ export function Editor() {
   // During playback and scrubbing only the preview and time displays follow each desktop frame.
   const at =
     useStore(clock, (frame) => (id && mode !== "paused" ? undefined : frame)) ?? clock.getState();
-  const bootstrapped = useRef(false);
   const [reviewState, sendReview, review] = useMachine(agentReview);
   // Undo and redo restore the original objects. Associate the resulting
   // snapshot with its review without writing chat IDs into the project.
@@ -275,16 +253,7 @@ export function Editor() {
     setAt(Math.max(0, Math.min(frame, next.duration - 1)));
     sendReview(reviewing ? { type: "ORIGINAL" } : { type: "PREVIEW", frame: previous });
   }
-  useEffect(() => {
-    if (id) {
-      return desktop?.onMediaJob?.((value) => {
-        const event = mediaJob.safeParse(value);
-        if (event.success && event.data.session === id) {
-          sendReview({ type: "JOB", job: event.data });
-        }
-      });
-    }
-  }, [desktop, id, sendReview]);
+  useMediaJobEvents(id, review);
   const current = plan.clips.find(
     (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
   );
@@ -587,7 +556,7 @@ export function Editor() {
       setProjectsDirectory(settings.projectsDirectory);
       return;
     }
-    if (!id && !["new", "open", "bootstrap"].includes(action)) {
+    if (!id && !["new", "open"].includes(action)) {
       show("folder");
       return;
     }
@@ -631,7 +600,7 @@ export function Editor() {
         transition({ type: "CONTINUE" });
         // Discard only takes effect when reset installs a new project.
       }
-      if (action === "new" || action === "open" || action === "bootstrap") {
+      if (action === "new" || action === "open") {
         const result = z
           .object({ id: z.string(), project: projectSchema })
           .nullable()
@@ -789,7 +758,6 @@ export function Editor() {
         [
           "new",
           "open",
-          "bootstrap",
           "save",
           "import",
           "replace",
@@ -853,58 +821,9 @@ export function Editor() {
       fail(displayError(error_));
     }
   }
-  const onCommand = useEffectEvent(command);
-  const bootstrap = useEffectEvent(() => {
-    void files("bootstrap").catch((error_: unknown) => fail(displayError(error_)));
-  });
-  useEffect(() => {
-    function key(e: KeyboardEvent) {
-      const target = isElement(e.target) ? e.target : null;
-      if (
-        e.defaultPrevented ||
-        modal ||
-        target?.closest('dialog, [role="menu"], input, textarea, select, [contenteditable=true]')
-      ) {
-        return;
-      }
-      if (e.key === "Escape") {
-        expand(false);
-        return;
-      }
-      if (target?.matches("button") && [" ", "Enter"].includes(e.key)) {
-        return;
-      }
-      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        if (!e.repeat) {
-          onCommand("scrubAudio");
-        }
-        return;
-      }
-      const action =
-        e.metaKey || e.ctrlKey
-          ? e.key.toLowerCase() === "z"
-            ? e.shiftKey
-              ? "redo"
-              : "undo"
-            : ""
-          : keys[e.key];
-      if (action) {
-        e.preventDefault();
-        onCommand(action);
-      }
-    }
-    window.addEventListener("keydown", key);
-    const cleanup = desktop?.listen(onCommand);
-    if (desktop && !bootstrapped.current) {
-      bootstrapped.current = true;
-      bootstrap();
-    }
-    return () => {
-      window.removeEventListener("keydown", key);
-      cleanup?.();
-    };
-  }, [desktop, modal]);
+  useEditorShortcuts(!!modal, command, () => expand(false));
+  useDesktopCommands(command);
+  useProjectBootstrap(operations, reset, (error) => fail(displayError(error)));
   const videoClips = p.clips.filter((c) => c.track === "video");
   const order = picked ? videoClips.indexOf(picked) : -1;
   const problem = error || external.error?.message || reports.error?.message;
@@ -1703,7 +1622,7 @@ export function Editor() {
         dialog(
           "Keyboard shortcuts",
           Object.entries({
-            ...keys,
+            ...shortcuts,
             "Shift + S": "toggle audio while scrubbing",
             "Shift + F10": "asset or timeline menu",
             F2: "rename focused asset",
