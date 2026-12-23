@@ -2,9 +2,16 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { mkdtemp, mkdir, rm, symlink, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { localModels, parseLocalDecision, resolveOpenShell } from "./openclaw.mjs";
+import { localModels, modelRequest, parseLocalDecision, resolveOpenShell } from "./openclaw.mjs";
 import { imageToolName } from "./media-mcp.mjs";
 afterEach(() => vi.unstubAllGlobals());
+
+it.each(["{", "null", "[]", '{"webChoice":"false"}', '{"question":42}'])(
+  "rejects malformed agent routing input %s",
+  (prompt) => {
+    expect(() => modelRequest(prompt, "test")).toThrow("Invalid agent prompt.");
+  },
+);
 
 it("drops an exact image link echo before authorization and rejects replacement arguments", () => {
   const url = "https://example.com/Photo.png?size=256";
