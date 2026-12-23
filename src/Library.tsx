@@ -554,6 +554,51 @@ function useAssetFilter(
   return { search, setSearch, type, setType, typeLabel, assets, current, select, toReveal };
 }
 
+function useAssetPlayback(
+  assets: Array<LibraryAsset>,
+  audioPreview: ComponentProps<typeof Library>["audioPreview"],
+  global: boolean,
+) {
+  const [preview, send] = useMachine(assetPreview);
+  const source = assets.find((a) => a.id === preview.context.id);
+  const stopPreview = !!preview.context.id && (!source || !audioPreview || audioPreview.playing);
+  useLayoutEffect(() => {
+    if (stopPreview) {
+      send({ type: "STOP" });
+    }
+  }, [stopPreview, send]);
+  const playingId = preview.hasTag("playing") ? preview.context.id : undefined;
+  const proxy = preview.matches("proxy");
+  function toggleAudio(id: string) {
+    audioPreview?.pauseTimeline();
+    if (preview.context.id !== id || preview.matches("failed")) {
+      send({ type: "PLAY", id });
+    } else {
+      send({ type: playingId ? "PAUSE" : "RESUME" });
+    }
+  }
+  if (source?.kind !== "audio" || !audioPreview || stopPreview) {
+    return { playingId, toggleAudio, player: null };
+  }
+  const player = preview.matches("failed") ? (
+    <p role="alert" className="mb-2 wrap-anywhere">
+      Couldn’t play {source.name}.
+    </p>
+  ) : (
+    <AssetAudio
+      key={source.id}
+      src={
+        "cut://" + audioPreview.session + "/" + (global ? "global/media/" + source.id : source.path)
+      }
+      paused={!playingId}
+      proxy={proxy}
+      end={() => send({ type: "STOP" })}
+      fail={() => send({ type: proxy ? "PROXY_ERROR" : "SOURCE_ERROR" })}
+    />
+  );
+  return { playingId, toggleAudio, player };
+}
+
 function AssetGrid({
   items,
   global,
@@ -585,16 +630,7 @@ function AssetGrid({
 }) {
   const { search, setSearch, type, setType, typeLabel, assets, current, select, toReveal } =
     useAssetFilter(items, reveal);
-  const [preview, send] = useMachine(assetPreview);
-  const source = assets.find((a) => a.id === preview.context.id);
-  const stopPreview = !!preview.context.id && (!source || !audioPreview || audioPreview.playing);
-  useLayoutEffect(() => {
-    if (stopPreview) {
-      send({ type: "STOP" });
-    }
-  }, [stopPreview, send]);
-  const playingId = preview.hasTag("playing") ? preview.context.id : undefined;
-  const proxy = preview.matches("proxy");
+  const { playingId, toggleAudio, player } = useAssetPlayback(assets, audioPreview, global);
   return (
     <>
       <div className="row p-3 gap-2">
@@ -636,29 +672,7 @@ function AssetGrid({
         </div>
       )}
       <div className="grow overflow-auto px-3">
-        {source &&
-          source.kind === "audio" &&
-          audioPreview &&
-          !stopPreview &&
-          (preview.matches("failed") ? (
-            <p role="alert" className="mb-2 wrap-anywhere">
-              Couldn’t play {source.name}.
-            </p>
-          ) : (
-            <AssetAudio
-              key={source.id}
-              src={
-                "cut://" +
-                audioPreview.session +
-                "/" +
-                (global ? "global/media/" + source.id : source.path)
-              }
-              paused={!playingId}
-              proxy={proxy}
-              end={() => send({ type: "STOP" })}
-              fail={() => send({ type: proxy ? "PROXY_ERROR" : "SOURCE_ERROR" })}
-            />
-          ))}
+        {player}
         <ContextMenu.Root
           onOpenChange={(open, details) => {
             if (!open) {
@@ -739,14 +753,7 @@ function AssetGrid({
                   <Button
                     className="preview-asset"
                     label={(playingId === a.id ? "Pause " : "Play ") + a.name}
-                    onClick={() => {
-                      audioPreview.pauseTimeline();
-                      if (preview.context.id !== a.id || preview.matches("failed")) {
-                        send({ type: "PLAY", id: a.id });
-                      } else {
-                        send({ type: playingId ? "PAUSE" : "RESUME" });
-                      }
-                    }}
+                    onClick={() => toggleAudio(a.id)}
                   >
                     {playingId === a.id ? (
                       <Pause fill="currentColor" />
