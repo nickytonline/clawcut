@@ -173,7 +173,13 @@ export function TimelinePreview({
   clock: Playhead;
   stop: () => void;
 }) {
-  const { stage, at, generation, failed, retry } = usePlaybackEngine(clock, plan, playing, stop);
+  const { stage, at, generation, failed, retry } = usePlaybackEngine(
+    id,
+    clock,
+    plan,
+    playing,
+    stop,
+  );
   const tracks = useMemo(() => previewTracks(plan), [plan]);
 
   const portrait = plan.width < plan.height;
@@ -183,7 +189,7 @@ export function TimelinePreview({
         .flatMap((track) => upcoming(track, at))
         .map((clip) => (
           <Source
-            key={generation + ":" + clip.id + ":" + clip.path}
+            key={id + ":" + generation + ":" + clip.id + ":" + clip.path}
             id={id}
             clip={clip}
             at={at}
