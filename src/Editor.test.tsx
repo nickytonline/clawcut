@@ -1881,6 +1881,19 @@ it("shares inline note selection with timeline flags and saves text and status i
     const flag = () => el.querySelector('.pin[aria-current="true"]');
     expect(active()).toBe(cards[1]);
     expect(flag()).toBe(flags[1]);
+    for (const value of ["addressed", "accepted"]) {
+      const status = cards[1].querySelector("select")!;
+      await act(async () => {
+        status.value = value;
+        status.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => cards[1].querySelector<HTMLButtonElement>('[type="submit"]')!.click());
+      expect(cards[1].querySelector("select")?.value).toBe(value);
+      expect(el.querySelector('dialog[aria-label="Note reopened"]')).toBeNull();
+      await act(async () => el.querySelector<HTMLButtonElement>('[aria-label^="Undo"]')!.click());
+      expect(cards[1].querySelector("select")?.value).toBe("open");
+      await act(async () => flags[1].click());
+    }
     const text = cards[1].querySelector("textarea")!;
     expect(document.activeElement).toBe(text);
     expect(text.value).toBe("Check the narration timing here.");
