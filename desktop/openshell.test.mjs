@@ -61,7 +61,8 @@ if (args.includes("exec")) {
         id:crypto.randomUUID(),auth:"Bearer "+crypto.randomUUID(),
         path:mode==="bad"?"https://untrusted.invalid/":"/mcp",body:"{}"
       });
-    } else send({turn,content:secret+msg.body});
+    } else if(mode==="http-error") send({turn,content:msg.status+" "+msg.body});
+    else send({turn,content:secret+msg.body});
   });
 }
 `,
@@ -113,6 +114,14 @@ it("keeps the same sandbox and routes each turn only to its temporary listener",
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
+it("relays the original HTTP failure status and body to the sandbox", async () => {
+  vi.stubGlobal("fetch", async () => new Response("Busy", { status: 503 }));
+  await fixture(async (sandbox) => {
+    await sandbox.ready;
+    expect(await sandbox.run(8111, new AbortController().signal)).toBe("503 Busy");
+  }, "http-error");
+});
+
 it.each(["missing", "bad-ready", "bad", "late"])(
   "fails closed on %s probe or packet",
   async (mode) => {
