@@ -1709,6 +1709,7 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
   const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-effect-"));
   const render = vi.spyOn(animation, "makeAnimation");
   try {
+    vi.stubEnv("CLAWCUT_OPENSHELL", process.execPath);
     shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
     const { id } = await shell.request(shell.event, "new");
     const p = sample();
@@ -1792,6 +1793,7 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     await expect(request("addAnimation")).rejects.toThrow("expired");
   } finally {
     render.mockRestore();
+    vi.unstubAllEnvs();
     await fs.rm(folder, { recursive: true, force: true });
   }
 });
