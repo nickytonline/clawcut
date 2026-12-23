@@ -1,5 +1,5 @@
 import type { Playhead } from "./TimelinePreview";
-import { useCallback, useState, useRef, useEffect } from "react";
+import { useCallback, useState, useRef, useEffect, useLayoutEffect } from "react";
 import type { ReactNode, RefObject } from "react";
 import { z } from "zod";
 import { Menu } from "@base-ui/react/menu";
@@ -51,7 +51,8 @@ import { CompositionReview } from "./CompositionReview";
 import { WebSources } from "./WebSources";
 import type { Asset, Project, EditorAction, EditorReply } from "./model";
 import { useStore } from "zustand";
-import { useSelector } from "@xstate/react";
+import { useMachine, useSelector } from "@xstate/react";
+import { sendReview } from "./send-review";
 import type { AgentReview } from "./agent-review";
 import { Button, Modal } from "./ui";
 import { SkillDraftReview, useProjectSkills } from "./ProjectSkills";
@@ -143,8 +144,11 @@ export function Agent({
   save: () => void;
 }) {
   const { choice, preference, saveChoice, selectModel } = modelPreference;
-  const [text, setText] = useState(""),
-    [inspect, setInspect] = useState(false);
+  const [text, setText] = useState("");
+  const [disclosure, notify] = useMachine(sendReview);
+  const inspect = disclosure.hasTag("inspecting");
+  const confirming = disclosure.hasTag("confirming");
+  const sharingOpen = disclosure.hasTag("sharing");
   const [directSend, setDirectSend] = useState(() => {
     try {
       return localStorage.getItem(directSendKey) !== "false";
@@ -153,19 +157,13 @@ export function Agent({
       return false;
     }
   });
-  const [confirming, setConfirming] = useState(false);
-  // A context preview or send confirmation belongs to the model it named.
-  const [sharingOpen, setSharingOpen] = useState(false);
   const sharing = useMediaNameSharing(id);
   const shareNames = sharing.scope !== "off" && project.assets.length > 0;
-  const [previousChoice, setPreviousChoice] = useState(choice);
-  if (previousChoice !== choice) {
-    setPreviousChoice(choice);
-    setSharingOpen(false);
-    sharing.clearOnce();
-    setInspect(false);
-    setConfirming(false);
-  }
+  const clearOnce = sharing.clearOnce;
+  useLayoutEffect(() => {
+    notify({ type: "MODEL_CHANGED" });
+    clearOnce();
+  }, [choice, notify, clearOnce]);
   const agent = useQuery({
     queryKey: ["agentStatus", id],
     enabled: Boolean(id),
@@ -231,14 +229,14 @@ export function Agent({
   const [dragging, setDragging] = useState(false);
   function attach(asset?: Asset) {
     setReferenceId(asset?.id);
-    setConfirming(false);
+    notify({ type: "EDIT" });
     composer.current?.focus();
   }
   const historyIndex = useRef<number | undefined>(undefined);
   const prefix = text.trim() ? text + "\n" : "";
   const remaining = promptLimit - prefix.length;
   function changeDraft(value: string) {
-    setConfirming(false);
+    notify({ type: "EDIT" });
     historyIndex.current = undefined;
     setText(value);
   }
@@ -260,7 +258,7 @@ export function Agent({
       changeDraft("");
     } else {
       historyIndex.current = index;
-      setConfirming(false);
+      notify({ type: "EDIT" });
       setText(history[index].question);
     }
     return true;
@@ -640,7 +638,7 @@ export function Agent({
       return;
     }
     if (!localOnly && remote && !directSend && !(confirmed && confirming)) {
-      setConfirming(true);
+      notify({ type: "REVIEW" });
       return;
     }
     const request = uid();
@@ -648,7 +646,7 @@ export function Agent({
       return;
     }
     const requestFrame = clock.getState();
-    setInspect(false);
+    notify({ type: "SENT" });
     setError("");
     // The previous proposal stays in history as unapplied. Only the new
     // response can become a proposal, always relative to the live project.
@@ -1205,7 +1203,7 @@ export function Agent({
             aria-haspopup="dialog"
             aria-label="Sharing & send options"
             title="Sharing & send options"
-            onClick={() => setSharingOpen(true)}
+            onClick={() => notify({ type: "SHARING" })}
           >
             <Cloud />
             <span>
@@ -1332,7 +1330,7 @@ export function Agent({
             aria-label="Timeline context"
             title="Timeline context"
             aria-expanded={remote ? inspect : undefined}
-            onClick={() => setInspect(!inspect)}
+            onClick={() => notify({ type: "INSPECT" })}
           >
             <ListVideo /> <span>Timeline context</span>
           </button>
@@ -1548,7 +1546,7 @@ export function Agent({
                 type="button"
                 className="soft"
                 onClick={() => {
-                  setConfirming(false);
+                  notify({ type: "EDIT" });
                   composer.current?.focus();
                 }}
               >
@@ -1625,7 +1623,7 @@ export function Agent({
         </Modal>
       )}
       {sharingOpen && remote && !localOnly && !unavailable && (
-        <Modal title="Sharing & send options" close={() => setSharingOpen(false)}>
+        <Modal title="Sharing & send options" close={() => notify({ type: "CLOSE" })}>
           <div className="sharing-details">
             <h3>
               {destination} · {model}
@@ -1664,7 +1662,7 @@ export function Agent({
                   checked={directSend}
                   disabled={task.isPending}
                   onChange={(e) => {
-                    setConfirming(false);
+                    notify({ type: "EDIT" });
                     setDirectSend(e.target.checked);
                     try {
                       localStorage.setItem(directSendKey, String(e.target.checked));
@@ -1688,7 +1686,7 @@ export function Agent({
                   value={sharing.scope}
                   disabled={task.isPending || sharing.pending || !id}
                   onChange={(e) => {
-                    setConfirming(false);
+                    notify({ type: "EDIT" });
                     sharing.change(e.target.value);
                   }}
                 >
@@ -1727,7 +1725,7 @@ export function Agent({
               )}
             </div>
             <div className="mt-5 flex justify-end">
-              <button type="button" className="primary" onClick={() => setSharingOpen(false)}>
+              <button type="button" className="primary" onClick={() => notify({ type: "CLOSE" })}>
                 Done
               </button>
             </div>
@@ -1735,7 +1733,7 @@ export function Agent({
         </Modal>
       )}
       {!remote && inspect && (
-        <Modal title="Timeline context" close={() => setInspect(false)}>
+        <Modal title="Timeline context" close={() => notify({ type: "INSPECT" })}>
           {webChoice && (
             <>
               <h3>Web tool selection</h3>

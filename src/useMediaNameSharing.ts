@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { z } from "zod";
 
 export function useMediaNameSharing(id?: string) {
   const client = useQueryClient();
   const key = ["mediaNameSharing", id];
   const [once, setOnce] = useState(false);
+  const clearOnce = useCallback(() => setOnce(false), []);
   const saved = useQuery({
     queryKey: key,
     enabled: !!id,
@@ -27,7 +28,7 @@ export function useMediaNameSharing(id?: string) {
     pending,
     error: save.isError || saved.isError,
     retry: () => (save.isError ? save.mutate(save.variables) : void saved.refetch()),
-    clearOnce: () => setOnce(false),
+    clearOnce,
     change(value: string) {
       setOnce(value === "once");
       const enabled = value === "project";
