@@ -1,10 +1,68 @@
-import { useEffect, useState } from "react";
+import { useMachine } from "@xstate/react";
+import { assign, setup } from "xstate";
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Pause, Play, StepBack, StepForward } from "lucide-react";
 import { z } from "zod";
 import { fps, time } from "./model";
 import type { Project, Reply } from "./model";
 import { Button } from "./ui";
+
+type PlayerEvent =
+  | { type: "FRAMES"; count: number }
+  | { type: "PAGE"; start: number }
+  | { type: "SEEK"; index: number }
+  | { type: "SPEED"; speed: number }
+  | { type: "TOGGLE" };
+
+const comparisonPlayer = setup<
+  { start: number; index: number; count: number; speed: number },
+  PlayerEvent
+>({})
+  .extend({ delays: { frame: ({ context }) => 1000 / (context.speed * fps) } })
+  .createMachine({
+    context: { start: 0, index: 0, count: 0, speed: 0.25 },
+    initial: "loading",
+    on: {
+      PAGE: {
+        target: ".loading",
+        actions: assign({ start: ({ event }) => event.start, index: 0, count: 0 }),
+      },
+      FRAMES: [
+        {
+          guard: ({ event }) => event.count > 0,
+          target: ".paused",
+          actions: assign({ count: ({ event }) => event.count }),
+        },
+        { target: ".loading", actions: assign({ count: 0, index: 0 }) },
+      ],
+      SPEED: { actions: assign({ speed: ({ event }) => event.speed }) },
+    },
+    states: {
+      loading: {},
+      paused: {
+        on: { TOGGLE: "playing", SEEK: { actions: assign({ index: ({ event }) => event.index }) } },
+      },
+      playing: {
+        after: {
+          frame: {
+            target: "playing",
+            reenter: true,
+            actions: assign({ index: ({ context }) => (context.index + 1) % context.count }),
+          },
+        },
+        on: {
+          TOGGLE: "paused",
+          SEEK: { target: "paused", actions: assign({ index: ({ event }) => event.index }) },
+          SPEED: {
+            target: "playing",
+            reenter: true,
+            actions: assign({ speed: ({ event }) => event.speed }),
+          },
+        },
+      },
+    },
+  });
 
 export function OpeningComparison({
   session,
@@ -23,10 +81,9 @@ export function OpeningComparison({
   request?: string;
   onReady?: (ready: boolean) => void;
 }) {
-  const [start, setStart] = useState(0);
-  const [index, setIndex] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(0.25);
+  const [player, send] = useMachine(comparisonPlayer);
+  const { start, index, speed } = player.context;
+  const playing = player.matches("playing");
   const preview = useQuery({
     queryKey: ["openingComparison", session, project, clipId, frames, edits, request, start],
     queryFn: async () =>
@@ -57,24 +114,18 @@ export function OpeningComparison({
   });
   const count = preview.data?.length ?? 0;
   useEffect(() => {
+    send({ type: "FRAMES", count });
+  }, [send, count, start]);
+  useEffect(() => {
     onReady?.(count > 0);
   }, [onReady, count]);
-  useEffect(() => {
-    if (!playing || !count) {
-      return;
-    }
-    const timer = window.setInterval(() => setIndex((i) => (i + 1) % count), 1000 / (speed * fps));
-    return () => window.clearInterval(timer);
-  }, [playing, count, speed]);
-  function seek(frame: number) {
-    setPlaying(false);
-    setIndex(frame);
+  function seek(index: number) {
+    send({ type: "SEEK", index });
   }
   const clip = project.clips.find((c) => c.id === clipId);
   const asset = project.assets.find((a) => a.id === clip?.asset);
   function page(n: number) {
-    seek(0);
-    setStart(n);
+    send({ type: "PAGE", start: n });
   }
   const description = request
     ? "Custom edit · 720p"
@@ -142,7 +193,7 @@ export function OpeningComparison({
         </Button>
         <Button
           label={playing ? "Pause comparison" : "Play comparison"}
-          onClick={() => setPlaying(!playing)}
+          onClick={() => send({ type: "TOGGLE" })}
         >
           {playing ? <Pause /> : <Play />}
         </Button>
@@ -166,7 +217,7 @@ export function OpeningComparison({
         <select
           aria-label="Comparison speed"
           value={speed}
-          onChange={(e) => setSpeed(Number(e.target.value))}
+          onChange={(e) => send({ type: "SPEED", speed: Number(e.target.value) })}
         >
           {[0.25, 0.5, 1].map((n) => (
             <option key={n} value={n}>

@@ -52,6 +52,13 @@ it.each([
       await show(30);
       expect(viewport.querySelector("img")?.alt).toContain("frame 0");
       expect(button.disabled).toBe(false);
+      await act(async () =>
+        el.querySelector<HTMLButtonElement>('[aria-label="Play comparison"]')!.click(),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(140);
+      });
+      expect(viewport.querySelector("img")?.alt).toContain("frame 1");
       await act(async () => button.click());
       expect(invoke).toHaveBeenLastCalledWith(
         "compareClip",
@@ -65,6 +72,10 @@ it.each([
       expect(el.textContent).toContain("Frames 30–34 of 35");
       await show(5);
       expect(viewport.querySelector("img")?.alt).toContain("frame 30");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(slider.value).toBe("0");
       expect(slider.max).toBe("4");
       expect(slider.matches(":disabled")).toBe(false);
       expect(next().disabled).toBe(true);
