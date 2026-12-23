@@ -1,6 +1,46 @@
-# Working on Claw Cut
+# Working on Clawcut
 
-Claw Cut is a video editor for narrated work demos, with agentic workflows as a first-class way to help assemble and revise a video. Read [docs/PRD.md](docs/PRD.md) before making product or implementation decisions.
+Clawcut is a video editor for narrated work demos, with agentic workflows as a first-class way to help assemble and revise a video. Read [docs/PRD.md](docs/PRD.md) before making product or implementation decisions.
+
+## Start here
+
+Run commands at the repository root. Check `git status --short --branch` first.
+Keep existing work intact and stage only the files or hunks for your task.
+The desktop app has been tested on macOS only.
+
+- **Existing checkout.** Check `mise current`, `ffprobe -version` and `.venv/bin/python3 -c 'import PIL'`. Use `mise exec -- npm run dev` when dependencies are ready.
+- **First desktop run.** Install mise and FFmpeg (`brew install mise ffmpeg`). Review [mise.toml](mise.toml) and use `mise trust` if prompted. Run `./setup --dev`. It installs the pinned runtimes, prepares the Python environment, replaces `node_modules` with `npm ci` and launches Electron. Skip the OpenShell prompt for editor-only work. Quit Electron to stop the server.
+- **Headless checks.** For a fresh checkout without a GUI, follow the [app workflow](.github/workflows/app.yml). With mise and FFmpeg installed, run the following once.
+
+```sh
+mise install
+mise exec -- npm ci --ignore-scripts
+mise exec -- python3 -m venv .venv
+.venv/bin/python3 -m pip install -r requirements.txt
+```
+
+The headless path skips Electron installation and the commit hook. Run
+`./setup --dev` when you need the desktop. Use the project-local Vite+
+binary and the versions in mise.toml. Avoid changing pins to suit a shell.
+
+## Pick the right workflow
+
+| Task | Entry point |
+| --- | --- |
+| Renderer layout | `mise exec -- npm run dev:web` runs the temporary browser sample. Verify desktop media, Agent and MCP behavior in Electron. |
+| Desktop and IPC | Start in `desktop/main.mjs` and `desktop/preload.cjs`. Use a disposable project with synthetic assets. The editor reopens the last project and autosaves edits. |
+| Editing and rendering | Start with `src/model.ts`, `src/Editor.tsx` and `backend/media.py`. Keep frame math, preview and export aligned. |
+| Built-in OpenClaw | Start Docker and Ollama. Follow [OpenShell setup](docs/openclaw.md#openshell-setup). Run `mise exec -- npm run setup:openclaw` to rebuild sandbox images when needed. Open a saved project and check Agent readiness. |
+| External editor MCP | Use [the client guide](docs/editor-mcp.md). Keep one editor open. Connect to `out/clawcut-mcp` in development or `out/production/Contents/Helpers/clawcut-mcp` after a production build. Reconnect after a rebuild. Start with `get_editor_state` and refresh the revision before each write. |
+| Production build | `mise exec -- npm run build` checks Docker, OpenShell and both images, then builds in the checkout. `mise exec -- npm start` rebuilds and launches. Distribution packaging remains open. |
+
+## Verify the change
+
+- Run the smallest relevant test first. For focused renderer or desktop tests, run `mise exec -- npm run build:desktop` once, then `mise exec -- node_modules/.bin/vp test run <test-file>`. Rebuild after changing shared model sources or the Go adapter.
+- For code changes, run `mise exec -- npm run check` and `mise exec -- npm test`. The default suite includes Vitest and Python tests using synthetic media. It needs neither Docker nor a model.
+- For agent behavior, use `mise exec -- npm run test:conversation`. For live sandbox or provider tests, see [integration checks](CONTRIBUTING.md#openshell-integration-tests). Report any checks you could not run.
+- For local MCP, start with `desktop/mcp-adapter.test.mjs`, `desktop/mcp-socket.test.mjs`, `src/McpSetup.test.ts` and `desktop/editor-mcp.test.jsx`. The last uses a real stdio client. Run `mise run mcp:check` for Go changes.
+- For documentation, check relative links, anchors, screenshots and command names against [setup](setup) and [package.json](package.json). Run `git diff --cached --check` and inspect the staged diff before committing.
 
 ## Product direction
 
@@ -18,7 +58,8 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 
 - Use Conventional Commits (`feat:`, `fix:`, `docs:`, and related types).
 - Always include a `Co-authored-by` trailer on every agent-assisted commit. For Codex, use `Co-authored-by: Codex (MODEL, EFFORT) <199175422+chatgpt-codex-connector[bot]@users.noreply.github.com>`. Replace the placeholders with the actual model and reasoning effort for that change. Omit any unverified detail. Preserve other co-authors and check the committed trailers before pushing.
-- Keep the PRD current as product decisions are made.
+- Keep the PRD current as product decisions are made. Keep [README.md](README.md) focused on getting started. Put user workflows in [FEATURES.md](FEATURES.md), technical detail in [docs](docs/) and contributor instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Capture screenshots from the running editor using sample projects. Check for usernames, absolute paths, private notes and account details before publishing. Use the live MCP Tools tab for discovery instead of duplicating the tool catalog.
 - Prefer small, inspectable changes that can be undone and reviewed.
 - Do not send footage, audio, or personal details to outside services.
 
@@ -40,7 +81,7 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 ## Frontend architecture
 
 - Use Vite+ with React and TypeScript for the single page application; use TanStack Router for route structure.
-- The editor workspace has an asset panel on the left, viewer in the center, OpenClaw agent panel on the right, and timeline at the bottom, with playback and timeline zoom controls.
+- Default to assets on the left, viewer in the center, OpenClaw on the right and timeline below. Preserve alternate layouts, playback and timeline zoom controls.
 - Use Tailwind CSS for styling and Lucide React for icons. Use accessible primitives for common controls while keeping the timeline and viewer custom.
 - Keep panels resizable; expose common playback and timeline actions as discoverable keyboard shortcuts. Show save, media-preparation, agent, and export status clearly.
 - Keep timeline editing frame-accurate, with visible timecode, frame stepping, snapping, drag-in assets, and undo/redo that covers agent edits.
@@ -48,10 +89,10 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 - Timeline notes are context for the agent: it should be able to read them and make targeted edits in response to a note or direct request.
 - Keep voice and music on independent audio tracks. V1 includes keeping, muting or extracting embedded audio. Extracted audio belongs on a separate Clip audio track, linked to its video by default until the person unlinks it.
 - Use Vite+ tooling, including Vitest, Oxlint, and Oxfmt.
-- Validate project, API, and agent-tool data at runtime. Valibot versus Zod is undecided; follow the PRD until that choice is made.
-- Claw Cut is an Electron app with a native menu for creating, opening, and saving project folders. Keep renderer code independent of privileged APIs; the Electron build and packaging setup remains undecided.
-- A saved project folder defines the agent's filesystem scope. Launch OpenClaw only after its folder is chosen. Use NVIDIA OpenShell to enforce that boundary for the agent and its child processes. Keep host project access behind the Claw Cut broker. Do not add an alternative sandbox or an unsandboxed fallback.
+- Use Zod to validate project data, API boundaries and agent tool input at runtime.
+- Clawcut is an Electron app with a native menu for creating, opening, and saving project folders. Keep privileged APIs in the main process and expose narrow, validated operations through the sandboxed preload.
+- A saved project folder defines the agent's filesystem scope. Launch OpenClaw only after its folder is chosen. Use NVIDIA OpenShell to enforce that boundary for the agent and its child processes. Keep host project access behind the Clawcut broker. Do not add an alternative sandbox or an unsandboxed fallback.
 - The sandbox policy should allow the configured local Ollama endpoint by default. Allow remote model endpoints only when the person opts into a frontier provider.
-- Keep media binaries, Python, and approved scripts in a curated tool catalog. Invoke them through a Claw Cut broker with project-scoped paths; tool availability does not widen filesystem access.
+- Keep media binaries, Python, and approved scripts in a curated tool catalog. Invoke them through a Clawcut broker with project-scoped paths; tool availability does not widen filesystem access.
 - OpenClaw should have Chrome DevTools MCP for development-time UI inspection. Prefer the Electron renderer endpoint if it works; otherwise use an isolated Chrome instance. Never enable Electron remote debugging in production builds.
 - The Python backend drives ffmpeg and ffprobe. Preview and export should share a deterministic render plan.

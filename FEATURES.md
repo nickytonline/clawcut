@@ -1,0 +1,109 @@
+# Clawcut feature tour
+
+[Run Clawcut](README.md#set-up-on-macos) · [Timeline](#cut-on-the-timeline) · [Agent](#preview-a-trim) · [MCP](#bring-your-own-agent) · [Export](#export-a-version)
+
+Our example project, Orbit, has two shots. Saturn gets nine seconds, then Uranus gets
+six. The last shot lingers a little too long. Here’s how to try a shorter
+ending, check the timing and keep the original recording intact.
+
+## Cut on the timeline
+
+![Orbit in the desktop editor. The playhead is six seconds into Saturn, followed by a six-second Uranus clip.](docs/images/orbit.webp)
+
+Drag a recording from **Assets** to the timeline. Move a clip to reorder
+it, drag an edge to trim, or double-click for exact frame values. Use
+<kbd>Space</kbd> to play and <kbd>←</kbd> <kbd>→</kbd> to find the cut one frame at a time.
+
+| When you want to… | Try this |
+| --- | --- |
+| Leave feedback at the exact frame | Press <kbd>N</kbd>. Click the yellow flag later to jump back and update the note. |
+| Check a moment after export | Press <kbd>M</kbd> to mark a story beat. Each export saves a reference frame. |
+| Reuse an intro | Create a title in **Add card**. Edit its linked placements together or save a separate copy. |
+| Keep narration in place | Put the voiceover on **Voice** and the soundtrack on **Music**. Both have independent start times. |
+| Move recorded sound separately | Right-click a video and choose **Extract audio**, then **Unlink** the sound from the picture. |
+
+Rearrange the workspace with **Agent panel layout**, drag a divider to resize a panel, or collapse it for a larger preview. Switch between light, dark and system appearance in **Global settings**.
+
+[Organize media and edit the timeline →](docs/editing.md#organize-media)
+
+## Preview a trim
+
+> Keep the first 3 seconds of Uranus.mp4.
+
+![The Agent panel proposes shortening Uranus from six seconds to three. Red hatching marks the three seconds that would be removed.](docs/images/trim.webp)
+
+The red hatching shows exactly what would go. Choose **Preview trim** to
+watch the 12-second cut, then **Show original** to compare it with the
+15-second version. **Apply edits** makes one undoable change. **Dismiss**
+keeps the original cut. The source file stays untouched.
+
+This precise duration request runs locally without a model. In the starter
+project, try *“Keep the first five seconds of Overview.mp4.”*
+
+### Ask OpenClaw for help
+
+For an edit that needs judgment, select a voiceover and ask *“Trim the dead
+air from this clip.”* The local media worker measures quiet sections at
+both ends. Check the suggested boundaries against the narration before
+applying them. Pauses in the middle stay in place.
+
+- **Fix an opening frame.** Select a video and use `/clean-opening`. Compare the original with a three-frame hold side by side. The sound and duration stay the same.
+- **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
+- **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
+
+[Set up OpenClaw](docs/openclaw.md) · [Compare opening frames](docs/openclaw.md#repair-a-clipped-opening) · [Write a skill](docs/openclaw.md#skills)
+
+## Bring your own agent
+
+Connect a local Model Context Protocol (MCP) client to the open editor.
+It sees the current cut, including unsaved changes. You can ask about
+the timeline from your coding session and review the result in Clawcut.
+
+| 1. Choose a client | 2. Explore the tools |
+| --- | --- |
+| [![Connect an agent dialog with client-specific guides and a generic MCP option](docs/images/connect.webp)](docs/images/connect.webp) | [![Tools tab showing timeline inspection, audio extraction and edit proposals with read and write hints](docs/images/tools.webp)](docs/images/tools.webp) |
+| **MCP → Connect an agent** generates the command or settings for your running build. Keep Clawcut open and start a new client session. | **MCP → Tools** lists what your build supports. Search descriptions, filter by access, or expand a tool to see what it can change. |
+
+Try *“Read my open notes and tell me which clips they refer to. Don’t change
+anything.”* Then ask for a specific edit.
+
+The screenshots show **Always allow**, an optional setting. Clawcut starts
+in **Review**. Use **MCP → Access** to change or revoke direct control.
+Clients on your Mac account can read project metadata and open or create
+projects by path even in Review.
+
+[Connect your client](docs/editor-mcp.md#manual-setup) · [Understand access modes](docs/editor-mcp.md#choose-how-to-review-requests)
+
+## Choose what the agent can access
+
+<p align="center">
+  <img src="docs/images/network.webp" width="480" alt="Agent Settings with no allowed domains and an option to add a site for read-only HTTPS access">
+</p>
+
+The built-in Agent runs in an OpenShell sandbox. The editor keeps the
+project folder on the host and handles media operations locally. To let
+the Agent read a site, add the hostname under **Agent Settings → Network**.
+Subdomains are optional. Remove the entry and save to revoke access.
+
+Ollama is the default. If you select a remote model, inspect **Timeline
+context** for the text it will receive, including notes. External MCP
+clients have their own model and sharing settings.
+
+[Network permissions](docs/openclaw.md#network) · [Sharing media names](docs/openclaw.md#sharing-media-names)
+
+## Export a version
+
+<p align="center">
+  <img src="docs/images/export.webp" width="424" alt="Export video dialog with 4K MP4 selected and options for SRT, WebVTT and a text transcript">
+</p>
+
+Press <kbd>⌘</kbd> + <kbd>E</kbd> to export an MP4 at 1080p, 1440p or 4K.
+For captions, import timed text or use local Whisper to transcribe the
+finished audio. SRT, WebVTT and plain text files sit beside the video.
+
+Open **Export history** to check the result. Each version keeps the
+project snapshot, technical checks and story-beat frames. If the shorter
+ending feels rushed, undo the trim and export another version. Both
+renders stay in the project.
+
+[Export and captions guide →](docs/editing.md#export-a-version)
