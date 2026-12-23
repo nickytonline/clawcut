@@ -2180,9 +2180,6 @@ it.each([
       case "conversation":
         return history;
       case "ask":
-        if (review) {
-          expect(data?.prompt).toContain("Close at sunset.");
-        }
         return {
           answer: "Review",
           edits: [],
@@ -2240,8 +2237,13 @@ it.each([
     expect(el.textContent).toContain("blank canvas");
     await click(".composer .send");
     await settle();
+    const payload = invoke.mock.calls.find(([action]) => action === "ask")?.[1];
+    expect(payload).toBeDefined();
+    expect(payload).not.toHaveProperty("history");
+    expect(payload).not.toHaveProperty("historyRevision");
     const dialog = document.querySelector("dialog[open]")!;
     if (review) {
+      expect(payload?.prompt).toContain("Close at sunset.");
       expect(dialog.querySelector("video")?.src).toContain(token);
       expect(el.querySelectorAll(".clip")).toHaveLength(6);
       const replace = Array.from(dialog.querySelectorAll("button")).find(

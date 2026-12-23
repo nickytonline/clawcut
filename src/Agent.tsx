@@ -22,22 +22,18 @@ import {
   TextQuote,
   UserRound,
 } from "lucide-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import {
-  conversation,
   chatContext,
   applyRenderedClip,
   visualRecipe,
   videoEditIntent,
   inspectClipIntent,
-  apply,
   context,
-  editorReply,
   animationIntent,
   projectSchema,
   assetSchema,
   projectAssets,
-  mediaJob,
   compile,
   cardDurationWarning,
   fps,
@@ -52,7 +48,7 @@ import { CompositionReview } from "./CompositionReview";
 import { WebSources } from "./WebSources";
 import type { Asset, Project, EditorAction, EditorReply } from "./model";
 import { useStore } from "zustand";
-import { useRequestCancellation } from "./useRequestCancellation";
+import { useAgentSession } from "./useAgentSession";
 import { useChatScroll } from "./useChatScroll";
 import { useMachine, useSelector } from "@xstate/react";
 import { sendReview } from "./send-review";
@@ -167,36 +163,41 @@ export function Agent({
     notify({ type: "MODEL_CHANGED" });
     clearOnce();
   }, [choice, notify, clearOnce]);
-  const agent = useQuery({
-    queryKey: ["agentStatus", id],
-    enabled: Boolean(id),
-    retry: false,
-    refetchInterval: (query) =>
-      query.state.data === "ready" || query.state.data === "unavailable" ? 2000 : 400,
-    queryFn: async () =>
-      z
-        .union([
-          z.enum(["starting", "ready", "thinking", "unavailable", "restarting"]),
-          z.object({ request: mediaJob.shape.request, label: z.string().max(180) }),
-        ])
-        .parse(await window.desktop.invoke("agentStatus", { id: sessionId(id) })),
+  const [sources, setSources] = useState<EditorReply["web"]>();
+  const [error, setError] = useState("");
+  const [referenceId, setReferenceId] = useState<string>();
+  const {
+    status,
+    activeRequest,
+    prior,
+    loading,
+    ask,
+    sentQuestion,
+    sending,
+    inProgress,
+    requestId,
+    stopping,
+    stopRequest,
+    installSequence,
+  } = useAgentSession({
+    id,
+    review,
+    edit,
+    isCurrent,
+    pausePlayback,
+    setError,
+    restoreDraft(value, focus) {
+      changeDraft(value);
+      if (focus) {
+        composer.current?.focus();
+      }
+    },
+    onReply(sources) {
+      setSources(sources);
+      setReferenceId(undefined);
+    },
   });
-  const activeRequest = typeof agent.data === "object" ? agent.data : undefined;
-  const status =
-    typeof agent.data === "string"
-      ? agent.data
-      : activeRequest
-        ? "thinking"
-        : agent.isError
-          ? "unavailable"
-          : "starting";
   const models = useOllamaModels(id);
-  const prior = useQuery({
-    queryKey: ["conversation", id],
-    enabled: Boolean(id),
-    queryFn: async () =>
-      conversation.parse(await window.desktop.invoke("conversation", { id: sessionId(id) })),
-  });
   const [chosenChat, chooseChat] = useState<string>();
   const activeChat = chosenChat ?? prior.data?.at(-1)?.chatId;
   const messages = prior.data?.filter((exchange) => exchange.chatId === activeChat);
@@ -226,7 +227,6 @@ export function Agent({
       cancelReview.current?.focus();
     }
   }, [confirming]);
-  const [referenceId, setReferenceId] = useState<string>();
   const reference = project.assets.find((a) => a.id === referenceId);
   const [dragging, setDragging] = useState(false);
   function attach(asset?: Asset) {
@@ -331,8 +331,6 @@ export function Agent({
     }
     review.send({ type: "RESET" });
   }
-  const [sources, setSources] = useState<EditorReply["web"]>();
-  const [error, setError] = useState("");
   const opening =
     proposal?.edits.length === 1 && proposal.edits[0].op === "holdOpening"
       ? proposal.edits[0]
@@ -344,138 +342,6 @@ export function Agent({
       ? visual?.id
       : undefined);
   const compareTitle = opening ? "Compare opening" : "Compare clip";
-  const task = useMutation({
-    mutationFn: async ({
-      request,
-      chatId,
-      question,
-      base,
-      revision: requestRevision,
-      at: requestAt,
-      selected: requestSelected,
-      batch: requestBatch,
-      referenceId: requestReference,
-      prompt: requestPrompt,
-      names,
-      history,
-    }: {
-      request: string;
-      chatId: string;
-      question: string;
-      base: Project;
-      revision: string;
-      at: number;
-      selected?: string;
-      batch?: Array<string>;
-      referenceId?: string;
-      prompt: string;
-      names?: Array<string>;
-      history?: ReturnType<typeof chatContext>;
-    }) => {
-      if (!id) {
-        throw Error("Choose a saved project first");
-      }
-      const response = editorReply.or(z.strictObject({ cancelled: z.literal(true) })).parse(
-        await window.desktop.invoke("ask", {
-          request,
-          chatId,
-          project: base,
-          revision: requestRevision,
-          id,
-          question,
-          at: requestAt,
-          selected: requestSelected,
-          batch: requestBatch,
-          referenceId: requestReference,
-          prompt: requestPrompt,
-          names,
-          remote,
-          provider,
-          model,
-        }),
-      );
-      if ("cancelled" in response) {
-        return null;
-      }
-      setSources(response.web);
-      return response.edits.length ||
-        response.extraction ||
-        response.image ||
-        response.globalAsset ||
-        response.animation ||
-        response.composition ||
-        response.command
-        ? {
-            revision: requestRevision,
-            extraction: response.extraction,
-            command: response.command,
-            image: response.image,
-            globalAsset: response.globalAsset,
-            animation: response.animation,
-            composition: response.composition,
-            request,
-            p: base,
-            edits: response.edits,
-            next: apply(base, response.edits, history?.revision),
-          }
-        : undefined;
-    },
-    onSuccess: async (proposal, v) => {
-      if (proposal === null) {
-        review.send({ type: "FINISH", request: v.request });
-        changeDraft(v.question);
-        composer.current?.focus();
-        return;
-      }
-      await prior.refetch();
-      setReferenceId(undefined);
-      const placement =
-        proposal?.composition && !proposal.composition.reviewOnly && sequenceIntent(v.question);
-      if (placement === "append" || placement === "replace") {
-        const current = () =>
-          review.getSnapshot().context.request === v.request && isCurrent(v.revision);
-        if (!current()) {
-          throw Error("The project changed during rendering. Ask again to refresh.");
-        }
-        const next = await installSequence(v.base, v.request, placement === "replace");
-        if (!current() || !edit(next, v.request)) {
-          throw Error("The sequence was not applied. Check the current project and try again.");
-        }
-        review.send({ type: "FINISH", request: v.request });
-        return;
-      }
-      review.send({ type: "FINISH", request: v.request, proposal });
-      if (review.getSnapshot().context.proposal !== proposal) {
-        return;
-      }
-      const picture = proposal && visualRecipe(proposal.edits);
-      if (
-        proposal &&
-        (proposal.composition ||
-          proposal.animation?.replaceClip ||
-          (picture && proposal.p.clips.some((c) => c.id === picture.id && !c.card && c.asset)))
-      ) {
-        pausePlayback();
-        review.send({ type: "COMPARE" });
-      }
-    },
-    onError: (e, v) => {
-      review.send({ type: "FINISH", request: v.request });
-      setError(e.message.replace(/^Error invoking remote method 'editor': (?:Error: )?/, ""));
-      changeDraft(v.question);
-    },
-    onSettled: async () => {
-      await agent.refetch();
-    },
-  });
-  const inProgress = task.isPending || status === "thinking";
-  const { requestId, stopping, stopRequest } = useRequestCancellation({
-    id,
-    review,
-    local: task.isPending ? task.variables.request : undefined,
-    observed: activeRequest?.request,
-    setError,
-  });
   const { list, readingHistory, onScroll, followLatest } = useChatScroll({
     history: prior.data,
     chat: activeChat,
@@ -516,16 +382,6 @@ export function Agent({
   const composing = z.object({ composition: z.object({}) }).safeParse(JSON.parse(prompt)).success;
   const animationMode = !web && !composing && !customEdit && animationIntent(question, memory);
   const placement = composing && sequenceIntent(question);
-  async function installSequence(base: Project, request: string, replace: boolean) {
-    return projectSchema.parse(
-      await window.desktop.invoke("addAnimation", {
-        id: sessionId(id),
-        project: base,
-        request,
-        replace,
-      }),
-    );
-  }
   const addMedia = useMutation({
     mutationFn: async (input: string | { request: string; replace: boolean }) => {
       if (typeof input !== "string") {
@@ -597,7 +453,7 @@ export function Agent({
     inProgress ||
     status === "restarting" ||
     updatingHistory ||
-    (!!id && (agent.isPending || preference.isPending || prior.isPending || skills.isPending));
+    (!!id && (loading || preference.isPending || skills.isPending));
   function send(confirmed = false) {
     if (!id) {
       save();
@@ -627,23 +483,39 @@ export function Agent({
     chooseChat(chatId);
     review.send({ type: "ASK", request });
     setSources(undefined);
-    task.mutate({
-      request,
-      chatId,
-      question: text.trim(),
-      base: project,
-      revision,
-      at: requestFrame,
-      selected,
-      batch,
-      referenceId,
-      prompt:
-        requestFrame === at
-          ? prompt
-          : context(project, question, requestFrame, selected, memory, activeSkill, reference?.id),
-      names:
-        remote && shareNames && !localOnly ? project.assets.map((asset) => asset.name) : undefined,
-      history: memory,
+    ask({
+      input: {
+        id,
+        model,
+        provider,
+        remote,
+        request,
+        chatId,
+        question: text.trim(),
+        project,
+        revision,
+        at: requestFrame,
+        selected,
+        batch,
+        referenceId,
+        prompt:
+          requestFrame === at
+            ? prompt
+            : context(
+                project,
+                question,
+                requestFrame,
+                selected,
+                memory,
+                activeSkill,
+                reference?.id,
+              ),
+        names:
+          remote && shareNames && !localOnly
+            ? project.assets.map((asset) => asset.name)
+            : undefined,
+      },
+      historyRevision: memory?.revision,
     });
     sharing.clearOnce();
     changeDraft("");
@@ -653,7 +525,7 @@ export function Agent({
       className="agent pane relative"
       aria-label="Agent"
       onDragOver={(event) => {
-        if (id && !task.isPending && event.dataTransfer.types.includes("asset")) {
+        if (id && !sending && event.dataTransfer.types.includes("asset")) {
           event.preventDefault();
           event.dataTransfer.dropEffect = "copy";
           setDragging(true);
@@ -677,7 +549,7 @@ export function Agent({
         }
         event.preventDefault();
         const dropped = project.assets.find((a) => a.id === event.dataTransfer.getData("asset"));
-        if (id && dropped && !task.isPending) {
+        if (id && dropped && !sending) {
           attach(dropped);
         }
       }}
@@ -792,7 +664,7 @@ export function Agent({
         )}
         {requestId && (
           <div className="message">
-            {task.isPending && <ChatQuestion text={task.variables.question} />}
+            {sending && sentQuestion && <ChatQuestion text={sentQuestion.question} />}
             <AgentLabel />
             <p role="status">
               {stopping
@@ -862,13 +734,13 @@ export function Agent({
                 <p>Creates a new MP4. Your still and timeline stay unchanged.</p>
                 {selected &&
                   asset?.id === proposal.animation.source &&
-                  task.variables?.request === proposal.request && (
+                  sentQuestion?.request === proposal.request && (
                     <button
                       type="button"
                       className="soft"
                       disabled={installing || Boolean(text.trim())}
                       onClick={() => {
-                        changeDraft(task.variables?.question ?? "");
+                        changeDraft(sentQuestion?.question ?? "");
                         composer.current?.focus();
                       }}
                     >
@@ -1191,12 +1063,7 @@ export function Agent({
           </button>
         )}
         {id && referenceId && (
-          <AssetReference
-            id={id}
-            asset={reference}
-            remove={() => attach()}
-            disabled={task.isPending}
-          />
+          <AssetReference id={id} asset={reference} remove={() => attach()} disabled={sending} />
         )}
         {web && (
           <p className="mb-2 text-xs text-(--secondary)">
@@ -1247,7 +1114,7 @@ export function Agent({
         )}
         <textarea
           ref={composer}
-          readOnly={task.isPending}
+          readOnly={sending}
           aria-label="Ask the agent"
           aria-keyshortcuts={requestId ? "Escape" : "ArrowUp ArrowDown"}
           placeholder={
@@ -1266,7 +1133,7 @@ export function Agent({
               stopRequest();
               return;
             }
-            if (task.isPending || e.nativeEvent.isComposing) {
+            if (sending || e.nativeEvent.isComposing) {
               return;
             }
             if (
@@ -1303,7 +1170,7 @@ export function Agent({
               className="context"
               aria-label="Prompts"
               title="Prompts"
-              disabled={task.isPending}
+              disabled={sending}
             >
               <TextQuote /> <span>Prompts</span>
             </Menu.Trigger>
@@ -1397,7 +1264,7 @@ export function Agent({
               id={id}
               attach={attach}
               composer={composer}
-              disabled={task.isPending}
+              disabled={sending}
             />
           )}
         </div>
@@ -1413,7 +1280,7 @@ export function Agent({
                   void chatGPTModels.refetch();
                 }
               }}
-              disabled={task.isPending || (!!id && preference.isPending)}
+              disabled={sending || (!!id && preference.isPending)}
               onChange={(e) => {
                 if (e.target.value === "@models") {
                   openSettings();
@@ -1557,9 +1424,9 @@ export function Agent({
                 if (
                   proposal.animation?.replaceClip &&
                   !text &&
-                  task.variables?.request === proposal.request
+                  sentQuestion?.request === proposal.request
                 ) {
-                  const original = task.variables.question;
+                  const original = sentQuestion.question;
                   changeDraft(/^edit:/i.test(original) ? original : "Edit: " + original);
                 }
                 composer.current?.focus();
@@ -1624,7 +1491,7 @@ export function Agent({
                 <input
                   type="checkbox"
                   checked={directSend}
-                  disabled={task.isPending}
+                  disabled={sending}
                   onChange={(e) => {
                     notify({ type: "EDIT" });
                     setDirectSend(e.target.checked);
@@ -1648,7 +1515,7 @@ export function Agent({
                 <select
                   className="border border-(--border)"
                   value={sharing.scope}
-                  disabled={task.isPending || sharing.pending || !id}
+                  disabled={sending || sharing.pending || !id}
                   onChange={(e) => {
                     notify({ type: "EDIT" });
                     sharing.change(e.target.value);
