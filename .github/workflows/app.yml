@@ -23,15 +23,14 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@v5
       - run: npm ci --ignore-scripts
-      - name: React Doctor (advisory)
-        continue-on-error: true
+      - name: Check React Doctor warnings and errors
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -n "$BASE_SHA" ] && git rev-parse --verify --quiet "$BASE_SHA^{commit}" >/dev/null; then
-            npm run doctor -- --scope changed --base "$BASE_SHA" --verbose
+            npm run doctor:ci -- --scope changed --base "$BASE_SHA"
           else
-            npm run doctor -- --scope full --verbose
+            npm run doctor:ci -- --scope full
           fi
       - name: Check TypeScript, lint and formatting
         run: npm run check

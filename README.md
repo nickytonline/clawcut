@@ -740,10 +740,12 @@ The Vite+ pre-commit hook checks staged files in `src/` and `desktop/` for
 lint and formatting errors without rewriting them. `npm install` and `npm ci`
 set it up automatically. Run `npm run prepare` in an existing checkout.
 
-React Doctor reports staged renderer and desktop findings after those checks.
-App checks compare pull requests and pushes to main with their base commit.
-Manual workflow runs scan the full project. Findings are advisory in both
-places. The npm script disables telemetry and remote supply-chain checks.
+React Doctor reports staged findings without blocking local commits.
+App checks fail on new warnings or errors compared with the base commit
+of a pull request or push to main. Manual runs and runs without a usable
+base check the full project and fail on any warning or error. Both npm
+scripts disable telemetry and remote supply-chain checks. Review changes
+to the pinned React Doctor version with a full scan.
 
 When reviewing React Doctor findings, check who owns the data and when
 the next operation may start.
@@ -777,6 +779,8 @@ the next operation may start.
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
 | `npm run doctor -- --scope full` | Review all React Doctor findings locally. |
 | `npm run doctor -- --staged` | Review only staged changes. |
+| `npm run doctor:ci -- --scope changed --base origin/main` | Check for new warnings and errors against main. |
+| `npm run doctor:ci -- --scope full` | Run the full blocking check locally. |
 | `npm run format`         | Format the renderer and desktop sources.                                 |
 | `npm run setup:openclaw` | Set up OpenShell, rebuild both images and verify sandbox startup.         |
 | `npm run test:openshell` | Run the [live sandbox tests](#openshell-integration-tests).              |
