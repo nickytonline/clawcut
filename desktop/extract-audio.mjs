@@ -13,11 +13,12 @@ export async function extractAudio(session, project, input, worker, inside, curr
     throw Error(plan.message);
   }
   const media = await inside(session.root, "media");
-  const created = [];
   const files = [];
   try {
     await readMetadata(plan.existing.values(), (asset) => inside(session.root, asset.path));
-    for (const source of plan.sources.values()) {
+    // Array.fromAsync waits for each write before starting the next. On
+    // failure there can be no late writes racing the rollback below.
+    const created = await Array.fromAsync(plan.sources.values(), async (source) => {
       if (!current()) {
         throw Error("Project changed.");
       }
@@ -31,16 +32,14 @@ export async function extractAudio(session, project, input, worker, inside, curr
       files.push(path.join(media, id + ".wav"));
       const stem = source.name.replace(/\.[^.]+$/, "").slice(0, 220);
       const suffix = plan.stream ? " " + (plan.stream + 1) : "";
-      created.push(
-        assetSchema.parse({
-          ...meta,
-          id,
-          name: stem + " audio" + suffix + ".wav",
-          path: "media/" + id + ".wav",
-          extractedFrom: { asset: source.id, stream: plan.stream },
-        }),
-      );
-    }
+      return assetSchema.parse({
+        ...meta,
+        id,
+        name: stem + " audio" + suffix + ".wav",
+        path: "media/" + id + ".wav",
+        extractedFrom: { asset: source.id, stream: plan.stream },
+      });
+    });
     if (!current()) {
       throw Error("Project changed.");
     }
@@ -54,14 +53,13 @@ export async function extractAudio(session, project, input, worker, inside, curr
 export async function audioStreams(session, project, input, worker) {
   const plan = planAudio(project, input);
   // Both maps are keyed by the original video, including reused recordings.
-  let count = 1;
-  for (const source of project.assets) {
-    if (!plan.sources.has(source.id) && !plan.existing.has(source.id)) {
-      continue;
-    }
+  const sources = project.assets.filter(
+    (source) => plan.sources.has(source.id) || plan.existing.has(source.id),
+  );
+  const counts = await readMetadata(sources, async (source) => {
     const streams =
       source.audioStreams ?? (await worker(session, { op: "audio_streams", path: source.path }));
-    count = Math.max(count, z.int().min(1).max(256).parse(streams));
-  }
-  return count;
+    return z.int().min(1).max(256).parse(streams);
+  });
+  return Math.max(1, ...counts);
 }

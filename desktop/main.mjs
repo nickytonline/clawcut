@@ -359,7 +359,10 @@ async function createStarter(root) {
     }
   }
   const durations = [12, 8, 10, 6];
-  for (const [index, duration] of durations.entries()) {
+  // Keep ffmpeg jobs serial so a failed setup leaves no workers writing
+  // into the next attempt. The returned paths preserve timeline order.
+  const videos = await Array.fromAsync(durations, async (duration, index) => {
+    const relative = `media/a${index}.mp4`;
     const hue = [0, 80, 145, 220][index];
     await runMediaCommand([
       "-f",
@@ -376,9 +379,10 @@ async function createStarter(root) {
       "32",
       "-pix_fmt",
       "yuv420p",
-      path.join(root, "media", `a${index}.mp4`),
+      path.join(root, relative),
     ]);
-  }
+    return relative;
+  });
   await runMediaCommand([
     "-f",
     "lavfi",
@@ -414,12 +418,13 @@ async function createStarter(root) {
     "Voiceover.wav",
     "Daybreak.mp3",
   ];
-  const assets = [];
-  for (const [index, name] of names.entries()) {
-    const relative = `media/a${index}.${name.split(".").at(-1)}`;
-    const meta = await worker(projectSession, { op: "prepare", path: relative });
-    assets.push(assetSchema.parse({ ...meta, id: `a${index}`, path: relative, name }));
-  }
+  const assets = await Array.fromAsync(
+    [...videos, "media/a4.wav", "media/a5.mp3"],
+    async (relative, index) => {
+      const meta = await worker(projectSession, { op: "prepare", path: relative });
+      return assetSchema.parse({ ...meta, id: `a${index}`, path: relative, name: names[index] });
+    },
+  );
   const project = projectSchema.parse({
     ...empty("Clawcut demo"),
     assets,
@@ -1048,11 +1053,11 @@ async function exportVideo(s, project, plan, options, destination) {
     if (session !== s) {
       throw Error("The project changed during export.");
     }
-    for (const output of targets) {
+    const outputs = targets.filter(({ format }) => format === "mp4" || !report.captionError);
+    // Check each project path just before copying. Stop on failure so
+    // subsequent destinations remain untouched.
+    await Array.fromAsync(outputs, async (output) => {
       const { format, target } = output;
-      if (format !== "mp4" && report.captionError) {
-        continue;
-      }
       const file = await inside(s.root, "exports/" + report.version + "/video." + format);
       try {
         await saveExportFile(file, output);
@@ -1066,7 +1071,7 @@ async function exportVideo(s, project, plan, options, destination) {
           },
         );
       }
-    }
+    });
     s.log.record("Clawcut", "export.completed", "Export completed", {
       durationMs: Math.round(performance.now() - started),
     });
