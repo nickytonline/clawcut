@@ -1,0 +1,26 @@
+name: macOS MCP helper
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+      - run: mise run mcp:check
+      - run: mise run mcp:vuln
+      - run: mise run mcp:snapshot
+      - run: npm ci --ignore-scripts
+      - run: npm run build:desktop
+      - run: npm run build:mcp -- --production
+      - run: node_modules/.bin/vp test run desktop/mcp-adapter.test.mjs desktop/mcp-socket.test.mjs src/McpSetup.test.ts

@@ -1637,6 +1637,45 @@ dialog:has(.folder-setting) {
   background: var(--field);
   user-select: text;
 }
+dialog:has(.mcp-setup) {
+  width: min(580px, 96vw);
+}
+.mcp-setup {
+  display: flex;
+  flex-direction: column;
+  height: min(498px, 85dvh - 100px);
+}
+.mcp-settings .mcp-setup {
+  height: min(528px, 85dvh - 138px);
+}
+.mcp-setup [role="tabpanel"] {
+  flex: 1;
+  min-height: 0;
+  user-select: text;
+}
+.mcp-setup [role="tab"] {
+  padding: 8px 12px;
+}
+.mcp-choice {
+  padding: 8px 13px;
+  justify-content: flex-start;
+  gap: 12px;
+  border: 1px solid var(--line);
+  text-align: left;
+  white-space: normal;
+}
+.mcp-choice[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--selected);
+}
+:root[data-theme="dark"] .mcp-mono {
+  filter: invert(1);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mcp-mono {
+    filter: invert(1);
+  }
+}
 dialog:has(.project-settings) {
   width: min(600px, 96vw);
 }
@@ -1645,12 +1684,12 @@ dialog:has(.project-settings) {
   flex-direction: column;
   height: min(570px, 85dvh - 96px);
 }
-.project-settings [role="tab"] {
+:is(.project-settings, .mcp-setup) [role="tab"] {
   border-radius: 0;
   color: var(--dim);
   border-bottom: 2px solid transparent;
 }
-.project-settings [role="tab"][aria-selected="true"] {
+:is(.project-settings, .mcp-setup) [role="tab"][aria-selected="true"] {
   border-color: var(--focus);
   color: var(--strong);
 }

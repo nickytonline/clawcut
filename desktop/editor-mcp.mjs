@@ -81,6 +81,16 @@ const localCall = z.discriminatedUnion("name", [
   allowDomain,
   ...webCalls,
 ]);
+// MCP only defines destructive and idempotent hints for writes. A mixed
+// command advertises the most consequential action it can perform.
+const update = {
+  readOnlyHint: false,
+  openWorldHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+};
+const additive = { ...update, destructiveHint: false };
+
 export function catalog(local = false) {
   const tools = Object.entries(editorTools).map(([name, { description, input }]) => {
     const schema = local && name !== "get_editor_state" ? input.safeExtend({ revision }) : input;
@@ -102,7 +112,8 @@ export function catalog(local = false) {
                 : "")
             : description,
       inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
-      annotations: { readOnlyHint: name === "get_editor_state", openWorldHint: false },
+      annotations:
+        name === "get_editor_state" ? { readOnlyHint: true, openWorldHint: false } : update,
     };
   });
   if (local) {
@@ -114,7 +125,7 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(replay.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false },
+        annotations: update,
       },
       {
         name: "propose_clip_edit",
@@ -123,7 +134,7 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(proposeClipEdit.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false },
+        annotations: update,
       },
       {
         name: "propose_composition",
@@ -134,21 +145,21 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(proposeComposition.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false },
+        annotations: update,
       },
       {
         name: "import_image",
         description:
           "Add one still PNG, JPEG or WebP to Media. Supply a display name and canonical base64 data (8 MiB decoded, 16 megapixels). No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(imageInput.extend({ revision }), { target: "draft-7" }),
-        annotations: { readOnlyHint: false, openWorldHint: false },
+        annotations: additive,
       },
       {
         name: "import_media",
         description:
           "Add a video or audio file to Media without a picker. Supply the original filename including extension and canonical base64 data (8 MiB decoded, five minutes, 16 megapixels). Supports MP4, M4V, MOV, M4A, WebM, MKV, WAV, MP3, AAC, FLAC, OGG and AVI. No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(mediaInput.extend({ revision }), { target: "draft-7" }),
-        annotations: { readOnlyHint: false, openWorldHint: false },
+        annotations: additive,
       },
       {
         name: "export_video",
@@ -158,7 +169,7 @@ export function catalog(local = false) {
           target: "draft-7",
           io: "input",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+        annotations: update,
       },
       {
         name: "set_theme",
@@ -167,7 +178,7 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(setTheme.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true },
+        annotations: { ...update, idempotentHint: true },
       },
       {
         name: "clear_annotations",
@@ -176,7 +187,7 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(clearAnnotations.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+        annotations: { ...update, idempotentHint: true },
       },
       {
         name: "open_project",
@@ -185,7 +196,7 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(openProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false },
+        annotations: additive,
       },
       {
         name: "create_project",
@@ -194,7 +205,7 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(createProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false },
+        annotations: additive,
       },
       {
         name: "allow_domain",
@@ -204,7 +215,7 @@ export function catalog(local = false) {
           target: "draft-7",
           io: "input",
         }),
-        annotations: { readOnlyHint: false, openWorldHint: true, idempotentHint: true },
+        annotations: { ...additive, openWorldHint: true, idempotentHint: true },
       },
       ...webTools(revision),
     );

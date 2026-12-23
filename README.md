@@ -16,8 +16,11 @@ Clawcut opens a saved demo in `~/Documents/Clawcut/Clawcut demo`. Press
 Space to play it, or choose **File → Open Project** to open your own folder.
 To launch again, run `mise exec -- npm start`.
 
+Already use Claude Code, Codex, Pi or another agent? Choose **MCP → Connect an agent**
+in the toolbar to [connect it to the open cut](#local-editor-mcp-on-macos).
+
 The [setup script](setup) checks FFmpeg and ffprobe, uses [mise.toml](mise.toml)
-to find or install Node 26.15.1 and Python 3.15, installs Pillow in `.venv`, and
+to find or install Node 26.15.1, Python 3.15 and Go 1.27.5, installs Pillow in `.venv`, and
 runs `npm ci` before building and opening Electron. Rerunning setup replaces
 `node_modules` and reuses a compatible `.venv`. Use `./setup --no-launch`
 to install and build without opening a window.
@@ -671,8 +674,36 @@ choice. Clawcut never switches from your plan to API billing automatically.
 
 ## Local editor MCP on macOS
 
-With Clawcut open, configure a local stdio client to run Node 26 with the
-absolute path to `desktop/mcp-stdio.mjs`. See [setup and tools](docs/editor-mcp.md).
+1. Open a saved project. Choose **MCP → Connect an agent** in the toolbar
+   or **Connect an external agent via MCP** in Agent Settings or below the Agent panel's starter prompts.
+2. Select Claude Code, Codex, OpenClaw, Pi, Cursor, VS Code, Gemini CLI,
+   Claude Desktop, GitHub Copilot CLI, OpenCode, Windsurf or **Other MCP client**.
+   Run the copied command in Terminal or merge the configuration into your
+   client’s settings. Clawcut fills in the absolute path to its local executable.
+3. Keep Clawcut open. Start a new session in the client and ask
+   “Describe my Clawcut timeline without changing it.”
+
+On macOS each client runs [a small Go adapter](cmd/clawcut-mcp/main.go)
+with no arguments. It forwards stdio to the running editor over a private
+Unix socket. The client can run it without Go or Node on its PATH.
+Existing Node configurations still work.
+
+| Editor | Helper path |
+| --- | --- |
+| `npm run dev` | `out/clawcut-mcp` |
+| `npm run build` or `npm start` | `out/production/Contents/Helpers/clawcut-mcp` |
+| Future packaged Mac app | `Contents/Helpers/clawcut-mcp` inside the running `.app` |
+
+Builds stay in the checkout. Nothing is installed globally. The setup dialog
+uses the path for the running editor. Packaging and distribution are still pending.
+See [manual setup and tools](docs/editor-mcp.md) for client-specific commands.
+Clawcut's built-in OpenClaw needs no extra MCP setup. The server status
+shows whether Clawcut is listening. Each client manages its own connection.
+
+Use **Back to all agents** to switch guides. **MCP → Tools** lets you search
+tool descriptions and filter by **Read only**, **Write** or **External access**.
+Changing access leaves the dialog open and preserves your selected guide.
+
 Clients on your macOS account can read the live cut, including filenames,
 notes and markers. Check what your client sends to remote models.
 
@@ -683,7 +714,7 @@ new or empty folder under an existing parent and opens it immediately.
 Open requires a saved project. Unsaved changes block either request.
 File → New Project still uses the macOS folder picker.
 
-**Review** asks before edits and other commands. The toolbar also offers
+**Review** asks before edits and other commands. **MCP → Access** also offers
 **This session** and **Always allow** for all local clients on your account.
 The latter persists across projects and restarts. Return to **Review** to
 revoke direct access. Direct clients can add read-only HTTPS domains to the
@@ -712,6 +743,10 @@ set it up automatically. Run `npm run prepare` in an existing checkout.
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
+| `npm run build:mcp`      | Rebuild just the macOS dev helper. Add `-- --production` to rebuild the staged helper. |
+| `mise run mcp:check`     | Check the Go module, formatting, vet, race tests, lint and GoReleaser configuration. |
+| `mise run mcp:vuln`      | Run govulncheck against the public Go vulnerability database. |
+| `mise run mcp:snapshot`  | Build local Apple Silicon and Intel snapshots in `out/goreleaser`. Nothing is published. |
 | `npm run dev:web`        | Run the browser demo with synthetic media.                               |
 | `npm start`              | Build and launch the desktop editor.                                     |
 | `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
@@ -724,7 +759,10 @@ set it up automatically. Run `npm run prepare` in an existing checkout.
 
 ### Desktop workflow
 
-Use `npm run dev` for desktop development. CSS and compatible React component
+Use `npm run dev` for desktop development. On macOS, changes under
+`cmd/clawcut-mcp` to Go sources, `go.mod` or `go.sum` rebuild the helper.
+Reconnect external clients to pick up the new binary. The editor stays open.
+CSS and compatible React component
 edits update the open window and preserve editor state. Changes to the main
 process, preload, or OpenClaw integration restart Electron. Editing
 `src/model.ts`, `src/editor-tools.ts`, `src/device-settings.ts`, `src/skills.ts` or

@@ -64,7 +64,8 @@ import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 import { inspectUpload, preparedImage, preparedMedia, writeUpload } from "./editor-uploads.mjs";
 import { skillCatalog } from "./skill-mcp.mjs";
-import { editorBridge, listenEditor } from "./editor-mcp.mjs";
+import { catalog, editorBridge, listenEditor } from "./editor-mcp.mjs";
+import { adapterSetup } from "./mcp-adapter.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
 app.setName("Clawcut");
@@ -1278,6 +1279,17 @@ async function request(event, action, data) {
         return "cancel";
       }
       return response === 0 ? "save" : response === 2 ? "discard" : "cancel";
+    }
+    case "mcpSetup": {
+      return {
+        ...(await adapterSetup({ packaged: app.isPackaged, development })),
+        running: !!stopMcp,
+        tools: catalog(true).map(({ name, description, annotations }) => ({
+          name,
+          description,
+          annotations,
+        })),
+      };
     }
     case "setMcpAlways":
       return (await updateSettings({ mcpAlways: settingInputs.setMcpAlways.parse(data).allow }))

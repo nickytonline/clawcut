@@ -69,7 +69,8 @@ import { Library, RenameAssetForm } from "./Library";
 import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { AgentLayoutMenu, useAgentLayout } from "./AgentLayout";
-import { EditorMcp } from "./EditorMcp";
+import { EditorMcp, useMcpSetup } from "./EditorMcp";
+import { flushSync } from "react-dom";
 import { useModelPreference } from "./AgentModels";
 import { useAudioCommands } from "./useAudioCommands";
 import { AudioStreamForm } from "./AudioStreamForm";
@@ -108,6 +109,8 @@ export function Editor() {
   const p = useStore(projectStore, (state) => state.project);
   const revision = useStore(projectStore, (state) => state.revision);
   const [id, setId] = useState<string>();
+  const mcp = useMcpSetup();
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [clock] = useState(() => createStore(() => 132));
@@ -518,11 +521,16 @@ export function Editor() {
       </button>
     </div>
   );
+  const settingsSetup = modal === "agentSettings" && !!mcp.panel;
   const dialog = (title: string, content: ReactNode) => (
     <Modal
       title={title}
+      dismissible={!settingsSetup || mcp.dismissible}
       close={() => {
         streams?.cancel();
+        if (settingsSetup) {
+          mcp.close();
+        }
         show("");
         fail("");
       }}
@@ -672,6 +680,7 @@ export function Editor() {
           {id && desktop?.onEditorCall && (
             <EditorMcp
               key={id}
+              ref={mcp.ref}
               session={id}
               project={p}
               clock={clock}
@@ -903,6 +912,7 @@ export function Editor() {
             change={agent.resize}
           />
           <Agent
+            connectMcp={mcp.connect}
             layoutMenu={<AgentLayoutMenu layout={layout} change={change} />}
             sidebarTrigger={agent.open && agentTrigger}
             openSettings={() => command("agentSettings")}
@@ -1118,29 +1128,61 @@ export function Editor() {
             </div>
           </form>,
         )}
+      {mcp.panel && !settingsSetup && (
+        <Modal title="Model Context Protocol" close={mcp.close} dismissible={mcp.dismissible}>
+          {mcp.panel}
+        </Modal>
+      )}
       {(modal === "projectSettings" || modal === "agentSettings") &&
         id &&
         dialog(
-          modal === "projectSettings" ? "Project Settings" : "Agent Settings",
-          <Suspense fallback={<p role="status">Loading settings…</p>}>
-            <ProjectSettings
-              key={id}
-              id={id}
-              view={modal}
-              editCardDefaults={() => show("cardDefaults")}
-              cardDefaults={p.cardDefaults}
-              choice={modelPreference.choice}
-              onChoose={
-                agentRequest || modelPreference.preference.isPending
-                  ? undefined
-                  : (value) => {
-                      modelPreference.selectModel(value);
-                      show("");
-                      requestAnimationFrame(() => composer.current?.focus());
-                    }
-              }
-            />
-          </Suspense>,
+          settingsSetup
+            ? "Model Context Protocol"
+            : modal === "projectSettings"
+              ? "Project Settings"
+              : "Agent Settings",
+          <>
+            <div hidden={settingsSetup}>
+              <Suspense fallback={<p role="status">Loading settings…</p>}>
+                <ProjectSettings
+                  key={id}
+                  id={id}
+                  view={modal}
+                  connectMcp={mcp.connect}
+                  settingsTrigger={settingsTrigger}
+                  editCardDefaults={() => show("cardDefaults")}
+                  cardDefaults={p.cardDefaults}
+                  choice={modelPreference.choice}
+                  onChoose={
+                    agentRequest || modelPreference.preference.isPending
+                      ? undefined
+                      : (value) => {
+                          modelPreference.selectModel(value);
+                          show("");
+                          requestAnimationFrame(() => composer.current?.focus());
+                        }
+                  }
+                />
+              </Suspense>
+            </div>
+            {settingsSetup && (
+              <div className="mcp-settings">
+                <button
+                  autoFocus
+                  disabled={!mcp.dismissible}
+                  type="button"
+                  className="soft mb-3"
+                  onClick={() => {
+                    flushSync(mcp.close);
+                    settingsTrigger.current?.focus();
+                  }}
+                >
+                  <ArrowLeft /> Back to Agent Settings
+                </button>
+                {mcp.panel}
+              </div>
+            )}
+          </>,
         )}
       {modal === "settings" &&
         dialog(

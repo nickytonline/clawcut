@@ -45,7 +45,12 @@ it("only accepts access choices in the dialog and blocks requests until it close
   const actor = await startIdle({ setAlways });
   actor.send({ type: "ACCESS", mode: "always" });
   expect(actor.getSnapshot().matches("idle")).toBe(true);
-  actor.send({ type: "OPEN_ACCESS" });
+  actor.send({ type: "OPEN_ACCESS", tab: "connect" });
+  actor.send({ type: "ACCESS", mode: "always" });
+  actor.send({ type: "TAB", tab: "tools" });
+  actor.send({ type: "ACCESS", mode: "session" });
+  expect(actor.getSnapshot().context.tab).toBe("tools");
+  expect(actor.getSnapshot().matches("choosingAccess")).toBe(true);
   actor.send({ type: "DIRECT" });
   actor.send({ type: "REVIEW", item });
   expect(actor.getSnapshot().hasTag("accessDialog")).toBe(true);
@@ -53,8 +58,11 @@ it("only accepts access choices in the dialog and blocks requests until it close
   expect(actor.getSnapshot().context.mode).toBe("review");
   actor.send({ type: "OPEN_ACCESS" });
   actor.send({ type: "ACCESS", mode: "session" });
-  await waitFor(actor, (s) => s.matches("idle"));
+  await waitFor(actor, (s) => s.matches("choosingAccess"));
   expect(actor.getSnapshot().context.mode).toBe("session");
+  actor.send({ type: "TAB", tab: "connect" });
+  expect(actor.getSnapshot().context.tab).toBe("connect");
+  actor.send({ type: "DISMISS" });
   expect(setAlways).not.toHaveBeenCalled();
   actor.send({ type: "REVIEW", item });
   actor.send({ type: "OPEN_ACCESS" });
@@ -72,6 +80,7 @@ it("keeps the previous grant until a change saves and lets a failed change be di
   actor.send({ type: "ACCESS", mode: "session" });
   expect(actor.getSnapshot().hasTag("accessDialog")).toBe(true);
   expect(actor.getSnapshot().can({ type: "DISMISS" })).toBe(false);
+  expect(actor.getSnapshot().can({ type: "TAB", tab: "connect" })).toBe(false);
   expect(actor.getSnapshot().context.mode).toBe("always");
   expect(setAlways).toHaveBeenCalledExactlyOnceWith(false);
   write.reject(Error("disk full"));
@@ -103,7 +112,9 @@ it("retries saving access after an approval without applying the edit again", as
   expect(actor.getSnapshot().context.mode).toBe("review");
   actor.send(approval);
   actor.send({ type: "ACCESS", mode: "always" });
-  await waitFor(actor, (s) => s.matches("idle"));
+  await waitFor(actor, (s) => s.matches("choosingAccess"));
+  expect(actor.getSnapshot().context.tab).toBe("access");
+  actor.send({ type: "DISMISS" });
   expect(apply).toHaveBeenCalledOnce();
   expect(setAlways).toHaveBeenCalledTimes(2);
   expect(actor.getSnapshot().context.mode).toBe("always");

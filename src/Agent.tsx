@@ -15,6 +15,7 @@ import {
   Clock,
   ListVideo,
   MessageSquareText,
+  Plug,
   ScanSearch,
   Scissors,
   Square,
@@ -100,6 +101,7 @@ function AgentLabel({ model }: { model?: string }) {
 }
 
 export function Agent({
+  connectMcp,
   sidebarTrigger,
   layoutMenu,
   openSettings,
@@ -123,6 +125,7 @@ export function Agent({
 }: {
   sidebarTrigger: ReactNode;
   layoutMenu: ReactNode;
+  connectMcp?: () => void;
   openSettings: () => void;
   modelPreference: ReturnType<typeof useModelPreference>;
   composer: RefObject<HTMLTextAreaElement | null>;
@@ -617,6 +620,16 @@ export function Agent({
                 {label}
               </button>
             ))}
+            {connectMcp && (
+              <button
+                type="button"
+                className="mt-4 gap-2 py-2 text-[12px] text-(--dim)"
+                aria-haspopup="dialog"
+                onClick={connectMcp}
+              >
+                <Plug /> Connect an external agent via MCP
+              </button>
+            )}
           </div>
         ) : (
           messages?.map((m, i) => (

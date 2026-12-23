@@ -1,3 +1,4 @@
+import type { mcpTools } from "./McpTools";
 import type { z } from "zod";
 import type { DeviceSettings, loggingSettings, settingInputs } from "./device-settings";
 import type { setupStatus } from "./chatgpt-sign-in";
@@ -145,6 +146,15 @@ export type DesktopCommands = {
   dismissMcpExport: Command<Request, void>;
   dismissMcpUpload: Command<Request, void>;
   addMcpUpload: Command<Request & { revision: string }, Asset>;
+  mcpSetup: Command<
+    Session,
+    {
+      adapter: string | null;
+      mode: "development" | "production" | "packaged" | "unsupported";
+      running: boolean;
+      tools: z.infer<typeof mcpTools>;
+    }
+  >;
   editorResult: Command<Request & { value: object }, void>;
 
   showLogs: Command<Session, void>;
