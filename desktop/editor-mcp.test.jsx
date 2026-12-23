@@ -269,10 +269,15 @@ it(
     const wasOnline = onlineManager.isOnline();
     onlineManager.setOnline(false);
     const call = async (name, args = {}) => {
+      // The renderer acknowledges edits and switches after React commits.
+      // Keep flushing React while the SDK is waiting for that reply.
+      const request = client.callTool({ name, arguments: args });
       let result;
-      await act(async () => {
-        result = await client.callTool({ name, arguments: args });
-      });
+      while (!result) {
+        await act(async () => {
+          result = await Promise.race([request, delay(5)]);
+        });
+      }
       return result;
     };
     const read = async () => {
@@ -775,13 +780,23 @@ it(
       expect((await read()).direct).toBe(true);
       // Even direct clients cannot execute a program or replace the source without review.
       const sequenceRevision = (await read()).revision;
-      pending(
-        await call("propose_composition", {
+      const compose = (offset) =>
+        call("propose_composition", {
           revision: sequenceRevision,
           script: "def frame(t): return source",
           audio: false,
-          scenes: [{ name: "Opening", frames: 120 }],
-        }),
+          scenes: [
+            { name: "Opening", frames: 30 },
+            { name: "Detail", frames: 120, assetId: "a1", offset },
+          ],
+        });
+      expect((await compose(121)).isError).toBe(true);
+      expect(document.querySelector("dialog")).toBeNull();
+      expect((await read()).revision).toBe(sequenceRevision);
+      pending(await compose(120));
+      expect(document.querySelector("dialog").textContent).toContain("Blank canvas");
+      expect(document.querySelector("dialog").textContent).toContain(
+        "Projects.mov · frames 120–239 · no source audio",
       );
       expect(document.querySelector("dialog .primary").textContent).toBe("Render preview");
       expect(document.querySelector("dialog video")).toBeNull();
@@ -850,6 +865,12 @@ it(
         includeSubdomains: true,
       });
       const beforeDirect = await read();
+      await call("request_action", {
+        action: "select",
+        clipId: "c1",
+        revision: beforeDirect.revision,
+      });
+      expect(await read()).toMatchObject({ selected: "c1", revision: beforeDirect.revision });
       const batch = [
         title,
         { op: "split", id: "c0", at: 120 },

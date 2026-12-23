@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEditorMcpBridge } from "./useEditorMcpBridge";
-import { act, StrictMode } from "react";
+import { act, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createDesktopQueryClient } from "./desktop-query";
@@ -188,4 +188,43 @@ it("keeps one MCP listener through edits and rejects commands from stale revisio
     await act(async () => root.unmount());
   }
   expect(unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+it("commits the updated editor state before acknowledging a write to the next MCP reader", async () => {
+  const onEditorCall = vi.fn((_handle: (message: unknown) => void) => () => {});
+  const responses: Array<object> = [];
+  const invoke = vi.fn(async (_action: string, { value }: { value: object }) => {
+    responses.push(value);
+    if (responses.length === 1) {
+      // Request state synchronously at the boundary, without a timer or extra render.
+      onEditorCall.mock.calls[0][0](read);
+    }
+  });
+  vi.stubGlobal("desktop", { onEditorCall, invoke });
+  const first = crypto.randomUUID();
+  const second = crypto.randomUUID();
+  function Host() {
+    const [revision, setRevision] = useState(first);
+    const { afterCommit } = useEditorMcpBridge({
+      session,
+      revision,
+      busy: false,
+      read: () => ({}),
+      dispatch(_call, _request, respond) {
+        setRevision(second);
+        void afterCommit().then(() => respond({ status: "applied" }));
+      },
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<Host />));
+    await act(async () => {
+      onEditorCall.mock.calls[0][0]({ ...write, revision: first });
+    });
+    expect(responses).toEqual([{ status: "applied" }, { revision: second }]);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

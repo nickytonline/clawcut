@@ -1,4 +1,4 @@
-import { useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { z } from "zod";
 import { packet } from "./mcp-review";
 
@@ -43,7 +43,22 @@ export function useEditorMcpBridge({ session, revision, busy, read, dispatch }: 
   useLayoutEffect(() => desktop?.onEditorCall?.(receive), [desktop]);
 
   // An async edit can complete after a project switch, a new revision or unmount.
-  return function isCurrent(expected: string) {
+  function isCurrent(expected: string) {
     return current.current?.session === session && current.current.revision === expected;
-  };
+  }
+
+  // The review actor serializes commands. Queue each acknowledgement alongside
+  // the editor update so the next call sees committed selection and revision,
+  // including commands like select that do not change the project.
+  const [acknowledge, setAcknowledge] = useState<() => void>();
+  useLayoutEffect(() => {
+    acknowledge?.();
+  }, [acknowledge]);
+
+  function afterCommit() {
+    return new Promise<void>((resolve) => {
+      setAcknowledge(() => resolve);
+    });
+  }
+  return { isCurrent, afterCommit };
 }
