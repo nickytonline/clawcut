@@ -30,6 +30,13 @@ Claw Cut is a video editor for narrated work demos, with agentic workflows as a 
 - Keep independent values such as form fields and panel widths local. Zustand owns the project and undo history. TanStack Query owns backend requests and cached data. Send their relevant outcomes to the workflow machine.
 - Test transitions with Vitest, including invalid events and, where applicable, cancellation, late completions, failures and retries. Keep each machine conversion and its tests in a separate Conventional Commit.
 
+## React hooks and data access
+
+- Use TanStack Query for backend reads, mutations, caching and invalidation. Avoid manual fetching in effects. Treat commands with side effects as mutations and keep workflow transitions in XState.
+- Extract a custom hook when it owns a coherent React behavior such as a desktop subscription, playback synchronization or chat scrolling. Give it a purpose-specific API and keep setup, dependencies and cleanup together. A single caller is fine.
+- Keep simple DOM effects such as focusing a field in the component that renders it. Derive values during render, put user actions in event handlers and keep pure logic in ordinary functions. Avoid generic lifecycle wrappers and hooks that only hide an effect or forward a dependency array.
+- Test observable behavior, including cleanup on unmount and changes to the project, inputs or subscription target.
+
 ## Frontend architecture
 
 - Use Vite+ with React and TypeScript for the single page application; use TanStack Router for route structure.
