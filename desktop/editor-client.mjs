@@ -111,6 +111,10 @@ export function editorClient() {
     answer: (modern, id, revision, call) =>
       modern &&
       consume({ type: "ANSWER", slot: "destination", id, revision, args: JSON.stringify(call) }),
+    formatTimeLeft(id) {
+      const pending = actor.getSnapshot().context.format;
+      return pending?.id === id ? Math.max(0, pending.expires - Date.now()) : 0;
+    },
     // Format questions are part of a read and cannot authorize a write.
     promptFormat(revision, options) {
       const pending = form(revision, options);
