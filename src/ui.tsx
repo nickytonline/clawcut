@@ -173,6 +173,41 @@ export function Wave({ peaks }: { peaks: Array<number> }) {
     </svg>
   );
 }
+type ResizeEvent =
+  | { type: "START"; pointer: number; origin: number; value: number }
+  | { type: "MOVE"; pointer: number; position: number }
+  | { type: "END"; pointer: number };
+
+const resizePanel = setup<{ pointer: number; origin: number; value: number }, ResizeEvent>({})
+  .extend({
+    guards: { ownsPointer: ({ context, event }) => event.pointer === context.pointer },
+    actions: { resize: () => {} },
+  })
+  .createMachine({
+    context: { pointer: -1, origin: 0, value: 0 },
+    initial: "idle",
+    states: {
+      idle: {
+        on: {
+          START: {
+            target: "dragging",
+            actions: assign(({ event: { pointer, origin, value } }) => ({
+              pointer,
+              origin,
+              value,
+            })),
+          },
+        },
+      },
+      dragging: {
+        on: {
+          MOVE: { guard: "ownsPointer", actions: "resize" },
+          END: { guard: "ownsPointer", target: "idle" },
+        },
+      },
+    },
+  });
+
 export function Divider({
   axis,
   value,
@@ -190,6 +225,19 @@ export function Divider({
 }) {
   const direction = axis === "left" ? 1 : -1;
   const bound = (v: number) => change(Math.max(min, Math.min(v, max)));
+  const [state, send] = useMachine(
+    resizePanel.provide({
+      actions: {
+        resize: ({ context, event }) => {
+          if (event.type === "MOVE") {
+            bound(context.value + direction * (event.position - context.origin));
+          }
+        },
+      },
+    }),
+  );
+  const position = (e: React.PointerEvent) => (axis === "bottom" ? e.clientY : e.clientX);
+  const end = (e: React.PointerEvent) => send({ type: "END", pointer: e.pointerId });
   return (
     <div
       role="separator"
@@ -208,16 +256,16 @@ export function Divider({
         }
       }}
       onPointerDown={(e) => {
-        const start = axis === "bottom" ? e.clientY : e.clientX;
-        const move = (m: PointerEvent) =>
-          bound(value + direction * ((axis === "bottom" ? m.clientY : m.clientX) - start));
-        window.addEventListener("pointermove", move);
-        window.addEventListener(
-          "pointerup",
-          () => window.removeEventListener("pointermove", move),
-          { once: true },
-        );
+        if (e.button !== 0 || !state.matches("idle")) {
+          return;
+        }
+        e.currentTarget.setPointerCapture(e.pointerId);
+        send({ type: "START", pointer: e.pointerId, origin: position(e), value });
       }}
+      onPointerMove={(e) => send({ type: "MOVE", pointer: e.pointerId, position: position(e) })}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onLostPointerCapture={end}
     />
   );
 }
