@@ -38,7 +38,7 @@ export function CompositionReview({
       </p>
       <ol className="mb-3 text-xs text-(--secondary)">
         {preview.scenes.map((scene, i) => (
-          <li className="flex justify-between gap-2" key={i}>
+          <li className="flex justify-between gap-2" key={preview.token + ":" + i}>
             <span className="break-all">
               {i + 1}. {scene.name}
             </span>

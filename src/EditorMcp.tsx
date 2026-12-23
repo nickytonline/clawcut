@@ -471,7 +471,7 @@ export function EditorMcp({
                     const source = project.assets.find((a) => a.id === scene.assetId);
                     const first = scene.offset ?? 0;
                     return (
-                      <li key={index} className="break-words">
+                      <li key={pending.request + ":" + index} className="break-words">
                         <strong>
                           {index + 1}. {scene.name}
                         </strong>{" "}
@@ -662,7 +662,7 @@ export function EditorMcp({
           <ol className="max-h-64 space-y-2 overflow-auto break-words">
             {(call.name === "propose_edits" ? call.arguments.edits : [call.arguments]).map(
               (item, i) => (
-                <li key={i} className="rounded border border-(--line) p-2">
+                <li key={pending.request + ":" + i} className="rounded border border-(--line) p-2">
                   <strong>
                     {"op" in item ? (item.op === "card" ? "Add title card" : item.op) : item.action}
                   </strong>

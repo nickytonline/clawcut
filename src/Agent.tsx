@@ -47,7 +47,7 @@ import { webIntent, searchHost } from "./domains";
 import { sequenceIntent } from "./composition";
 import { CompositionReview } from "./CompositionReview";
 import { WebSources } from "./WebSources";
-import type { Asset, Project, EditorAction, EditorReply } from "./model";
+import type { Asset, Project, EditorAction, EditorReply, Reply } from "./model";
 import { useStore } from "zustand";
 import { useAgentSession } from "./useAgentSession";
 import { useChatScroll } from "./useChatScroll";
@@ -654,7 +654,7 @@ export function Agent({
                     const clip = project.clips.find((c) => c.id === change.clipId);
                     const name = project.assets.find((a) => a.id === clip?.asset)?.name;
                     return (
-                      <div key={index}>
+                      <div key={m.review?.request + ":" + index}>
                         {name && name + " · "}
                         {change.description}
                       </div>
@@ -811,88 +811,7 @@ export function Agent({
             <div className="text-(--warning)">
               {cardDurationWarning(proposal.p, proposal.next, proposal.edits)}
             </div>
-            {proposal.edits.map((e, i) => {
-              const c = compile(proposal.p).clips.findIndex((c) => "id" in e && e.id === c.id);
-              const clip = proposal.p.clips[c];
-              if (e.op === "holdOpening") {
-                return (
-                  <div key={i} className="trim-detail">
-                    <strong className="break-all">
-                      {proposal.p.assets.find((a) => a.id === clip?.asset)?.name}
-                    </strong>
-                    <b>
-                      {e.frames
-                        ? "Hold frame " + e.frames + " · " + seconds(e.frames)
-                        : "Restore original opening"}
-                    </b>
-                    <small>Picture only. Audio and duration stay unchanged.</small>
-                  </div>
-                );
-              }
-              if (e.op === "insert") {
-                const source = proposal.p.assets.find((a) => a.id === e.asset);
-                return (
-                  <div key={i} className="trim-detail">
-                    <strong className="break-all">{source?.name}</strong>
-                    <b>
-                      Insert at {e.position} · {seconds(e.frames)}
-                    </b>
-                    <small>Existing clips are kept. Voice and music stay in place.</small>
-                  </div>
-                );
-              }
-              if (e.op === "card") {
-                return (
-                  <div key={i} className="trim-detail">
-                    <strong className="break-words">{e.text}</strong>
-                    <b>
-                      Title card at {e.position} · {seconds(e.frames)}
-                    </b>
-                    <small>Existing video shifts. Voice and music stay in place.</small>
-                  </div>
-                );
-              }
-              if (e.op === "trim" && clip) {
-                const asset = proposal.p.assets.find((a) => a.id === clip.asset);
-                return (
-                  <div key={i} className="trim-detail">
-                    <strong>{asset?.name ?? "Clip " + (c + 1)}</strong>
-                    <b>
-                      {seconds(clip.frames)} → {seconds(e.frames)}
-                    </b>
-                    <small>
-                      Keep {time(e.offset)} – {time(e.offset + e.frames)} · {e.frames} frames
-                    </small>
-                    <small>
-                      {e.frames > clip.frames
-                        ? "Restore " +
-                          seconds(e.frames - clip.frames) +
-                          (e.offset < clip.offset ? " at the start" : " at the end")
-                        : "Remove " +
-                          seconds(e.offset - clip.offset) +
-                          " from start · " +
-                          seconds(clip.offset + clip.frames - e.offset - e.frames) +
-                          " from end"}
-                    </small>
-                    {!clip.card &&
-                      clip.track === "video" &&
-                      proposal.p.clips.some((item) => item.track !== "video") && (
-                        <small>Following video shifts. Voice and music stay in place.</small>
-                      )}
-                  </div>
-                );
-              }
-              return (
-                <p key={i}>
-                  {c >= 0 ? "Clip " + (c + 1) + " · " : ""}
-                  {e.op} ·{" "}
-                  {Object.entries(e)
-                    .filter(([k]) => k !== "op")
-                    .map(([k, v]) => (k === "id" && c >= 0 ? "" : k + " " + String(v)))
-                    .join(" ")}
-                </p>
-              );
-            })}
+            <EditDetails request={proposal.request} project={proposal.p} edits={proposal.edits} />
             {proposal.revision === revision &&
               proposal.edits.some(
                 (e) => e.op === "trim" || e.op === "card" || e.op === "insert",
@@ -1629,4 +1548,98 @@ export function Agent({
       )}
     </aside>
   );
+}
+
+// Steps can repeat within a proposal. Their order is fixed for the lifetime of its request.
+function EditDetails({
+  request,
+  project,
+  edits,
+}: {
+  request: string;
+  project: Project;
+  edits: Reply["edits"];
+}) {
+  const positions = new Map(project.clips.map((clip, index) => [clip.id, index]));
+  const assets = new Map(project.assets.map((asset) => [asset.id, asset]));
+  const hasAudioTracks = project.clips.some((item) => item.track !== "video");
+  return edits.map((e, i) => {
+    const key = request + ":" + i;
+    const c = "id" in e ? (positions.get(e.id) ?? -1) : -1;
+    const clip = project.clips[c];
+    if (e.op === "holdOpening") {
+      return (
+        <div key={key} className="trim-detail">
+          <strong className="break-all">{clip?.asset && assets.get(clip.asset)?.name}</strong>
+          <b>
+            {e.frames
+              ? "Hold frame " + e.frames + " · " + seconds(e.frames)
+              : "Restore original opening"}
+          </b>
+          <small>Picture only. Audio and duration stay unchanged.</small>
+        </div>
+      );
+    }
+    if (e.op === "insert") {
+      const source = assets.get(e.asset);
+      return (
+        <div key={key} className="trim-detail">
+          <strong className="break-all">{source?.name}</strong>
+          <b>
+            Insert at {e.position} · {seconds(e.frames)}
+          </b>
+          <small>Existing clips are kept. Voice and music stay in place.</small>
+        </div>
+      );
+    }
+    if (e.op === "card") {
+      return (
+        <div key={key} className="trim-detail">
+          <strong className="break-words">{e.text}</strong>
+          <b>
+            Title card at {e.position} · {seconds(e.frames)}
+          </b>
+          <small>Existing video shifts. Voice and music stay in place.</small>
+        </div>
+      );
+    }
+    if (e.op === "trim" && clip) {
+      const asset = clip.asset ? assets.get(clip.asset) : undefined;
+      return (
+        <div key={key} className="trim-detail">
+          <strong>{asset?.name ?? "Clip " + (c + 1)}</strong>
+          <b>
+            {seconds(clip.frames)} → {seconds(e.frames)}
+          </b>
+          <small>
+            Keep {time(e.offset)} – {time(e.offset + e.frames)} · {e.frames} frames
+          </small>
+          <small>
+            {e.frames > clip.frames
+              ? "Restore " +
+                seconds(e.frames - clip.frames) +
+                (e.offset < clip.offset ? " at the start" : " at the end")
+              : "Remove " +
+                seconds(e.offset - clip.offset) +
+                " from start · " +
+                seconds(clip.offset + clip.frames - e.offset - e.frames) +
+                " from end"}
+          </small>
+          {!clip.card && clip.track === "video" && hasAudioTracks && (
+            <small>Following video shifts. Voice and music stay in place.</small>
+          )}
+        </div>
+      );
+    }
+    return (
+      <p key={key}>
+        {c >= 0 ? "Clip " + (c + 1) + " · " : ""}
+        {e.op} ·{" "}
+        {Object.entries(e)
+          .filter(([k]) => k !== "op")
+          .map(([k, v]) => (k === "id" && c >= 0 ? "" : k + " " + String(v)))
+          .join(" ")}
+      </p>
+    );
+  });
 }
