@@ -1,4 +1,4 @@
-import { useMachine } from "@xstate/react";
+import { useMachine, useSelector } from "@xstate/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -6,9 +6,10 @@ import type { DesktopCommands } from "./desktop-ipc";
 import { sessionId } from "./desktop-ipc";
 import { assetSchema, projectSchema } from "./model";
 import type { Clip, Project } from "./model";
-import { fileOperations, openedProject, importAssets } from "./project-files";
+import { fileOperations, openedProject } from "./project-files";
 import type { FileAction } from "./project-files";
 import { operationLabels, projectOperation, switchProjectFolder } from "./project-operation";
+import { useProjectBootstrap } from "./useProjectBootstrap";
 import { useProjectSave } from "./useProjectSave";
 import { useAudioStatus } from "./useAudioCommands";
 
@@ -22,7 +23,7 @@ type Files = {
   open: (project: Project, id: string) => void;
   edit: (project: Project) => void;
   onSaved: () => void;
-  fail: (message: string) => void;
+  fail: (error: unknown) => void;
 };
 
 export function useProjectFiles({
@@ -36,8 +37,19 @@ export function useProjectFiles({
   fail,
 }: Files) {
   const [operation, transition, operations] = useMachine(projectOperation);
+  useProjectBootstrap(operations, open, fail);
   const { streams, busy: audioBusy } = useAudioStatus(operation.children.audio);
-  const busy = audioBusy ?? operationLabels[operation.value];
+  const fileBusy = useSelector(operation.children.file, (snapshot) => {
+    if (!snapshot) {
+      return undefined;
+    }
+    const kind = fileOperations[snapshot.context.action];
+    if (snapshot.matches("saving") || kind === "SAVE") {
+      return "Saving…";
+    }
+    return kind === "IMPORT" ? "Preparing media…" : "Opening…";
+  });
+  const busy = audioBusy ?? fileBusy ?? operationLabels[operation.value];
   const external = useQuery({
     queryKey: ["changed", id],
     enabled: Boolean(id),
@@ -97,83 +109,40 @@ export function useProjectFiles({
         .parse(await window.desktop.invoke("beforeNewProject", { id })),
   });
 
-  async function confirmNew(currentId: string) {
-    transition({ type: "CONFIRM_NEW" });
-    const choice = await beforeNew.mutateAsync(currentId);
-    if (choice === "cancel" || !isCurrent()) {
-      return false;
-    }
-    if (choice === "save") {
-      transition({ type: "SAVE_FIRST" });
-      await save(project);
-      if (!isCurrent()) {
-        return false;
-      }
-    }
-    transition({ type: "CONTINUE" });
-    // Discard only takes effect when the picker actually returns a project.
-    return true;
-  }
-
-  async function runFileCommand(action: FileAction, target?: Clip) {
-    const start = { type: fileOperations[action] };
-    if (!operations.getSnapshot().can(start)) {
-      return;
-    }
-    if (exporting && start.type === "OPEN") {
-      throw Error("Wait for the export to finish");
-    }
-    // Acquire the operation synchronously, before a mutation can yield to another command.
-    transition(start);
-    try {
-      const writing = pendingSave();
-      const onDisk = writing ? await writing : saved;
-      if (
-        (action === "open" || action === "reload") &&
-        project !== onDisk &&
-        !confirm("Discard unsaved changes?")
-      ) {
-        return;
-      }
-      switch (action) {
-        case "new":
-        case "open": {
-          if (action === "new" && id && project !== onDisk && !(await confirmNew(id))) {
-            return;
+  function runFileCommand(action: FileAction, target?: Clip) {
+    transition({
+      type: "FILE_COMMAND",
+      input: {
+        action,
+        target,
+        id,
+        project,
+        exporting,
+        saved,
+        writing: pendingSave(),
+        isCurrent,
+        confirmNew: beforeNew.mutateAsync,
+        confirmDiscard: () => confirm("Discard unsaved changes?"),
+        save,
+        onSaved,
+        load: async (command) => {
+          if (command === "reload") {
+            const currentId = sessionId(id);
+            return { id: currentId, project: await reload.mutateAsync(currentId) };
           }
-          const result = await picker.mutateAsync(action);
-          if (result) {
-            open(result.project, result.id);
+          return picker.mutateAsync(command);
+        },
+        open: (next, key) => {
+          open(next, key);
+          if (action === "reload") {
+            void external.refetch();
           }
-          break;
-        }
-        case "reload": {
-          const currentId = sessionId(id);
-          open(await reload.mutateAsync(currentId), currentId);
-          void external.refetch();
-          break;
-        }
-        case "save":
-          if (!writing || project !== onDisk) {
-            await save(project);
-          }
-          onSaved();
-          break;
-        case "import":
-        case "replace": {
-          const assets = await importMedia.mutateAsync(action === "replace");
-          if (assets.length) {
-            if (!isCurrent()) {
-              throw Error("Project changed. Import the media again.");
-            }
-            edit(importAssets(project, assets, action === "replace" ? target : undefined));
-          }
-          break;
-        }
-      }
-    } finally {
-      transition({ type: "FINISH" });
-    }
+        },
+        importMedia: importMedia.mutateAsync,
+        edit,
+        fail,
+      },
+    });
   }
   return {
     ...persistence,

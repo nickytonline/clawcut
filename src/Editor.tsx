@@ -92,7 +92,6 @@ import { useSamplePlayback } from "./usePlaybackEngine";
 import { playback } from "./playback";
 import { shortcuts, useEditorShortcuts } from "./useEditorShortcuts";
 import { useDesktopCommands, useMediaJobEvents } from "./useDesktopEvents";
-import { useProjectBootstrap } from "./useProjectBootstrap";
 import { agentReview } from "./agent-review";
 import { ScrubAudio } from "./ScrubAudio";
 
@@ -129,6 +128,7 @@ export function Editor() {
   const [revealCard, setRevealCard] = useState<string>();
   const [notice, sendNotice] = useMachine(noteNotice);
   const [error, fail] = useState("");
+  const reportError = useCallback((error: unknown) => fail(displayError(error)), []);
   const [compare, setCompare] = useState(0);
   const {
     reports,
@@ -164,7 +164,7 @@ export function Editor() {
     open: reset,
     edit: (next) => edit(next, true),
     onSaved: () => show(""),
-    fail,
+    fail: reportError,
   });
   const [dialogs, sendDialog] = useMachine(editorDialog);
   const openDialog = dialogs.context.dialog;
@@ -429,9 +429,6 @@ export function Editor() {
       command(action);
     }
   }
-  function reportError(error: unknown) {
-    fail(displayError(error));
-  }
   function chooseFolder(action: FolderAction) {
     if (operations.getSnapshot().matches("idle")) {
       fail("");
@@ -490,7 +487,7 @@ export function Editor() {
         } else if (!id && action !== "open" && action !== "new") {
           show("folder");
         } else {
-          void runFileCommand(action, picked).catch(reportError);
+          runFileCommand(action, picked);
         }
         return;
       }
@@ -548,7 +545,6 @@ export function Editor() {
   }
   useEditorShortcuts(!!modal, command, () => expand(false));
   useDesktopCommands(command);
-  useProjectBootstrap(operations, reset, reportError);
   const videoClips = p.clips.filter((c) => c.track === "video");
   const order = picked ? videoClips.indexOf(picked) : -1;
   const problem = error || external.error?.message || reports.error?.message;

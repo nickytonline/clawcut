@@ -3,6 +3,9 @@ import type { ActorRefFrom } from "xstate";
 import type { DesktopCommands } from "./desktop-ipc";
 import { audioOperation } from "./audio-operation";
 import type { AudioOperation } from "./audio-operation";
+import { fileOperation } from "./file-operation";
+import type { FileOperation } from "./file-operation";
+import { fileOperations } from "./project-files";
 import { globalAssetOperation } from "./global-asset-operation";
 import type { AssetOperation } from "./global-asset-operation";
 
@@ -24,9 +27,9 @@ const switchFolder = fromPromise<string, FolderSwitch>(async ({ input, signal })
   return result.id;
 });
 
-type Start = "OPEN" | "SAVE" | "IMPORT";
 type Event =
-  | { type: Start | "CONFIRM_NEW" | "SAVE_FIRST" | "CONTINUE" | "FINISH" }
+  | { type: "OPEN" | "FINISH" }
+  | { type: "FILE_COMMAND"; input: FileOperation }
   | { type: "SWITCH_FOLDER"; input: FolderSwitch }
   | { type: "UPDATE_ASSETS"; input: AssetOperation }
   | { type: "EXTRACT_AUDIO"; input: AudioOperation };
@@ -35,8 +38,11 @@ type Event =
 // the slot synchronously, including when two desktop commands arrive in one turn.
 export const projectOperation = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
-  types: {} as { events: Event; children: { audio: "audioOperation"; folder: "switchFolder" } },
-  actors: { globalAssetOperation, audioOperation, switchFolder },
+  types: {} as {
+    events: Event;
+    children: { audio: "audioOperation"; folder: "switchFolder"; file: "fileOperation" };
+  },
+  actors: { globalAssetOperation, audioOperation, switchFolder, fileOperation },
 }).createMachine({
   context: {},
   initial: "idle",
@@ -48,13 +54,31 @@ export const projectOperation = setup({
           guard: ({ event: { input } }) => !input.dirty && !input.exporting && input.isCurrent(),
           target: "switchingFolder",
         },
-        SAVE: "saving",
-        IMPORT: "importing",
+        FILE_COMMAND: [
+          {
+            guard: ({ event: { input } }) =>
+              input.exporting && fileOperations[input.action] === "OPEN",
+            actions: ({ event }) => event.input.fail(Error("Wait for the export to finish")),
+          },
+          { target: "runningFileCommand" },
+        ],
         UPDATE_ASSETS: "updatingAssets",
         EXTRACT_AUDIO: "extractingAudio",
       },
     },
-    opening: { on: { CONFIRM_NEW: "confirmingNew", FINISH: "idle" } },
+    opening: { on: { FINISH: "idle" } },
+    runningFileCommand: {
+      invoke: {
+        id: "file",
+        src: "fileOperation",
+        input: ({ event }) => {
+          assertEvent(event, "FILE_COMMAND");
+          return event.input;
+        },
+        onDone: "idle",
+        onError: "idle",
+      },
+    },
     switchingFolder: {
       invoke: {
         id: "folder",
@@ -67,10 +91,6 @@ export const projectOperation = setup({
         onError: "idle",
       },
     },
-    confirmingNew: { on: { SAVE_FIRST: "savingBeforeNew", CONTINUE: "opening", FINISH: "idle" } },
-    savingBeforeNew: { on: { CONTINUE: "opening", FINISH: "idle" } },
-    saving: { on: { FINISH: "idle" } },
-    importing: { on: { FINISH: "idle" } },
     updatingAssets: {
       invoke: {
         src: "globalAssetOperation",
@@ -118,10 +138,7 @@ export const operationLabels = {
   idle: "",
   opening: "Opening…",
   switchingFolder: "Opening…",
-  confirmingNew: "Opening…",
-  savingBeforeNew: "Saving…",
-  saving: "Saving…",
-  importing: "Preparing media…",
+  runningFileCommand: "Opening…",
   updatingAssets: "Updating assets…",
   extractingAudio: "Checking audio…",
 };
