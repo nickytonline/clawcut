@@ -364,6 +364,7 @@ textarea::placeholder {
   padding: 0;
 }
 .bar .btn[aria-pressed="true"],
+.transport .btn[aria-pressed="true"],
 .media-filter[data-active="true"],
 .media-filter[aria-expanded="true"],
 .filter-chip {

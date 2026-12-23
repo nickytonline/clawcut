@@ -1,14 +1,17 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { pauseMedia, usePlaybackEngine } from "./usePlaybackEngine";
 import type { Playhead } from "./usePlaybackEngine";
 import { z } from "zod";
 import { useMachine } from "@xstate/react";
+import type { EventFrom } from "xstate";
 import { previewSource } from "./preview-source";
 import { clipOpacity, previewTracks } from "./preview-tracks";
 import { time } from "./model";
-import type { CardStyle, compile } from "./model";
+import { attachCaptions, previewCaptions } from "./preview-captions";
+import type { Caption } from "./preview-captions";
+import type { CardStyle, Project, compile } from "./model";
 
 type Plan = ReturnType<typeof compile>;
 type Item = Plan["clips"][number];
@@ -69,30 +72,21 @@ export function Title({
   );
 }
 
-function Source({
-  id,
+function Players({
   clip,
-  at,
+  captions,
+  src,
   muted,
-  portrait,
+  proxy,
+  send,
 }: {
-  id: string;
   clip: Item;
-  at: number;
+  captions: Array<Caption>;
+  src: string;
   muted: boolean;
-  portrait: boolean;
+  proxy: boolean;
+  send: (event: EventFrom<typeof previewSource>) => void;
 }) {
-  const container = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const node = container.current;
-    return () => node?.querySelectorAll<HTMLMediaElement>("video,audio").forEach(pauseMedia);
-  }, []);
-  const [source, send] = useMachine(previewSource);
-  const proxy = clip.kind !== "image" && !source.matches("original");
-  const active = at >= clip.start;
-  const elapsed = Math.max(0, at - clip.start);
-  const opacity = clipOpacity(clip, elapsed);
-  const src = "cut://" + id + "/" + (proxy ? clip.path?.replace("media/", "proxy/") : clip.path);
   const audio = clip.track !== "video";
   const hold = clip.openingHold ?? 0;
   const sound = !muted && !!clip.audio;
@@ -111,6 +105,63 @@ function Source({
       }
     },
   };
+  const bindCaptions = useCallback(
+    (node: HTMLTrackElement | null) => attachCaptions(node, clip, captions),
+    [clip, captions],
+  );
+  if (audio) {
+    return (
+      <audio {...media} data-volume={clip.track === "music" ? 0.18 : 1}>
+        {captions.length > 0 && (
+          <track kind="captions" label="Imported transcript" ref={bindCaptions} />
+        )}
+      </audio>
+    );
+  }
+  return (
+    <>
+      <video {...media} muted={!sound || !!hold} data-hold={hold} playsInline>
+        {captions.length > 0 && (
+          <track kind="captions" label="Imported transcript" ref={bindCaptions} />
+        )}
+      </video>
+      {hold > 0 && clip.audio && (
+        <audio {...media}>
+          {captions.length > 0 && (
+            <track kind="captions" label="Imported transcript" ref={bindCaptions} />
+          )}
+        </audio>
+      )}
+    </>
+  );
+}
+
+function Source({
+  id,
+  clip,
+  captions,
+  at,
+  muted,
+  portrait,
+}: {
+  id: string;
+  clip: Item;
+  captions: Array<Caption>;
+  at: number;
+  muted: boolean;
+  portrait: boolean;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = container.current;
+    return () => node?.querySelectorAll<HTMLMediaElement>("video,audio").forEach(pauseMedia);
+  }, []);
+  const [source, send] = useMachine(previewSource);
+  const proxy = clip.kind !== "image" && !source.matches("original");
+  const active = at >= clip.start;
+  const elapsed = Math.max(0, at - clip.start);
+  const opacity = clipOpacity(clip, elapsed);
+  const src = "cut://" + id + "/" + (proxy ? clip.path?.replace("media/", "proxy/") : clip.path);
   let content;
   if (clip.card) {
     content = (
@@ -124,14 +175,9 @@ function Source({
     );
   } else if (clip.kind === "image") {
     content = <img alt="" src={src} onError={() => send({ type: "IMAGE_ERROR" })} />;
-  } else if (audio) {
-    content = <audio {...media} data-volume={clip.track === "music" ? 0.18 : 1} />;
   } else {
     content = (
-      <>
-        <video {...media} muted={!sound || !!hold} data-hold={hold} playsInline />
-        {hold > 0 && clip.audio && <audio {...media} />}
-      </>
+      <Players clip={clip} captions={captions} src={src} muted={muted} proxy={proxy} send={send} />
     );
   }
   return (
@@ -152,6 +198,8 @@ function Source({
 export function TimelinePreview({
   id,
   plan,
+  markers,
+  showCaptions,
   playing,
   muted,
   clock,
@@ -159,6 +207,8 @@ export function TimelinePreview({
 }: {
   id: string;
   plan: Plan;
+  markers?: Project["markers"];
+  showCaptions?: boolean;
   playing: boolean;
   muted: boolean;
   clock: Playhead;
@@ -173,6 +223,12 @@ export function TimelinePreview({
   );
   const tracks = useMemo(() => previewTracks(plan), [plan]);
 
+  const captions = useMemo(
+    () => previewCaptions(markers ?? [], plan.duration),
+    [markers, plan.duration],
+  );
+  const caption = showCaptions && captions.find((cue) => at >= cue.start && at < cue.end);
+
   const portrait = plan.width < plan.height;
   return (
     <div ref={stage} className={"preview-canvas" + (portrait ? " portrait" : "")}>
@@ -183,11 +239,17 @@ export function TimelinePreview({
             key={id + ":" + generation + ":" + clip.id + ":" + clip.path}
             id={id}
             clip={clip}
+            captions={captions}
             at={at}
             muted={muted}
             portrait={portrait}
           />
         ))}
+      {caption && (
+        <span className="absolute bottom-[6%] max-w-[90%] rounded bg-black/90 px-2 text-center text-white wrap-anywhere">
+          {caption.text}
+        </span>
+      )}
       <span role="status" className="preparing-source">
         Preparing playback copy…
       </span>

@@ -597,6 +597,7 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
   const { sample } = await import("./sample");
   const project = sample();
   project.clips = project.clips.filter((clip) => clip.track === "video");
+  project.markers.push({ id: "transcript", at: 330, kind: "phrase", text: "Across the cut" });
   const invoke = vi.fn(async (action: string) => {
     if (action === "bootstrap") {
       return { id: "demo", project };
@@ -627,6 +628,11 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
     vi.useFakeTimers();
     const { pointer, frame } = playhead(el);
     const next = el.querySelectorAll("video")[1];
+    const captions = el.querySelector<HTMLButtonElement>('[aria-label="Toggle preview captions"]')!;
+    const canvas = el.querySelector(".preview-canvas")!;
+    expect(captions.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => captions.click());
+    expect(captions.getAttribute("aria-pressed")).toBe("true");
     await key(" ");
     await pointer("pointerdown", 300);
     play.mockClear();
@@ -634,8 +640,10 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
     noteFrame.mockClear();
     await pointer("pointermove", 238);
     expect(frame()).toBe(240);
+    expect(canvas.textContent).not.toContain("Across the cut");
     for (const x of [330, 359, 375, 390]) {
       await pointer("pointermove", x);
+      expect(canvas.textContent).toContain("Across the cut");
     }
     expect(compile).not.toHaveBeenCalled();
     expect(noteFrame).not.toHaveBeenCalled();
@@ -653,6 +661,8 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
     expect(frame()).toBeLessThan(425);
 
     await key(" ");
+    await act(async () => captions.click());
+    expect(canvas.textContent).not.toContain("Across the cut");
     await pointer("pointerdown", 80);
     await pointer("pointermove", 120);
     await pointer("pointerup", 120);
@@ -739,6 +749,7 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
     await click("Close");
     await settle();
     vi.useFakeTimers();
+    expect(el.querySelector('[aria-label="Toggle preview captions"]')).toBeNull();
     const { pointer } = playhead(el);
     await pointer("pointerdown", 30);
     await pointer("pointermove", 60);
