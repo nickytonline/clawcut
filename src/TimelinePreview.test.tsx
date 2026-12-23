@@ -251,7 +251,10 @@ it("primes buffered audio once and never replays the opening frames when the nex
   project.clips = [
     { ...project.clips[0], frames: 30 },
     { ...project.clips[1], frames: 30 },
-    { ...project.clips[4], frames: 30, offset: 12 },
+    // One continuous recording split twice, then a jump back to its beginning.
+    { ...project.clips[4], frames: 12, offset: 12 },
+    { ...project.clips[4], id: "middle", start: 12, frames: 8, offset: 24 },
+    { ...project.clips[4], id: "tail", start: 20, frames: 10, offset: 32 },
     { ...project.clips[4], id: "second", frames: 30, start: 30 },
     { ...project.clips[5], frames: 60 },
   ];
@@ -312,6 +315,9 @@ it("primes buffered audio once and never replays the opening frames when the nex
       'audio[data-track="voice"]',
     );
     const music = container.querySelector<HTMLAudioElement>('audio[data-track="music"]')!;
+    expect(first.dataset.end).toBe("30");
+    expect(second.dataset.start).toBe("30");
+    expect(plan.clips.find((c) => c.track === "voice")?.frames).toBe(12);
     await render(true);
     first.currentTime = 0.64;
     await advance(250);
@@ -321,6 +327,17 @@ it("primes buffered audio once and never replays the opening frames when the nex
     contextTime = 0.01;
     await advance(310);
     expect(running.has(one)).toBe(true);
+    // The latency window spans the first split. Only one decoder may play it.
+    first.currentTime = 0.75;
+    one.currentTime = music.currentTime = 0.35;
+    await advance(460);
+    expect(running.has(second)).toBe(false);
+    first.currentTime = 0.9;
+    one.currentTime = music.currentTime = 0.5;
+    await advance(610);
+    expect(container.querySelector('audio[data-track="voice"]')).toBe(first);
+    expect(running.has(first)).toBe(true);
+    expect(running.has(second)).toBe(false);
     // Cue the next voice into the output buffer while the old picture is visible.
     one.currentTime = music.currentTime = 0.75;
     first.currentTime = 1.15;

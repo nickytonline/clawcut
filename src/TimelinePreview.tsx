@@ -6,7 +6,7 @@ import type { Playhead } from "./usePlaybackEngine";
 import { z } from "zod";
 import { useMachine } from "@xstate/react";
 import { previewSource } from "./preview-source";
-import { audioRows } from "./audio";
+import { previewTracks } from "./preview-tracks";
 import { time } from "./model";
 import type { CardStyle, compile } from "./model";
 
@@ -175,19 +175,7 @@ export function TimelinePreview({
   stop: () => void;
 }) {
   const { stage, at, generation, failed, retry } = usePlaybackEngine(clock, plan, playing, stop);
-  const tracks = useMemo(
-    () => [
-      ...["video", "voice", "music"].map((track) =>
-        plan.clips
-          .filter(
-            (c) => c.track === track && (track === "video" || c.audio) && c.start < plan.duration,
-          )
-          .sort((a, b) => a.start - b.start),
-      ),
-      ...audioRows(plan.clips.filter((c) => c.audio && c.start < plan.duration)),
-    ],
-    [plan],
-  );
+  const tracks = useMemo(() => previewTracks(plan), [plan]);
 
   const portrait = plan.width < plan.height;
   return (
