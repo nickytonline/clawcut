@@ -722,7 +722,8 @@ set it up automatically. Run `npm run prepare` in an existing checkout.
 Use `npm run dev` for desktop development. CSS and compatible React component
 edits update the open window and preserve editor state. Changes to the main
 process, preload, or OpenClaw integration restart Electron. Editing
-`src/model.ts`, `src/editor-tools.ts`, `src/skills.ts` or `src/domains.ts` rebuilds the shared model before
+`src/model.ts`, `src/editor-tools.ts`, `src/device-settings.ts`, `src/skills.ts` or
+`src/domains.ts` rebuilds the shared model before
 restarting. Clawcut skips a development restart during an active agent
 request. Save the source file again once the request finishes to retry.
 Save your project before a restart and reopen it afterward.

@@ -1,0 +1,173 @@
+import type { z } from "zod";
+import type { DeviceSettings, loggingSettings, settingInputs } from "./device-settings";
+import type { CompositionPreview } from "./composition";
+import type { DomainRule } from "./domains";
+import type { proposeClipEdit, proposeComposition } from "./editor-tools";
+import type { nativeSnapshot, privateText, snapshot } from "./log-contract";
+import type {
+  Asset,
+  CardStyle,
+  Conversation,
+  EditorReply,
+  ExportOptions,
+  ExportResolution,
+  Extraction,
+  Project,
+  Reply,
+  Report,
+} from "./model";
+import type { Skill, SkillDraft } from "./skills";
+
+type Command<Input, Result> = { input: Input; result: Result };
+type Session = { id: string };
+type Request = Session & { request: string };
+type Cut = Session & { project: Project };
+type Opened = Cut;
+type Preference<K extends keyof typeof settingInputs, Result> = Command<
+  z.input<(typeof settingInputs)[K]>,
+  Result
+>;
+type ProjectSettings = {
+  folder: string;
+  globalAssetsDirectory: string;
+  domains: Array<DomainRule>;
+  approved: boolean;
+};
+export type SkillChange =
+  | { action: "share"; item: Skill; enabled: boolean }
+  | { action: "add" }
+  | { action: "approve"; item: Skill }
+  | { action: "remove"; name: string }
+  | { action: "automatic"; name: string; enabled: boolean }
+  | { action: "saveDraft"; draft: SkillDraft };
+
+type Ask = Request &
+  Cut & {
+    chatId: string;
+    revision: string;
+    question: string;
+    at: number;
+    selected?: string;
+    batch?: Array<string>;
+    referenceId?: string;
+    prompt: string;
+    names?: Array<string>;
+    remote: boolean;
+    provider?: "chatgpt" | "openai";
+    model: string;
+  };
+
+// Only actions available to the sandboxed renderer belong here. IPC still crosses
+// a trust boundary, so keep runtime parsing and sender checks in the handlers.
+export type DesktopCommands = {
+  settings: Command<void, DeviceSettings>;
+  setAutosave: Preference<"setAutosave", boolean>;
+  setExportResolution: Preference<"setExportResolution", ExportResolution>;
+  setLogLevel: Preference<"setLogLevel", z.infer<typeof loggingSettings>>;
+  chooseModel: Preference<"chooseModel", string>;
+  setMcpAlways: Preference<"setMcpAlways", boolean>;
+  chooseProjectsDirectory: Command<void, { projectsDirectory: string }>;
+  chooseGlobalAssetsDirectory: Command<void, string>;
+
+  bootstrap: Command<void, Opened | null>;
+  new: Command<void, Opened | null>;
+  open: Command<void, Opened | null>;
+  openProjectPath: Command<Session & { path: string }, Opened>;
+  createProjectPath: Command<Session & { path: string }, Opened>;
+  beforeNewProject: Command<Session, "save" | "discard" | "cancel">;
+  save: Command<Cut, void>;
+  changed: Command<Session, boolean>;
+  dirty: Command<Session & { value: boolean }, void>;
+  reload: Command<Session, Project>;
+  projectSettings: Command<Session, ProjectSettings>;
+  saveProjectSettings: Command<Session & { domains: Array<DomainRule> }, ProjectSettings>;
+  allowDomain: Command<Session & { rule: DomainRule }, "applied" | "already_allowed">;
+  mediaNameSharing: Command<Session, boolean>;
+  setMediaNameSharing: Command<Session & { enabled: boolean }, boolean>;
+
+  import: Command<Session & { one: boolean }, Array<Asset>>;
+  globalAssets: Command<Session, Array<Asset>>;
+  promoteAsset: Command<Session & { asset: Asset }, Asset>;
+  renameGlobalAsset: Command<Session & { assetId: string; name: string }, Asset>;
+  importGlobalAsset: Command<Session & { assetId: string }, Asset>;
+  deleteGlobalAsset: Command<Session & { assetId: string }, void>;
+  audioStreams: Command<Cut & { input: Extraction }, number>;
+  extractAudio: Command<Cut & { input: Extraction }, Project>;
+  scrubAudio: Command<Session & { path: string; block: number }, Uint8Array>;
+  previewCard: Command<
+    Session & { text: string; subtitle?: string; portrait: boolean; cardStyle?: CardStyle },
+    string
+  >;
+  compareOpening: Command<Cut & { clipId: string; frames: number }, Array<string>>;
+  compareClip: Command<
+    Cut & { clipId: string; edits?: Reply["edits"]; request?: string; start: number },
+    Array<string>
+  >;
+  export: Command<
+    Cut & { options: ExportOptions; mcp?: { request: string; revision: string } },
+    (Report & { filename?: string }) | null
+  >;
+  reports: Command<Session, Array<Report>>;
+  show: Command<Session & { version: string }, void>;
+
+  agentStatus: Command<
+    Session,
+    | "starting"
+    | "ready"
+    | "thinking"
+    | "unavailable"
+    | "restarting"
+    | { request: string; label: string }
+  >;
+  models: Command<Session, Array<string>>;
+  chatgptModels: Command<Session, Array<string>>;
+  connectChatGPT: Command<Session, boolean>;
+  chatgptSetupError: Command<Session & { since: number }, "certificate" | "failed" | null>;
+  skills: Command<Session, Array<Skill>>;
+  updateSkills: Command<Session & { change: SkillChange }, Array<Skill> | null>;
+  conversation: Command<Session, Conversation>;
+  ask: Command<Ask, EditorReply | { cancelled: true }>;
+  cancelAsk: Command<Request, void>;
+  reviewOutcome: Command<Request & { outcome: "applied" | "undone" | "dismissed" }, void>;
+  addImage: Command<Request, Asset>;
+  addAnimation: Command<Request & Cut & { replace?: boolean }, Project | Asset>;
+
+  previewClipEdit: Command<
+    Request & Cut & { edit: z.infer<typeof proposeClipEdit>["arguments"] },
+    true
+  >;
+  previewComposition: Command<
+    Request & Cut & { edit: z.infer<typeof proposeComposition>["arguments"] },
+    CompositionPreview
+  >;
+  dismissClipEdit: Command<Request, void>;
+  dismissMcpExport: Command<Request, void>;
+  dismissMcpUpload: Command<Request, void>;
+  addMcpUpload: Command<Request & { revision: string }, Asset>;
+  editorResult: Command<Request & { value: object }, void>;
+
+  showLogs: Command<Session, void>;
+  showOpenShellLogs: Command<Session, void>;
+  projectLogs: Command<Session, z.infer<typeof snapshot>>;
+  logDetail: Command<Session & { detailId: string }, z.infer<typeof privateText>>;
+  clearProjectLogs: Command<Session, boolean>;
+  checkIsolation: Command<Session, boolean>;
+  exportLogs: Command<Session & { denials: boolean; includeText: boolean }, boolean>;
+  openShellLogs: Command<Session, z.infer<typeof nativeSnapshot>>;
+  clearOpenShellLogs: Command<Session & { sandbox?: string }, boolean>;
+  exportOpenShellLogs: Command<Session & { sandbox?: string; denials: boolean }, boolean>;
+};
+
+export type DesktopInvoke = <K extends keyof DesktopCommands>(
+  action: K,
+  ...args: DesktopCommands[NoInfer<K>]["input"] extends void
+    ? []
+    : [data: DesktopCommands[NoInfer<K>]["input"]]
+) => Promise<DesktopCommands[K]["result"]>;
+
+export function sessionId(id?: string) {
+  if (!id) {
+    throw Error("Open a project folder first");
+  }
+  return id;
+}

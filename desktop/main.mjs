@@ -37,6 +37,7 @@ import {
   exportResolution,
   reportSchema,
 } from "../out/model.js";
+import { settingsResponse, preferredModel, settingInputs } from "../out/device-settings.js";
 import { sequenceIntent } from "../out/composition.js";
 import { renderComposition, installComposition, previewSequence } from "./composition.mjs";
 import { projectPath, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
@@ -285,11 +286,6 @@ async function loadProject(folder, create, expected) {
   });
   return { project: p, id: next.id };
 }
-const preferredModel = z.union([
-  modelName,
-  z.literal("@openai"),
-  z.string().regex(/^@chatgpt\/gpt-[a-z0-9.-]{1,80}$/),
-]);
 async function readSettings() {
   try {
     const settings = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
@@ -1181,21 +1177,22 @@ async function request(event, action, data) {
   }
   if (action === "settings") {
     const settings = await readSettings();
-    return {
+    return settingsResponse.parse({
       ...settings,
       globalAssetsDirectory: settings.globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
       logging: loggingSettings(),
-    };
+    });
   }
   if (action === "setExportResolution") {
-    const resolution = exportResolution.parse(data?.resolution);
+    const { resolution } = settingInputs.setExportResolution.parse(data);
     return (await updateSettings({ exportResolution: resolution })).exportResolution;
   }
   if (action === "setAutosave") {
-    return (await updateSettings({ autosave: z.boolean().parse(data?.enabled) })).autosave;
+    const { enabled } = settingInputs.setAutosave.parse(data);
+    return (await updateSettings({ autosave: enabled })).autosave;
   }
   if (action === "setLogLevel") {
-    const level = logLevel.parse(data?.level);
+    const { level } = settingInputs.setLogLevel.parse(data);
     if (environmentLevel) {
       throw Error("CLAWCUT_LOG_LEVEL controls logging for this session.");
     }
@@ -1284,7 +1281,8 @@ async function request(event, action, data) {
       return response === 0 ? "save" : response === 2 ? "discard" : "cancel";
     }
     case "setMcpAlways":
-      return (await updateSettings({ mcpAlways: z.boolean().parse(data.allow) })).mcpAlways;
+      return (await updateSettings({ mcpAlways: settingInputs.setMcpAlways.parse(data).allow }))
+        .mcpAlways;
     case "mediaNameSharing":
     case "setMediaNameSharing": {
       // Bind consent to this folder on this device. A copied project carries no grant.
@@ -1471,7 +1469,7 @@ async function request(event, action, data) {
       return restarting ? "restarting" : s.agent.status();
     }
     case "chooseModel": {
-      const modelChoice = preferredModel.parse(data.choice);
+      const { choice: modelChoice } = settingInputs.chooseModel.parse(data);
       await updateSettings({ modelChoice });
       return modelChoice;
     }

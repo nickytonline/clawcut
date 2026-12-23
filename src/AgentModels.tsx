@@ -1,3 +1,4 @@
+import { sessionId } from "./desktop-ipc";
 import { Tabs } from "@base-ui/react/tabs";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +22,9 @@ export function useModelPreference(id?: string) {
   const saveChoice = useMutation({
     scope: { id: "preferredModel" },
     mutationFn: async (choice: string) =>
-      z.literal(choice).parse(await window.desktop.invoke("chooseModel", { id, choice })),
+      z
+        .literal(choice)
+        .parse(await window.desktop.invoke("chooseModel", { id: sessionId(id), choice })),
     onSuccess: (choice) => client.setQueryData(["preferredModel"], choice),
   });
   const [selection, choose] = useState<{ id?: string; value: string }>();
@@ -41,7 +44,8 @@ export function useOllamaModels(id?: string) {
     queryKey: ["models", id],
     enabled: Boolean(id),
     retry: false,
-    queryFn: async () => modelName.array().parse(await window.desktop.invoke("models", { id })),
+    queryFn: async () =>
+      modelName.array().parse(await window.desktop.invoke("models", { id: sessionId(id) })),
   });
 }
 
@@ -53,7 +57,7 @@ export function useChatGPTModels(id?: string, watch = false) {
     // Setup runs in Terminal. Only watch the local model list while the dialog is open.
     refetchInterval: watch ? 1500 : false,
     queryFn: async () =>
-      modelName.array().parse(await window.desktop.invoke("chatgptModels", { id })),
+      modelName.array().parse(await window.desktop.invoke("chatgptModels", { id: sessionId(id) })),
   });
 }
 

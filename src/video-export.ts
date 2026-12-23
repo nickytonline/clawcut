@@ -1,9 +1,10 @@
+import { sessionId } from "./desktop-ipc";
 import { useMachine } from "@xstate/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { setup } from "xstate";
 import { z } from "zod";
 import { defaultExportResolution, exportResolution, reportSchema } from "./model";
-import type { ExportOptions, Project } from "./model";
+import type { ExportOptions, ExportResolution, Project } from "./model";
 
 // The dialog and MCP share a single export slot. Saving a preference keeps
 // the slot until the response can say whether the default actually changed.
@@ -55,7 +56,7 @@ export function useVideoExport(
     queryKey: ["reports", id],
     enabled: Boolean(id),
     queryFn: async () =>
-      z.array(reportSchema).parse(await window.desktop.invoke("reports", { id })),
+      z.array(reportSchema).parse(await window.desktop.invoke("reports", { id: sessionId(id) })),
   });
   const resolution = useQuery({
     queryKey: ["exportResolution"],
@@ -70,7 +71,7 @@ export function useVideoExport(
   });
   const saveResolution = useMutation({
     networkMode: "always",
-    mutationFn: async (value: string) =>
+    mutationFn: async (value: ExportResolution) =>
       exportResolution.parse(
         await window.desktop.invoke("setExportResolution", { resolution: value }),
       ),
@@ -84,7 +85,7 @@ export function useVideoExport(
         .nullable()
         .parse(
           await window.desktop.invoke("export", {
-            id,
+            id: sessionId(id),
             project,
             options,
             ...(mcp ? { mcp } : null),

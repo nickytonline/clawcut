@@ -100,20 +100,24 @@ export const mcpReview = setup({
       if (!pending) {
         throw Error("Missing review");
       }
-      const composing = pending.call.name === "propose_composition";
-      const value = await window.desktop.invoke(
-        composing ? "previewComposition" : "previewClipEdit",
-        {
-          id: session,
-          project,
-          request: pending.request,
-          edit: pending.call.arguments,
-        },
-      );
-      if (composing) {
-        return compositionPreview.parse(value);
+      const target = { id: session, project, request: pending.request };
+      if (pending.call.name === "propose_composition") {
+        return compositionPreview.parse(
+          await window.desktop.invoke("previewComposition", {
+            ...target,
+            edit: pending.call.arguments,
+          }),
+        );
       }
-      z.literal(true).parse(value);
+      if (pending.call.name !== "propose_clip_edit") {
+        throw Error("This command has no media preview");
+      }
+      z.literal(true).parse(
+        await window.desktop.invoke("previewClipEdit", {
+          ...target,
+          edit: pending.call.arguments,
+        }),
+      );
       return undefined;
     }),
     apply: fromPromise(async ({ input }: { input: Approval }) => {

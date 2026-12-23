@@ -1,3 +1,4 @@
+import type { DesktopInvoke } from "./desktop-ipc";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -14,10 +15,9 @@ import "./style.css";
 initializeAppearance();
 
 declare global {
-  type DesktopResult = object | string | number | boolean | null | undefined;
   interface Window {
     desktop: {
-      invoke: (action: string, data?: object) => Promise<DesktopResult>;
+      invoke: DesktopInvoke;
       onEditorCall?: (fn: (value: unknown) => void) => () => void;
       onMediaJob?: (fn: (job: unknown) => void) => () => void;
       listen: (fn: (event: string) => void) => () => void;

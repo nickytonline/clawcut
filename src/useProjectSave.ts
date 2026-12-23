@@ -1,3 +1,4 @@
+import { sessionId } from "./desktop-ipc";
 import { useEffect, useRef, useState } from "react";
 import { useMachine } from "@xstate/react";
 import { assign, setup } from "xstate";
@@ -82,7 +83,7 @@ export function useProjectSave(
     networkMode: "always",
     gcTime: 0,
     mutationFn: async (snapshot: Project) => {
-      await window.desktop.invoke("save", { id, project: snapshot });
+      await window.desktop.invoke("save", { id: sessionId(id), project: snapshot });
       return snapshot;
     },
     onSuccess: (snapshot) => {

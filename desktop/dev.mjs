@@ -36,6 +36,7 @@ const server = await createServer({
           name === "src/audio.ts" ||
           name === "src/composition.ts" ||
           name === "src/editor-tools.ts" ||
+          name === "src/device-settings.ts" ||
           name === "src/domains.ts" ||
           name === "src/skills.ts"
         ) {

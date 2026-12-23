@@ -1,3 +1,4 @@
+import { sessionId } from "./desktop-ipc";
 import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
@@ -101,7 +102,7 @@ const loggingSettings = z.object({ level: logLevel, overridden: z.boolean() });
 
 function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings> }) {
   const save = useMutation({
-    mutationFn: async (level: string) =>
+    mutationFn: async (level: z.infer<typeof logLevel>) =>
       loggingSettings.parse(await window.desktop.invoke("setLogLevel", { level })),
   });
   const current = save.data ?? initial;
@@ -113,7 +114,7 @@ function LogLevelSetting({ initial }: { initial: z.infer<typeof loggingSettings>
           aria-describedby="log-level-description"
           value={current.level}
           disabled={current.overridden || save.isPending}
-          onChange={(event) => save.mutate(event.target.value)}
+          onChange={(event) => save.mutate(logLevel.parse(event.target.value))}
         >
           {logLevel.options.map((level) => (
             <option key={level} value={level}>
@@ -226,7 +227,7 @@ export function Editor() {
   const record = useMutation({
     mutationKey: outcomeKey,
     mutationFn: async (data: { request: string; outcome: "applied" | "undone" | "dismissed" }) =>
-      desktop.invoke("reviewOutcome", { id, ...data }),
+      desktop.invoke("reviewOutcome", { id: sessionId(id), ...data }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["conversation", id] }),
     onError: () => fail("Could not save the review outcome to chat history."),
   });
@@ -267,7 +268,8 @@ export function Editor() {
     enabled: !!id && globalTab,
     networkMode: "always",
     retry: false,
-    queryFn: async () => z.array(assetSchema).parse(await desktop.invoke("globalAssets", { id })),
+    queryFn: async () =>
+      z.array(assetSchema).parse(await desktop.invoke("globalAssets", { id: sessionId(id) })),
   });
   const targetAsset = (globalTab ? globals.data : libraryAssets(p))?.find(
     (asset) => asset.id === assetId,
@@ -286,14 +288,13 @@ export function Editor() {
   const thumb = (a: Asset) =>
     id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
   const media = p.assets.find((a) => a.id === current?.asset);
-  const invoke = (action: string, extra: object = {}) => desktop.invoke(action, { id, ...extra });
   const [generation, refresh] = useState(0);
   const external = useQuery({
     queryKey: ["changed", id],
     enabled: Boolean(id),
     refetchInterval: 3000,
     retry: false,
-    queryFn: async () => z.boolean().parse(await invoke("changed")),
+    queryFn: async () => z.boolean().parse(await desktop.invoke("changed", { id: sessionId(id) })),
   });
   const { autosave, saved, setSaved, dirty, saving, save, pendingSave } = useProjectSave(
     id,
@@ -401,15 +402,22 @@ export function Editor() {
       if (action === "importGlobalAsset" && p.assets.length >= 500) {
         throw Error("Remove an asset before adding more. Projects support up to 500 assets.");
       }
-      const result = await invoke(
-        action,
-        action === "promoteAsset"
-          ? { asset: change.asset }
-          : action === "renameGlobalAsset"
-            ? { assetId: change.assetId, name: change.name }
-            : { assetId: change.assetId },
+      const session = sessionId(id);
+      if (change.action === "promoteAsset") {
+        return assetSchema.parse(
+          await desktop.invoke("promoteAsset", { id: session, asset: change.asset }),
+        );
+      }
+      const target = { id: session, assetId: change.assetId };
+      if (change.action === "deleteGlobalAsset") {
+        await desktop.invoke("deleteGlobalAsset", target);
+        return;
+      }
+      return assetSchema.parse(
+        change.action === "renameGlobalAsset"
+          ? await desktop.invoke("renameGlobalAsset", { ...target, name: change.name })
+          : await desktop.invoke("importGlobalAsset", target),
       );
-      return action === "deleteGlobalAsset" ? undefined : assetSchema.parse(result);
     },
     onMutate: () => {
       stop();
@@ -430,7 +438,7 @@ export function Editor() {
           // Only retire the global copy once the project manifest points to its own media.
           await pendingSave();
           await save(next);
-          await invoke("deleteGlobalAsset", { assetId: change.assetId });
+          await desktop.invoke("deleteGlobalAsset", { id: sessionId(id), assetId: change.assetId });
           await client.invalidateQueries({ queryKey: globalKey });
         }
         return;
@@ -490,9 +498,12 @@ export function Editor() {
     }
     transition({ type: "OPEN" });
     try {
-      const result = z
-        .object({ id: z.string(), project: projectSchema })
-        .parse(await invoke(action === "open" ? "openProjectPath" : "createProjectPath", { path }));
+      const result = z.object({ id: z.string(), project: projectSchema }).parse(
+        await desktop.invoke(action === "open" ? "openProjectPath" : "createProjectPath", {
+          id: sessionId(id),
+          path,
+        }),
+      );
       // Install the new MCP listener before acknowledging the project switch.
       flushSync(() => reset(result.project, result.id));
       return result.id;
@@ -569,7 +580,7 @@ export function Editor() {
         transition({ type: "CONFIRM_NEW" });
         const choice = z
           .enum(["save", "discard", "cancel"])
-          .parse(await invoke("beforeNewProject"));
+          .parse(await desktop.invoke("beforeNewProject", { id: sessionId(id) }));
         if (choice === "cancel" || projectStore.getState().revision !== revision) {
           return;
         }
@@ -587,12 +598,12 @@ export function Editor() {
         const result = z
           .object({ id: z.string(), project: projectSchema })
           .nullable()
-          .parse(await invoke(action));
+          .parse(await desktop.invoke(action));
         if (result) {
           reset(result.project, result.id);
         }
       } else if (action === "reload" && id) {
-        reset(projectSchema.parse(await invoke("reload")), id);
+        reset(projectSchema.parse(await desktop.invoke("reload", { id: sessionId(id) })), id);
         void external.refetch();
       } else if (action === "save") {
         if (!writing || p !== onDisk) {
@@ -602,7 +613,7 @@ export function Editor() {
       } else {
         const assets = z
           .array(assetSchema)
-          .parse(await invoke("import", { one: action === "replace" }));
+          .parse(await desktop.invoke("import", { id: sessionId(id), one: action === "replace" }));
         if (!assets.length) {
           return;
         }
@@ -654,7 +665,7 @@ export function Editor() {
           .int()
           .min(1)
           .max(256)
-          .parse(await invoke("audioStreams", { project: p, input }));
+          .parse(await desktop.invoke("audioStreams", { id: sessionId(id), project: p, input }));
         if (projectStore.getState().revision !== revision) {
           throw Error("Project changed. Select the clips again.");
         }
@@ -666,7 +677,9 @@ export function Editor() {
         transition({ type: "EXTRACT" });
       }
       show("");
-      const next = projectSchema.parse(await invoke("extractAudio", { project: p, input }));
+      const next = projectSchema.parse(
+        await desktop.invoke("extractAudio", { id: sessionId(id), project: p, input }),
+      );
       if (projectStore.getState().revision !== revision) {
         throw Error("Project changed. Select the clips again.");
       }
@@ -1564,7 +1577,9 @@ export function Editor() {
                 <select
                   value={preferredResolution}
                   disabled={resolution.isLoading || saveResolution.isPending}
-                  onChange={(event) => saveResolution.mutate(event.target.value)}
+                  onChange={(event) =>
+                    saveResolution.mutate(exportResolution.parse(event.target.value))
+                  }
                 >
                   {exportResolution.options.map((value) => (
                     <option key={value} value={value}>
@@ -1945,9 +1960,9 @@ export function Editor() {
             id={id}
             p={p}
             reveal={(v) =>
-              void invoke("show", { version: v }).catch((error_: unknown) =>
-                fail(displayError(error_)),
-              )
+              void desktop
+                .invoke("show", { id: sessionId(id), version: v })
+                .catch((error_: unknown) => fail(displayError(error_)))
             }
           />,
         )}

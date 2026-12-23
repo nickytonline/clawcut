@@ -1,29 +1,25 @@
+import { sessionId } from "./desktop-ipc";
+import type { SkillChange } from "./desktop-ipc";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { projectSkills } from "./skills";
-import type { Skill, SkillDraft } from "./skills";
+import type { SkillDraft } from "./skills";
 
 export function useProjectSkills(id?: string) {
   return useQuery({
     queryKey: ["skills", id],
     enabled: Boolean(id),
     retry: false,
-    queryFn: async () => projectSkills.parse(await window.desktop.invoke("skills", { id })),
+    queryFn: async () =>
+      projectSkills.parse(await window.desktop.invoke("skills", { id: sessionId(id) })),
   });
 }
-
-type Change =
-  | { action: "share"; item: Skill; enabled: boolean }
-  | { action: "add" }
-  | { action: "approve"; item: Skill }
-  | { action: "remove"; name: string }
-  | { action: "automatic"; name: string; enabled: boolean };
 
 export function ProjectSkills({ id }: { id: string }) {
   const client = useQueryClient();
   const list = useProjectSkills(id);
   const save = useMutation({
-    mutationFn: async (change: Change) =>
+    mutationFn: async (change: SkillChange) =>
       projectSkills.nullable().parse(await window.desktop.invoke("updateSkills", { id, change })),
     onSuccess: (items) => {
       if (items) {

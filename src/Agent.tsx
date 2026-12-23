@@ -1,3 +1,4 @@
+import { sessionId } from "./desktop-ipc";
 import type { Playhead } from "./TimelinePreview";
 import { useCallback, useState, useRef, useEffect, useLayoutEffect } from "react";
 import type { ReactNode, RefObject } from "react";
@@ -177,7 +178,7 @@ export function Agent({
           z.enum(["starting", "ready", "thinking", "unavailable", "restarting"]),
           z.object({ request: mediaJob.shape.request, label: z.string().max(180) }),
         ])
-        .parse(await window.desktop.invoke("agentStatus", { id })),
+        .parse(await window.desktop.invoke("agentStatus", { id: sessionId(id) })),
   });
   const activeRequest = typeof agent.data === "object" ? agent.data : undefined;
   const status =
@@ -192,7 +193,8 @@ export function Agent({
   const prior = useQuery({
     queryKey: ["conversation", id],
     enabled: Boolean(id),
-    queryFn: async () => conversation.parse(await window.desktop.invoke("conversation", { id })),
+    queryFn: async () =>
+      conversation.parse(await window.desktop.invoke("conversation", { id: sessionId(id) })),
   });
   const [chosenChat, chooseChat] = useState<string>();
   const activeChat = chosenChat ?? prior.data?.at(-1)?.chatId;
@@ -468,7 +470,8 @@ export function Agent({
   const inProgress = task.isPending || status === "thinking";
   const requestId = task.isPending ? task.variables.request : activeRequest?.request;
   const stop = useMutation({
-    mutationFn: (request: string) => window.desktop.invoke("cancelAsk", { id, request }),
+    mutationFn: (request: string) =>
+      window.desktop.invoke("cancelAsk", { id: sessionId(id), request }),
     onSuccess: async () => {
       await agent.refetch();
     },
@@ -540,7 +543,12 @@ export function Agent({
   const placement = composing && sequenceIntent(question);
   async function installSequence(base: Project, request: string, replace: boolean) {
     return projectSchema.parse(
-      await window.desktop.invoke("addAnimation", { id, project: base, request, replace }),
+      await window.desktop.invoke("addAnimation", {
+        id: sessionId(id),
+        project: base,
+        request,
+        replace,
+      }),
     );
   }
   const addMedia = useMutation({
@@ -551,18 +559,22 @@ export function Agent({
       const request = input;
       if (proposal?.extraction) {
         return projectSchema.parse(
-          await window.desktop.invoke("extractAudio", { id, project, input: proposal.extraction }),
+          await window.desktop.invoke("extractAudio", {
+            id: sessionId(id),
+            project,
+            input: proposal.extraction,
+          }),
         );
       }
       const asset = assetSchema.parse(
         proposal?.globalAsset
           ? await window.desktop.invoke("importGlobalAsset", {
-              id,
+              id: sessionId(id),
               assetId: proposal.globalAsset.id,
             })
           : proposal?.animation
-            ? await window.desktop.invoke("addAnimation", { id, request, project })
-            : await window.desktop.invoke("addImage", { id, request }),
+            ? await window.desktop.invoke("addAnimation", { id: sessionId(id), request, project })
+            : await window.desktop.invoke("addImage", { id: sessionId(id), request }),
       );
       return proposal?.animation?.replaceClip
         ? applyRenderedClip(project, proposal.animation.replaceClip, asset)
