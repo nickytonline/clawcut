@@ -1,4 +1,4 @@
-import { assertEvent, assign, fromPromise, setup, toPromise } from "xstate";
+import { assertEvent, assign, fromPromise, setup, toPromise, waitFor } from "xstate";
 import type { ActorRefFrom } from "xstate";
 import type { DesktopCommands } from "./desktop-ipc";
 import { audioOperation } from "./audio-operation";
@@ -37,6 +37,7 @@ const switchFolder = fromPromise<string, FolderSwitch>(async ({ input, signal })
 type Event =
   | { type: "FILE_COMMAND"; input: FileOperation }
   | { type: "SWITCH_FOLDER"; input: FolderSwitch }
+  | { type: "FOLDER_MOUNTED"; id: string }
   | { type: "UPDATE_ASSETS"; input: AssetOperation }
   | { type: "EXTRACT_AUDIO"; input: AudioOperation };
 
@@ -46,7 +47,7 @@ export const projectOperation = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
   types: {} as {
     input: Bootstrap | undefined;
-    context: { bootstrap?: Bootstrap };
+    context: { bootstrap?: Bootstrap; folderId?: string };
     events: Event;
     children: { audio: "audioOperation"; folder: "switchFolder"; file: "fileOperation" };
   },
@@ -95,7 +96,7 @@ export const projectOperation = setup({
       },
     },
     idle: {
-      entry: assign({ bootstrap: undefined }),
+      entry: assign({ bootstrap: undefined, folderId: undefined }),
       on: {
         SWITCH_FOLDER: {
           guard: ({ event: { input } }) => !input.dirty && !input.exporting && input.isCurrent(),
@@ -133,8 +134,19 @@ export const projectOperation = setup({
           assertEvent(event, "SWITCH_FOLDER");
           return event.input;
         },
-        onDone: "idle",
+        onDone: {
+          target: "mountingFolder",
+          actions: assign({ folderId: ({ event }) => event.output }),
+        },
         onError: "idle",
+      },
+    },
+    mountingFolder: {
+      on: {
+        FOLDER_MOUNTED: {
+          guard: ({ event, context }) => event.id === context.folderId,
+          target: "idle",
+        },
       },
     },
     updatingAssets: {
@@ -177,6 +189,9 @@ export async function switchProjectFolder(
   if (!id) {
     throw Error("The folder switch was cancelled.");
   }
+  // The child installs the project, then React mounts its session-keyed MCP
+  // bridge. Keep the caller waiting until that listener can service a read.
+  await waitFor(operations, (state) => !state.matches("mountingFolder"));
   return id;
 }
 
@@ -184,6 +199,7 @@ export const operationLabels = {
   idle: "",
   bootstrapping: "Opening…",
   switchingFolder: "Opening…",
+  mountingFolder: "Opening…",
   runningFileCommand: "Opening…",
   updatingAssets: "Updating assets…",
   extractingAudio: "Checking audio…",

@@ -758,8 +758,9 @@ the next operation may start.
   cleanup. Independent metadata reads can run concurrently. OpenShell
   validates its policy before creating a temporary folder, and its HTTP
   bridge forwards the original status and response body, including errors.
-- Caption diagnostics on timeline players refer to accessible playback.
-  Exporting SRT or WebVTT files does not add captions to the editor preview.
+- Import a timed transcript to enable **Toggle preview captions** beside the
+  sound control. Captions follow the playhead across cuts and title cards.
+  The toggle affects only playback. Exported captions remain separate files.
 
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |

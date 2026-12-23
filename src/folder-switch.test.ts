@@ -1,4 +1,4 @@
-import { createActor } from "xstate";
+import { createActor, waitFor } from "xstate";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { projectOperation, switchProjectFolder } from "./project-operation";
 import { openedProject } from "./project-files";
@@ -36,20 +36,28 @@ it("holds the project exclusively until the new listener is installed", async ()
   expect(actor.getSnapshot().matches("switchingFolder")).toBe(true);
   expect(load).toHaveBeenCalledOnce();
   expect(install).not.toHaveBeenCalled();
+  actor.send({ type: "FOLDER_MOUNTED", id: result.id });
   pending.resolve(result);
+  await waitFor(actor, (s) => s.matches("mountingFolder"));
+  actor.send({ type: "FOLDER_MOUNTED", id: "previous" });
+  await expect(start()).rejects.toThrow("busy");
+  actor.send({ type: "FOLDER_MOUNTED", id: result.id });
   await expect(first).resolves.toBe(result.id);
   expect(install).toHaveBeenCalledExactlyOnceWith(result);
   expect(actor.getSnapshot().matches("idle")).toBe(true);
 });
 
 it("leaves the cut intact on invalid responses and desktop errors and allows a retry", async () => {
-  const { start, load, install, result } = fixture();
+  const { actor, start, load, install, result } = fixture();
   load.mockImplementationOnce(async () => openedProject.parse({ ...result, id: "" }));
   await expect(start()).rejects.toThrow();
   load.mockRejectedValueOnce(Error("Missing folder"));
   await expect(start()).rejects.toThrow("Missing folder");
   expect(install).not.toHaveBeenCalled();
-  await expect(start()).resolves.toBe(result.id);
+  const retry = start();
+  await waitFor(actor, (s) => s.matches("mountingFolder"));
+  actor.send({ type: "FOLDER_MOUNTED", id: result.id });
+  await expect(retry).resolves.toBe(result.id);
   expect(install).toHaveBeenCalledOnce();
 });
 
@@ -66,4 +74,12 @@ it("rejects stale results and ignores completions after the editor stops", async
   pending.resolve(result);
   await expect(second).rejects.toThrow("cancelled");
   expect(install).not.toHaveBeenCalled();
+});
+
+it("rejects the switch when the editor closes before the new bridge mounts", async () => {
+  const { actor, start } = fixture();
+  const switching = start();
+  await waitFor(actor, (s) => s.matches("mountingFolder"));
+  actor.stop();
+  await expect(switching).rejects.toThrow();
 });

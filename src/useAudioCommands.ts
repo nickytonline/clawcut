@@ -1,4 +1,5 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocalCommand } from "./useLocalCommand";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSelector } from "@xstate/react";
 import { useState } from "react";
 import type { ActorRefFrom } from "xstate";
@@ -56,8 +57,7 @@ export function useAudioCommands({
 }: Commands) {
   const client = useQueryClient();
   const [notice, notify] = useState("");
-  const { mutateAsync } = useMutation({
-    gcTime: 0,
+  const { mutateAsync } = useLocalCommand({
     mutationFn: async (request: DesktopCommands["extractAudio"]["input"]) =>
       projectSchema.parse(await window.desktop.invoke("extractAudio", request)),
   });

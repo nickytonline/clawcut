@@ -1,11 +1,8 @@
-import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
-import { createStore, useStore } from "zustand";
-import { GlobalSettings } from "./GlobalSettings";
-import { CardFields, CardFace } from "./CardFields";
+import { CardFace } from "./CardFields";
 import { Timecode, TimelinePreview } from "./TimelinePreview";
 import { clipOpacity } from "./preview-tracks";
-import { z } from "zod";
 import {
   FolderOpen,
   ChevronDown,
@@ -22,508 +19,60 @@ import {
   StepBack,
   StepForward,
   Expand,
+  Captions,
   Volume2,
   VolumeX,
   Film,
-  Upload,
-  Save,
-  ArrowLeft,
-  ArrowRight,
-  FilePlus,
-  FileText,
-  Logs,
-  ShieldCheck,
   Monitor,
   Minimize,
   Settings,
 } from "lucide-react";
-import {
-  linkedPair,
-  updateClip,
-  projectSchema,
-  captionSources,
-  matchingCard,
-  cardDurationWarning,
-  compile,
-  fps,
-  noteFrame,
-  releaseUnusedSources,
-  removeClips,
-  reorder,
-  split,
-  time,
-  uid,
-} from "./model";
-import type { Project, EditorAction } from "./model";
-import { ExportForm } from "./ExportForm";
-import { Button, Modal, Divider, SeekButton } from "./ui";
-import { Sidebar, SidebarTrigger, useSidebar } from "./components/ui/sidebar";
-import { HistoryView } from "./HistoryView";
+import { captionSources, fps, time } from "./model";
+import { Button, Divider, SeekButton } from "./ui";
+import { Sidebar, SidebarTrigger } from "./components/ui/sidebar";
 import { Library } from "./Library";
-import type { NoteSelection } from "./Library";
 import { Agent } from "./Agent";
 import { AgentLayoutMenu, useAgentLayout } from "./AgentLayout";
-import { EditorMcp, useMcpSetup } from "./EditorMcp";
-import { flushSync } from "react-dom";
-import { useModelPreference } from "./AgentModels";
-import { useAudioCommands } from "./useAudioCommands";
-import { AudioStreamForm } from "./AudioStreamForm";
+import { EditorMcp } from "./EditorMcp";
 import { Timeline } from "./Timeline";
-import { sample } from "./sample";
-import { createProjectStore } from "./project-store";
-import { useAssetCommands } from "./useAssetCommands";
-import { AssetDialogs } from "./AssetDialogs";
-import { cardUsage, readCard } from "./card-fields";
-import { useProjectCommands } from "./useProjectCommands";
-import { useProjectHistory } from "./useProjectHistory";
-import { useProjectFiles } from "./useProjectFiles";
-import { useMachine } from "@xstate/react";
-import { useVideoExport } from "./video-export";
-import { dialogEvent, editorDialog } from "./editor-dialog";
-import { noteNotice } from "./note-notice";
-import { useSamplePlayback } from "./usePlaybackEngine";
-import { playback } from "./playback";
-import { shortcuts, useEditorShortcuts } from "./useEditorShortcuts";
-import { useDesktopCommands, useMediaJobEvents } from "./useDesktopEvents";
-import { agentReview } from "./agent-review";
+import { useEditorShortcuts } from "./useEditorShortcuts";
+import { useDesktopCommands } from "./useDesktopEvents";
 import { ScrubAudio } from "./ScrubAudio";
+import { useEditorWorkspace } from "./useEditorWorkspace";
+import type { Workspace } from "./useEditorWorkspace";
+import { EditorFeedback } from "./EditorFeedback";
 
-const ProjectSettings = lazy(() => import("./ProjectSettings"));
-
-const errorDetails = z.object({
-  message: z.string(),
-  issues: z.array(z.object({ message: z.string() })).optional(),
-});
-function displayError(error: unknown) {
-  const details = errorDetails.safeParse(error).data;
-  return details?.issues?.[0]?.message ?? details?.message ?? String(error);
-}
 export function Editor() {
-  const desktop = window.desktop;
-  const [projectStore] = useState(() => createProjectStore(sample()));
-  const p = useStore(projectStore, (state) => state.project);
-  const revision = useStore(projectStore, (state) => state.revision);
-  const [id, setId] = useState<string>();
-  const mcp = useMcpSetup();
-  const settingsTrigger = useRef<HTMLButtonElement>(null);
-  const modelPreference = useModelPreference(id);
-  const composer = useRef<HTMLTextAreaElement>(null);
-  const [clock] = useState(() => createStore(() => 132));
-  const setAt = clock.setState;
-  const [selected, setSelected] = useState<string | undefined>("c0");
-  const [selection, setSelection] = useState<Array<string>>([]);
-  const batch = selection.filter((id) => p.clips.some((c) => c.id === id));
-  function select(id?: string, ids: Array<string> = []) {
-    setSelected(id);
-    setSelection(ids);
-  }
-  const [activeNote, setActiveNote] = useState<NoteSelection>();
-  const [notice, sendNotice] = useMachine(noteNotice);
-  const [error, fail] = useState("");
-  const reportError = useCallback((error: unknown) => fail(displayError(error)), []);
-  const [compare, setCompare] = useState(0);
+  const workspace = useEditorWorkspace();
   const {
-    reports,
-    revealExport,
-    resolution,
-    saveResolution,
-    preferredResolution,
-    startExport,
-    exporting,
-    exported,
-    configuring,
-    sendExport,
-  } = useVideoExport(id, p, fail, setCompare);
-  const isCurrent = () => projectStore.getState().revision === revision;
-  const {
-    autosave,
-    dirty,
-    saving,
-    resetSave,
-    save,
-    pendingSave,
-    external,
-    busy,
-    streams,
-    operations,
-    runFileCommand,
-    switchByPath,
-  } = useProjectFiles({
+    p,
     id,
-    project: p,
-    exporting,
-    isCurrent,
-    open: reset,
-    edit: (next) => edit(next, true),
-    onSaved: () => show(""),
-    fail: reportError,
-  });
-  const [dialogs, sendDialog] = useMachine(editorDialog);
-  const openDialog = dialogs.context.dialog;
-  const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
-  const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
-  function show(name: string, target?: string) {
-    if (name === "export") {
-      sendDialog({ type: "CLOSE" });
-      sendExport({ type: "CONFIGURE" });
-      return;
-    }
-    const event = name ? dialogEvent(name, target) : ({ type: "CLOSE" } as const);
-    if (event) {
-      sendExport({ type: "CLOSE" });
-      sendDialog(event);
-    }
-  }
-  const library = useSidebar(272);
-  const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
-  const agentLeft = layout === "left";
-  const [bottom, B] = useState(298);
-  const [full, expand] = useState(false),
-    [muted, mute] = useState(false);
-  const [player, transport] = useMachine(playback);
-  const mode = player.value.transport;
-  const { scrubAudio } = player.context;
-  const scrubNotice =
-    player.matches({ feedback: "visible" }) && (scrubAudio ? "Scrub audio on" : "Scrub audio off");
-  const playing = mode === "playing";
-  const scrubbing = mode === "scrubbingPaused" || mode === "scrubbingPlaying";
-  const hearScrub = scrubbing && scrubAudio && !muted;
-  // During playback and scrubbing only the preview and time displays follow each desktop frame.
-  const at =
-    useStore(clock, (frame) => (id && mode !== "paused" ? undefined : frame)) ?? clock.getState();
-  const [reviewState, sendReview, review] = useMachine(agentReview);
-  const { canUndo, canRedo, restore, record, recordEdit, updatingHistory } = useProjectHistory(
-    projectStore,
-    id,
-    fail,
-  );
-  const { proposal, job, request: agentRequest, returnFrame } = reviewState.context;
-  const pending = proposal?.revision === revision ? proposal : undefined;
-  const reviewing = !!pending && reviewState.matches({ review: "preview" });
-  const shown = reviewing ? pending.next : p;
-  const plan = useMemo(() => compile(shown), [shown]),
-    duration = plan.duration;
-  function togglePreview() {
-    if (!pending) {
-      return;
-    }
-    stop();
-    const previous = clock.getState();
-    const target = pending.edits.find(
-      (edit) => edit.op === "trim" || edit.op === "card" || edit.op === "insert",
-    );
-    const next = compile(reviewing ? p : pending.next);
-    const item =
-      target?.op === "card"
-        ? next.clips.find((c) => c.card && !p.clips.some((old) => old.id === c.id))
-        : next.clips.find((c) => c.id === target?.id);
-    const frame = reviewing ? (returnFrame ?? 0) : (item?.start ?? 0);
-    setAt(Math.max(0, Math.min(frame, next.duration - 1)));
-    sendReview(reviewing ? { type: "ORIGINAL" } : { type: "PREVIEW", frame: previous });
-  }
-  useMediaJobEvents(id, review);
-  const current = plan.clips.find(
-    (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
-  );
-  const picked = p.clips.find((c) => c.id === selected);
-  const pair = picked && linkedPair(p, picked.id);
-  const source = p.assets.find((a) => a.id === picked?.asset);
-  const linkedCard = picked?.card ? p.cards?.find((card) => card.id === picked.asset) : undefined;
-  const match = modal === "clip" && picked ? matchingCard(p, picked) : undefined;
-  const { placements, saveCardLabel } = cardUsage(p, linkedCard ?? match);
-  const media = p.assets.find((a) => a.id === current?.asset);
-  const [generation, refresh] = useState(0);
-  const stop = useCallback(() => {
-    transport({ type: "STOP" });
-  }, [transport]);
-  const assets = useAssetCommands({
-    id,
-    assetId,
-    project: p,
-    revision,
-    current: projectStore.getState,
-    operations,
-    pendingSave,
-    save,
-    reviewing,
-    stop,
-    close: () => show(""),
-    command,
+    selected,
+    select,
+    batch,
+    activeNote,
+    files,
+    modal,
+    library,
+    preview,
+    generation,
+    assets,
+    audio,
+    openNote,
     edit,
     editTimeline,
-    select,
-    openLibrary: () => library.setOpen(true),
-    fail: reportError,
-  });
-  const audio = useAudioCommands({
-    operations,
-    id,
-    project: p,
-    revision,
-    isCurrent,
-    reviewing,
-    stop,
-    show,
-    edit,
-    clearBatch: () => setSelection([]),
-    fail: reportError,
-  });
-  function movePlayhead(frame: number) {
-    setAt(Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame))));
-  }
-  function seek(frame: number) {
-    stop();
-    movePlayhead(frame);
-  }
-  function stepBy(frames: number) {
-    const target = clock.getState() + frames;
-    seek(target);
-    return frames > 0 ? target < duration - 1 : target > 0;
-  }
-  function scrub(phase: "start" | "move" | "end", frame: number) {
-    if (phase === "start") {
-      transport({ type: "SCRUB" });
-    } else if (!scrubbing) {
-      // Another command interrupted the drag.
-      return;
-    }
-    movePlayhead(frame);
-    if (phase === "end") {
-      transport({ type: clock.getState() >= duration - 1 ? "STOP" : "RELEASE" });
-    }
-  }
-  function openNote(id: string) {
-    const note = p.notes.find((n) => n.id === id);
-    if (!note) {
-      return;
-    }
-    seek(noteFrame(p, note));
-    assets.showNotes();
-    setActiveNote({ id, editing: true });
-    fail("");
-  }
-  function play() {
-    if (playing) {
-      stop();
-      return;
-    }
-    if (!duration || mode !== "paused") {
-      return;
-    }
-    if (clock.getState() >= duration - 1) {
-      setAt(0);
-    }
-    transport({ type: "PLAY" });
-  }
-  useSamplePlayback(clock, playing && !id, duration, stop);
-  function applyProject(next: Project) {
-    setAt(Math.max(0, Math.min(clock.getState(), compile(next).duration - 1)));
-    if (activeNote && !next.notes.some((n) => n.id === activeNote.id)) {
-      setActiveNote(undefined);
-    }
-  }
-  function edit(next: Project, fromImport = false) {
-    try {
-      if (reviewing && next !== pending.next) {
-        fail("Show the original or apply the proposed edit before editing.");
-        return false;
-      }
-      if (busy && !fromImport) {
-        return false;
-      }
-      next = releaseUnusedSources(next);
-      projectSchema.parse(next);
-      stop();
-      audio.dismiss();
-      projectStore.getState().edit(next);
-      applyProject(next);
-      if (!next.clips.some((c) => c.id === selected)) {
-        select(undefined);
-      }
-      show("");
-      fail("");
-      return true;
-    } catch (error_) {
-      fail(displayError(error_));
-      return false;
-    }
-  }
-  function reset(project: Project, key: string) {
-    sendReview({ type: "RESET" });
-    audio.dismiss();
-    setCompare(0);
-    stop();
-    resetSave(project, key);
-    projectStore.getState().reset(project);
-    setId(key);
-    select(undefined);
-    setAt(0);
-    setActiveNote(undefined);
-    assets.resetLibrary();
-    show("");
+    command,
+  } = workspace;
 
-    refresh((g) => g + 1);
-    sendExport({ type: "RESET" });
-  }
-  function runCommand({ action, frame, clipId }: EditorAction) {
-    if (action === "seek" && frame !== undefined) {
-      seek(frame);
-    } else if (action === "select") {
-      select(clipId);
-    } else if (action === "pause") {
-      stop();
-    } else if (action === "play") {
-      if (!playing) {
-        play();
-      }
-    } else {
-      command(action);
-    }
-  }
-  const { openProjectWindow, handleFileCommand, chooseFolder, choosingFolder } = useProjectCommands(
-    {
-      id,
-      operations,
-      runFileCommand,
-      stop,
-      show,
-      fail: reportError,
-    },
-  );
-  function command(action: string, target?: string) {
-    if (action === "scrubAudio") {
-      transport({ type: "TOGGLE_AUDIO" });
-      return;
-    }
-    fail("");
-    try {
-      if (!operations.getSnapshot().matches("idle")) {
-        return;
-      }
-      if (openProjectWindow(action)) {
-        return;
-      }
-      if (action === "play") {
-        play();
-        return;
-      }
-      if (action === "back" || action === "forward") {
-        seek(clock.getState() + (action === "back" ? -1 : 1));
-        return;
-      }
-      if (action === "home" || action === "end") {
-        seek(action === "home" ? 0 : duration);
-        return;
-      }
-      if (reviewing && !["shortcuts", "history"].includes(action)) {
-        fail("Show the original or apply the proposed edit first.");
-        return;
-      }
-      stop();
-      if (handleFileCommand(action, picked)) {
-        return;
-      }
-      if (action === "unlink" && picked) {
-        audio.unlink(picked.id);
-        return;
-      }
-      if (action === "undo" || action === "redo") {
-        audio.dismiss();
-        const target = restore(action);
-        if (target) {
-          applyProject(target);
-          show("");
-        }
-        return;
-      }
-      if (action === "split" || action === "delete" || action === "clip") {
-        if (!picked) {
-          return;
-        }
-        if (action === "split") {
-          edit(split(p, picked.id, clock.getState()));
-          return;
-        }
-        if (action === "delete") {
-          edit(removeClips(p, new Set([picked.id])));
-          return;
-        }
-      }
-      if (action === "notes") {
-        assets.showNotes();
-        return;
-      }
-      if (action === "export" && !id) {
-        show(desktop ? "folder" : "desktop");
-        return;
-      }
-      if (action === "export") {
-        if (!exporting && duration && !reviewing) {
-          stop();
-          show("export");
-        }
-        return;
-      }
-      show(action, target);
-    } catch (error_) {
-      fail(displayError(error_));
-    }
-  }
+  const { busy } = files;
+
+  const { stop, clock, reviewing, shown, plan, pending, job, seek, scrub } = preview;
+  const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
+  const agentLeft = layout === "left";
+  const [bottom, setBottom] = useState(298);
+  const [full, expand] = useState(false);
   useEditorShortcuts(!!modal, command, () => expand(false));
   useDesktopCommands(command);
-  const videoClips = p.clips.filter((c) => c.track === "video");
-  const order = picked ? videoClips.indexOf(picked) : -1;
-  const problem = error || external.error?.message || reports.error?.message;
-  const errorBox = problem && (
-    <div role="alert" className="error">
-      {problem}
-      <button type="button" onClick={() => fail("")}>
-        Dismiss
-      </button>
-    </div>
-  );
-  const settingsSetup = modal === "agentSettings" && !!mcp.panel;
-  const dialog = (title: string, content: ReactNode) => (
-    <Modal
-      title={title}
-      dismissible={!settingsSetup || mcp.dismissible}
-      close={() => {
-        streams?.cancel();
-        if (settingsSetup) {
-          mcp.close();
-        }
-        show("");
-        fail("");
-      }}
-    >
-      {errorBox}
-      {content}
-    </Modal>
-  );
-  function editTimeline(next: Project) {
-    const warning = cardDurationWarning(p, next);
-    return (!warning || confirm(warning + "\n\nChange duration?")) && edit(next);
-  }
-  const fileButtons = (
-    <div className="stack">
-      {[
-        [FilePlus, "New project", "new"],
-        [FolderOpen, "Open project", "open"],
-        [Save, "Save project", "save"],
-        [Upload, "Add media", "import"],
-        [FileText, "Import transcript", "transcript"],
-        [Settings, "Global settings", "settings"],
-        [Settings, "Project settings", "projectSettings"],
-        [Logs, "Project logs", "logs"],
-        [ShieldCheck, "OpenShell logs", "openShellLogs"],
-      ].map(([Icon, label, k]) => (
-        <button type="button" key={String(k)} onClick={() => command(String(k))}>
-          <Icon />
-          {String(label)}
-        </button>
-      ))}
-    </div>
-  );
   const libraryTrigger = (
     <SidebarTrigger sidebar={library} side={agentLeft ? "right" : "left"} label="Media and Notes" />
   );
@@ -535,233 +84,28 @@ export function Editor() {
       data-agent-layout={layout}
       style={{ gridTemplateRows: "auto minmax(0,1fr) min(" + bottom + "px,48vh)" }}
     >
-      <header className="row">
-        <div className="flex items-center gap-3">
-          <div className="brand">
-            <span className="brand-icon">
-              <img src="./claw.svg" width="44" alt="" />
-            </span>
-            Clawcut
-          </div>
-          <i />
-          <button
-            type="button"
-            className="project"
-            title="Project menu"
-            onClick={() => show("file")}
-          >
-            <FolderOpen />
-            {p.name}
-            <ChevronDown />
-          </button>
-          <Button label="Global settings" onClick={() => command("settings")}>
-            <Settings />
-          </Button>
-          <button
-            type="button"
-            className="saved"
-            aria-live="polite"
-            title="Save project"
-            onClick={() => command("save")}
-          >
-            {busy ||
-              (saving ? (
-                "Saving…"
-              ) : dirty ? (
-                "Save changes"
-              ) : id ? (
-                <>
-                  <Check /> Saved
-                </>
-              ) : (
-                "Sample project"
-              ))}
-          </button>
-        </div>
-        <div className="flex items-center gap-1">
-          {id && desktop?.onEditorCall && (
-            <EditorMcp
-              key={id}
-              ref={mcp.ref}
-              session={id}
-              project={p}
-              clock={clock}
-              selected={picked?.id}
-              revision={revision}
-              busy={
-                !!busy ||
-                !!modal ||
-                !!proposal ||
-                !!agentRequest ||
-                exporting ||
-                resolution.isLoading ||
-                saveResolution.isPending
-              }
-              edit={edit}
-              run={runCommand}
-              unsaved={dirty}
-              switchByPath={switchByPath}
-              preferredResolution={preferredResolution}
-              exportVideo={async (options, remember, mcp) => {
-                stop();
-                const report = await startExport({ options, remember, mcp });
-                if (!report) {
-                  return { status: "cancelled" };
-                }
-                return {
-                  status: "exported",
-                  version: report.version,
-                  filename: report.filename,
-                  resolution: options.resolution,
-                  formats: report.sidecars?.formats ?? [],
-                  captionError: !!report.captionError,
-                  remembered: report.remembered,
-                };
-              }}
-            />
-          )}
-          <Button label="Undo (⌘Z)" disabled={!canUndo} onClick={() => command("undo")}>
-            <Undo2 />
-          </Button>
-          <Button label="Redo (⇧⌘Z)" disabled={!canRedo} onClick={() => command("redo")}>
-            <Redo2 />
-          </Button>
-          <i />
-          <Button label="Keyboard shortcuts (?)" onClick={() => command("shortcuts")}>
-            <Keyboard />
-          </Button>
-          <Button label="Export history" onClick={() => command("history")}>
-            <History />
-          </Button>
-          <Button
-            label="Export video"
-            variant="secondary"
-            className="ml-3"
-            disabled={exporting || !!busy || !duration || reviewing}
-            onClick={() => command("export")}
-          >
-            {exported ? <Check /> : <Download />}
-            <span role="status">{exporting ? "Exporting…" : exported ? "Exported" : "Export"}</span>
-          </Button>
-        </div>
-      </header>
+      <EditorToolbar {...workspace} />
       <div inert={!!busy} className="workspace">
-        <Sidebar sidebar={library}>
-          <Library
-            side={agentLeft ? "right" : "left"}
-            sidebarTrigger={library.open && libraryTrigger}
-            p={p}
-            {...assets.library}
-            activeNote={activeNote}
-            openNote={openNote}
-            finishNote={(id) => setActiveNote({ id, editing: false })}
-            noteModified={() => sendNotice({ type: "MODIFIED" })}
-            command={command}
-            audioPreview={
-              id && library.open && !full
-                ? { session: id, playing: playing || hearScrub, pauseTimeline: stop }
-                : undefined
-            }
-            edit={edit}
-            seek={seek}
-            left={library.width}
-            resize={library.resize}
-            key={generation}
-          />
-        </Sidebar>
-        <section className={"viewer " + (full ? "full" : "")}>
-          <div className="panel-title row">
-            <div className="flex gap-2 items-center">
-              {!full && (agentLeft ? !agent.open && agentTrigger : !library.open && libraryTrigger)}
-              <h2>{reviewing ? "Proposed cut" : "Preview"}</h2>
-            </div>
-            <div className="flex gap-2 items-center">
-              <button
-                type="button"
-                className="ratio"
-                title="Switch aspect ratio"
-                onClick={() => edit({ ...p, portrait: !p.portrait })}
-              >
-                <Monitor />
-                {p.portrait ? "9:16" : "16:9"}
-                <ChevronDown />
-              </button>
-              <Button label="Expand preview" onClick={() => expand(!full)}>
-                {full ? <Minimize /> : <Expand />}
-              </Button>
-              {!full && (agentLeft ? !library.open && libraryTrigger : !agent.open && agentTrigger)}
-            </div>
-          </div>
-          <div className="stage" aria-label="Video preview">
-            {id && hearScrub && <ScrubAudio id={id} plan={plan} clock={clock} />}
-            {duration === 0 ? (
-              <button type="button" className="empty" onClick={() => command("import")}>
-                <Film />
-                Add media to the timeline to preview
-              </button>
-            ) : id ? (
-              <TimelinePreview
-                key={id + generation}
-                id={id}
-                plan={plan}
-                clock={clock}
-                playing={playing}
-                muted={muted}
-                stop={stop}
-              />
-            ) : (
-              <div
-                className={"sample " + current?.layout + (p.portrait ? " portrait" : "")}
-                style={{
-                  opacity: current ? clipOpacity(current, at - current.start) : 1,
-                }}
-              >
-                {media ? (
-                  <img src={assets.thumb(media)} alt="Sample preview" />
-                ) : (
-                  <CardFace
-                    text={current?.card ?? ""}
-                    subtitle={current?.subtitle}
-                    style={current?.cardStyle}
-                    portrait={p.portrait}
-                  />
-                )}
-              </div>
-            )}
-          </div>
-          <div className="transport">
-            <div className="timer">
-              <Timecode clock={clock} /> <span>/ {time(duration)}</span>
-            </div>
-            <div className="controls">
-              <SeekButton label="Rewind 5 seconds" frames={-5 * fps} step={stepBy}>
-                <SkipBack fill="currentColor" />
-              </SeekButton>
-              <SeekButton label="Previous frame (←)" frames={-1} step={stepBy}>
-                <StepBack />
-              </SeekButton>
-              <Button
-                label={playing ? "Pause" : "Play"}
-                className="play"
-                disabled={!duration}
-                onClick={play}
-              >
-                {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
-              </Button>
-              <SeekButton label="Next frame (→)" frames={1} step={stepBy}>
-                <StepForward />
-              </SeekButton>
-              <SeekButton label="Forward 5 seconds" frames={5 * fps} step={stepBy}>
-                <SkipForward fill="currentColor" />
-              </SeekButton>
-            </div>
-            <div className="flex items-center justify-end gap-1">
-              <Button label="Toggle preview sound" onClick={() => mute(!muted)}>
-                {muted ? <VolumeX /> : <Volume2 />}
-              </Button>
-            </div>
-          </div>
-        </section>
+        <WorkspaceLibrary
+          {...workspace}
+          agentLeft={agentLeft}
+          full={full}
+          trigger={libraryTrigger}
+        />
+
+        <Viewer
+          id={id}
+          p={p}
+          edit={edit}
+          preview={preview}
+          generation={generation}
+          assets={assets}
+          command={command}
+          full={full}
+          expand={expand}
+          left={agentLeft ? !agent.open && agentTrigger : !library.open && libraryTrigger}
+          right={agentLeft ? !library.open && libraryTrigger : !agent.open && agentTrigger}
+        />
         <Sidebar sidebar={agent}>
           <Divider
             axis={agentLeft ? "left" : "right"}
@@ -771,42 +115,10 @@ export function Editor() {
             max={max}
             change={agent.resize}
           />
-          <Agent
-            connectMcp={mcp.connect}
+          <WorkspaceAgent
+            {...workspace}
+            trigger={agent.open && agentTrigger}
             layoutMenu={<AgentLayoutMenu layout={layout} change={change} />}
-            sidebarTrigger={agent.open && agentTrigger}
-            openSettings={() => command("agentSettings")}
-            modelPreference={modelPreference}
-            composer={composer}
-            review={review}
-            updatingHistory={updatingHistory}
-            dismissed={(request) => record(request, "dismissed")}
-            togglePreview={togglePreview}
-            pausePlayback={stop}
-            key={id}
-            project={p}
-            revision={revision}
-            run={(action, request) => {
-              if (busy || modal || exporting || projectStore.getState().revision !== revision) {
-                return false;
-              }
-              runCommand(action);
-              record(request, "applied");
-              return true;
-            }}
-            selected={selected}
-            batch={batch}
-            clock={clock}
-            id={id}
-            isCurrent={(expected) => projectStore.getState().revision === expected}
-            edit={(next, request) => {
-              if (projectStore.getState().revision !== revision || !edit(next)) {
-                return false;
-              }
-              recordEdit(request);
-              return true;
-            }}
-            save={() => command(desktop ? "folder" : "desktop")}
           />
         </Sidebar>
       </div>
@@ -817,7 +129,7 @@ export function Editor() {
           value={bottom}
           min={240}
           max={470}
-          change={B}
+          change={setBottom}
         />
         <Timeline
           p={shown}
@@ -840,451 +152,421 @@ export function Editor() {
           thumb={assets.thumb}
         />
       </div>
-      {!modal && errorBox}
-      {!modal && scrubNotice && !problem && !audio.notice && (
-        <div role="status" className="notice pointer-events-none bg-(--panel)">
-          {scrubNotice}
+
+      <EditorFeedback {...workspace} />
+    </main>
+  );
+}
+
+function EditorToolbar(workspace: Workspace) {
+  const { p, id, preview, files, history, video, command, show } = workspace;
+  const { busy, saving, dirty } = files;
+  const { canUndo, canRedo } = history;
+  const { exporting, exported } = video;
+  const { reviewing, duration } = preview;
+  return (
+    <header className="row">
+      <div className="flex items-center gap-3">
+        <div className="brand">
+          <span className="brand-icon">
+            <img src="./claw.svg" width="44" alt="" />
+          </span>
+          Clawcut
         </div>
-      )}
-      {!modal && audio.notice && (
-        <button className="notice" type="button" onClick={audio.dismiss}>
-          <span role="status">{audio.notice}</span> · Dismiss
+        <i />
+        <button type="button" className="project" title="Project menu" onClick={() => show("file")}>
+          <FolderOpen />
+          {p.name}
+          <ChevronDown />
         </button>
+        <Button label="Global settings" onClick={() => command("settings")}>
+          <Settings />
+        </Button>
+        <button
+          type="button"
+          className="saved"
+          aria-live="polite"
+          title="Save project"
+          onClick={() => command("save")}
+        >
+          {busy ||
+            (saving ? (
+              "Saving…"
+            ) : dirty ? (
+              "Save changes"
+            ) : id ? (
+              <>
+                <Check /> Saved
+              </>
+            ) : (
+              "Sample project"
+            ))}
+        </button>
+      </div>
+      <div className="flex items-center gap-1">
+        <EditorConnection {...workspace} />
+        <Button label="Undo (⌘Z)" disabled={!canUndo} onClick={() => command("undo")}>
+          <Undo2 />
+        </Button>
+        <Button label="Redo (⇧⌘Z)" disabled={!canRedo} onClick={() => command("redo")}>
+          <Redo2 />
+        </Button>
+        <i />
+        <Button label="Keyboard shortcuts (?)" onClick={() => command("shortcuts")}>
+          <Keyboard />
+        </Button>
+        <Button label="Export history" onClick={() => command("history")}>
+          <History />
+        </Button>
+        <Button
+          label="Export video"
+          variant="secondary"
+          className="ml-3"
+          disabled={exporting || !!busy || !duration || reviewing}
+          onClick={() => command("export")}
+        >
+          {exported ? <Check /> : <Download />}
+          <span role="status">{exporting ? "Exporting…" : exported ? "Exported" : "Export"}</span>
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+function EditorConnection({
+  desktop,
+  p,
+  id,
+  mcp,
+  picked,
+  revision,
+  modal,
+  preview,
+  files,
+  video,
+  edit,
+  runCommand,
+}: Workspace) {
+  const { busy, dirty, switchByPath } = files;
+  const { resolution, saveResolution, preferredResolution, exporting, startExport } = video;
+  const { clock, stop, proposal, agentRequest } = preview;
+  return (
+    <>
+      {id && desktop?.onEditorCall && (
+        <EditorMcp
+          key={id}
+          ref={mcp.ref}
+          session={id}
+          project={p}
+          clock={clock}
+          selected={picked?.id}
+          revision={revision}
+          busy={
+            !!busy ||
+            !!modal ||
+            !!proposal ||
+            !!agentRequest ||
+            exporting ||
+            resolution.isLoading ||
+            saveResolution.isPending
+          }
+          edit={edit}
+          run={runCommand}
+          unsaved={dirty}
+          switchByPath={switchByPath}
+          preferredResolution={preferredResolution}
+          exportVideo={async (options, remember, mcp) => {
+            stop();
+            const report = await startExport({ options, remember, mcp });
+            if (!report) {
+              return { status: "cancelled" };
+            }
+            return {
+              status: "exported",
+              version: report.version,
+              filename: report.filename,
+              resolution: options.resolution,
+              formats: report.sidecars?.formats ?? [],
+              captionError: !!report.captionError,
+              remembered: report.remembered,
+            };
+          }}
+        />
       )}
-      {streams && dialog("Extract audio", <AudioStreamForm {...streams} />)}
-      {notice.hasTag("open") && (
-        <Modal
-          title="Note reopened"
-          close={() => {
-            sendNotice({ type: "CLOSE" });
-            show("");
+    </>
+  );
+}
+
+function Viewer({
+  id,
+  p,
+  edit,
+  preview,
+  generation,
+  assets,
+  command,
+  full,
+  expand,
+  left,
+  right,
+}: Pick<Workspace, "id" | "p" | "edit" | "preview" | "generation" | "assets" | "command"> & {
+  full: boolean;
+  expand: (full: boolean) => void;
+  left: ReactNode;
+  right: ReactNode;
+}) {
+  const { clock, duration, playing, muted, mute, reviewing, stepBy, play } = preview;
+  const [showCaptions, setShowCaptions] = useState(false);
+  const captionsAvailable = id && captionSources(preview.shown, preview.plan).markers;
+
+  return (
+    <section className={"viewer " + (full ? "full" : "")}>
+      <div className="panel-title row">
+        <div className="flex gap-2 items-center">
+          {!full && left}
+          <h2>{reviewing ? "Proposed cut" : "Preview"}</h2>
+        </div>
+        <div className="flex gap-2 items-center">
+          <button
+            type="button"
+            className="ratio"
+            title="Switch aspect ratio"
+            onClick={() => edit({ ...p, portrait: !p.portrait })}
+          >
+            <Monitor />
+            {p.portrait ? "9:16" : "16:9"}
+            <ChevronDown />
+          </button>
+          <Button label="Expand preview" onClick={() => expand(!full)}>
+            {full ? <Minimize /> : <Expand />}
+          </Button>
+          {!full && right}
+        </div>
+      </div>
+      <PreviewStage
+        showCaptions={showCaptions}
+        id={id}
+        preview={preview}
+        p={p}
+        assets={assets}
+        command={command}
+        generation={generation}
+      />
+      <div className="transport">
+        <div className="timer">
+          <Timecode clock={clock} /> <span>/ {time(duration)}</span>
+        </div>
+        <div className="controls">
+          <SeekButton label="Rewind 5 seconds" frames={-5 * fps} step={stepBy}>
+            <SkipBack fill="currentColor" />
+          </SeekButton>
+          <SeekButton label="Previous frame (←)" frames={-1} step={stepBy}>
+            <StepBack />
+          </SeekButton>
+          <Button
+            label={playing ? "Pause" : "Play"}
+            className="play"
+            disabled={!duration}
+            onClick={play}
+          >
+            {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+          </Button>
+          <SeekButton label="Next frame (→)" frames={1} step={stepBy}>
+            <StepForward />
+          </SeekButton>
+          <SeekButton label="Forward 5 seconds" frames={5 * fps} step={stepBy}>
+            <SkipForward fill="currentColor" />
+          </SeekButton>
+        </div>
+        <div className="flex items-center justify-end gap-1">
+          {captionsAvailable && (
+            <Button
+              label="Toggle preview captions"
+              aria-pressed={showCaptions}
+              onClick={() => setShowCaptions(!showCaptions)}
+            >
+              <Captions />
+            </Button>
+          )}
+          <Button label="Toggle preview sound" onClick={() => mute(!muted)}>
+            {muted ? <VolumeX /> : <Volume2 />}
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function PreviewStage({
+  showCaptions,
+  id,
+  preview,
+  p,
+  assets,
+  command,
+  generation,
+}: Pick<Workspace, "id" | "preview" | "p" | "assets" | "command" | "generation"> & {
+  showCaptions: boolean;
+}) {
+  const { clock, plan, duration, playing, muted, stop, hearScrub, at } = preview;
+  const current = plan.clips.find(
+    (c) => c.track === "video" && at >= c.start && at < c.start + c.frames,
+  );
+  const media = p.assets.find((a) => a.id === current?.asset);
+
+  return (
+    <div className="stage" aria-label="Video preview">
+      {id && hearScrub && <ScrubAudio id={id} plan={plan} clock={clock} />}
+      {duration === 0 ? (
+        <button type="button" className="empty" onClick={() => command("import")}>
+          <Film />
+          Add media to the timeline to preview
+        </button>
+      ) : id ? (
+        <TimelinePreview
+          markers={preview.shown.markers}
+          showCaptions={showCaptions}
+          key={id + generation}
+          id={id}
+          plan={plan}
+          clock={clock}
+          playing={playing}
+          muted={muted}
+          stop={stop}
+        />
+      ) : (
+        <div
+          className={"sample " + current?.layout + (p.portrait ? " portrait" : "")}
+          style={{
+            opacity: current ? clipOpacity(current, at - current.start) : 1,
           }}
         >
-          <p>This note was modified, so its status has been set back to Open.</p>
-          <label className="notice-choice">
-            <input
-              type="checkbox"
-              checked={notice.matches("checked")}
-              onChange={() => sendNotice({ type: "TOGGLE" })}
+          {media ? (
+            <img src={assets.thumb(media)} alt="Sample preview" />
+          ) : (
+            <CardFace
+              text={current?.card ?? ""}
+              subtitle={current?.subtitle}
+              style={current?.cardStyle}
+              portrait={p.portrait}
             />
-            Don’t show this again
-          </label>
-          <button type="button" className="primary" onClick={() => sendNotice({ type: "CLOSE" })}>
-            Continue editing
-          </button>
-        </Modal>
+          )}
+        </div>
       )}
-      {external.data && (
-        <button type="button" className="notice" onClick={() => command("reload")}>
-          Project changed on disk · Reload
-        </button>
-      )}
-      {modal === "file" && dialog(p.name, fileButtons)}
-      <AssetDialogs modal={modal} dialog={dialog} {...assets.dialogs} />
-      {mcp.panel && !settingsSetup && (
-        <Modal title="Model Context Protocol" close={mcp.close} dismissible={mcp.dismissible}>
-          {mcp.panel}
-        </Modal>
-      )}
-      {(modal === "projectSettings" || modal === "agentSettings") &&
-        id &&
-        dialog(
-          settingsSetup
-            ? "Model Context Protocol"
-            : modal === "projectSettings"
-              ? "Project Settings"
-              : "Agent Settings",
-          <>
-            <div hidden={settingsSetup}>
-              <Suspense fallback={<p role="status">Loading settings…</p>}>
-                <ProjectSettings
-                  key={id}
-                  id={id}
-                  view={modal}
-                  connectMcp={mcp.connect}
-                  settingsTrigger={settingsTrigger}
-                  editCardDefaults={() => show("cardDefaults")}
-                  cardDefaults={p.cardDefaults}
-                  choice={modelPreference.choice}
-                  onChoose={
-                    agentRequest || modelPreference.preference.isPending
-                      ? undefined
-                      : (value) => {
-                          modelPreference.selectModel(value);
-                          show("");
-                          requestAnimationFrame(() => composer.current?.focus());
-                        }
-                  }
-                />
-              </Suspense>
-            </div>
-            {settingsSetup && (
-              <div className="mcp-settings">
-                <button
-                  autoFocus
-                  disabled={!mcp.dismissible}
-                  type="button"
-                  className="soft mb-3"
-                  onClick={() => {
-                    flushSync(mcp.close);
-                    settingsTrigger.current?.focus();
-                  }}
-                >
-                  <ArrowLeft /> Back to Agent Settings
-                </button>
-                {mcp.panel}
-              </div>
-            )}
-          </>,
-        )}
-      {modal === "settings" &&
-        dialog(
-          "Global settings",
-          <GlobalSettings
-            autosave={autosave}
-            scrubAudio={scrubAudio}
-            onScrubAudioChange={(enabled) => transport({ type: "SET_AUDIO", enabled })}
-            chooseFolder={chooseFolder}
-            choosingFolder={choosingFolder}
-            globalFolderLocked={!!agentRequest || !!proposal || !!busy}
-            saveResolution={saveResolution}
-          />,
-        )}
-      {modal === "desktop" &&
-        dialog(
-          "Desktop project required",
-          <p>
-            This browser sample lets you try timeline edits. Run <code>npm start</code> to open the
-            desktop editor for project folders, imports, OpenClaw and exports.
-          </p>,
-        )}
-      {modal === "folder" &&
-        dialog(
-          "Choose a project folder",
-          <>
-            <p>This sample is temporary. Create or open a project to work with your own media.</p>
-            <div className="stack">
-              <button type="button" onClick={() => command("new")}>
-                New project
-              </button>
-              <button type="button" onClick={() => command("open")}>
-                Open project
-              </button>
-            </div>
-          </>,
-        )}
-      {modal === "shortcuts" &&
-        dialog(
-          "Keyboard shortcuts",
-          Object.entries({
-            ...shortcuts,
-            "Shift + S": "toggle audio while scrubbing",
-            "Shift + F10": "asset or timeline menu",
-            F2: "rename focused asset",
-            "↑ / ↓": "agent prompt history (start empty)",
-            "⌘ / Ctrl Z": "undo",
-            "⇧ ⌘ / Ctrl Z": "redo",
-          }).map(([k, v]) => (
-            <div className="row py-1 capitalize" key={k}>
-              {v}
-              <kbd>{k}</kbd>
-            </div>
-          )),
-        )}
-      {modal === "clip" &&
-        picked &&
-        dialog(
-          source?.name ?? "Edit card",
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              const fields = picked.card ? readCard(data) : null;
-              const clip = projectSchema.shape.clips.element.safeParse({
-                ...picked,
-                frames: Number(data.get("frames")),
-                offset: Number(data.get("offset")),
-                start: Number(data.get("start")),
-                layout: data.get("layout") ?? "fit",
-                muted: pair && !picked.linkedTo ? true : data.has("muted"),
-                fade: data.has("fade"),
-                openingHold: Number(data.get("openingHold")) || undefined,
-                ...fields,
-                track:
-                  picked.track === "video" || picked.linkedTo ? picked.track : data.get("track"),
-              });
-              if (!clip.success) {
-                fail(displayError(clip.error));
-                return;
-              }
-              const saveNew = e.nativeEvent.submitter?.getAttribute("value") === "new";
-              const existing = linkedCard ?? (data.has("linkCard") ? match : undefined);
-              if (fields && (saveNew || existing)) {
-                assets.storeCard(fields, saveNew ? undefined : existing, clip.data);
-              } else {
-                editTimeline(updateClip(p, clip.data));
-              }
-            }}
-          >
-            {picked.card && (
-              <>
-                {linkedCard ? (
-                  <p className="mb-3 max-w-xl wrap-anywhere text-(--secondary)">
-                    Saving updates “{linkedCard.name}” in Assets and{" "}
-                    {placements > 1
-                      ? "all " + placements + " timeline cards"
-                      : "this timeline card"}
-                    .{placements > 1 && " Save as new card to change only this one."}
-                  </p>
-                ) : match ? (
-                  <label className="max-w-xl wrap-anywhere">
-                    <input type="checkbox" name="linkCard" /> Link to and update “{match.name}” in
-                    Assets
-                    {placements > 0 &&
-                      " and its " + placements + " linked " + (placements === 1 ? "card" : "cards")}
-                  </label>
-                ) : (
-                  <p className="mb-3 text-(--secondary)">
-                    This timeline card is independent of Assets.
-                  </p>
-                )}
-                <CardFields session={id} initial={picked} portrait={p.portrait} />
-              </>
-            )}
-            {source && source.kind !== "image" && (
-              <label>
-                Source in-point (frames)
-                <input name="offset" min="0" type="number" defaultValue={picked.offset} />
-              </label>
-            )}
-            {!picked.card && (
-              <label>
-                Duration (frames at 30 fps)
-                <input name="frames" required type="number" min="1" defaultValue={picked.frames} />
-              </label>
-            )}
-            {source?.kind === "video" && (
-              <label>
-                Opening hold (frames)
-                <input
-                  name="openingHold"
-                  type="number"
-                  min="0"
-                  max={fps}
-                  defaultValue={picked.openingHold ?? 0}
-                />
-                <small>
-                  Show this frame from the start. Zero restores the original. Sound stays in sync.
-                </small>
-              </label>
-            )}
-            {picked.track === "video" ? (
-              <>
-                <label>
-                  Layout
-                  <select name="layout" defaultValue={picked.layout}>
-                    <option value="fit">Fit</option>
-                    <option value="fill">Fill and crop</option>
-                    <option value="inset">Inset</option>
-                  </select>
-                </label>
-                {!picked.card && (
-                  <label>
-                    <input name="fade" type="checkbox" defaultChecked={picked.fade === true} /> Fade
-                    in and out
-                  </label>
-                )}
-                <div className="row">
-                  <Button
-                    label="Move earlier"
-                    disabled={order <= 0}
-                    onClick={() => edit(reorder(p, picked.id, order - 1))}
-                  >
-                    <ArrowLeft /> Earlier
-                  </Button>
-                  <Button
-                    label="Move later"
-                    disabled={order >= videoClips.length - 1}
-                    onClick={() => edit(reorder(p, picked.id, order + 1))}
-                  >
-                    Later <ArrowRight />
-                  </Button>
-                </div>
-              </>
-            ) : picked.linkedTo ? null : (
-              <>
-                <label>
-                  Track
-                  <select name="track" defaultValue={picked.track}>
-                    <option value="clipAudio">Clip audio</option>
-                    <option value="voice">Voice</option>
-                    <option value="music">Music</option>
-                  </select>
-                </label>
-                <label>
-                  Start frame
-                  <input name="start" type="number" min="0" defaultValue={picked.start} />
-                </label>
-              </>
-            )}
-            {pair && (
-              <p>
-                Audio and video move and trim together.{" "}
-                <button type="button" className="soft" onClick={() => command("unlink")}>
-                  Unlink
-                </button>
-              </p>
-            )}
-            {!picked.card && (!pair || picked.linkedTo) && (
-              <label>
-                <input name="muted" type="checkbox" defaultChecked={picked.muted} /> Mute audio
-              </label>
-            )}
-            <div className="row">
-              {source && !pair && (
-                <Button label="Replace take" onClick={() => command("replace")}>
-                  Replace take
-                </Button>
-              )}
-              <button type="submit" className="primary">
-                {linkedCard ? saveCardLabel : "Apply"}
-              </button>
-              {picked.card && (
-                <button type="submit" className="soft" value="new">
-                  Save as new card
-                </button>
-              )}
-            </div>
-          </form>,
-        )}
-      {["beat", "note", "transcript"].includes(modal) &&
-        dialog(
-          (
-            {
-              beat: "Story beat",
-              note: "Add note",
-              transcript: "Transcript markers",
-            } as Record<string, string>
-          )[modal],
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget),
-                text = String(data.get("text")).trim();
-              if (modal === "note") {
-                const pin = data.has("pin");
-                const noteId = uid();
-                const added = edit({
-                  ...p,
-                  notes: [
-                    ...p.notes,
-                    {
-                      id: noteId,
-                      text,
-                      status: "open",
-                      at,
-                      clip: pin ? selected : undefined,
-                      end: !pin && data.get("end") ? Number(data.get("end")) : undefined,
-                    },
-                  ],
-                });
-                if (added) {
-                  setActiveNote({ id: noteId, editing: false });
-                  assets.showNotes();
-                }
-              } else if (modal === "beat") {
-                edit({ ...p, markers: [...p.markers, { id: uid(), text, at, kind: "beat" }] });
-              } else {
-                const markers = text.split("\n").map((line) => {
-                  const [seconds, ...words] = line.trim().split(/\s+/);
-                  return {
-                    id: uid(),
-                    at: Math.round(Number(seconds) * fps),
-                    text: words.join(" "),
-                    kind: "phrase" as const,
-                  };
-                });
-                edit({ ...p, markers: [...p.markers, ...markers] });
-                assets.showNotes();
-              }
-            }}
-          >
-            <label>
-              {modal === "transcript"
-                ? "One phrase per line, starting with seconds"
-                : time(at) + " · frame " + at}
-              {modal === "transcript" && (
-                <input
-                  aria-label="Load timestamped text"
-                  type="file"
-                  accept=".txt,text/plain"
-                  onChange={(e) => {
-                    const input = e.currentTarget;
-                    const field = input.form?.querySelector("textarea");
-                    const file = input.files?.[0];
-                    if (file && field) {
-                      void file
-                        .text()
-                        .then((value) => {
-                          field.value = value;
-                        })
-                        .catch((error_: unknown) => fail(displayError(error_)));
-                    }
-                  }}
-                />
-              )}
-              <textarea
-                required
-                name="text"
-                placeholder={
-                  modal === "transcript" ? "0 Welcome\n4.5 Open the dashboard" : "Enter text…"
-                }
-              />
-            </label>
-            {modal === "note" && (
-              <>
-                <label>
-                  End frame (optional)
-                  <input name="end" type="number" min={at} />
-                </label>
-                {picked && (
-                  <label>
-                    <input type="checkbox" name="pin" /> Pin to selected clip instead
-                  </label>
-                )}
-              </>
-            )}
-            <button type="submit" className="primary">
-              Add
-            </button>
-          </form>,
-        )}
-      {modal === "export" &&
-        dialog(
-          "Export video",
-          <ExportForm
-            portrait={p.portrait}
-            preferredResolution={preferredResolution}
-            loading={resolution.isLoading || saveResolution.isPending}
-            {...captionSources(p, plan)}
-            cancel={() => show("")}
-            submit={(options, remember) => {
-              void startExport({ options, remember }).catch(() => {});
-            }}
-          />,
-        )}
-      {modal === "history" &&
-        dialog(
-          "Export history",
-          <HistoryView
-            items={reports.data ?? []}
-            index={compare}
-            choose={setCompare}
-            id={id}
-            p={p}
-            reveal={revealExport}
-          />,
-        )}
-    </main>
+    </div>
+  );
+}
+
+function WorkspaceAgent({
+  desktop,
+  p,
+  id,
+  revision,
+  projectStore,
+  history,
+  mcp,
+  modelPreference,
+  composer,
+  selected,
+  batch,
+  preview,
+  files,
+  video,
+  modal,
+  edit,
+  runCommand,
+  command,
+  trigger,
+  layoutMenu,
+}: Workspace & { trigger: ReactNode; layoutMenu: ReactNode }) {
+  const { updatingHistory, record, recordEdit } = history;
+  const { busy } = files;
+  const { exporting } = video;
+  const { stop, review, togglePreview, clock } = preview;
+  return (
+    <Agent
+      connectMcp={mcp.connect}
+      layoutMenu={layoutMenu}
+      sidebarTrigger={trigger}
+      openSettings={() => command("agentSettings")}
+      modelPreference={modelPreference}
+      composer={composer}
+      review={review}
+      updatingHistory={updatingHistory}
+      dismissed={(request) => record(request, "dismissed")}
+      togglePreview={togglePreview}
+      pausePlayback={stop}
+      key={id}
+      project={p}
+      revision={revision}
+      run={(action, request) => {
+        if (busy || modal || exporting || projectStore.getState().revision !== revision) {
+          return false;
+        }
+        runCommand(action);
+        record(request, "applied");
+        return true;
+      }}
+      selected={selected}
+      batch={batch}
+      clock={clock}
+      id={id}
+      isCurrent={(expected) => projectStore.getState().revision === expected}
+      edit={(next, request) => {
+        if (projectStore.getState().revision !== revision || !edit(next)) {
+          return false;
+        }
+        recordEdit(request);
+        return true;
+      }}
+      save={() => command(desktop ? "folder" : "desktop")}
+    />
+  );
+}
+
+function WorkspaceLibrary({
+  agentLeft,
+  full,
+  trigger,
+  library,
+  p,
+  assets,
+  activeNote,
+  openNote,
+  setActiveNote,
+  sendNotice,
+  command,
+  id,
+  preview,
+  edit,
+  generation,
+}: Workspace & { agentLeft: boolean; full: boolean; trigger: ReactNode }) {
+  const { playing, hearScrub, stop, seek } = preview;
+  return (
+    <>
+      <Sidebar sidebar={library}>
+        <Library
+          side={agentLeft ? "right" : "left"}
+          sidebarTrigger={library.open && trigger}
+          p={p}
+          {...assets.library}
+          activeNote={activeNote}
+          openNote={openNote}
+          finishNote={(id) => setActiveNote({ id, editing: false })}
+          noteModified={() => sendNotice({ type: "MODIFIED" })}
+          command={command}
+          audioPreview={
+            id && library.open && !full
+              ? { session: id, playing: playing || hearScrub, pauseTimeline: stop }
+              : undefined
+          }
+          edit={edit}
+          seek={seek}
+          left={library.width}
+          resize={library.resize}
+          key={generation}
+        />
+      </Sidebar>
+    </>
   );
 }

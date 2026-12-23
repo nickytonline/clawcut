@@ -43,8 +43,7 @@ export async function sandboxPolicy(domains) {
   return result;
 }
 
-async function withPolicy(domains, create) {
-  const text = await sandboxPolicy(domains);
+async function withPolicyFile(text, create) {
   const directory = await fs.mkdtemp(path.join(tmpdir(), "clawcut-policy-"));
   try {
     const file = path.join(directory, "policy.yaml");
@@ -76,6 +75,11 @@ async function forward(message, port, signal) {
     },
     body,
   });
+  // Relay HTTP errors verbatim. A network error response (status 0)
+  // has no valid status line for the guest's HTTP server.
+  if (response.status < 200 || response.status > 599) {
+    throw Error("Invalid bridge response status");
+  }
   return {
     id,
     status: response.status,
@@ -99,30 +103,31 @@ export function startSandbox(cli, config, port, log, domains = []) {
   const ready = Promise.withResolvers();
   let check, creation;
 
-  function create() {
-    creation = withPolicy(domains, (file) =>
-      run(
-        cli,
-        [
-          ...args,
-          "create",
-          "--name",
-          name,
-          "--detach",
-          "--no-keep",
-          "--no-auto-providers",
-          "--from",
-          agentImage,
-          "--policy",
-          file,
-          "--",
-          "/usr/bin/sleep",
-          "86400",
-        ],
-        { ...options, timeout: 300_000, signal },
-      ),
+  function createWithPolicy(file) {
+    return run(
+      cli,
+      [
+        ...args,
+        "create",
+        "--name",
+        name,
+        "--detach",
+        "--no-keep",
+        "--no-auto-providers",
+        "--from",
+        agentImage,
+        "--policy",
+        file,
+        "--",
+        "/usr/bin/sleep",
+        "86400",
+      ],
+      { ...options, timeout: 300_000, signal },
     );
+  }
 
+  function create() {
+    creation = sandboxPolicy(domains).then((text) => withPolicyFile(text, createWithPolicy));
     return creation;
   }
 
