@@ -80,6 +80,24 @@ class MediaTest(TestCase):
             self.assertIn("BT.709", report["checks"])
             self.assertIn("LUFS",report["checks"][3])
 
+    def test_opening_hold_uses_the_comparison_picture_at_both_rates(self):
+        ff("-f", "lavfi", "-i",
+           "nullsrc=s=160x90:r=24:d=1,geq=lum='if(eq(N,0),16,235)':cb=128:cr=128",
+           self.root/"media/flash.mp4")
+        clip = dict(track="video", kind="video", path="media/flash.mp4", audio=False,
+                    start=0, offset=0, frames=30, openingHold=1, layout="fit", fade=False)
+        plan = dict(width=320, height=180, duration=30, clips=[clip])
+        for fps in (30, 60):
+            with self.subTest(fps=fps):
+                options = dict(formats=[], source="audio", fps=fps)
+                report = process(self.root, dict(op="export", plan=plan,
+                                                 project=dict(markers=[]), options=options))
+                movie = self.root/"exports"/report["version"]/"video.mp4"
+                values = ff("-i", movie, "-vf", "scale=1:1", "-pix_fmt", "gray",
+                            "-f", "rawvideo", "-")
+                self.assertEqual(len(values), fps)
+                self.assertGreater(min(values), 220)
+
     def test_60fps_export_preserves_source_frames_and_edit_timing(self):
         import json
         from backend.media import picture
