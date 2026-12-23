@@ -1,4 +1,5 @@
 import { createActor, toPromise } from "xstate";
+import { approvalSlot } from "./mcp-approval.mjs";
 import { editorRequest } from "./editor-request.mjs";
 import {
   capabilities,
@@ -283,65 +284,20 @@ class EditorError extends Error {}
 // Only an explicit project switch can complete in a new renderer session.
 export function editorBridge(active, send, inspect, web) {
   const pending = new Map();
-  // One decode or review at a time across all local clients. Chat has a
-  // different slot and cannot consume this request.
-  let staged;
-  function clearUpload(session, request) {
-    if (staged && staged.session === session && (!request || request === staged.request)) {
-      clearTimeout(staged.timer);
-      staged.controller.abort();
-      staged = undefined;
-    }
-  }
-  // A renderer can redeem a broker-supplied destination once. A reviewed
-  // request outlives its MCP response until approval, dismissal or expiry.
-  let destination;
-  function clearExport(session, request) {
-    if (destination?.session === session && (!request || destination.request === request)) {
-      clearTimeout(destination.timer);
-      destination = undefined;
-    }
-  }
+  const uploads = approvalSlot(active, "Media proposal expired.");
+  const destinations = approvalSlot(active, "Export request expired. Request another export.");
   const bridge = {
     retire(session, next, request) {
-      clearUpload(session);
-      clearExport(session);
+      uploads.clear(session);
+      destinations.clear(session);
       for (const actor of pending.values()) {
         actor.send({ type: "RETIRE", session, next, request });
       }
     },
-    clearExport,
-    takeExport(session, request, version) {
-      if (
-        !destination ||
-        destination.session !== session ||
-        active() !== session ||
-        destination.request !== request ||
-        destination.version !== version ||
-        Date.now() >= destination.expires
-      ) {
-        throw Error("Export request expired. Request another export.");
-      }
-      const file = destination.path;
-      clearExport(session, request);
-      return file;
-    },
-    clearUpload,
-    takeUpload(session, request, version) {
-      if (
-        !staged?.upload ||
-        staged.session !== session ||
-        active() !== session ||
-        staged.request !== request ||
-        staged.version !== version ||
-        Date.now() >= staged.expires
-      ) {
-        throw Error("Media proposal expired.");
-      }
-      const { upload } = staged;
-      clearUpload(session, request);
-      return upload;
-    },
+    clearExport: destinations.clear,
+    takeExport: destinations.take,
+    clearUpload: uploads.clear,
+    takeUpload: uploads.take,
     call: async (call, version, signal) => {
       const session = active();
       if (!session) {
@@ -366,19 +322,16 @@ export function editorBridge(active, send, inspect, web) {
         }
       }
       const request = randomUUID();
+      const owner = { session, request, version };
       if (fromWeb || call.name === "import_image" || call.name === "import_media") {
-        if (staged) {
+        const stop = uploads.prepare(owner, fromWeb ? 45_000 : 15_000);
+        if (!stop) {
           throw new EditorError("Finish the current media import first.");
         }
-        const controller = new AbortController();
-        const slot = { session, request, version, controller };
-        staged = slot;
-        const stop = AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(fromWeb ? 45_000 : 15_000),
-          ...(signal ? [signal] : []),
-        ]);
+        const dismiss = () => uploads.clear(session, request);
+        signal?.addEventListener("abort", dismiss, { once: true });
         try {
+          signal?.throwIfAborted();
           const { name, data, extension } = fromWeb
             ? await web(session, call, stop)
             : {
@@ -388,9 +341,10 @@ export function editorBridge(active, send, inspect, web) {
                     ? call.arguments.name.split(".").at(-1).toLowerCase()
                     : undefined,
               };
+          stop.throwIfAborted();
           const meta = await inspect(session, data, stop, extension);
           stop.throwIfAborted();
-          if (active() !== session || staged !== slot) {
+          if (active() !== session) {
             throw new EditorError("The open project changed.");
           }
           if (meta.error === "missing_pillow") {
@@ -406,15 +360,16 @@ export function editorBridge(active, send, inspect, web) {
           ) {
             upload.name = name;
           }
-          slot.upload = upload;
-          slot.expires = Date.now() + 120_000;
-          slot.timer = setTimeout(() => clearUpload(session, request), 120_000);
+          const expires = uploads.prepared(owner, upload);
+          if (!expires) {
+            throw new EditorError("Media proposal expired.");
+          }
           call = {
             name: "review_upload",
-            arguments: { name: upload.name, preview: upload.preview, expires: slot.expires },
+            arguments: { name: upload.name, preview: upload.preview, expires },
           };
         } catch (error) {
-          clearUpload(session, request);
+          dismiss();
           if (error instanceof EditorError || error instanceof WebError) {
             throw error;
           }
@@ -429,23 +384,16 @@ export function editorBridge(active, send, inspect, web) {
             );
           }
           throw new EditorError("Could not prepare a still PNG, JPEG or WebP up to 16 megapixels.");
+        } finally {
+          signal?.removeEventListener("abort", dismiss);
         }
       }
       if (call.name === "export_video" && call.arguments.path) {
-        if (destination) {
+        const expires = destinations.offer(owner, projectPath.parse(call.arguments.path));
+        if (!expires) {
           throw new EditorError("Finish the current export review first.");
         }
-        destination = {
-          session,
-          request,
-          version,
-          path: projectPath.parse(call.arguments.path),
-          expires: Date.now() + 120_000,
-          timer: setTimeout(() => clearExport(session, request), 120_000),
-        };
       }
-      let reviewingExport = false;
-      let reviewingUpload = false;
       const opening = call.name === "open_project" || call.name === "create_project";
       const actor = createActor(editorRequest, { input: { session, request, name: call.name } });
       const cancel = () => actor.send({ type: "CANCEL" });
@@ -546,7 +494,9 @@ export function editorBridge(active, send, inspect, web) {
               }),
             ])
             .parse(response);
-          reviewingExport = result.status === "pending_review";
+          if (result.status === "pending_review") {
+            destinations.review(session, request);
+          }
           return result;
         }
         if (call.name === "extract_audio") {
@@ -568,7 +518,7 @@ export function editorBridge(active, send, inspect, web) {
         }
         if (call.name === "review_upload") {
           if (response?.status === "pending_review") {
-            reviewingUpload = true;
+            uploads.review(session, request);
             return { status: "pending_review" };
           }
           const applied = z
@@ -593,12 +543,8 @@ export function editorBridge(active, send, inspect, web) {
           })
           .parse(response);
       } finally {
-        if (!reviewingExport) {
-          clearExport(session, request);
-        }
-        if (!reviewingUpload) {
-          clearUpload(session, request);
-        }
+        destinations.settled(session, request);
+        uploads.settled(session, request);
         signal?.removeEventListener("abort", cancel);
         actor.stop();
       }
