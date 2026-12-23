@@ -834,6 +834,11 @@ HTTPS checks against `example.com`, `www.example.com` and `example.org`.
 It also tests the same public image on `raw.githubusercontent.com` with
 and without permission. The allowed sites must be reachable. A timeout alone cannot pass a denial test.
 
+Run `npm run test:animation` to check the offline media sandbox with
+synthetic inputs. The composition tests decode a continuous preview and
+check scene boundaries, video offsets, source audio exclusion and the
+original media files. The OpenShell workflow runs both suites.
+
 The [GitHub Actions job](.github/workflows/openshell.yml) provisions a local
 OpenShell gateway on a fresh Ubuntu runner for pull requests, pushes to
 `main` and manual runs. Only the Ollama replies are scripted. No model

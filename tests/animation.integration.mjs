@@ -5,6 +5,9 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { makeAnimation } from "../desktop/animation.mjs";
+import { renderComposition } from "../desktop/composition.mjs";
+import { empty } from "../out/model.js";
+import { python } from "../desktop/python.mjs";
 
 test("offline camera and custom frames yield validated movies with the requested duration", async (t) => {
   const tmp = await fs.mkdtemp(path.join(tmpdir(), "clawcut-live-"));
@@ -190,14 +193,13 @@ test("custom clip edit streams successive pictures through offline OpenShell and
   for (let i = 0; i < 8; i++) assert.ok(data[i * size + 12] > 230 && data[i * size + 13] < 20);
 });
 
+function worker({ root }, job) {
+  return JSON.parse(
+    execFileSync(python, ["-B", "backend/media.py", root], { input: JSON.stringify(job) }),
+  );
+}
+
 test("a disposable multi-scene program renders a continuous review without existing media", async (t) => {
-  const { renderComposition } = await import("../desktop/composition.mjs");
-  const { empty } = await import("../out/model.js");
-  const { python } = await import("../desktop/python.mjs");
-  const worker = ({ root }, job) =>
-    JSON.parse(
-      execFileSync(python, ["-B", "backend/media.py", root], { input: JSON.stringify(job) }),
-    );
   const program = {
     scenes: [
       { name: "First", frames: 15 },
@@ -233,4 +235,88 @@ def sound(seconds):
   );
   assert.equal(info.streams.find((s) => s.codec_type === "video").nb_frames, "45");
   assert.equal(info.streams.find((s) => s.codec_type === "audio").sample_rate, "48000");
+});
+
+test("OpenShell composition uses existing media and only the requested silent video range", async (t) => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), "clawcut-sources-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const media = path.join(root, "media");
+  await fs.mkdir(media);
+  const still = path.join(media, "still.png");
+  const video = path.join(media, "tone.mp4");
+  const ff = (...args) => execFileSync("ffmpeg", ["-v", "error", ...args]);
+  ff("-f", "lavfi", "-i", "color=red:s=320x180", "-frames:v", "1", still);
+  // Black handles on either side expose an off-by-one start or end.
+  ff(
+    "-f",
+    "lavfi",
+    "-i",
+    "color=black:s=320x180:r=30:d=1,drawbox=c=lime:t=fill:enable='between(n,2,3)',drawbox=c=blue:t=fill:enable='between(n,4,5)'",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=500:sample_rate=48000:duration=1",
+    "-c:a",
+    "aac",
+    video,
+  );
+  const originals = () => Promise.all([fs.readFile(still), fs.readFile(video)]);
+  const before = await originals();
+  const project = empty("Sources");
+  project.assets = ["still.png", "tone.mp4"].map((name) => {
+    const relative = "media/" + name;
+    const meta = worker({ root }, { op: "prepare", path: relative });
+    return { ...meta, id: path.parse(name).name, path: relative, name };
+  });
+  assert.equal(project.assets[1].audio, true);
+  const draft = await renderComposition(
+    process.env.CLAWCUT_OPENSHELL ?? "openshell",
+    project,
+    "existing-media",
+    {
+      scenes: [
+        { name: "Still", assetId: "still", frames: 3 },
+        { name: "Excerpt", assetId: "tone", offset: 2, frames: 4 },
+      ],
+      audio: false,
+      script: "def frame(t): return source.copy()",
+    },
+    t.signal,
+    undefined,
+    worker,
+    { resolveAsset: (asset) => path.join(root, asset.path) },
+  );
+  assert.deepEqual(
+    draft.assets.map(({ frames, audio }) => [frames, audio]),
+    [
+      [3, false],
+      [4, false],
+    ],
+  );
+  const preview = path.join(root, "preview.mp4");
+  await fs.writeFile(preview, draft.bytes);
+  const rgb = ff(
+    "-i",
+    preview,
+    "-an",
+    "-vf",
+    "scale=1:1",
+    "-pix_fmt",
+    "rgb24",
+    "-f",
+    "rawvideo",
+    "-",
+  );
+  assert.equal(rgb.length, 7 * 3);
+  for (const [frame, channel] of [0, 0, 0, 1, 1, 2, 2].entries()) {
+    const pixel = rgb.subarray(frame * 3, frame * 3 + 3);
+    assert.ok(
+      pixel.every((value, i) => (i === channel ? value > 200 : value < 50)),
+      `Frame ${frame}: ${pixel}`,
+    );
+  }
+  // The review MP4 always has a stereo bed, even for silent scenes.
+  const sound = ff("-i", preview, "-vn", "-f", "s16le", "-");
+  assert.ok(sound.length && sound.every((byte) => byte === 0));
+  assert.deepEqual(await originals(), before);
 });

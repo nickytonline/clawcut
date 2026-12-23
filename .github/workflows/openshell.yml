@@ -39,6 +39,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run setup:openclaw
       - run: npm run test:openshell
+      - name: Install host rendering dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-venv
+          python3 -m venv .venv
+          .venv/bin/python3 -m pip install -r requirements.txt
+      - run: npm run test:animation
       - name: Stop the runner gateway
         if: always()
         run: |
