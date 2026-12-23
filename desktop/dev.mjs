@@ -4,14 +4,18 @@ import path from "node:path";
 import electron from "electron";
 import { createServer } from "vite-plus";
 
-let child, timer;
+let child, timer, mcpTimer;
 let rebuildModel = false;
+function rebuild(script) {
+  return (
+    spawnSync(process.execPath, [process.env.npm_execpath, "run", script], {
+      stdio: "inherit",
+    }).status === 0
+  );
+}
 function restart() {
   if (rebuildModel) {
-    const build = spawnSync(process.execPath, [process.env.npm_execpath, "run", "build:model"], {
-      stdio: "inherit",
-    });
-    if (build.status !== 0) {
+    if (!rebuild("build:model")) {
       return;
     }
     rebuildModel = false;
@@ -32,6 +36,22 @@ const server = await createServer({
         }
         const name = path.relative(process.cwd(), file).split(path.sep).join("/");
         if (
+          process.platform === "darwin" &&
+          /^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)
+        ) {
+          clearTimeout(mcpTimer);
+          mcpTimer = setTimeout(() => {
+            if (rebuild("build:mcp")) {
+              server.config.logger.info(
+                "MCP helper rebuilt. Reconnect external clients to use it.",
+              );
+            } else {
+              server.config.logger.error("MCP helper build failed. Save again to retry.");
+            }
+          }, 150);
+          return [];
+        }
+        if (
           name === "src/model.ts" ||
           name === "src/audio.ts" ||
           name === "src/composition.ts" ||
@@ -42,7 +62,7 @@ const server = await createServer({
         ) {
           rebuildModel = true;
         } else if (
-          !/^desktop\/(main\.mjs|extract-audio\.mjs|agent-loop\.mjs|agent-tools\.mjs|preview\.mjs|animation\.mjs|composition\.mjs|media-render\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell(-config)?\.mjs|project-log\.mjs|project-network\.mjs|project-skills\.mjs|project-files\.mjs|asset-insert\.mjs|opening-hold\.mjs|skill-mcp\.mjs|visual-edit\.mjs|clip-inspection\.mjs|edit-intent\.mjs|python\.mjs|web\.mjs|sandbox\/web-request\.cjs|image-import\.mjs|editor-uploads\.mjs|log-files\.mjs|media-mcp\.mjs|editor-mcp\.mjs|mcp-socket\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
+          !/^desktop\/(main\.mjs|extract-audio\.mjs|agent-loop\.mjs|agent-tools\.mjs|preview\.mjs|animation\.mjs|composition\.mjs|media-render\.mjs|openclaw\.mjs|chatgpt\.mjs|openshell(-config)?\.mjs|project-log\.mjs|project-network\.mjs|project-skills\.mjs|project-files\.mjs|asset-insert\.mjs|opening-hold\.mjs|skill-mcp\.mjs|visual-edit\.mjs|clip-inspection\.mjs|edit-intent\.mjs|python\.mjs|web\.mjs|sandbox\/web-request\.cjs|image-import\.mjs|editor-uploads\.mjs|log-files\.mjs|media-mcp\.mjs|editor-mcp\.mjs|mcp-adapter\.mjs|mcp-socket\.mjs|direct-trim\.mjs|preload\.cjs)$/.test(
             name,
           )
         ) {
@@ -81,5 +101,6 @@ try {
   }
 } finally {
   clearTimeout(timer);
+  clearTimeout(mcpTimer);
   await server.close();
 }

@@ -22,14 +22,22 @@ for codec in libx264 libmp3lame aac; do
 done
 
 # Pin the subprocesses even if another runtime manager shadows mise.
-printf '%s\n' 'Checking Node and Python from mise.toml…'
-for tool in node python; do
+printf '%s\n' 'Checking the toolchain from mise.toml…'
+tools="node python"
+if [ "$(uname -s)" = Darwin ]; then
+  tools="$tools go"
+fi
+for tool in $tools; do
   if ! mise which "$tool" >/dev/null 2>&1; then
     mise install "$tool" || fail "Could not install $tool with mise. Check the error above and rerun ./setup."
   fi
 done
 node_path=$(mise which node)
 python_path=$(mise which python)
+if [ "$(uname -s)" = Darwin ]; then
+  go_path=$(mise which go)
+  PATH="${go_path%/*}:$PATH"
+fi
 export PATH="${node_path%/*}:${python_path%/*}:$PATH"
 node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number);
   process.exit(major === 26 && (minor > 15 || (minor === 15 && patch >= 1)) ? 0 : 1)' ||

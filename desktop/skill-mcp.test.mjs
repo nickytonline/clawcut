@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
+import { testClient } from "../tests/mcp-client.mjs";
 import { createInterface } from "node:readline";
 import { parse } from "yaml";
 import { listenEditor } from "./editor-mcp.mjs";
@@ -33,7 +34,7 @@ it("serves approved skills over stdio with manifests, explicit sharing, content 
     home,
     skillCatalog(() => active, user),
   );
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, "mcp-stdio.mjs")], {
+  const child = spawn(testClient.command, testClient.args, {
     env: { HOME: home },
     stdio: ["pipe", "pipe", "inherit"],
   });
