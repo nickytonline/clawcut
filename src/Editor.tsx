@@ -2,7 +2,7 @@ import { sessionId } from "./desktop-ipc";
 import { lazy, Suspense, useState, useCallback, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
-import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
 import { GlobalSettings } from "./GlobalSettings";
 import { settingsQuery, useFolderSettings } from "./settings-query";
@@ -47,7 +47,6 @@ import {
   unlink,
   projectSchema,
   captionSources,
-  assetSchema,
   addClip,
   cardAsset,
   matchingCard,
@@ -58,7 +57,6 @@ import {
   fps,
   noteFrame,
   libraryAssets,
-  moveToGlobal,
   releaseUnusedSources,
   removeAssets,
   renameAsset,
@@ -83,6 +81,8 @@ import { planAudio } from "./audio";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
+import type { AssetChange } from "./global-asset-operation";
+import { useGlobalAssets } from "./useGlobalAssets";
 import { useProjectFiles } from "./useProjectFiles";
 import { isFileAction, openedProject } from "./project-files";
 import { useMachine } from "@xstate/react";
@@ -246,14 +246,7 @@ export function Editor() {
   const picked = p.clips.find((c) => c.id === selected);
   const pair = picked && linkedPair(p, picked.id);
   const globalTab = tab === "Global";
-  const globalKey = ["globalAssets", id];
-  const globals = useQuery({
-    queryKey: globalKey,
-    enabled: !!id && globalTab,
-    retry: false,
-    queryFn: async () =>
-      z.array(assetSchema).parse(await desktop.invoke("globalAssets", { id: sessionId(id) })),
-  });
+  const { globals, mutate: mutateGlobal } = useGlobalAssets(id, globalTab);
   const targetAsset = (globalTab ? globals.data : libraryAssets(p))?.find(
     (asset) => asset.id === assetId,
   );
@@ -359,76 +352,28 @@ export function Editor() {
       return false;
     }
   }
-  const globalEdit = useMutation({
-    mutationFn: async (
-      change:
-        | { action: "promoteAsset"; asset: Asset; move?: boolean }
-        | { action: "renameGlobalAsset"; assetId: string; name: string }
-        | { action: "importGlobalAsset"; assetId: string; move?: boolean }
-        | { action: "deleteGlobalAsset"; assetId: string },
-    ) => {
-      const { action } = change;
-      if (action === "importGlobalAsset" && p.assets.length >= 500) {
-        throw Error("Remove an asset before adding more. Projects support up to 500 assets.");
-      }
-      const session = sessionId(id);
-      if (change.action === "promoteAsset") {
-        return assetSchema.parse(
-          await desktop.invoke("promoteAsset", { id: session, asset: change.asset }),
-        );
-      }
-      const target = { id: session, assetId: change.assetId };
-      if (change.action === "deleteGlobalAsset") {
-        await desktop.invoke("deleteGlobalAsset", target);
-        return;
-      }
-      return assetSchema.parse(
-        change.action === "renameGlobalAsset"
-          ? await desktop.invoke("renameGlobalAsset", { ...target, name: change.name })
-          : await desktop.invoke("importGlobalAsset", target),
-      );
-    },
-    onMutate: () => {
-      stop();
-      fail("");
-      show("");
-    },
-    onSuccess: async (asset, change) => {
-      if (change.action === "importGlobalAsset" && asset) {
-        if (projectStore.getState().revision !== revision) {
-          throw Error("Project changed. Add the global asset again.");
-        }
-        const next = { ...p, assets: [...p.assets, asset] };
-        if (!edit(next, true)) {
-          return;
-        }
-        changeTab("Media");
-        if (change.move) {
-          // Only retire the global copy once the project manifest points to its own media.
-          await pendingSave();
-          await save(next);
-          await desktop.invoke("deleteGlobalAsset", { id: sessionId(id), assetId: change.assetId });
-          await client.invalidateQueries({ queryKey: globalKey });
-        }
-        return;
-      }
-      if (change.action === "promoteAsset" && change.move) {
-        if (projectStore.getState().revision !== revision) {
-          throw Error("Project changed. The global copy was added and the project asset was kept.");
-        }
-        edit(moveToGlobal(p, change.asset.id), true);
-      }
-      await client.invalidateQueries({ queryKey: globalKey });
-      changeTab("Global");
-    },
-    onError: (error) => fail(displayError(error)),
-    onSettled: () => transition({ type: "FINISH" }),
-  });
-  function updateAssets(change: Parameters<typeof globalEdit.mutate>[0]) {
-    if (operations.getSnapshot().can({ type: "UPDATE_ASSETS" })) {
-      transition({ type: "UPDATE_ASSETS" });
-      globalEdit.mutate(change);
+  function updateAssets(change: AssetChange) {
+    if (!operations.getSnapshot().matches("idle")) {
+      return;
     }
+    stop();
+    fail("");
+    show("");
+    transition({
+      type: "UPDATE_ASSETS",
+      input: {
+        change,
+        project: p,
+        revision,
+        current: projectStore.getState,
+        mutate: mutateGlobal,
+        edit: (next) => edit(next, true),
+        pendingSave,
+        save,
+        changeTab,
+        fail: reportError,
+      },
+    });
   }
   function add(a: LibraryAsset, t: Clip["track"] = "voice", pos?: number) {
     try {

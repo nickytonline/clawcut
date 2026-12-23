@@ -998,14 +998,15 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
   }
 });
 
-it.each([false, true])(
-  "moves a used asset without changing clips and saves before retiring a global asset (save fails: %s)",
-  async (failSave) => {
+it.each(["success", "failure", "unmount"])(
+  "moves a used asset offline and waits for the project save before deleting the global copy (%s)",
+  async (outcome) => {
     const { sample } = await import("./sample");
     const project = sample();
     const source = project.assets[1];
     const global = { ...source, id: "shared", path: "media/shared.mov" };
     const copy = { ...source, id: "returned", path: "media/returned.mov" };
+    const writing = Promise.withResolvers<void>();
     const invoke = vi.fn(async (action: string) => {
       switch (action) {
         case "bootstrap":
@@ -1021,10 +1022,7 @@ it.each([false, true])(
         case "importGlobalAsset":
           return copy;
         case "save":
-          if (failSave) {
-            throw Error("Could not save");
-          }
-          return undefined;
+          return writing.promise;
         default:
           return [];
       }
@@ -1040,7 +1038,9 @@ it.each([false, true])(
       await act(async () => button(selector).click());
       await settle();
     };
+    const wasOnline = onlineManager.isOnline();
     try {
+      onlineManager.setOnline(false);
       await act(async () =>
         root.render(
           <QueryClientProvider client={createDesktopQueryClient()}>
@@ -1064,18 +1064,41 @@ it.each([false, true])(
       await click(".tabs button:nth-child(2)");
       await assetMenu(button('[aria-label="Select Projects.mov"]'), "Move to project");
       await click("dialog .primary");
-      const actions = invoke.mock.calls.map(([action]) => action);
-      expect(actions).toContain("save");
-      if (failSave) {
-        expect(actions).not.toContain("deleteGlobalAsset");
-        expect(el.textContent).toContain("Could not save");
+      expect(invoke).toHaveBeenCalledWith("save", {
+        id: "demo",
+        project: expect.objectContaining({ assets: expect.arrayContaining([copy]) }),
+      });
+      expect(button(".saved").textContent).toBe("Updating assets…");
+      expect(invoke).not.toHaveBeenCalledWith("deleteGlobalAsset", expect.anything());
+      if (outcome === "unmount") {
+        await act(async () => root.render(null));
+      }
+      await act(async () => {
+        if (outcome === "failure") {
+          writing.reject(Error("Could not save"));
+        } else {
+          writing.resolve();
+        }
+      });
+      await settle();
+      if (outcome === "success") {
+        expect(invoke).toHaveBeenCalledWith("deleteGlobalAsset", { id: "demo", assetId: "shared" });
       } else {
-        expect(actions.indexOf("deleteGlobalAsset")).toBeGreaterThan(actions.indexOf("save"));
+        expect(invoke).not.toHaveBeenCalledWith("deleteGlobalAsset", expect.anything());
+      }
+      if (outcome === "unmount") {
+        return;
+      }
+      if (outcome === "failure") {
+        expect(el.textContent).toContain("Could not save");
       }
       expect(el.querySelectorAll(".clip")).toHaveLength(6);
       expect(el.querySelectorAll(".asset")).toHaveLength(6);
+      await click('[aria-label^="Undo"]');
+      expect(el.querySelectorAll(".asset")).toHaveLength(5);
     } finally {
       await act(async () => root.unmount());
+      onlineManager.setOnline(wasOnline);
       el.remove();
       pause.mockRestore();
       vi.unstubAllGlobals();

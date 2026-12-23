@@ -1,14 +1,21 @@
-import { assign, setup } from "xstate";
+import { assign, assertEvent, setup } from "xstate";
+import { globalAssetOperation } from "./global-asset-operation";
+import type { AssetOperation } from "./global-asset-operation";
 
 type Streams = { clipIds: Array<string>; count: number; revision: string };
-type Start = "OPEN" | "SAVE" | "IMPORT" | "UPDATE_ASSETS" | "CHECK_AUDIO" | "EXTRACT";
+type Start = "OPEN" | "SAVE" | "IMPORT" | "CHECK_AUDIO" | "EXTRACT";
 type Event =
   | { type: Start | "CONFIRM_NEW" | "SAVE_FIRST" | "CONTINUE" | "FINISH" | "CANCEL" }
+  | { type: "UPDATE_ASSETS"; input: AssetOperation }
   | { type: "CHOOSE"; streams: Streams };
 
 // All these operations need exclusive access to the current project. Acquire
 // the slot synchronously, including when two desktop commands arrive in one turn.
-export const projectOperation = setup<{ streams?: Streams }, Event>({}).createMachine({
+export const projectOperation = setup({
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
+  types: {} as { context: { streams?: Streams }; events: Event },
+  actors: { globalAssetOperation },
+}).createMachine({
   context: {},
   initial: "idle",
   states: {
@@ -27,7 +34,17 @@ export const projectOperation = setup<{ streams?: Streams }, Event>({}).createMa
     savingBeforeNew: { on: { CONTINUE: "opening", FINISH: "idle" } },
     saving: { on: { FINISH: "idle" } },
     importing: { on: { FINISH: "idle" } },
-    updatingAssets: { on: { FINISH: "idle" } },
+    updatingAssets: {
+      invoke: {
+        src: "globalAssetOperation",
+        input: ({ event }) => {
+          assertEvent(event, "UPDATE_ASSETS");
+          return event.input;
+        },
+        onDone: "idle",
+        onError: "idle",
+      },
+    },
     checkingAudio: {
       on: {
         CHOOSE: {
