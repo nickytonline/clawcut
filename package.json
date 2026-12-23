@@ -26,6 +26,7 @@
     "doctor": "react-doctor --yes --no-telemetry --no-supply-chain --blocking none",
     "doctor:ci": "react-doctor --yes --no-telemetry --no-supply-chain --blocking warning --verbose",
     "test": "npm run build:desktop && vp test run && node desktop/python.mjs -m unittest discover -s tests -v",
+    "test:tla": "tla src/agent-review.tla.ts -noTE",
     "format": "vp fmt src desktop",
     "lint": "vp lint -c vite.lint.config.ts src desktop",
     "build:model": "tsc src/model.ts src/audio.ts src/domains.ts src/editor-tools.ts src/device-settings.ts --ignoreConfig --outDir out --target es2025 --module nodenext --skipLibCheck --strict",
@@ -70,6 +71,7 @@
     "jsdom": "^31.0.1",
     "react-doctor": "0.9.23",
     "tailwindcss": "^4.2.0",
+    "tla": "0.0.24",
     "typescript": "^6.0.0",
     "vite-plus": "^1.7.0"
   },

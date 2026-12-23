@@ -1,7 +1,67 @@
 import { createActor } from "xstate";
 import { expect, it } from "vite-plus/test";
+import {
+  ask as modelAsk,
+  cancel as modelCancel,
+  cancelFailed,
+  finish as modelFinish,
+  latest,
+  onlyCurrentProposal,
+  phase,
+  proposal as modeledProposal,
+  reset,
+} from "./agent-review.tla";
 import { agentReview } from "./agent-review";
 import { sample } from "./sample";
+
+it("agrees with the TLA-TS model for each request event from every modeled state", () => {
+  const p = sample();
+  const ids = ["a", "b"] as const;
+  type Id = (typeof ids)[number];
+  const cancel = { event: { type: "CANCEL" }, step: modelCancel } as const;
+  const ask = (request: Id) =>
+    ({ event: { type: "ASK", request }, step: () => modelAsk(request) }) as const;
+  const finish = (request: Id, owner: Id | null) => {
+    const proposal = owner ? { request: owner, revision: "v1", p, next: p, edits: [] } : undefined;
+    return {
+      event: { type: "FINISH", request, proposal } as const,
+      step: () => modelFinish(request, owner),
+    };
+  };
+  const events = [
+    cancel,
+    { event: { type: "CANCEL_FAILED" }, step: cancelFailed },
+    { event: { type: "RESET" }, step: reset },
+    ...ids.flatMap((id) => [ask(id), finish(id, null), ...ids.map((owner) => finish(id, owner))]),
+  ] as const;
+  // Idle, running, stopping and reviewing, with each possible request owner.
+  const starts = [
+    [],
+    ...ids.flatMap((id) => [[ask(id)], [ask(id), cancel], [ask(id), finish(id, id)]]),
+  ];
+  for (const start of starts) {
+    for (const next of events) {
+      reset();
+      const actor = createActor(agentReview).start();
+      for (const { event, step } of [...start, next]) {
+        actor.send(event);
+        step();
+      }
+      const { value, context } = actor.getSnapshot();
+      actor.stop();
+      const asking = phase === "running" || phase === "stopping";
+      const trace = [...start, next]
+        .map(({ event }) => JSON.stringify(event, ["type", "request", "proposal"]))
+        .join(" → ");
+      expect(onlyCurrentProposal(), trace).toBe(true);
+      expect(value, trace).toEqual(
+        asking ? { asking: phase } : phase === "review" ? { review: "original" } : "idle",
+      );
+      expect(context.request ?? null, trace).toBe(asking ? latest : null);
+      expect(context.proposal?.request ?? null, trace).toBe(modeledProposal);
+    }
+  }
+});
 
 it("rejects duplicate requests, unrelated jobs and completions after a project reset", () => {
   const actor = createActor(agentReview).start();

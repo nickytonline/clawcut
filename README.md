@@ -774,6 +774,7 @@ the next operation may start.
 | `npm run dev:web`        | Run the browser demo with synthetic media.                               |
 | `npm start`              | Build and launch the desktop editor.                                     |
 | `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
+| `npm run test:tla`       | Model-check [agent review](#agent-review-model) with TLA-TS. |
 | `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
@@ -809,6 +810,21 @@ preview with an export. Export again and check that both versions remain.
 The browser demo cannot exercise Electron video seeking or OpenShell.
 Use the desktop app for those checks. The default test suite skips the
 ignored OpenClaw runtime under `.clawcut/` and needs no model or Docker.
+
+### Agent review model
+
+`npm run test:tla` runs the pinned
+[TLA-TS](https://github.com/aidenybai/tla-ts) development dependency. This optional
+check runs locally with synthetic IDs. It explores the orders of requests,
+cancellation, cancellation failure, replies and resets in
+[`agent-review.tla.ts`](src/agent-review.tla.ts). A proposal can appear
+only when its owner and the reply both match the latest accepted request.
+
+The model uses two distinct request IDs and stops at proposal review.
+It excludes IPC, rendering and applying edits. The regular
+[Vitest suite](src/agent-review.test.ts) compares each modeled transition
+with the XState machine without running the TLA-TS CLI. Update both when
+changing the request lifecycle.
 
 ### Conversation checks
 
