@@ -49,15 +49,15 @@ export function HistoryView({
       {report.checks.map((c) => (
         <p key={c}>{c}</p>
       ))}
-      {report.beats.map((at, i) => (
-        <figure key={i}>
-          <img
-            src={"cut://" + id + "/exports/" + report.version + "/beat-" + i + ".jpg"}
-            alt={"Story beat at " + time(at)}
-          />
-          <figcaption>{time(at)}</figcaption>
-        </figure>
-      ))}
+      {report.beats.map((at, i) => {
+        const src = "cut://" + id + "/exports/" + report.version + "/beat-" + i + ".jpg";
+        return (
+          <figure key={src}>
+            <img src={src} alt={"Story beat at " + time(at)} />
+            <figcaption>{time(at)}</figcaption>
+          </figure>
+        );
+      })}
       <button type="button" className="primary" onClick={() => reveal(report.version)}>
         Show in folder
       </button>

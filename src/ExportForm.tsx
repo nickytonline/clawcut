@@ -27,7 +27,8 @@ export function ExportForm({
   const [remember, setRemember] = useState(false);
   const [formats, setFormats] = useState<ExportOptions["formats"]>([]);
   const [useMarkers, setUseMarkers] = useState(false);
-  const all = formats.length === sidecarFormat.options.length;
+  const selectedFormats = new Set(formats);
+  const all = selectedFormats.size === sidecarFormat.options.length;
   const fromMarkers = markers && (!audio || useMarkers);
   return (
     <form
@@ -97,7 +98,7 @@ export function ExportForm({
             <input
               className="mr-2 align-middle"
               type="checkbox"
-              checked={formats.includes(format)}
+              checked={selectedFormats.has(format)}
               onChange={(event) =>
                 setFormats(
                   event.target.checked

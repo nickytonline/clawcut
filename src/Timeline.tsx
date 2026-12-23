@@ -28,7 +28,7 @@ import {
   Diamond,
 } from "lucide-react";
 import { audioRows } from "./audio";
-import { linkedPair, updateClip, fps, noteFrame, time, reorder, shiftedHold } from "./model";
+import { updateClip, fps, time, reorder, shiftedHold } from "./model";
 import type { Project, Clip, Asset, LibraryAsset, compile } from "./model";
 import { Button, Wave } from "./ui";
 import { isElement } from "./dom";
@@ -53,6 +53,19 @@ function PlayheadLine({ clock, total, zoom }: { clock: Playhead; total: number; 
 
   return <div ref={line} className="head" style={{ left: (at / total) * 100 + "%" }} />;
 }
+function indexTimeline(plan: ReturnType<typeof compile>) {
+  const clipsById = new Map<string, (typeof plan.clips)[number]>();
+  const links = new Map<string, string>();
+  for (const clip of plan.clips) {
+    clipsById.set(clip.id, clip);
+    if (clip.linkedTo) {
+      links.set(clip.id, clip.linkedTo);
+      links.set(clip.linkedTo, clip.id);
+    }
+  }
+  return { clipsById, links };
+}
+
 export function Timeline({
   p,
   plan,
@@ -108,7 +121,13 @@ export function Timeline({
       cancelScrub();
     }
   }
-  const noteFrames = useMemo(() => p.notes.map((n) => noteFrame(p, n, plan)), [p, plan]);
+  const { clipsById, links } = useMemo(() => indexTimeline(plan), [plan]);
+  const assets = useMemo(() => new Map(p.assets.map((a) => [a.id, a])), [p.assets]);
+  const proposedClips = useMemo(() => new Map(proposed?.clips.map((c) => [c.id, c])), [proposed]);
+  const noteFrames = useMemo(
+    () => p.notes.map((n) => (n.clip ? clipsById.get(n.clip)?.start : undefined) ?? n.at),
+    [p.notes, clipsById],
+  );
   const snapFrames = useMemo(
     () => [...plan.clips.map((c) => c.start), ...p.markers.map((m) => m.at), ...noteFrames],
     [plan, p.markers, noteFrames],
@@ -128,8 +147,8 @@ export function Timeline({
     }
     return snapFrames.find((t) => (Math.abs(t - f) * box.width) / total < 6) ?? f;
   }
-  const picked = plan.clips.find((c) => c.id === selected);
-  const pickedPair = picked && linkedPair(p, picked.id);
+  const picked = selected ? clipsById.get(selected) : undefined;
+  const pickedPair = picked && links.has(picked.id);
   const SettingsIcon = picked?.card ? Type : SlidersHorizontal;
   const settingsLabel = picked?.card ? "Edit card" : "Clip settings";
   const rows = audioRows(plan.clips);
@@ -161,12 +180,14 @@ export function Timeline({
   ] as const;
   const layout = { gridTemplateRows: "35px 1.4fr repeat(" + (lanes.length - 1) + ", 1fr)" };
   const selection = picked && batch.includes(picked.id) ? batch : picked ? [picked.id] : [];
+  const selectedIds = new Set(selection);
   const extractable = plan.clips.some(
     (c) =>
-      selection.includes(c.id) &&
+      selectedIds.has(c.id) &&
       c.kind === "video" &&
-      p.assets.find((a) => a.id === c.asset)?.audio &&
-      !linkedPair(p, c.id),
+      c.asset &&
+      assets.get(c.asset)?.audio &&
+      !links.has(c.id),
   );
   const keyboardMenu = useRef<MouseEvent | null>(null);
   function targetMenu(event: ContextMenu.Root.ChangeEventDetails["event"]) {
@@ -174,7 +195,7 @@ export function Timeline({
       return;
     }
     const target = event.target.closest<HTMLElement>("[data-clip],[data-frame]");
-    const clip = plan.clips.find((c) => c.id === target?.dataset.clip);
+    const clip = target?.dataset.clip ? clipsById.get(target.dataset.clip) : undefined;
     const x =
       "clientX" in event
         ? event.clientX
@@ -204,7 +225,7 @@ export function Timeline({
       return;
     }
     send({ type: "END", pointer: pointerId });
-    const c = plan.clips.find((c) => c.id === change.id);
+    const c = clipsById.get(change.id);
     if (!c || (change.from === c.start && change.to === c.start + c.frames)) {
       return;
     }
@@ -291,7 +312,7 @@ export function Timeline({
           <div className="ruler" />
           {lanes.map(({ track: t, label, Icon, clips }) => {
             const ids = new Set(
-              clips.filter((c) => t !== "video" || !linkedPair(p, c.id)).map((c) => c.id),
+              clips.filter((c) => t !== "video" || !links.has(c.id)).map((c) => c.id),
             );
             const muted = clips.filter((c) => ids.has(c.id)).every((c) => c.muted);
             return (
@@ -384,9 +405,12 @@ export function Timeline({
                   onPointerCancel={cancelDrag}
                   onLostPointerCapture={cancelDrag}
                 >
-                  {Array.from({ length: Math.ceil(total / fps / step) }, (_, i) => (
-                    <span key={i} style={{ left: percent(i * step * fps) }}>
-                      {time(i * step * fps).slice(3, 8)}
+                  {Array.from(
+                    { length: Math.ceil(total / fps / step) },
+                    (_, i) => i * step * fps,
+                  ).map((frame) => (
+                    <span key={frame} style={{ left: percent(frame) }}>
+                      {time(frame).slice(3, 8)}
                     </span>
                   ))}
                 </PlayheadSlider>
@@ -428,14 +452,27 @@ export function Timeline({
                 <div
                   className={"lane " + t}
                   key={label}
+                  role="group"
+                  aria-label={label + " track"}
+                  tabIndex={0}
+                  aria-keyshortcuts="ArrowLeft ArrowRight"
+                  onKeyDown={(e) => {
+                    if (
+                      e.target !== e.currentTarget ||
+                      (e.key !== "ArrowLeft" && e.key !== "ArrowRight")
+                    ) {
+                      return;
+                    }
+                    e.preventDefault();
+                    e.stopPropagation();
+                    seek(clock.getState() + (e.key === "ArrowLeft" ? -1 : 1));
+                  }}
                   onClick={(e) => seek(position(e.clientX))}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
                     const assetId = e.dataTransfer.getData("asset");
-                    const a =
-                      p.assets.find((a) => a.id === assetId) ??
-                      p.cards?.find((a) => a.id === assetId);
+                    const a = assets.get(assetId) ?? p.cards?.find((a) => a.id === assetId);
                     const f = position(e.clientX);
                     if (a) {
                       add(a, t, f);
@@ -467,11 +504,10 @@ export function Timeline({
                   }}
                 >
                   {clips.map((c) => {
-                    const pair = linkedPair(p, c.id);
-                    const linked = pair && (pair.audio.id === c.id ? pair.video.id : pair.audio.id);
-                    const a = p.assets.find((a) => a.id === c.asset);
+                    const linked = links.get(c.id);
+                    const a = c.asset ? assets.get(c.asset) : undefined;
                     const name = a?.name ?? c.card;
-                    const next = proposed?.clips.find((item) => item.id === c.id);
+                    const next = proposedClips.get(c.id);
                     const shorter = next && next.frames < c.frames;
                     const left = shorter ? (100 * (next.offset - c.offset)) / c.frames : 0;
                     const right = shorter ? 100 - left - (100 * next.frames) / c.frames : 0;
@@ -489,7 +525,7 @@ export function Timeline({
                         aria-keyshortcuts="Shift+F10"
                         className={
                           "clip " +
-                          (selection.includes(c.id)
+                          (selectedIds.has(c.id)
                             ? "selected "
                             : linked && linked === selected
                               ? "paired "
@@ -525,8 +561,8 @@ export function Timeline({
                         onDoubleClick={() => command("clip")}
                         onClick={(e) => {
                           if ((e.shiftKey || e.metaKey || e.ctrlKey) && c.kind === "video") {
-                            const ids = selection.filter((id) =>
-                              plan.clips.some((v) => v.kind === "video" && v.id === id),
+                            const ids = selection.filter(
+                              (id) => clipsById.get(id)?.kind === "video",
                             );
                             const next = ids.includes(c.id)
                               ? ids.filter((id) => id !== c.id)

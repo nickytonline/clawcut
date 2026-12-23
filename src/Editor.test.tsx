@@ -410,6 +410,43 @@ function playhead(el: HTMLElement) {
   return { pointer, frame: () => Number(ruler.getAttribute("aria-valuenow")) };
 }
 
+it("seeks once per arrow key on a focused track and respects pointer position", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createDesktopQueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    const { frame } = playhead(el);
+    const lane = el.querySelector<HTMLElement>('[role="group"][aria-label="Video track"]')!;
+    lane.focus();
+    await act(async () => {
+      lane.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 89 }));
+    });
+    expect(frame()).toBe(89);
+    for (const [key, expected] of [
+      ["ArrowRight", 90],
+      ["ArrowLeft", 89],
+    ] as const) {
+      await act(async () => {
+        lane.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+      expect(frame()).toBe(expected);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("repeats held transport steps and stops without an extra release click", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
