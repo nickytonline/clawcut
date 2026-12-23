@@ -35,6 +35,8 @@ Use the MCP button in the toolbar. Edit requests also offer approval just once o
 
 Choose **Review** to revoke direct access. Unsaved changes block MCP project switches in every mode. Custom MCP renders still require review. In-app agent approvals are independent.
 
+While you choose or save access, clients can still read the editor state. Edits and commands return a busy error. If saving fails, the previous setting stays in effect. Retrying the setting won't repeat an edit you already approved.
+
 ## Shared skill discovery
 
 The local server advertises `io.modelcontextprotocol/skills` and resources for the [Skills over MCP beta](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills). The adapter handles per-request discovery for protocol version `2026-07-28` alongside the existing SDK initialization path. Clients without the extension can still list tools and read Markdown via resources. OpenClaw continues to use its local skills folder and the same broker catalog.

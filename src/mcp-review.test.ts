@@ -14,7 +14,11 @@ const item: Review = {
   },
 };
 
-async function start(preview = Promise.resolve(), review = item) {
+async function startIdle({
+  preview = Promise.resolve(),
+  always = false,
+  setAlways = async (_allow: boolean) => {},
+} = {}) {
   const actor = createActor(
     mcpReview.provide({
       actors: {
@@ -24,12 +28,88 @@ async function start(preview = Promise.resolve(), review = item) {
         }),
       },
     }),
-    { input: { session: "session", readAlways: async () => false, setAlways: async () => {} } },
+    { input: { session: "session", readAlways: async () => always, setAlways } },
   ).start();
   await waitFor(actor, (s) => s.matches("idle"));
+  return actor;
+}
+
+async function start(preview = Promise.resolve(), review = item) {
+  const actor = await startIdle({ preview });
   actor.send({ type: "REVIEW", item: review });
   return actor;
 }
+
+it("only accepts access choices in the dialog and blocks requests until it closes", async () => {
+  const setAlways = vi.fn(async () => {});
+  const actor = await startIdle({ setAlways });
+  actor.send({ type: "ACCESS", mode: "always" });
+  expect(actor.getSnapshot().matches("idle")).toBe(true);
+  actor.send({ type: "OPEN_ACCESS" });
+  actor.send({ type: "DIRECT" });
+  actor.send({ type: "REVIEW", item });
+  expect(actor.getSnapshot().hasTag("accessDialog")).toBe(true);
+  actor.send({ type: "DISMISS" });
+  expect(actor.getSnapshot().context.mode).toBe("review");
+  actor.send({ type: "OPEN_ACCESS" });
+  actor.send({ type: "ACCESS", mode: "session" });
+  await waitFor(actor, (s) => s.matches("idle"));
+  expect(actor.getSnapshot().context.mode).toBe("session");
+  expect(setAlways).not.toHaveBeenCalled();
+  actor.send({ type: "REVIEW", item });
+  actor.send({ type: "OPEN_ACCESS" });
+  expect(actor.getSnapshot().matches("awaitingPreview")).toBe(true);
+  actor.stop();
+});
+
+it("keeps the previous grant until a change saves and lets a failed change be dismissed", async () => {
+  const write = Promise.withResolvers<void>();
+  const setAlways = vi.fn(() => write.promise);
+  const actor = await startIdle({ setAlways, always: true });
+  actor.send({ type: "OPEN_ACCESS" });
+  actor.send({ type: "ACCESS", mode: "review" });
+  actor.send({ type: "DISMISS" });
+  actor.send({ type: "ACCESS", mode: "session" });
+  expect(actor.getSnapshot().hasTag("accessDialog")).toBe(true);
+  expect(actor.getSnapshot().can({ type: "DISMISS" })).toBe(false);
+  expect(actor.getSnapshot().context.mode).toBe("always");
+  expect(setAlways).toHaveBeenCalledExactlyOnceWith(false);
+  write.reject(Error("disk full"));
+  await waitFor(actor, (s) => s.matches("choosingAccess"));
+  expect(actor.getSnapshot().context.error).toContain("previous setting");
+  actor.send({ type: "DISMISS" });
+  expect(actor.getSnapshot().matches("idle")).toBe(true);
+  expect(actor.getSnapshot().context.error).toBeUndefined();
+  expect(actor.getSnapshot().context.mode).toBe("always");
+  actor.stop();
+});
+
+it("retries saving access after an approval without applying the edit again", async () => {
+  const write = Promise.withResolvers<void>();
+  const setAlways = vi.fn(async () => {}).mockReturnValueOnce(write.promise);
+  const actor = await startIdle({ setAlways });
+  const apply = vi.fn(async () => ({}));
+  const approval = { type: "APPROVE", mode: "always", apply } as const;
+  actor.send({
+    type: "REVIEW",
+    item: { ...item, call: { name: "clear_annotations", arguments: {} } },
+  });
+  actor.send(approval);
+  await waitFor(actor, (s) => s.matches("savingAccess"));
+  expect(actor.getSnapshot().hasTag("accessDialog")).toBe(false);
+  write.reject(Error("disk full"));
+  await waitFor(actor, (s) => s.matches("choosingAccess"));
+  expect(actor.getSnapshot().context.pending).toBeUndefined();
+  expect(actor.getSnapshot().context.mode).toBe("review");
+  actor.send(approval);
+  actor.send({ type: "ACCESS", mode: "always" });
+  await waitFor(actor, (s) => s.matches("idle"));
+  expect(apply).toHaveBeenCalledOnce();
+  expect(setAlways).toHaveBeenCalledTimes(2);
+  expect(actor.getSnapshot().context.mode).toBe("always");
+  expect(actor.getSnapshot().context.error).toBeUndefined();
+  actor.stop();
+});
 
 it("requires the actual comparison and locks approval until the edit finishes", async () => {
   const actor = await start();

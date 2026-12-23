@@ -57,6 +57,7 @@ it(
     const remember = vi.fn();
     const allowDomain = vi.fn(() => "applied");
     const beforeNew = vi.fn();
+    const saveAccess = vi.fn(async (allow) => allow);
     const save = vi.fn();
     const newFolder = vi.fn();
     const createAt = vi.fn();
@@ -152,7 +153,7 @@ it(
             return writeUpload(session, image, path.join, () => true);
           }
           case "setMcpAlways":
-            mcpAlways = data.allow;
+            mcpAlways = await saveAccess(data.allow);
             return mcpAlways;
           case "editorResult":
             expect(data.id).toBe(session.id);
@@ -902,7 +903,29 @@ it(
       await send("open");
       await settle();
       expect((await read()).direct).toBe(true);
+      const write = Promise.withResolvers();
+      saveAccess.mockReturnValueOnce(write.promise);
       await access(1);
+      const dialog = document.querySelector('dialog[aria-label="Local MCP access"]');
+      const cancel = new Event("cancel", { cancelable: true });
+      await act(async () => {
+        dialog.dispatchEvent(cancel);
+      });
+      expect(cancel.defaultPrevented).toBe(true);
+      expect(dialog.querySelector('[aria-label="Close"]').disabled).toBe(true);
+      const expectBusy = async () => {
+        const current = await read();
+        expect(current.direct).toBe(true);
+        const result = await propose(current.revision);
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain("Finish the current review");
+      };
+      await expectBusy();
+      await act(async () => write.reject(Error("disk full")));
+      await settle();
+      expect(dialog.querySelector('[role="alert"]').textContent).toContain("previous setting");
+      await expectBusy();
+      await click("dialog button.soft:nth-child(1)");
       expect(mcpAlways).toBe(false);
       expect((await read()).direct).toBe(false);
       await access(3);

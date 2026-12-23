@@ -120,10 +120,12 @@ export function SeekButton({
 export function Modal({
   title,
   close,
+  dismissible = true,
   children,
 }: {
   title: string;
   close: () => void;
+  dismissible?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -134,10 +136,20 @@ export function Modal({
     return () => dialog?.close?.();
   }, []);
   return (
-    <dialog aria-label={title} ref={ref} onCancel={close}>
+    <dialog
+      aria-label={title}
+      ref={ref}
+      onCancel={(event) => {
+        if (dismissible) {
+          close();
+        } else {
+          event.preventDefault();
+        }
+      }}
+    >
       <div className="row mb-4">
         <h2>{title}</h2>
-        <Button label="Close" onClick={close}>
+        <Button label="Close" onClick={close} disabled={!dismissible}>
           <X />
         </Button>
       </div>

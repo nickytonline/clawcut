@@ -91,7 +91,7 @@ type Context = AccessSettings & {
 };
 type Approval = { type: "APPROVE"; mode: Access; apply: () => Promise<object> };
 type Event =
-  | { type: "DIRECT" | "DONE" | "DISMISS" }
+  | { type: "DIRECT" | "DONE" | "DISMISS" | "OPEN_ACCESS" }
   | { type: "ACCESS"; mode: Access }
   | { type: "REVIEW"; item: Review }
   | { type: "PREVIEW"; project: Project }
@@ -150,8 +150,6 @@ export const mcpReview = setup({
           ? "Export destination expired. Request a new export."
           : "Media review expired. Request a new import.",
     }),
-    showAccess: () => {},
-    accessSaved: () => {},
     clear: assign({ pending: undefined, sequence: undefined, error: undefined }),
   },
   delays: {
@@ -173,11 +171,20 @@ export const mcpReview = setup({
     idle: {
       on: {
         DISMISS: { actions: "clear" },
-        ACCESS: { target: "savingAccess", actions: assign({ next: ({ event }) => event.mode }) },
+        OPEN_ACCESS: "choosingAccess",
         DIRECT: "direct",
         REVIEW: {
           target: "route",
           actions: assign({ pending: ({ event }) => event.item, error: undefined }),
+        },
+      },
+    },
+    choosingAccess: {
+      tags: "accessDialog",
+      on: {
+        ACCESS: {
+          target: "savingAccess.fromDialog",
+          actions: assign({ next: ({ event }) => event.mode }),
         },
       },
     },
@@ -266,6 +273,11 @@ export const mcpReview = setup({
     },
     savingAccess: {
       tags: "working",
+      initial: "afterApproval",
+      states: {
+        afterApproval: {},
+        fromDialog: { tags: "accessDialog" },
+      },
       on: { DISMISS: {} },
       entry: "clear",
       invoke: {
@@ -273,14 +285,14 @@ export const mcpReview = setup({
         input: ({ context }) => ({ ...context, next: context.next ?? context.mode }),
         onDone: {
           target: "idle",
-          actions: [assign({ mode: ({ event }) => event.output }), "accessSaved"],
+          actions: assign({ mode: ({ event }) => event.output, next: undefined }),
         },
         onError: {
-          target: "idle",
-          actions: [
-            "showAccess",
-            assign({ error: "Could not save MCP access. Your previous setting still applies." }),
-          ],
+          target: "choosingAccess",
+          actions: assign({
+            next: undefined,
+            error: "Could not save MCP access. Your previous setting still applies.",
+          }),
         },
       },
     },

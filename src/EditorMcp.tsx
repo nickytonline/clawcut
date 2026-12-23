@@ -1,6 +1,6 @@
 import { appearanceLabels, currentAppearance, setAppearance } from "./appearance";
 import type { Playhead } from "./TimelinePreview";
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
@@ -72,16 +72,10 @@ export function EditorMcp({
   unsaved: boolean;
 }) {
   const client = useQueryClient();
-  const [choosing, setChoosing] = useState(false);
   const accessSettings = useMcpAccessSettings(session);
-  const [state, send, actor] = useMachine(
-    mcpReview.provide({
-      actions: { showAccess: () => setChoosing(true), accessSaved: () => setChoosing(false) },
-    }),
-    { input: { session, ...accessSettings } },
-  );
+  const [state, send, actor] = useMachine(mcpReview, { input: { session, ...accessSettings } });
   const { mode, pending, error, sequence } = state.context;
-  const loading = state.matches("loading");
+  const dismissible = state.can({ type: "DISMISS" });
   const working = state.hasTag("working");
   const rendering = state.matches("rendering");
   const rendered =
@@ -113,7 +107,6 @@ export function EditorMcp({
         .catch(() => {});
     }
     send({ type: "DISMISS" });
-    setChoosing(false);
   }
 
   async function apply(item: Review, replace?: boolean) {
@@ -206,13 +199,14 @@ export function EditorMcp({
       project,
       at: clock.getState(),
       selected,
-      direct,
+      direct: actor.getSnapshot().context.mode !== "review",
       unsaved,
       theme: currentAppearance(),
       preferredResolution,
     }),
     dispatch(call, request, respond) {
-      if (!actor.getSnapshot().matches("idle") || choosing) {
+      const current = actor.getSnapshot();
+      if (!current.matches("idle")) {
         respond({ error: "busy" });
         return;
       }
@@ -314,7 +308,7 @@ export function EditorMcp({
             : undefined;
         const item = { call, next, revision, request, warning, options };
         if (
-          direct &&
+          current.context.mode !== "review" &&
           !warning &&
           call.name !== "propose_clip_edit" &&
           call.name !== "propose_composition"
@@ -360,8 +354,8 @@ export function EditorMcp({
       }
       aria-haspopup="dialog"
       title="Local MCP access"
-      disabled={working || loading}
-      onClick={() => setChoosing(true)}
+      disabled={!state.can({ type: "OPEN_ACCESS" })}
+      onClick={() => send({ type: "OPEN_ACCESS" })}
     >
       MCP · {access[mode]}
     </button>
@@ -370,10 +364,11 @@ export function EditorMcp({
     return (
       <>
         {toggle}
-        {choosing && (
-          <Modal title="Local MCP access" close={dismiss}>
+        {state.hasTag("accessDialog") && (
+          <Modal title="Local MCP access" close={dismiss} dismissible={dismissible}>
             <p>Review edits and commands or give local clients direct control.</p>
             {scope}
+            {working && <p role="status">Saving MCP access…</p>}
             {error && <p role="alert">{error}</p>}
             <div className="row mt-4">
               {(["review", "session", "always"] as const).map((key) => (
@@ -382,7 +377,7 @@ export function EditorMcp({
                   type="button"
                   className="soft"
                   aria-pressed={mode === key}
-                  disabled={working}
+                  disabled={!state.can({ type: "ACCESS", mode: key })}
                   onClick={() => send({ type: "ACCESS", mode: key })}
                 >
                   {access[key]}
@@ -412,7 +407,11 @@ export function EditorMcp({
     return (
       <>
         {toggle}
-        <Modal title={composing ? "Review sequence" : "Review custom clip edit"} close={dismiss}>
+        <Modal
+          title={composing ? "Review sequence" : "Review custom clip edit"}
+          close={dismiss}
+          dismissible={dismissible}
+        >
           {composing ? (
             <>
               <p>
@@ -520,7 +519,7 @@ export function EditorMcp({
   return (
     <>
       {toggle}
-      <Modal title="Review MCP request" close={dismiss}>
+      <Modal title="Review MCP request" close={dismiss} dismissible={dismissible}>
         {call.name !== "set_theme" && (
           <p>
             A local client requested this change to <strong>{project.name}</strong>.
