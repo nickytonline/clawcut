@@ -74,14 +74,14 @@ export function requestedClip({ project, question, selected, memory, reference }
       return false;
     }
   }
-  const named = namedClips(project, question);
-  if (named.length) {
-    return named.includes(id);
-  }
   if (refersToSelection(question)) {
     return reference && !/\bselected (?:video |audio )?clip\b/i.test(question)
       ? true
       : id === selected;
+  }
+  const named = namedClips(project, question);
+  if (named.length) {
+    return named.includes(id);
   }
   if (
     /^(?:actually,? make (?:that|it)|i mean|(?:take|cut|trim|remove) another)\b/i.test(question)

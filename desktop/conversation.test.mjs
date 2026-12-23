@@ -128,3 +128,13 @@ it("blocks replay on a historical target when the latest request selects another
     ),
   ).toBe(false);
 });
+
+it("resolves an explicit selection before a filename like clip.mp4", () => {
+  const project = sample();
+  project.assets[0].name = "clip.mp4";
+  const options = { project, question: "Mute this clip.", selected: "c1" };
+  expect(requestedClip(options, "c0")).toBe(false);
+  expect(requestedClip(options, "c1")).toBe(true);
+  expect(requestedClip({ ...options, selected: undefined }, "c0")).toBe(false);
+  expect(requestedClip({ ...options, question: "Mute clip.mp4." }, "c0")).toBe(true);
+});
