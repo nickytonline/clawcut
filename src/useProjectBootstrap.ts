@@ -1,12 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ActorRefFrom } from "xstate";
-import { z } from "zod";
-import { projectSchema } from "./model";
+import { openedProject } from "./project-files";
 import type { Project } from "./model";
 import type { projectOperation } from "./project-operation";
 
-const starter = z.object({ id: z.string(), project: projectSchema }).nullable();
+const starter = openedProject.nullable();
 
 export function useProjectBootstrap(
   operations: ActorRefFrom<typeof projectOperation>,

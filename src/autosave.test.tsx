@@ -23,6 +23,9 @@ async function workspace(autosave = true, changed = false) {
   };
   const save = vi.fn<(project: Project) => Promise<void>>().mockResolvedValue(undefined);
   const dirty = vi.fn();
+  const beforeNew = vi.fn(() => "discard");
+  const pickNew = vi.fn(() => null);
+  const importMedia = vi.fn<() => Promise<Project["assets"]>>().mockResolvedValue([]);
   const readSettings = vi.fn();
   const preference = vi.fn((enabled: boolean) => enabled);
   let dispatch!: (action: string) => void;
@@ -36,6 +39,12 @@ async function workspace(autosave = true, changed = false) {
         case "bootstrap":
         case "open":
           return { id: action, project: sample() };
+        case "beforeNewProject":
+          return beforeNew();
+        case "new":
+          return pickNew();
+        case "import":
+          return importMedia();
         case "settings":
           readSettings();
           return {
@@ -86,7 +95,20 @@ async function workspace(autosave = true, changed = false) {
     act(async () => el.querySelector<HTMLElement>(selector)!.click());
   const command = (action: string) => act(async () => dispatch(action));
   const edit = () => click(".ratio");
-  return { el, save, preference, dirty, click, command, edit, readSettings, client };
+  return {
+    el,
+    save,
+    preference,
+    dirty,
+    click,
+    command,
+    edit,
+    readSettings,
+    client,
+    beforeNew,
+    pickNew,
+    importMedia,
+  };
 }
 
 let cleanup: () => Promise<void>;
@@ -273,4 +295,40 @@ it("only retries a failed snapshot when re-enabled or edited", async () => {
   await click(toggle);
   await advance(2100);
   expect(save).toHaveBeenCalledTimes(2);
+});
+
+it("keeps unsaved edits when the New picker is cancelled after choosing Discard", async () => {
+  const { command, edit, dirty, save, beforeNew, pickNew } = await workspace(false);
+  await edit();
+  await command("new");
+  expect(beforeNew).toHaveBeenCalledOnce();
+  expect(pickNew).toHaveBeenCalledOnce();
+  expect(dirty).toHaveBeenLastCalledWith(true);
+  await command("save");
+  expect(save.mock.calls[0][0].portrait).toBe(true);
+});
+
+it("waits for a pending write before New and skips the prompt if it saved this cut", async () => {
+  const { command, edit, save, beforeNew, pickNew } = await workspace();
+  const write = Promise.withResolvers<void>();
+  save.mockReturnValueOnce(write.promise);
+  await edit();
+  await advance(2100);
+  await command("new");
+  expect(pickNew).not.toHaveBeenCalled();
+  await act(async () => write.resolve());
+  expect(beforeNew).not.toHaveBeenCalled();
+  expect(pickNew).toHaveBeenCalledOnce();
+});
+
+it("ignores competing file commands during import and releases the slot on cancellation", async () => {
+  const { command, importMedia, pickNew } = await workspace(false);
+  const picker = Promise.withResolvers<Project["assets"]>();
+  importMedia.mockReturnValueOnce(picker.promise);
+  await command("import");
+  await command("new");
+  expect(pickNew).not.toHaveBeenCalled();
+  await act(async () => picker.resolve([]));
+  await command("new");
+  expect(pickNew).toHaveBeenCalledOnce();
 });

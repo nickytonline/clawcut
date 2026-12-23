@@ -90,10 +90,10 @@ import { planAudio } from "./audio";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
-import { useProjectSave } from "./useProjectSave";
+import { useProjectFiles } from "./useProjectFiles";
+import { isFileAction, openedProject } from "./project-files";
 import { useMachine } from "@xstate/react";
 import { useVideoExport } from "./video-export";
-import { projectOperation, operationLabels } from "./project-operation";
 import { dialogEvent, editorDialog } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
 import { useSamplePlayback } from "./usePlaybackEngine";
@@ -167,9 +167,6 @@ export function Editor() {
     setSelected(id);
     setSelection(ids);
   }
-  const [operation, transition, operations] = useMachine(projectOperation);
-  const busy = operationLabels[operation.value];
-  const streams = operation.matches("choosingStream") ? operation.context.streams : undefined;
   const [audioNotice, setAudioNotice] = useState("");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [revealCard, setRevealCard] = useState<string>();
@@ -187,6 +184,29 @@ export function Editor() {
     configuring,
     sendExport,
   } = useVideoExport(id, p, fail, setCompare);
+  const {
+    autosave,
+    dirty,
+    saving,
+    setSaved,
+    save,
+    pendingSave,
+    external,
+    busy,
+    streams,
+    operations,
+    transition,
+    runFileCommand,
+  } = useProjectFiles({
+    id,
+    project: p,
+    exporting,
+    isCurrent: () => projectStore.getState().revision === revision,
+    open: reset,
+    edit: (next) => edit(next, true),
+    onSaved: () => show(""),
+    fail,
+  });
   const [dialogs, sendDialog] = useMachine(editorDialog);
   const openDialog = dialogs.context.dialog;
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
@@ -295,19 +315,6 @@ export function Editor() {
     id ? "cut://" + id + "/" + a.id + ".jpg" : screens[Number(a.id.slice(1))];
   const media = p.assets.find((a) => a.id === current?.asset);
   const [generation, refresh] = useState(0);
-  const external = useQuery({
-    queryKey: ["changed", id],
-    enabled: Boolean(id),
-    refetchInterval: 3000,
-    retry: false,
-    queryFn: async () => z.boolean().parse(await desktop.invoke("changed", { id: sessionId(id) })),
-  });
-  const { autosave, saved, setSaved, dirty, saving, save, pendingSave } = useProjectSave(
-    id,
-    p,
-    !!busy || !!external.data,
-    fail,
-  );
   const stop = useCallback(() => {
     transport({ type: "STOP" });
   }, [transport]);
@@ -504,7 +511,7 @@ export function Editor() {
     }
     transition({ type: "OPEN" });
     try {
-      const result = z.object({ id: z.string(), project: projectSchema }).parse(
+      const result = openedProject.parse(
         await desktop.invoke(action === "open" ? "openProjectPath" : "createProjectPath", {
           id: sessionId(id),
           path,
@@ -513,114 +520,6 @@ export function Editor() {
       // Install the new MCP listener before acknowledging the project switch.
       flushSync(() => reset(result.project, result.id));
       return result.id;
-    } finally {
-      transition({ type: "FINISH" });
-    }
-  }
-  async function files(action: string) {
-    if (!desktop) {
-      show("desktop");
-      return;
-    }
-    if (!operations.getSnapshot().matches("idle")) {
-      return;
-    }
-    if (action === "settings") {
-      await client.fetchQuery(settingsQuery);
-      show("settings");
-      return;
-    }
-    if (action === "chooseProjectsDirectory" || action === "chooseGlobalAssetsDirectory") {
-      fail("");
-      await folders.mutateAsync(action);
-      return;
-    }
-    if (!id && !["new", "open"].includes(action)) {
-      show("folder");
-      return;
-    }
-    if (exporting && ["new", "open", "reload"].includes(action)) {
-      throw Error("Wait for the export to finish");
-    }
-    transition({
-      type:
-        action === "save"
-          ? "SAVE"
-          : action === "import" || action === "replace"
-            ? "IMPORT"
-            : "OPEN",
-    });
-    try {
-      // Finish a background write before deciding what still needs saving or discarding.
-      const writing = pendingSave();
-      const onDisk = writing ? await writing : saved;
-      if (
-        ["open", "reload"].includes(action) &&
-        p !== onDisk &&
-        !confirm("Discard unsaved changes?")
-      ) {
-        return;
-      }
-      if (action === "new" && id && p !== onDisk) {
-        transition({ type: "CONFIRM_NEW" });
-        const choice = z
-          .enum(["save", "discard", "cancel"])
-          .parse(await desktop.invoke("beforeNewProject", { id: sessionId(id) }));
-        if (choice === "cancel" || projectStore.getState().revision !== revision) {
-          return;
-        }
-        if (choice === "save") {
-          transition({ type: "SAVE_FIRST" });
-          await save(p);
-          if (projectStore.getState().revision !== revision) {
-            return;
-          }
-        }
-        transition({ type: "CONTINUE" });
-        // Discard only takes effect when reset installs a new project.
-      }
-      if (action === "new" || action === "open") {
-        const result = z
-          .object({ id: z.string(), project: projectSchema })
-          .nullable()
-          .parse(await desktop.invoke(action));
-        if (result) {
-          reset(result.project, result.id);
-        }
-      } else if (action === "reload" && id) {
-        reset(projectSchema.parse(await desktop.invoke("reload", { id: sessionId(id) })), id);
-        void external.refetch();
-      } else if (action === "save") {
-        if (!writing || p !== onDisk) {
-          await save(p);
-        }
-        show("");
-      } else {
-        const assets = z
-          .array(assetSchema)
-          .parse(await desktop.invoke("import", { id: sessionId(id), one: action === "replace" }));
-        if (!assets.length) {
-          return;
-        }
-        if (action === "replace" && picked) {
-          const a = assets[0];
-          const offset = a.kind === "image" ? 0 : Math.min(picked.offset, a.frames - 1);
-          const frames =
-            a.kind === "image" ? picked.frames : Math.min(a.frames - offset, picked.frames);
-          edit(
-            {
-              ...p,
-              assets: [...p.assets, a],
-              clips: p.clips.map((c) =>
-                c === picked ? { ...c, asset: a.id, offset, frames, openingHold: undefined } : c,
-              ),
-            },
-            true,
-          );
-        } else {
-          edit({ ...p, assets: [...p.assets, ...assets] }, true);
-        }
-      }
     } finally {
       transition({ type: "FINISH" });
     }
@@ -695,6 +594,9 @@ export function Editor() {
       command(action);
     }
   }
+  function reportError(error: unknown) {
+    fail(displayError(error));
+  }
   function command(action: string, target?: string) {
     if (action === "scrubAudio") {
       transport({ type: "TOGGLE_AUDIO" });
@@ -735,19 +637,20 @@ export function Editor() {
         return;
       }
       stop();
-      if (
-        [
-          "new",
-          "open",
-          "save",
-          "import",
-          "replace",
-          "reload",
-          "settings",
-          "chooseProjectsDirectory",
-        ].includes(action)
-      ) {
-        void files(action).catch((error_: unknown) => fail(displayError(error_)));
+      if (action === "settings" || action === "chooseProjectsDirectory" || isFileAction(action)) {
+        if (!desktop) {
+          show("desktop");
+          return;
+        }
+        if (action === "settings") {
+          void client.fetchQuery(settingsQuery).then(() => show("settings"), reportError);
+        } else if (action === "chooseProjectsDirectory") {
+          folders.mutate(action, { onError: reportError });
+        } else if (!id && action !== "open" && action !== "new") {
+          show("folder");
+        } else {
+          void runFileCommand(action, picked).catch(reportError);
+        }
         return;
       }
       if (action === "unlink" && picked) {
@@ -804,7 +707,7 @@ export function Editor() {
   }
   useEditorShortcuts(!!modal, command, () => expand(false));
   useDesktopCommands(command);
-  useProjectBootstrap(operations, reset, (error) => fail(displayError(error)));
+  useProjectBootstrap(operations, reset, reportError);
   const videoClips = p.clips.filter((c) => c.track === "video");
   const order = picked ? videoClips.indexOf(picked) : -1;
   const problem = error || external.error?.message || reports.error?.message;
@@ -1481,18 +1384,20 @@ export function Editor() {
               These settings apply to every project on this device.
             </p>
             <AppearanceSetting />
-            {[
-              {
-                label: "Projects folder",
-                path: settings.data?.projectsDirectory ?? "",
-                action: "chooseProjectsDirectory",
-              },
-              {
-                label: "Global assets folder",
-                path: settings.data?.globalAssetsDirectory ?? "",
-                action: "chooseGlobalAssetsDirectory",
-              },
-            ].map(({ label, path, action }) => (
+            {(
+              [
+                {
+                  label: "Projects folder",
+                  path: settings.data?.projectsDirectory ?? "",
+                  action: "chooseProjectsDirectory",
+                },
+                {
+                  label: "Global assets folder",
+                  path: settings.data?.globalAssetsDirectory ?? "",
+                  action: "chooseGlobalAssetsDirectory",
+                },
+              ] as const
+            ).map(({ label, path, action }) => (
               <section className="folder-setting" key={action}>
                 <div className="row">
                   <label className="font-semibold" htmlFor={action}>
@@ -1507,9 +1412,12 @@ export function Editor() {
                       (action === "chooseGlobalAssetsDirectory" &&
                         (!!agentRequest || !!proposal || !!busy))
                     }
-                    onClick={() =>
-                      void files(action).catch((error_: unknown) => fail(displayError(error_)))
-                    }
+                    onClick={() => {
+                      if (operations.getSnapshot().matches("idle")) {
+                        fail("");
+                        folders.mutate(action, { onError: reportError });
+                      }
+                    }}
                   >
                     <FolderOpen /> Choose folder…
                   </button>
