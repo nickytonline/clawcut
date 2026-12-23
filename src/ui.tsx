@@ -1,7 +1,8 @@
-import { useEffect, useEffectEvent, useRef, useLayoutEffect, useState } from "react";
+import { useMachine } from "@xstate/react";
+import { useEffect, useRef, useLayoutEffect } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
-import { createMachine, createActor } from "xstate";
+import { assign, setup, createMachine, createActor } from "xstate";
 import { Button } from "./components/ui/button";
 export { Button };
 export function isElement(target: EventTarget | null): target is Element {
@@ -19,6 +20,38 @@ export const playback = () =>
       },
     }),
   ).start();
+
+type HoldEvent = { type: "PRESS" | "RELEASE"; input: string | number } | { type: "CANCEL" };
+const seekHold = setup<{ input?: string | number }, HoldEvent>({})
+  .extend({
+    actions: { repeat: () => {} },
+    delays: { interval: 125 },
+  })
+  .createMachine({
+    context: {},
+    initial: "idle",
+    states: {
+      idle: {
+        entry: assign({ input: undefined }),
+        on: { PRESS: { target: "held", actions: assign({ input: ({ event }) => event.input }) } },
+      },
+      held: {
+        initial: "waiting",
+        states: {
+          waiting: { after: { 350: "repeating" } },
+          repeating: {
+            entry: "repeat",
+            after: { interval: { target: "repeating", reenter: true } },
+          },
+        },
+        on: {
+          CANCEL: "idle",
+          RELEASE: { guard: ({ context, event }) => event.input === context.input, target: "idle" },
+        },
+      },
+    },
+  });
+
 export function SeekButton({
   label,
   frames,
@@ -30,38 +63,33 @@ export function SeekButton({
   step: (frames: number) => boolean;
   children: ReactNode;
 }) {
-  const [held, setHeld] = useState<number | string | null>(null);
-  const interval = Math.abs(frames) === 1 ? 125 : 250;
-  const repeat = useEffectEvent(() => step(frames));
+  const [state, send] = useMachine(
+    seekHold.provide({
+      delays: { interval: Math.abs(frames) === 1 ? 125 : 250 },
+      actions: {
+        repeat: ({ self }) => {
+          if (!step(frames)) {
+            self.send({ type: "CANCEL" });
+          }
+        },
+      },
+    }),
+  );
+  const held = state.matches("held");
   useEffect(() => {
-    if (held === null) {
+    if (!held) {
       return;
     }
-    function release() {
-      window.clearTimeout(timer);
-      setHeld(null);
-    }
-    function tick() {
-      if (repeat()) {
-        timer = window.setTimeout(tick, interval);
-      } else {
-        release();
-      }
-    }
-    let timer = window.setTimeout(tick, 350);
-    window.addEventListener("blur", release);
-    document.addEventListener("visibilitychange", release);
+    const cancel = () => send({ type: "CANCEL" });
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", cancel);
     return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("blur", release);
-      document.removeEventListener("visibilitychange", release);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", cancel);
     };
-  }, [held, interval]);
-
+  }, [held, send]);
   function release(input: number | string) {
-    if (held === input) {
-      setHeld(null);
-    }
+    send({ type: "RELEASE", input });
   }
   return (
     <Button
@@ -69,23 +97,23 @@ export function SeekButton({
       title={label + " · Hold to repeat"}
       className="touch-none"
       onPointerDown={(event) => {
-        if (event.button !== 0 || event.ctrlKey || held !== null) {
+        if (event.button !== 0 || event.ctrlKey || held) {
           return;
         }
         event.currentTarget.setPointerCapture(event.pointerId);
         if (step(frames)) {
-          setHeld(event.pointerId);
+          send({ type: "PRESS", input: event.pointerId });
         }
       }}
       onPointerUp={(event) => release(event.pointerId)}
       onPointerCancel={(event) => release(event.pointerId)}
       onLostPointerCapture={(event) => release(event.pointerId)}
-      onBlur={() => setHeld(null)}
+      onBlur={() => send({ type: "CANCEL" })}
       onKeyDown={(event) => {
         if (event.key === " " || event.key === "Enter") {
           event.preventDefault();
-          if (!event.repeat && held === null && step(frames)) {
-            setHeld(event.key);
+          if (!event.repeat && !held && step(frames)) {
+            send({ type: "PRESS", input: event.key });
           }
         }
       }}
