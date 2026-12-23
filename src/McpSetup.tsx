@@ -112,6 +112,23 @@ function Steps({ agent, adapter, back }: { agent: Agent; adapter: string; back: 
   );
 }
 
+function setupProblem(info: z.infer<typeof setup>) {
+  if (info.mode === "unsupported") {
+    return "Local MCP is available on macOS only.";
+  }
+  if (!info.adapter) {
+    return {
+      development: "Run npm run build:mcp in the Clawcut folder and reopen this dialog.",
+      production:
+        "The production helper is missing. Run npm run build in the Clawcut folder and reopen this dialog.",
+      packaged: "The MCP helper is missing or cannot run. Reinstall Clawcut and try again.",
+    }[info.mode];
+  }
+  if (!info.running) {
+    return "The MCP server is unavailable. Quit other copies of Clawcut and restart this one.";
+  }
+}
+
 export function McpSetup({
   session,
   tab,
@@ -137,20 +154,7 @@ export function McpSetup({
   const info = query.data;
   const problem = query.isError
     ? "Could not load MCP setup. Check your Clawcut installation."
-    : !info
-      ? ""
-      : info.mode === "unsupported"
-        ? "Local MCP is available on macOS only."
-        : !info.adapter
-          ? {
-              development: "Run npm run build:mcp in the Clawcut folder and reopen this dialog.",
-              production:
-                "The production helper is missing. Run npm run build in the Clawcut folder and reopen this dialog.",
-              packaged: "The MCP helper is missing or cannot run. Reinstall Clawcut and try again.",
-            }[info.mode]
-          : !info.running
-            ? "The MCP server is unavailable. Quit other copies of Clawcut and restart this one."
-            : "";
+    : info && setupProblem(info);
   return (
     <Tabs.Root
       className="mcp-setup"

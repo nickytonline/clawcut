@@ -93,7 +93,6 @@ export function CardFields({
         ? { ...systemCardStyle, family: "Arial" as const, background: "#151824" }
         : defaults),
   );
-  const fade = initial?.fade ?? true;
   return (
     <div className="card-fields grid items-center gap-6">
       <div>
@@ -194,78 +193,7 @@ export function CardFields({
             </label>
           </div>
         </div>
-        {!defaultsOnly && (
-          <>
-            <div className="flex items-end justify-between">
-              <label>
-                Duration (frames at {fps} fps)
-                <input
-                  name="frames"
-                  required
-                  type="number"
-                  min="1"
-                  defaultValue={initial?.frames ?? 3 * fps}
-                />
-              </label>
-              <div className="flex gap-4 pb-3 whitespace-nowrap">
-                <label>
-                  <input
-                    name="fadeIn"
-                    type="checkbox"
-                    defaultChecked={fade === true || fade === "in"}
-                  />{" "}
-                  Fade in
-                </label>
-                <label>
-                  <input
-                    name="fadeOut"
-                    type="checkbox"
-                    defaultChecked={fade === true || fade === "out"}
-                  />{" "}
-                  Fade out
-                </label>
-              </div>
-            </div>
-            <details className="text-(--dim)">
-              <summary className="cursor-pointer">Fade timing (frames)</summary>
-              <div className="mt-2 grid grid-cols-3 gap-3">
-                <label>
-                  Fade length
-                  <input
-                    name="fadeFrames"
-                    type="number"
-                    min="1"
-                    max="300"
-                    required
-                    defaultValue={initial?.cardTiming?.fadeFrames ?? 9}
-                  />
-                </label>
-                <label>
-                  Before fade in
-                  <input
-                    name="leadFrames"
-                    type="number"
-                    min="0"
-                    max="300"
-                    required
-                    defaultValue={initial?.cardTiming?.leadFrames ?? 0}
-                  />
-                </label>
-                <label>
-                  After fade out
-                  <input
-                    name="tailFrames"
-                    type="number"
-                    min="0"
-                    max="300"
-                    required
-                    defaultValue={initial?.cardTiming?.tailFrames ?? 0}
-                  />
-                </label>
-              </div>
-            </details>
-          </>
-        )}
+        {!defaultsOnly && <CardTiming initial={initial} />}
       </div>
       <CardPreview
         session={session}
@@ -275,5 +203,77 @@ export function CardFields({
         portrait={portrait}
       />
     </div>
+  );
+}
+
+function CardTiming({ initial }: { initial?: CardAsset | Clip }) {
+  const fade = initial?.fade ?? true;
+  return (
+    <>
+      <div className="flex items-end justify-between">
+        <label>
+          Duration (frames at {fps} fps)
+          <input
+            name="frames"
+            required
+            type="number"
+            min="1"
+            defaultValue={initial?.frames ?? 3 * fps}
+          />
+        </label>
+        <div className="flex gap-4 pb-3 whitespace-nowrap">
+          <label>
+            <input name="fadeIn" type="checkbox" defaultChecked={fade === true || fade === "in"} />{" "}
+            Fade in
+          </label>
+          <label>
+            <input
+              name="fadeOut"
+              type="checkbox"
+              defaultChecked={fade === true || fade === "out"}
+            />{" "}
+            Fade out
+          </label>
+        </div>
+      </div>
+      <details className="text-(--dim)">
+        <summary className="cursor-pointer">Fade timing (frames)</summary>
+        <div className="mt-2 grid grid-cols-3 gap-3">
+          <label>
+            Fade length
+            <input
+              name="fadeFrames"
+              type="number"
+              min="1"
+              max="300"
+              required
+              defaultValue={initial?.cardTiming?.fadeFrames ?? 9}
+            />
+          </label>
+          <label>
+            Before fade in
+            <input
+              name="leadFrames"
+              type="number"
+              min="0"
+              max="300"
+              required
+              defaultValue={initial?.cardTiming?.leadFrames ?? 0}
+            />
+          </label>
+          <label>
+            After fade out
+            <input
+              name="tailFrames"
+              type="number"
+              min="0"
+              max="300"
+              required
+              defaultValue={initial?.cardTiming?.tailFrames ?? 0}
+            />
+          </label>
+        </div>
+      </details>
+    </>
   );
 }

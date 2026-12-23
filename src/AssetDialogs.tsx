@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { CardFields } from "./CardFields";
 import { cardUsage, readCard, styleFields } from "./card-fields";
 import { RenameAssetForm } from "./Library";
-import type { LibraryAsset } from "./model";
+import type { Asset, LibraryAsset } from "./model";
 import type { useAssetCommands } from "./useAssetCommands";
 
 function Confirm({
@@ -31,64 +31,51 @@ type Props = ReturnType<typeof useAssetCommands>["dialogs"] & {
   dialog: (title: string, content: ReactNode) => ReactNode;
 };
 
-export function AssetDialogs({
-  modal,
-  dialog,
-  project: p,
-  id,
-  target,
-  global,
-  cancel,
-  rename,
-  move,
-  prepareRemoval,
-  removeGlobal,
-  storeCard,
-  saveDefaults,
-}: Props) {
-  function removalDialog(target: LibraryAsset | "all") {
-    const all = target === "all";
-    const { count, uses, confirm } = prepareRemoval(target);
-    const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
-    return dialog(
-      all ? "Delete all assets?" : "Delete asset?",
-      <>
-        {all ? (
-          <p>
-            This will remove {count} {count === 1 ? "asset" : "assets"} and {clips} from this
-            project, including media hidden by filters.
+function removalDialog(target: LibraryAsset | "all", { prepareRemoval, dialog, cancel }: Props) {
+  const all = target === "all";
+  const { count, uses, confirm } = prepareRemoval(target);
+  const clips = `${uses} timeline ${uses === 1 ? "clip" : "clips"}`;
+  return dialog(
+    all ? "Delete all assets?" : "Delete asset?",
+    <>
+      {all ? (
+        <p>
+          This will remove {count} {count === 1 ? "asset" : "assets"} and {clips} from this project,
+          including media hidden by filters.
+        </p>
+      ) : (
+        <>
+          <p className="wrap-anywhere">
+            <strong>{target.name}</strong>{" "}
+            {target.kind === "card"
+              ? "will be deleted from Assets. Timeline copies will stay in place."
+              : uses === 0
+                ? "will be deleted from this project. It isn’t on the timeline."
+                : `will be deleted from this project along with ${clips}.`}
           </p>
-        ) : (
-          <>
-            <p className="wrap-anywhere">
-              <strong>{target.name}</strong>{" "}
-              {target.kind === "card"
-                ? "will be deleted from Assets. Timeline copies will stay in place."
-                : uses === 0
-                  ? "will be deleted from this project. It isn’t on the timeline."
-                  : `will be deleted from this project along with ${clips}.`}
-            </p>
-            {uses > 0 && target.kind !== "audio" && (
-              <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
-            )}
-          </>
-        )}
-        <p className="mt-2">Files on disk will stay intact. You can undo this change.</p>
-        <Confirm
-          cancel={cancel}
-          onConfirm={confirm}
-          label={all ? "Delete all assets" : "Delete asset"}
-        />
-      </>,
-    );
-  }
+          {uses > 0 && target.kind !== "audio" && (
+            <p className="mt-2">Video gaps will close. Voice and music will stay in place.</p>
+          )}
+        </>
+      )}
+      <p className="mt-2">Files on disk will stay intact. You can undo this change.</p>
+      <Confirm
+        cancel={cancel}
+        onConfirm={confirm}
+        label={all ? "Delete all assets" : "Delete asset"}
+      />
+    </>,
+  );
+}
 
+export function AssetDialogs(props: Props) {
+  const { modal, dialog, target, global, cancel, rename, removeGlobal } = props;
   if (modal === "removeAllAssets") {
-    return removalDialog("all");
+    return removalDialog("all", props);
   }
   if (modal === "removeAsset" && target) {
     if (!global) {
-      return removalDialog(target);
+      return removalDialog(target, props);
     }
     if (target.kind !== "card") {
       return dialog(
@@ -119,28 +106,45 @@ export function AssetDialogs({
     );
   }
   if (modal === "moveAsset" && target && target.kind !== "card") {
-    const inUse = p.clips.some((clip) => clip.asset === target.id);
-    return dialog(
-      global ? "Move to project?" : "Move to Global assets?",
-      <>
-        <p className="wrap-anywhere">
-          <strong>{target.name}</strong>
-        </p>
-        <p className="mt-2">
-          {global
-            ? "Clawcut will save this project, including any unsaved edits, before deleting the global copy. Undo won’t restore the global copy."
-            : inUse
-              ? "This asset will move from Assets to Global assets. Existing clips will keep playing from the media saved in this project."
-              : "This asset will move from Assets to Global assets, where you can use it in any project on this device."}
-        </p>
-        <Confirm
-          cancel={cancel}
-          onConfirm={() => move(target)}
-          label={global ? "Save and move" : "Move to Global assets"}
-        />
-      </>,
-    );
+    return moveDialog(target, props);
   }
+  return cardDialog(props);
+}
+
+function moveDialog(target: Asset, { project, global, dialog, cancel, move }: Props) {
+  const inUse = project.clips.some((clip) => clip.asset === target.id);
+  return dialog(
+    global ? "Move to project?" : "Move to Global assets?",
+    <>
+      <p className="wrap-anywhere">
+        <strong>{target.name}</strong>
+      </p>
+      <p className="mt-2">
+        {global
+          ? "Clawcut will save this project, including any unsaved edits, before deleting the global copy. Undo won’t restore the global copy."
+          : inUse
+            ? "This asset will move from Assets to Global assets. Existing clips will keep playing from the media saved in this project."
+            : "This asset will move from Assets to Global assets, where you can use it in any project on this device."}
+      </p>
+      <Confirm
+        cancel={cancel}
+        onConfirm={() => move(target)}
+        label={global ? "Save and move" : "Move to Global assets"}
+      />
+    </>,
+  );
+}
+
+function cardDialog({
+  modal,
+  target,
+  dialog,
+  project: p,
+  id,
+  cancel,
+  storeCard,
+  saveDefaults,
+}: Props) {
   if (modal === "cardDefaults") {
     return dialog(
       "Title card defaults",

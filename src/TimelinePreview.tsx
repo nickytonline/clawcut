@@ -111,6 +111,29 @@ function Source({
       }
     },
   };
+  let content;
+  if (clip.card) {
+    content = (
+      <Title
+        id={id}
+        text={clip.card}
+        subtitle={clip.subtitle}
+        portrait={portrait}
+        cardStyle={clip.cardStyle}
+      />
+    );
+  } else if (clip.kind === "image") {
+    content = <img alt="" src={src} onError={() => send({ type: "IMAGE_ERROR" })} />;
+  } else if (audio) {
+    content = <audio {...media} data-volume={clip.track === "music" ? 0.18 : 1} />;
+  } else {
+    content = (
+      <>
+        <video {...media} muted={!sound || !!hold} data-hold={hold} playsInline />
+        {hold > 0 && clip.audio && <audio {...media} />}
+      </>
+    );
+  }
   return (
     <div
       ref={container}
@@ -121,24 +144,7 @@ function Source({
       aria-hidden={!active}
       style={{ opacity, visibility: active ? "visible" : "hidden" }}
     >
-      {clip.card ? (
-        <Title
-          id={id}
-          text={clip.card}
-          subtitle={clip.subtitle}
-          portrait={portrait}
-          cardStyle={clip.cardStyle}
-        />
-      ) : clip.kind === "image" ? (
-        <img alt="" src={src} onError={() => send({ type: "IMAGE_ERROR" })} />
-      ) : audio ? (
-        <audio {...media} data-volume={clip.track === "music" ? 0.18 : 1} />
-      ) : (
-        <>
-          <video {...media} muted={!sound || !!hold} data-hold={hold} playsInline />
-          {hold > 0 && clip.audio && <audio {...media} />}
-        </>
-      )}
+      {content}
     </div>
   );
 }

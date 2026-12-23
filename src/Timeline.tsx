@@ -66,6 +66,43 @@ function indexTimeline(plan: ReturnType<typeof compile>) {
   return { clipsById, links };
 }
 
+function selectedClips(picked: Clip | undefined, batch: Array<string>) {
+  if (!picked) {
+    return [];
+  }
+  return batch.includes(picked.id) ? batch : [picked.id];
+}
+
+function timelineLanes(plan: ReturnType<typeof compile>) {
+  const rows = audioRows(plan.clips);
+  return [
+    {
+      track: "video",
+      label: "Video",
+      Icon: Film,
+      clips: plan.clips.filter((c) => c.track === "video"),
+    },
+    ...rows.map((clips, i) => ({
+      track: "clipAudio" as const,
+      label: i ? "Audio " + (i + 1) : "Clip audio",
+      Icon: AudioLines,
+      clips,
+    })),
+    {
+      track: "voice",
+      label: "Voice",
+      Icon: Mic,
+      clips: plan.clips.filter((c) => c.track === "voice"),
+    },
+    {
+      track: "music",
+      label: "Music",
+      Icon: Music2,
+      clips: plan.clips.filter((c) => c.track === "music"),
+    },
+  ] as const;
+}
+
 export function Timeline({
   p,
   plan,
@@ -151,35 +188,9 @@ export function Timeline({
   const pickedPair = picked && links.has(picked.id);
   const SettingsIcon = picked?.card ? Type : SlidersHorizontal;
   const settingsLabel = picked?.card ? "Edit card" : "Clip settings";
-  const rows = audioRows(plan.clips);
-  const lanes = [
-    {
-      track: "video",
-      label: "Video",
-      Icon: Film,
-      clips: plan.clips.filter((c) => c.track === "video"),
-    },
-    ...rows.map((clips, i) => ({
-      track: "clipAudio" as const,
-      label: i ? "Audio " + (i + 1) : "Clip audio",
-      Icon: AudioLines,
-      clips,
-    })),
-    {
-      track: "voice",
-      label: "Voice",
-      Icon: Mic,
-      clips: plan.clips.filter((c) => c.track === "voice"),
-    },
-    {
-      track: "music",
-      label: "Music",
-      Icon: Music2,
-      clips: plan.clips.filter((c) => c.track === "music"),
-    },
-  ] as const;
+  const lanes = timelineLanes(plan);
   const layout = { gridTemplateRows: "35px 1.4fr repeat(" + (lanes.length - 1) + ", 1fr)" };
-  const selection = picked && batch.includes(picked.id) ? batch : picked ? [picked.id] : [];
+  const selection = selectedClips(picked, batch);
   const selectedIds = new Set(selection);
   const extractable = plan.clips.some(
     (c) =>

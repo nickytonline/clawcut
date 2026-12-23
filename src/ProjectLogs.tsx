@@ -65,6 +65,20 @@ function LogDetail({
   );
 }
 
+function exportStatus(save: { isError: boolean; data?: boolean }) {
+  if (save.isError) {
+    return "Could not export. Choose a new filename. ";
+  }
+  return save.data ? "Logs exported. " : "";
+}
+
+function copyStatus(copy: { isError: boolean; isSuccess: boolean }) {
+  if (copy.isError) {
+    return " Copy failed.";
+  }
+  return copy.isSuccess ? " JSON copied." : "";
+}
+
 function isolationStatus(
   logs: { isError: boolean; data?: z.infer<typeof snapshot> },
   check: { isPending: boolean; isError: boolean; data?: boolean },
@@ -216,57 +230,11 @@ export function ProjectLogs({ id }: { id: string }) {
       {logs.data?.archiveFailed && <p role="alert">Some log entries could not be saved to disk.</p>}
       <p role="status">
         {clear.isError && "Could not clear project logs. "}
-        {save.isError
-          ? "Could not export. Choose a new filename. "
-          : save.data === true
-            ? "Logs exported. "
-            : ""}
+        {exportStatus(save)}
         {isolationStatus(logs, check)}
-        {copy.isError ? " Copy failed." : copy.isSuccess ? " JSON copied." : ""}
+        {copyStatus(copy)}
       </p>
-      <ol aria-label="Project events" tabIndex={0}>
-        {entries.map((item, index) => (
-          <li key={item.detailId ?? item.time + "-" + index}>
-            <time dateTime={new Date(item.time).toISOString()}>{logTime.format(item.time)}</time>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <strong>{item.source}</strong>
-                <code
-                  className={item.event.endsWith(".denied") ? "text-(--warning)" : "text-(--dim)"}
-                >
-                  {item.event}
-                </code>
-                {item.requestId && (
-                  <code className="text-(--dim)" title={item.requestId}>
-                    #{item.requestId.slice(0, 8)}
-                  </code>
-                )}
-                {item.durationMs !== undefined && (
-                  <span className="ml-auto tabular-nums">
-                    {(item.durationMs / 1000).toFixed(2)} s
-                  </span>
-                )}
-              </div>
-              <div>{item.message}</div>
-              <code>
-                {[item.operation, item.reason, item.target, item.sandbox]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </code>
-              {item.detailId && (
-                <LogDetail
-                  key={String(showChat)}
-                  id={id}
-                  detailId={item.detailId}
-                  event={item.event}
-                  showChat={showChat}
-                />
-              )}
-            </div>
-          </li>
-        ))}
-        {entries.length === 0 && <li>{denials ? "No denials recorded." : "No events yet."}</li>}
-      </ol>
+      <ProjectEvents entries={entries} denials={denials} id={id} showChat={showChat} />
     </section>
   );
 }
@@ -283,7 +251,7 @@ export function OpenShellLogs({ id }: { id: string }) {
   });
   const stream = logs.data?.stream;
   const rows = stream?.lines.filter((row) => !denials || row.denied) ?? [];
-  const live = !logs.isError && stream?.live;
+  const unavailable = logs.isError || logs.data?.status === "unavailable";
   const save = useMutation({
     mutationFn: async () =>
       z.boolean().parse(
@@ -310,14 +278,10 @@ export function OpenShellLogs({ id }: { id: string }) {
     <section className="project-logs">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">OpenShell Logs</h1>
-        <span className="flex items-center gap-2 text-(--secondary)">
-          <span className={`size-2 rounded-full ${live ? "bg-(--local)" : "bg-(--remote)"}`} />
-          {live
-            ? "Live"
-            : logs.isError || stream || logs.data?.status === "unavailable"
-              ? "Disconnected"
-              : "Connecting"}
-        </span>
+        <SandboxStatus
+          live={!logs.isError && !!stream?.live}
+          disconnected={unavailable || !!stream}
+        />
       </div>
       {stream && (
         <code className="mt-2 select-text">
@@ -363,12 +327,7 @@ export function OpenShellLogs({ id }: { id: string }) {
             ? "Log exported."
             : ""}
       </p>
-      <SandboxLines
-        rows={rows}
-        denials={denials}
-        unavailable={logs.isError || logs.data?.status === "unavailable"}
-        waiting={!stream}
-      />
+      <SandboxLines rows={rows} denials={denials} unavailable={unavailable} waiting={!stream} />
     </section>
   );
 }
@@ -403,5 +362,70 @@ function SandboxLines({
         </li>
       )}
     </ol>
+  );
+}
+
+function ProjectEvents({
+  entries,
+  denials,
+  id,
+  showChat,
+}: {
+  entries: z.infer<typeof snapshot>["entries"];
+  denials: boolean;
+  id: string;
+  showChat: boolean;
+}) {
+  return (
+    <ol aria-label="Project events" tabIndex={0}>
+      {entries.map((item, index) => (
+        <li key={item.detailId ?? item.time + "-" + index}>
+          <time dateTime={new Date(item.time).toISOString()}>{logTime.format(item.time)}</time>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <strong>{item.source}</strong>
+              <code
+                className={item.event.endsWith(".denied") ? "text-(--warning)" : "text-(--dim)"}
+              >
+                {item.event}
+              </code>
+              {item.requestId && (
+                <code className="text-(--dim)" title={item.requestId}>
+                  #{item.requestId.slice(0, 8)}
+                </code>
+              )}
+              {item.durationMs !== undefined && (
+                <span className="ml-auto tabular-nums">
+                  {(item.durationMs / 1000).toFixed(2)} s
+                </span>
+              )}
+            </div>
+            <div>{item.message}</div>
+            <code>
+              {[item.operation, item.reason, item.target, item.sandbox].filter(Boolean).join(" · ")}
+            </code>
+            {item.detailId && (
+              <LogDetail
+                key={String(showChat)}
+                id={id}
+                detailId={item.detailId}
+                event={item.event}
+                showChat={showChat}
+              />
+            )}
+          </div>
+        </li>
+      ))}
+      {entries.length === 0 && <li>{denials ? "No denials recorded." : "No events yet."}</li>}
+    </ol>
+  );
+}
+
+function SandboxStatus({ live, disconnected }: { live: boolean; disconnected: boolean }) {
+  return (
+    <span className="flex items-center gap-2 text-(--secondary)">
+      <span className={`size-2 rounded-full ${live ? "bg-(--local)" : "bg-(--remote)"}`} />
+      {live ? "Live" : disconnected ? "Disconnected" : "Connecting"}
+    </span>
   );
 }

@@ -138,6 +138,19 @@ export default function ProjectSettings({
   );
 }
 
+function validateDomains(
+  current: z.infer<typeof settings>,
+  rules: Array<DomainRule>,
+  host: string,
+) {
+  const parsed = allowedDomains.safeParse(
+    host.trim() ? [...rules, { host, includeSubdomains: false }] : rules,
+  );
+  const changed =
+    !current.approved || JSON.stringify(parsed.data) !== JSON.stringify(current.domains);
+  return { parsed, changed };
+}
+
 function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof settings> }) {
   const { domains, approved } = current;
   const client = useQueryClient();
@@ -155,10 +168,7 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
     },
   });
   const rules = draft ?? domains;
-  const parsed = allowedDomains.safeParse(
-    host.trim() ? [...rules, { host, includeSubdomains: false }] : rules,
-  );
-  const changed = !approved || JSON.stringify(parsed.data) !== JSON.stringify(domains);
+  const { parsed, changed } = validateDomains(current, rules, host);
   function update(next: Array<DomainRule>) {
     edit(next);
     save.reset();
@@ -207,43 +217,7 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
               Add
             </button>
           </div>
-          <ul aria-label="Allowed domains">
-            {rules.map(({ host: domain, includeSubdomains }, index) => (
-              <li key={domain}>
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <strong className="flex items-center gap-2">
-                    <Globe size={14} />
-                    <span className="wrap-anywhere">{domain}</span>
-                  </strong>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={includeSubdomains}
-                      aria-label={"Include subdomains of " + domain}
-                      onChange={(event) =>
-                        update(
-                          rules.map((rule, i) =>
-                            i === index
-                              ? { ...rule, includeSubdomains: event.target.checked }
-                              : rule,
-                          ),
-                        )
-                      }
-                    />
-                    Include subdomains
-                  </label>
-                </div>
-                <button
-                  type="button"
-                  aria-label={"Remove " + domain}
-                  title={"Remove " + domain}
-                  onClick={() => update(rules.filter((_, i) => i !== index))}
-                >
-                  <X size={16} />
-                </button>
-              </li>
-            ))}
-          </ul>
+          <DomainList rules={rules} update={update} />
           {!rules.length && !host.trim() && (
             <p className="mt-3 text-sm text-(--dim)">
               No domains allowed. External access is blocked.
@@ -295,5 +269,51 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
         )}
       </footer>
     </form>
+  );
+}
+
+function DomainList({
+  rules,
+  update,
+}: {
+  rules: Array<DomainRule>;
+  update: (next: Array<DomainRule>) => void;
+}) {
+  return (
+    <ul aria-label="Allowed domains">
+      {rules.map(({ host: domain, includeSubdomains }, index) => (
+        <li key={domain}>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <strong className="flex items-center gap-2">
+              <Globe size={14} />
+              <span className="wrap-anywhere">{domain}</span>
+            </strong>
+            <label>
+              <input
+                type="checkbox"
+                checked={includeSubdomains}
+                aria-label={"Include subdomains of " + domain}
+                onChange={(event) =>
+                  update(
+                    rules.map((rule, i) =>
+                      i === index ? { ...rule, includeSubdomains: event.target.checked } : rule,
+                    ),
+                  )
+                }
+              />
+              Include subdomains
+            </label>
+          </div>
+          <button
+            type="button"
+            aria-label={"Remove " + domain}
+            title={"Remove " + domain}
+            onClick={() => update(rules.filter((_, i) => i !== index))}
+          >
+            <X size={16} />
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
