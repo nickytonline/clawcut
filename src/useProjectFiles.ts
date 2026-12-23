@@ -8,6 +8,7 @@ import { fileOperations, openedProject, importAssets } from "./project-files";
 import type { FileAction } from "./project-files";
 import { operationLabels, projectOperation } from "./project-operation";
 import { useProjectSave } from "./useProjectSave";
+import { useAudioStatus } from "./useAudioCommands";
 
 type Files = {
   id?: string;
@@ -31,8 +32,8 @@ export function useProjectFiles({
   fail,
 }: Files) {
   const [operation, transition, operations] = useMachine(projectOperation);
-  const busy = operationLabels[operation.value];
-  const streams = operation.matches("choosingStream") ? operation.context.streams : undefined;
+  const { streams, busy: audioBusy } = useAudioStatus(operation.children.audio);
+  const busy = audioBusy ?? operationLabels[operation.value];
   const external = useQuery({
     queryKey: ["changed", id],
     enabled: Boolean(id),

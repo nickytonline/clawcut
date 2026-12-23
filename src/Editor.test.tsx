@@ -2316,7 +2316,7 @@ it.each([
   }
 });
 
-it("extracts a batch through the keyboard menu, picks a stream and unlinks with undo", async () => {
+it("extracts a batch offline through the keyboard menu, picks a stream and unlinks with undo", async () => {
   const { sample } = await import("./sample");
   const { placeAudio, planAudio } = await import("./audio");
   const project = sample();
@@ -2372,7 +2372,9 @@ it("extracts a batch through the keyboard menu, picks a stream and unlinks with 
       );
     });
   };
+  const wasOnline = onlineManager.isOnline();
   try {
+    onlineManager.setOnline(false);
     await act(async () =>
       root.render(
         <QueryClientProvider client={createDesktopQueryClient()}>
@@ -2387,13 +2389,22 @@ it("extracts a batch through the keyboard menu, picks a stream and unlinks with 
         new MouseEvent("click", { bubbles: true, shiftKey: true }),
       );
     });
-    await menu("[data-clip=c0]");
-    await act(async () =>
-      items()
-        .find((i) => i.textContent.includes("Extract audio (2 clips)"))!
-        .click(),
-    );
-    el.querySelector<HTMLSelectElement>("dialog select[name=stream]")!.value = "1";
+    const openChooser = async () => {
+      await menu("[data-clip=c0]");
+      await act(async () =>
+        items()
+          .find((i) => i.textContent.includes("Extract audio (2 clips)"))!
+          .click(),
+      );
+    };
+    const stream = () => el.querySelector<HTMLSelectElement>("dialog select[name=stream]")!;
+    await openChooser();
+    expect(stream().value).toBe("0");
+    await act(async () => get('dialog [aria-label="Close"]').click());
+    expect(el.querySelector("dialog")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("extractAudio", expect.anything());
+    await openChooser();
+    stream().value = "1";
     await act(async () => get("dialog .primary").click());
     expect(invoke).toHaveBeenCalledWith(
       "extractAudio",
@@ -2425,6 +2436,7 @@ it("extracts a batch through the keyboard menu, picks a stream and unlinks with 
     ).toBe("true");
   } finally {
     await act(async () => root.unmount());
+    onlineManager.setOnline(wasOnline);
     el.remove();
     vi.unstubAllGlobals();
   }

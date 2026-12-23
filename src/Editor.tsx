@@ -44,7 +44,6 @@ import {
 import {
   linkedPair,
   updateClip,
-  unlink,
   projectSchema,
   captionSources,
   addClip,
@@ -77,7 +76,8 @@ import { Agent } from "./Agent";
 import { AgentLayoutMenu, useAgentLayout } from "./AgentLayout";
 import { EditorMcp } from "./EditorMcp";
 import { useModelPreference } from "./AgentModels";
-import { planAudio } from "./audio";
+import { useAudioCommands } from "./useAudioCommands";
+import { AudioStreamForm } from "./AudioStreamForm";
 import { Timeline } from "./Timeline";
 import { sample, screens } from "./sample";
 import { createProjectStore } from "./project-store";
@@ -126,7 +126,6 @@ export function Editor() {
     setSelected(id);
     setSelection(ids);
   }
-  const [audioNotice, setAudioNotice] = useState("");
   const [activeNote, setActiveNote] = useState<NoteSelection>();
   const [revealCard, setRevealCard] = useState<string>();
   const [notice, sendNotice] = useMachine(noteNotice);
@@ -143,6 +142,7 @@ export function Editor() {
     configuring,
     sendExport,
   } = useVideoExport(id, p, fail, setCompare);
+  const isCurrent = () => projectStore.getState().revision === revision;
   const {
     autosave,
     dirty,
@@ -160,7 +160,7 @@ export function Editor() {
     id,
     project: p,
     exporting,
-    isCurrent: () => projectStore.getState().revision === revision,
+    isCurrent,
     open: reset,
     edit: (next) => edit(next, true),
     onSaved: () => show(""),
@@ -268,6 +268,19 @@ export function Editor() {
   const stop = useCallback(() => {
     transport({ type: "STOP" });
   }, [transport]);
+  const audio = useAudioCommands({
+    operations,
+    id,
+    project: p,
+    revision,
+    isCurrent,
+    reviewing,
+    stop,
+    show,
+    edit,
+    clearBatch: () => setSelection([]),
+    fail: reportError,
+  });
   function movePlayhead(frame: number) {
     setAt(Math.min(Math.max(0, duration - 1), Math.max(0, Math.floor(frame))));
   }
@@ -338,7 +351,7 @@ export function Editor() {
       next = releaseUnusedSources(next);
       projectSchema.parse(next);
       stop();
-      setAudioNotice("");
+      audio.dismiss();
       projectStore.getState().edit(next);
       applyProject(next);
       if (!next.clips.some((c) => c.id === selected)) {
@@ -386,7 +399,7 @@ export function Editor() {
   }
   function reset(project: Project, key: string) {
     sendReview({ type: "RESET" });
-    setAudioNotice("");
+    audio.dismiss();
     setCompare(0);
     stop();
     setSaved(project);
@@ -422,61 +435,6 @@ export function Editor() {
       // Install the new MCP listener before acknowledging the project switch.
       flushSync(() => reset(result.project, result.id));
       return result.id;
-    } finally {
-      transition({ type: "FINISH" });
-    }
-  }
-  async function extract(clipIds: Array<string>, stream?: number) {
-    const type = stream === undefined ? "CHECK_AUDIO" : "EXTRACT";
-    if (!operations.getSnapshot().can({ type }) || reviewing) {
-      return;
-    }
-    if (!id || !desktop) {
-      show(desktop ? "folder" : "desktop");
-      return;
-    }
-    stop();
-    fail("");
-    setAudioNotice("");
-    transition({ type });
-    try {
-      const input = { clipIds, stream };
-      const info = planAudio(p, input);
-      if (!info.eligible.length) {
-        setAudioNotice(info.message);
-        return;
-      }
-      if (stream === undefined) {
-        const count = z
-          .int()
-          .min(1)
-          .max(256)
-          .parse(await desktop.invoke("audioStreams", { id: sessionId(id), project: p, input }));
-        if (projectStore.getState().revision !== revision) {
-          throw Error("Project changed. Select the clips again.");
-        }
-        if (count > 1) {
-          show("");
-          transition({ type: "CHOOSE", streams: { clipIds, count, revision } });
-          return;
-        }
-        transition({ type: "EXTRACT" });
-      }
-      show("");
-      const next = projectSchema.parse(
-        await desktop.invoke("extractAudio", { id: sessionId(id), project: p, input }),
-      );
-      if (projectStore.getState().revision !== revision) {
-        throw Error("Project changed. Select the clips again.");
-      }
-      if (edit(next, true)) {
-        setSelection([]);
-        if (info.silent.length || info.duplicates.length) {
-          setAudioNotice(info.message);
-        }
-      }
-    } catch (error_) {
-      fail(displayError(error_));
     } finally {
       transition({ type: "FINISH" });
     }
@@ -562,11 +520,11 @@ export function Editor() {
         return;
       }
       if (action === "unlink" && picked) {
-        edit(unlink(p, picked.id));
+        audio.unlink(picked.id);
         return;
       }
       if (action === "undo" || action === "redo") {
-        setAudioNotice("");
+        audio.dismiss();
         const back = action === "undo";
         const state = projectStore.getState();
         const target = state[back ? "undo" : "redo"]();
@@ -631,9 +589,7 @@ export function Editor() {
     <Modal
       title={title}
       close={() => {
-        if (streams) {
-          transition({ type: "CANCEL" });
-        }
+        streams?.cancel();
         show("");
         fail("");
       }}
@@ -1069,7 +1025,7 @@ export function Editor() {
           selected={selected}
           select={select}
           batch={batch}
-          extract={(ids) => void extract(ids)}
+          extract={audio.extract}
           activeNoteId={activeNote?.id}
           openNote={openNote}
           clock={clock}
@@ -1083,47 +1039,17 @@ export function Editor() {
         />
       </div>
       {!modal && errorBox}
-      {!modal && scrubNotice && !problem && !audioNotice && (
+      {!modal && scrubNotice && !problem && !audio.notice && (
         <div role="status" className="notice pointer-events-none bg-(--panel)">
           {scrubNotice}
         </div>
       )}
-      {!modal && audioNotice && (
-        <button className="notice" type="button" onClick={() => setAudioNotice("")}>
-          <span role="status">{audioNotice}</span> · Dismiss
+      {!modal && audio.notice && (
+        <button className="notice" type="button" onClick={audio.dismiss}>
+          <span role="status">{audio.notice}</span> · Dismiss
         </button>
       )}
-      {modal === "audioStreams" &&
-        streams &&
-        dialog(
-          "Extract audio",
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (streams.revision !== revision) {
-                fail("Project changed. Select the clips again.");
-                return;
-              }
-              void extract(streams.clipIds, Number(new FormData(e.currentTarget).get("stream")));
-            }}
-          >
-            <label>
-              Audio stream
-              <select name="stream" defaultValue="0">
-                {Array.from({ length: streams.count }, (_, i) => (
-                  <option key={i} value={i}>
-                    Stream {i + 1}
-                    {i === 0 ? " (playback)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {streams.clipIds.length > 1 && <p>Clips without this stream will be skipped.</p>}
-            <button className="primary" type="submit">
-              Extract audio
-            </button>
-          </form>,
-        )}
+      {streams && dialog("Extract audio", <AudioStreamForm {...streams} />)}
       {notice.hasTag("open") && (
         <Modal
           title="Note reopened"
