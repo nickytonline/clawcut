@@ -1,5 +1,6 @@
 import { audioProposal } from "../out/audio.js";
-import { compile, prepareReply, validAction } from "../out/model.js";
+import { transcriptRecipients } from "../out/device-settings.js";
+import { compile, prepareReply, time, validAction } from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
@@ -109,6 +110,7 @@ export async function runEditorAgent(
     labelsAllowed = false,
     listGlobals,
     remote = false,
+    transcriptRecipient = remote ? undefined : "local",
   },
 ) {
   const { project, signal, question, selected, reference } = options;
@@ -149,6 +151,12 @@ export async function runEditorAgent(
     if (step > 1) {
       status("Step " + step + " · Planning with results");
     }
+    if (
+      observations.some(({ tool, result }) => tool === "get_transcript" && result.phrases) &&
+      !transcriptStatus?.()?.available
+    ) {
+      return answer("The timeline or transcript access changed. Try again.");
+    }
     const next =
       step === 1 ? prompt : JSON.stringify({ ...input, observations, stepsLeft: steps - step + 1 });
     if (next.length > 180_000) {
@@ -182,7 +190,7 @@ export async function runEditorAgent(
         playhead: input.playhead,
         duration: plan.duration,
         assetCount: project.assets.length,
-        transcript: remote ? undefined : transcriptStatus?.(),
+        transcript: transcriptStatus?.(),
         clips: plan.clips.map(({ id, asset, audio, kind, start, frames }) => ({
           id,
           asset,
@@ -195,28 +203,49 @@ export async function runEditorAgent(
       continue;
     }
     if (name === "get_transcript") {
-      if (!remote && transcriptStatus?.()?.available === false) {
-        return {
-          answer:
-            "To find spoken words, choose Project Settings → Transcript access → Local Ollama agent → Allow. This includes unused takes in this project.",
-          edits: [],
-        };
+      const access = transcriptStatus?.();
+      if (!access || !transcriptRecipient || (remote && transcriptRecipient === "local")) {
+        return answer(
+          "The transcript isn't ready for this timeline. Check Background transcript and try again.",
+        );
       }
-      if (!remote && transcript) {
-        try {
-          const result = transcript(args);
-          if (result) {
-            remember(name, result);
-            continue;
-          }
-        } catch {
-          // Keep local access failures out of model context.
+      if (!access.available) {
+        return answer(
+          `To find spoken words, choose Project Settings → Transcript access → ${transcriptRecipients[transcriptRecipient]} → Allow. This shares requested text and timings, including unused takes.`,
+        );
+      }
+      const query = { ...args };
+      if (args.assetId && !project.assets.some((asset) => asset.id === args.assetId)) {
+        // A timeline clip may have linked audio on another track. Search the
+        // audible interval in timeline frames, never the untrimmed source.
+        const clip = clips.get(args.assetId);
+        if (!clip) {
+          remember(name, {
+            error:
+              "Unknown source ID. Omit assetId for timeline speech or use an asset ID from list_media.",
+          });
+          continue;
         }
+        delete query.assetId;
+        query.start = Math.max(clip.start, args.start ?? 0);
+        query.end = Math.min(clip.start + clip.frames, args.end ?? Infinity);
       }
-      remember(
-        name,
-        "Unavailable. Use an approved local Ollama session and enable transcript access.",
-      );
+      if (query.end !== undefined && (query.start ?? 0) >= query.end) {
+        remember(name, { error: "Empty transcript range. Check the start and end frames." });
+        continue;
+      }
+      try {
+        const result = transcript(query);
+        remember(name, {
+          ...result,
+          scope: query.assetId ? "source" : "timeline",
+          phrases: result.phrases.map((p) => ({ ...p, timecode: time(p.matchStart ?? p.start) })),
+        });
+      } catch {
+        return answer(
+          "Couldn’t read the transcript for this timeline. Check Background transcript and try again.",
+        );
+      }
       continue;
     }
     if (name === "list_media") {

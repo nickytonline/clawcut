@@ -1,4 +1,5 @@
 import { assign, createActor, fromPromise, setup } from "xstate";
+import { blockedTranscriptAccess } from "../out/device-settings.js";
 import { compile } from "../out/model.js";
 import { chunkFrames, contentKey, fingerprint, timedWords } from "./transcript-engine.mjs";
 import { audible, exportSpeech, progress, readSpeech, sources } from "./transcript-view.mjs";
@@ -157,13 +158,16 @@ export const transcriptionMachine = setup({
     paused: false,
     busy: false,
     exporting: false,
-    shared: input.access?.shared ?? false,
-    local: input.access?.local ?? false,
+    access: { ...blockedTranscriptAccess, ...input.access },
     unavailable: false,
   }),
   on: {
     SYNC: { target: ".schedule", actions: sync },
-    ACCESS: { actions: assign(({ event }) => ({ shared: event.shared, local: event.local })) },
+    ACCESS: {
+      actions: assign(({ event: { type, ...access } }) => ({
+        access: { ...blockedTranscriptAccess, ...access },
+      })),
+    },
     PAUSE: { target: ".schedule", actions: assign({ paused: true }) },
     RESUME: {
       target: ".schedule",
@@ -249,8 +253,8 @@ export function startTranscription(input, notify) {
       revision: c.revision,
       version: c.version,
       paused: c.paused,
-      local: c.local,
-      shared: c.shared,
+      local: c.access.local,
+      shared: c.access.shared,
       ...progress(c.plan, c.cache),
       sources: c.assets.length,
       ready: c.assets.filter(
@@ -258,15 +262,17 @@ export function startTranscription(input, notify) {
       ).length,
     };
   }
-  actor.subscribe(() => notify(status()));
+  // Remote provider choices are for the editor only, not the public MCP status.
+  actor.subscribe(({ context }) => notify({ ...status(), ...context.access }));
   actor.start();
   return {
     send: (event) => actor.send(event),
     stop: () => actor.stop(),
     status,
+    allowed: (recipient) => snapshot().context.access[recipient] === true,
     read(args, recipient, revision) {
       const c = snapshot().context;
-      if (c.revision !== revision || (recipient !== "editor" && !c[recipient])) {
+      if (c.revision !== revision || (recipient !== "editor" && c.access[recipient] !== true)) {
         throw Error("Transcript access unavailable.");
       }
       return { ...readSpeech(c.plan, c.assets, c.cache, args), revision, version: c.version };

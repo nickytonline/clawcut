@@ -1192,6 +1192,7 @@ export const conversation = z
       // Exchanges saved before chat grouping form one project conversation.
       chatId: chatId.default("legacy"),
       completedAt: z.iso.datetime().optional(),
+      usedTranscript: z.literal(true).optional(),
       animationSource: id.optional(),
       skillDraft: skillDraft.optional(),
       model: z.string().max(160),
@@ -1222,8 +1223,8 @@ export function chatContext(p: Project, messages: Conversation, question = "") {
     return;
   }
   // Keep the original command and proposal in the UI, out of the next prompt.
-  const dialogue = recent.flatMap(({ question, answer, review }, index) =>
-    review
+  const dialogue = recent.flatMap(({ question, answer, review, usedTranscript }, index) =>
+    review || usedTranscript
       ? []
       : [
           {
@@ -1289,7 +1290,10 @@ export function chatContext(p: Project, messages: Conversation, question = "") {
       .slice(-12),
     previousActions,
     conversation: dialogue,
-    brief: compositionBrief(question, recent),
+    brief: compositionBrief(
+      question,
+      recent.slice(recent.findLastIndex((turn) => turn.usedTranscript) + 1),
+    ),
     followUpClipId: clip?.id,
     revision,
     animationContext,

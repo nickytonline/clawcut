@@ -117,7 +117,7 @@ function ComposerStatus(chat: Chat) {
 }
 
 function SharingSummary(chat: Chat) {
-  const { remote, unavailable, destination } = chat.connection;
+  const { remote, unavailable, destination, shareSpeech } = chat.connection;
   const { localOnly, webChoice, composing, memory } = chat.intent;
   const { notify, shareNames, sharing } = chat.disclosure;
 
@@ -142,6 +142,7 @@ function SharingSummary(chat: Chat) {
                   ? "Message, canvas & full prior brief and proposal"
                   : "Message & canvas"
                 : "Message & timeline"}
+            {shareSpeech && <b className="text-(--warning)"> · Transcript allowed</b>}
             {shareNames && <b className="text-(--warning)"> · Media names included</b>}
             {sharing.error && <b className="text-(--warning)"> · Check sharing settings</b>}
           </span>

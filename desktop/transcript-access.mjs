@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { transcriptAccess } from "../out/device-settings.js";
+import { blockedTranscriptAccess, transcriptAccess } from "../out/device-settings.js";
 
 export const permissions = z.strictObject({
   defaults: transcriptAccess.shape.defaults,
@@ -9,7 +9,7 @@ export const permissions = z.strictObject({
 // Never send the folder identity or another project's choices to the renderer.
 export function accessFor({ transcriptPermissions }, key) {
   return {
-    defaults: transcriptPermissions?.defaults ?? { local: false, shared: false },
+    defaults: { ...blockedTranscriptAccess, local: true, ...transcriptPermissions?.defaults },
     overrides: transcriptPermissions?.projects[key] ?? {},
   };
 }

@@ -1,4 +1,5 @@
 import { sessionId } from "./desktop-ipc";
+import type { TranscriptStatus } from "./Transcript";
 import type { Playhead } from "./TimelinePreview";
 import { useCallback, useState, useRef, useLayoutEffect } from "react";
 import type { ReactNode, RefObject } from "react";
@@ -37,6 +38,7 @@ export const promptLimit = 1500;
 export const directSendKey = "clawcut.sendWithoutAsking";
 
 export type AgentProps = {
+  transcriptAccess?: Pick<TranscriptStatus, "chatgpt" | "openai">;
   sidebarTrigger: ReactNode;
   layoutMenu: ReactNode;
   connectMcp?: () => void;
@@ -60,7 +62,7 @@ export type AgentProps = {
   save: () => void;
 };
 
-function useAgentProvider({ id, modelPreference }: AgentProps) {
+function useAgentProvider({ id, modelPreference, transcriptAccess }: AgentProps) {
   const { choice } = modelPreference;
   const models = useOllamaModels(id);
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
@@ -88,6 +90,7 @@ function useAgentProvider({ id, modelPreference }: AgentProps) {
     provider,
     remote,
     destination,
+    shareSpeech: provider && transcriptAccess?.[provider],
     model,
     missingLocal,
     unavailable,

@@ -1374,6 +1374,175 @@ it("sends only matching timeline text to the chosen ChatGPT plan model without a
   }
 });
 
+it("routes transcript requests by the selected provider and omits the reply on later turns", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-speech-routing-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await shell.request(shell.event, "new");
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const revision = crypto.randomUUID();
+    await request("transcriptControl", { event: { type: "SYNC", project, revision, busy: false } });
+    const question = "Where did I mention deployment?";
+    const ask = async (provider, model, answer) => {
+      const history = await request("conversation");
+      if (provider === "chatgpt") {
+        chatgptModels.mockResolvedValueOnce([model]);
+      }
+      shell.ask.mockResolvedValueOnce({
+        agentCall: { tool: "media__get_transcript", arguments: { search: "deployment" } },
+      });
+      if (answer) {
+        shell.ask.mockResolvedValueOnce({ answer, edits: [] });
+      }
+      return request("ask", {
+        question,
+        project,
+        revision,
+        provider,
+        model,
+        remote: !!provider,
+        chatId: "legacy",
+        at: 0,
+        request: "speech" + history.length,
+        prompt: context(project, question, 0, undefined, chatContext(project, history, question)),
+      });
+    };
+    for (const recipient of ["local", "shared", "chatgpt", "openai"]) {
+      await request("setTranscriptAccess", {
+        scope: "project",
+        recipient,
+        allow: recipient !== "openai",
+      });
+    }
+    expect((await ask("openai", "gpt-4.1-mini")).answer).toContain("OpenAI API → Allow");
+    for (const [provider, model] of [
+      [undefined, "test"],
+      ["chatgpt", "gpt-5.5"],
+      ["openai", "gpt-4.1-mini"],
+    ]) {
+      if (provider === "openai") {
+        await request("setTranscriptAccess", {
+          scope: "project",
+          recipient: provider,
+          allow: true,
+        });
+      }
+      const answer = "Speech-derived reply";
+      expect((await ask(provider, model, answer)).answer).toBe(answer);
+      const step = shell.ask.mock.calls.at(-1)[0];
+      expect(step).not.toContain(answer);
+      expect(JSON.parse(step).observations[0].result).toMatchObject({
+        revision,
+        scope: "timeline",
+        phrases: [],
+      });
+      expect((await request("conversation")).at(-1).usedTranscript).toBe(true);
+    }
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.each(["revoke access", "cancel request"])(
+  "discards the staged transcript reply when interrupted during history write (%s)",
+  async (action) => {
+    const { app } = await import("electron");
+    await import("./main.mjs");
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-speech-cancel-"));
+    const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+    const folder = path.join(dir, "project");
+    const write = fs.writeFile;
+    const writes = vi.spyOn(fs, "writeFile");
+    try {
+      await fs.mkdir(folder);
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id, project } = await shell.request(shell.event, "new");
+      const request = (name, data) => shell.request(shell.event, name, { id, ...data });
+      const revision = crypto.randomUUID();
+      await request("transcriptControl", {
+        event: { type: "SYNC", project, revision, busy: false },
+      });
+      const history = path.join(folder, ".clawcut");
+      const files = () =>
+        fs.readdir(history).then((names) => names.filter((name) => name.endsWith(".json")).sort());
+      const before = await files();
+      const answer = "Staged speech reply";
+      const question = "Which recording discusses deployment?";
+      shell.ask
+        .mockResolvedValueOnce({
+          agentCall: { tool: "media__get_transcript", arguments: { search: "deployment" } },
+        })
+        .mockResolvedValueOnce({ answer, edits: [] });
+      writes.mockImplementation(async (file, data, options) => {
+        await write(file, data, options);
+        if (
+          typeof data === "string" &&
+          data.includes(answer) &&
+          data.includes('"usedTranscript"')
+        ) {
+          if (action === "revoke access") {
+            await request("setTranscriptAccess", {
+              scope: "project",
+              recipient: "local",
+              allow: false,
+            });
+          } else {
+            await request("cancelAsk", { request: "staged" });
+          }
+        }
+      });
+      const result = await request("ask", {
+        question,
+        project,
+        revision,
+        model: "test",
+        remote: false,
+        chatId: "legacy",
+        at: 0,
+        request: "staged",
+        prompt: context(project, question, 0),
+      });
+      expect(result).toEqual({ cancelled: true });
+      expect(await request("conversation")).toEqual([]);
+      expect(await files()).toEqual(before);
+    } finally {
+      writes.mockRestore();
+      paths.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+it("preserves the saved permissions if a change adds an undeclared field", async () => {
+  const { app } = await import("electron");
+  const access = await import("./transcript-access.mjs");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "speech-permissions-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const change = vi.spyOn(access, "changeAccess");
+  const request = shell.request.bind(null, shell.event);
+  const file = path.join(dir, "userData", "settings.json");
+  const setLocal = (allow) =>
+    request("setTranscriptAccess", { scope: "global", recipient: "local", allow });
+  try {
+    await setLocal(false);
+    const before = await fs.readFile(file, "utf8");
+    const saved = JSON.parse(before).transcriptPermissions;
+    change.mockReturnValueOnce({
+      ...saved,
+      defaults: { ...saved.defaults, local: true, extra: true },
+    });
+    await expect(setLocal(true)).rejects.toThrow(/extra/);
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    expect((await request("transcriptAccess", {})).defaults.local).toBe(false);
+  } finally {
+    change.mockRestore();
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("applies transcript defaults immediately and keeps project overrides on this device", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");
@@ -1401,11 +1570,15 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     await fs.mkdir(original);
     const id = await open(original, "new");
     const before = await fs.readFile(path.join(original, "project.json"), "utf8");
+    expect(latest()).toMatchObject({ local: true, shared: false, chatgpt: false, openai: false });
+    await defaults("local", false);
     expect(latest()).toMatchObject({ local: false, shared: false });
     await expect(
       request("transcriptControl", { id, event: { type: "ACCESS", shared: true, local: true } }),
     ).rejects.toThrow();
     await expect(defaults("shared", "yes")).rejects.toThrow();
+    await expect(defaults("extra", true)).rejects.toThrow();
+    await expect(set(id, "extra", true)).rejects.toThrow();
     await defaults("shared", true);
     expect(latest()).toMatchObject({ local: false, shared: true });
     await Promise.all([
@@ -1415,7 +1588,7 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     ]);
     expect(latest()).toMatchObject({ local: true, shared: false });
     expect(await request("transcriptAccess", { id })).toEqual({
-      defaults: { local: false, shared: true },
+      defaults: { local: false, shared: true, chatgpt: false, openai: false },
       overrides: { local: true, shared: false },
     });
     expect(await request("settings")).not.toHaveProperty("transcriptPermissions");
@@ -1431,6 +1604,13 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     expect(latest()).toMatchObject({ local: true, shared: true });
     await defaults("shared", false);
     expect(latest()).toMatchObject({ local: true, shared: false });
+    await defaults("chatgpt", true);
+    await set(reopened, "chatgpt", false);
+    await set(reopened, "openai", true);
+    expect(latest()).toMatchObject({ local: true, shared: false, chatgpt: false, openai: true });
+    await set(reopened, "chatgpt", null);
+    await set(reopened, "openai", null);
+    expect(latest()).toMatchObject({ chatgpt: true, openai: false });
     await set(reopened, "local", null);
     expect(latest()).toMatchObject({ local: false, shared: false });
   } finally {

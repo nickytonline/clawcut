@@ -154,11 +154,15 @@ The repair holds the whole picture, including any background motion. A three-fra
 ## Find recorded speech
 
 Under **Project Settings → Transcript access**, choose **Allow** for
-**Local Ollama agent**, or inherit the choice from **Global settings**. Ask “Where did I mention deployment?” The
-agent can request timed phrases in the current cut or in an original
-recording. Check progress before relying on a missing match. The choice
-persists on this Mac. Remote planners cannot read generated speech
-through this tool. Review chat context before switching providers.
+the provider you’re using or inherit its choice from **Global settings**.
+Local Ollama starts allowed. ChatGPT plan, OpenAI API and local MCP clients
+start blocked. Existing choices are preserved. Allowing a remote provider lets it request text and
+timings from this project, including unused takes. Audio and video stay local.
+
+Ask “Where did I mention deployment?” The agent can search the current
+cut or an original recording. Check progress before relying on a missing
+match. Replies based on transcript reads stay visible in chat and are
+excluded from automatic context for later requests.
 See [Captions and transcripts](editing.md#captions-and-transcripts).
 
 ## Inspect a clip locally
@@ -427,8 +431,8 @@ choice. Clawcut never switches from your plan to API billing automatically.
   images use their imported default (usually five seconds) and videos use
   their full length.
 - The **OpenAI API** option requires `OPENAI_API_KEY` in the desktop environment.
-  Clawcut never
-  attaches media, file paths or transcript phrases. Check any text you type
+  Clawcut keeps media and file paths local. [Transcript access](#find-recorded-speech)
+  controls sharing of speech text and timings. Check any text you type
   into questions and notes, including earlier discussion in the active chat.
 - Every request uses the live timeline and up to three recent turns in this
   chat, plus up to twelve earlier applied change descriptions. **Timeline context** shows discussion separately from edit outcomes.
