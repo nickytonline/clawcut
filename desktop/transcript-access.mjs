@@ -48,7 +48,13 @@ export function transcriptDenied(recipient) {
 }
 
 // Use only the current cut. The word match may start well after the phrase.
-export function findTimelineSpeech(speech, revision, recipient, { search, occurrence = "first" }) {
+export function findTimelineSpeech(
+  speech,
+  revision,
+  recipient,
+  { search, occurrence = "first" },
+  onRead,
+) {
   if (!speech || !revision || speech.status().revision !== revision) {
     return {
       answer:
@@ -59,6 +65,7 @@ export function findTimelineSpeech(speech, revision, recipient, { search, occurr
     return { answer: transcriptDenied(recipient) };
   }
   const { frames, coverage, correction, ambiguous } = speech.locate(search, recipient, revision);
+  onRead?.();
   if (!coverage.total) {
     return {
       answer: "There’s no audible dialogue track on the current timeline.",

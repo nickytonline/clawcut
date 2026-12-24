@@ -2297,7 +2297,8 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
   }
 });
 
-it("jumps to the verified speech frame without a proposal or a model", async () => {
+it.each(["current", "stopped", "edited"])("guards speech seeks (%s)", async (state) => {
+  const pending = Promise.withResolvers<void>();
   const { sample } = await import("./sample");
   const project = sample();
   const invoke = vi.fn(async (action: string) => {
@@ -2311,6 +2312,7 @@ it("jumps to the verified speech frame without a proposal or a model", async () 
       case "changed":
         return false;
       case "ask":
+        await pending.promise;
         return {
           answer: "Found at 00:00:02:15.",
           edits: [],
@@ -2343,9 +2345,25 @@ it("jumps to the verified speech frame without a proposal or a model", async () 
     expect(el.querySelector(".composer")?.textContent).toContain("Jump to the first spoken");
     await act(async () => el.querySelector<HTMLButtonElement>(".composer .send")!.click());
     await settle();
+    if (state === "stopped") {
+      await act(async () =>
+        el.querySelector<HTMLButtonElement>('[aria-label="Stop request"]')!.click(),
+      );
+    } else if (state === "edited") {
+      await act(async () =>
+        el.querySelector<HTMLButtonElement>('[aria-label="Select Projects.mov"]')!.click(),
+      );
+      await act(async () => el.querySelector<HTMLButtonElement>(".asset-action")!.click());
+      expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length + 1);
+    }
+    const before = el.querySelector(".tc")?.textContent;
+    await act(async () => pending.resolve());
+    await settle();
     expect(el.querySelector(".proposal")).toBeNull();
-    expect(el.querySelector(".tc")?.textContent).toBe("00:00:02:15");
-    expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length);
+    expect(el.querySelector(".tc")?.textContent).toBe(state === "current" ? "00:00:02:15" : before);
+    if (state === "edited") {
+      expect(el.textContent).toContain("The timeline changed. Search again.");
+    }
   } finally {
     await act(async () => root.unmount());
     el.remove();

@@ -172,6 +172,11 @@ it("locates and seeks through one MCP call, preserving transcript and command pe
       ambiguous: true,
     });
     expect(JSON.parse((await locate("first")).content[0].text).status).toBe("ambiguous");
+    speech.locate.mockReturnValueOnce({
+      coverage: { done: 450, total: 900 },
+      frames: [30],
+    });
+    expect(JSON.parse((await locate("last")).content[0].text).status).toBe("incomplete");
     status.revision = randomUUID();
     expect((await locate("first")).isError).toBe(true);
     expect(seek).toHaveBeenCalledTimes(2);

@@ -1361,6 +1361,7 @@ async function request(event, action, data) {
         .parse(data.event);
       if (event.type === "SYNC") {
         s.speech ??= createTranscription(s);
+        sessionJobs(s).send({ type: "TIMELINE_SYNCED", revision: event.revision });
       }
       s.speech?.send(event);
       return;
@@ -1872,16 +1873,19 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
+      const recipient = provider ?? "local";
       async function locate(search) {
         controller.signal.throwIfAborted();
         jobs.send({ type: "LABEL", label: "Searching the timeline transcript" });
         const { answer, frame } = findTimelineSpeech(
           s.speech,
           data.revision,
-          provider ?? "local",
+          recipient,
           search,
+          () =>
+            jobs.send({ type: "TRANSCRIPT_READ", request, recipient, seekRevision: data.revision }),
         );
-        await updateMessages(s, (history) => [
+        const appendReply = (history) => [
           ...history.slice(-99),
           {
             chatId: chat,
@@ -1891,7 +1895,9 @@ async function request(event, action, data) {
             answer,
             usedTranscript: true,
           },
-        ]);
+        ];
+        await updateMessages(s, appendReply, controller.signal);
+        controller.signal.throwIfAborted();
         log.record("Clawcut", "request.completed", "Local transcript search completed", {
           durationMs: Math.round(performance.now() - started),
         });
@@ -2152,7 +2158,6 @@ async function request(event, action, data) {
         }
         jobs.send({ type: "LABEL", label });
       };
-      const recipient = provider ?? "local";
       const tools = {
         status,
         transcriptRecipient: recipient,

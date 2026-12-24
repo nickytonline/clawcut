@@ -1424,7 +1424,19 @@ it("answers direct transcript searches locally even after an earlier incorrect a
   }
 });
 
-it("uses the planner’s phrase and occurrence to seek without a second model turn or proposal", async () => {
+it.each([
+  ["planner", "complete"],
+  ["literal", "complete"],
+  ["planner", "revoke"],
+  ["literal", "revoke"],
+  ["planner", "stop"],
+  ["literal", "stop"],
+  ["planner", "edit"],
+])("seeks only after committing the speech reply (%s, %s)", async (route, action) => {
+  const literal = route === "literal";
+  const recipient = literal ? "chatgpt" : "local";
+  const write = fs.writeFile;
+  const writes = vi.spyOn(fs, "writeFile");
   const transcription = await import("./transcription.mjs");
   const start = transcription.startTranscription;
   const cached = vi.spyOn(transcription, "startTranscription").mockImplementation((input, notify) =>
@@ -1455,8 +1467,17 @@ it("uses the planner’s phrase and occurrence to seek without a second model tu
     const project = sample();
     await fs.writeFile(path.join(folder, project.assets[4].path), "synthetic");
     const revision = crypto.randomUUID();
-    await request("setTranscriptAccess", { scope: "project", recipient: "local", allow: true });
-    await request("transcriptControl", { event: { type: "SYNC", project, revision, busy: false } });
+    await request("setTranscriptAccess", { scope: "project", recipient, allow: true });
+    // Start the queued cache read without waiting out the transcription debounce.
+    vi.useFakeTimers();
+    try {
+      await request("transcriptControl", {
+        event: { type: "SYNC", project, revision, busy: false },
+      });
+      vi.advanceTimersToNextTimer();
+    } finally {
+      vi.useRealTimers();
+    }
     await vi.waitFor(
       () =>
         expect(
@@ -1467,27 +1488,61 @@ it("uses the planner’s phrase and occurrence to seek without a second model tu
         ).toBe(true),
       { timeout: 5000 },
     );
-    shell.ask.mockClear().mockResolvedValueOnce({
-      agentCall: {
-        tool: "media__seek_to_speech",
-        arguments: { search: "product launch", occurrence: "last" },
-      },
+    shell.ask.mockClear();
+    if (!literal) {
+      shell.ask.mockResolvedValueOnce({
+        agentCall: {
+          tool: "media__seek_to_speech",
+          arguments: { search: "product launch", occurrence: "last" },
+        },
+      });
+    }
+    const question = literal
+      ? "Transcript: product launch"
+      : "Can you take me back to the final mention of product launch?";
+    const answer = literal ? "Found at 00:00:00:15." : "Found at 00:00:08:06.";
+    let staged;
+    writes.mockImplementation(async (file, data, options) => {
+      await write(file, data, options);
+      if (typeof data === "string" && data.includes(answer)) {
+        staged = file;
+        if (action === "revoke") {
+          await request("setTranscriptAccess", { scope: "project", recipient, allow: false });
+        } else if (action === "stop") {
+          await request("cancelAsk", { request: "seek" });
+        } else if (action === "edit") {
+          await request("transcriptControl", {
+            event: { type: "SYNC", project, revision: crypto.randomUUID(), busy: true },
+          });
+        }
+      }
     });
-    const question = "Can you take me back to the final mention of product launch?";
     const result = await request("ask", {
       question,
       project,
       revision,
       at: 0,
-      model: "test",
+      model: literal ? "gpt-5.5" : "test",
+      remote: literal,
+      provider: literal ? recipient : undefined,
       chatId: "legacy",
       request: "seek",
       prompt: context(project, question, 0),
     });
-    expect(result).toEqual({ speechFrame: 246, answer: "Found at 00:00:08:06.", edits: [] });
-    expect(shell.ask).toHaveBeenCalledOnce();
-    expect((await request("conversation")).at(-1).review).toBeUndefined();
+    expect(shell.ask).toHaveBeenCalledTimes(literal ? 0 : 1);
+    expect(staged).toBeDefined();
+    if (action === "complete") {
+      expect(result).toEqual({ speechFrame: literal ? 15 : 246, answer, edits: [] });
+      const history = await request("conversation");
+      expect(history.at(-1)).toMatchObject({ answer, usedTranscript: true });
+      expect(history.at(-1).review).toBeUndefined();
+    } else {
+      expect(result).toEqual({ cancelled: true });
+      expect(await request("conversation")).toEqual([]);
+    }
+    await expect(fs.stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
+    writes.mockRestore();
     cached.mockRestore();
     await fs.rm(folder, { recursive: true, force: true });
   }
