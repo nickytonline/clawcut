@@ -54,7 +54,7 @@ export function TranscriptAccess({
         </p>
       )}
       {data ? (
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
           {recipients.map(([recipient, label]) => {
             const allowed = data.defaults[recipient];
             const selected = id ? data.overrides[recipient] : allowed;
@@ -65,7 +65,7 @@ export function TranscriptAccess({
                   {current && (current[recipient] ? " · Allowed" : " · Blocked")}
                 </span>
                 <select
-                  className="w-full min-w-0"
+                  className="min-w-0 max-w-full justify-self-start"
                   aria-label={label}
                   disabled={change.isPending}
                   value={selected === undefined ? "inherit" : selected ? "allow" : "block"}
