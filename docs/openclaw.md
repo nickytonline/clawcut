@@ -153,16 +153,24 @@ The repair holds the whole picture, including any background motion. A three-fra
 
 ## Find recorded speech
 
-Under **Project Settings → Transcript access**, choose **Allow** for
-the provider you’re using or inherit its choice from **Global settings**.
-Local Ollama starts allowed. ChatGPT plan, OpenAI API and local MCP clients
-start blocked. Existing choices are preserved. Allowing a remote provider lets it request text and
-timings from this project, including unused takes. Audio and video stay local.
+Ask “Take me to the last time I said release checklist.” The model
+identifies the phrase and whether you want the first or last mention.
+Clawcut searches the audible timeline locally and moves the playhead to
+the matching word. It leaves the cut unchanged. To skip inference, type
+`transcript: release checklist` to jump to the first match.
 
-Ask “Where did I mention deployment?” The agent can search the current
-cut or an original recording. Check progress before relying on a missing
-match. Replies based on transcript reads stay visible in chat and are
+Exact words take priority. If there’s no exact match, Clawcut can correct
+one typo in a longer word. Incomplete coverage, competing spellings and
+missing matches leave the playhead in place.
+
+**Project Settings → Transcript access** overrides **Global settings**.
+Local Ollama starts allowed. Remote providers and local MCP clients
+start blocked. Existing choices are preserved. Allowing a remote provider
+lets it request text and timings, including unused takes. Audio and video
+stay local. Replies based on transcript reads stay visible in chat and are
 excluded from automatic context for later requests.
+
+You can also use **Assets → Transcript** without granting agent access.
 See [Captions and transcripts](editing.md#captions-and-transcripts).
 
 ## Inspect a clip locally

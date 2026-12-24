@@ -668,6 +668,17 @@ function directAnimation(text: string) {
   );
 }
 
+// Explicit literal mode only. Natural language goes through the planner.
+export function transcriptSearch(question: string) {
+  const prefix = "transcript:";
+  const text = question.trim();
+  if (!text.toLowerCase().startsWith(prefix)) {
+    return;
+  }
+  const search = text.slice(prefix.length).trim();
+  return search.length && search.length <= 120 ? search : undefined;
+}
+
 export function inspectClipIntent(question = "") {
   return /^(?:(?:inspect|analy[sz]e|scan) (?:the |this |my |that |selected |first )*(?:clip|video|picture|image|frame)(?: for text)?|where (?:is|does) .{1,80} (?:appear |show up )?(?:in|on) (?:this |the |my |that |first |selected )*(?:clip|image|video|picture))[?.!]*$/i.test(
     commandText(question),
@@ -788,6 +799,8 @@ export const editorReply = proposalReply.extend({
     })
     .optional(),
   command: editorAction.optional(),
+  // Set only by the host’s timed speech lookup, never by a planner reply.
+  speechFrame: frame.optional(),
   web: webSources.optional(),
   composition: compositionPreview.optional(),
   image: z

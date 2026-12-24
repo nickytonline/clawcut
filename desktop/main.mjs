@@ -1,4 +1,10 @@
-import { permissions, accessFor, changeAccess, effectiveAccess } from "./transcript-access.mjs";
+import {
+  permissions,
+  accessFor,
+  changeAccess,
+  effectiveAccess,
+  findTimelineSpeech,
+} from "./transcript-access.mjs";
 import { startTranscription } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
@@ -38,6 +44,7 @@ import {
   projectSchema,
   videoEditIntent,
   inspectClipIntent,
+  transcriptSearch,
   visualRecipe,
   exportOptions,
   defaultExportResolution,
@@ -1865,6 +1872,35 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
+      async function locate(search) {
+        controller.signal.throwIfAborted();
+        jobs.send({ type: "LABEL", label: "Searching the timeline transcript" });
+        const { answer, frame } = findTimelineSpeech(
+          s.speech,
+          data.revision,
+          provider ?? "local",
+          search,
+        );
+        await updateMessages(s, (history) => [
+          ...history.slice(-99),
+          {
+            chatId: chat,
+            completedAt: new Date().toISOString(),
+            question: message,
+            model: "Local transcript",
+            answer,
+            usedTranscript: true,
+          },
+        ]);
+        log.record("Clawcut", "request.completed", "Local transcript search completed", {
+          durationMs: Math.round(performance.now() - started),
+        });
+        return { answer, edits: [], speechFrame: frame };
+      }
+      const search = !referenceId && transcriptSearch(message);
+      if (search) {
+        return await locate({ search });
+      }
       const audio =
         !reference &&
         localExtraction(
@@ -2205,6 +2241,9 @@ async function request(event, action, data) {
             : await s.agent.ask(modelPrompt, remote, model, options));
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
+      }
+      if (planner && result.speechSearch) {
+        return await locate(result.speechSearch);
       }
       let animation = result.pending;
       if (animation) {

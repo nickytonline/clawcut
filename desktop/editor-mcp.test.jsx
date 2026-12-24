@@ -76,6 +76,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     if (!annotations.readOnlyHint) {
       expect(annotations.destructiveHint, name).toBe(
         ![
+          "seek_to_speech",
           "import_image",
           "import_media",
           "import_web_asset",
@@ -85,7 +86,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
         ].includes(name),
       );
       expect(annotations.idempotentHint, name).toBe(
-        ["allow_domain", "set_theme", "clear_annotations"].includes(name),
+        ["allow_domain", "set_theme", "clear_annotations", "seek_to_speech"].includes(name),
       );
     }
   }
@@ -110,6 +111,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     "import_web_asset",
     "web_search",
     "get_transcript",
+    "seek_to_speech",
   ]);
   expect(tools[1].inputSchema.required).toContain("revision");
   const creation = tools.find((tool) => tool.name === "create_project").inputSchema;

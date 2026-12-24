@@ -2297,6 +2297,63 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
   }
 });
 
+it("jumps to the verified speech frame without a proposal or a model", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "settings":
+        return preferences;
+      case "agentStatus":
+        return "unavailable";
+      case "changed":
+        return false;
+      case "ask":
+        return {
+          answer: "Found at 00:00:02:15.",
+          edits: [],
+          speechFrame: 75,
+        };
+      default:
+        return [];
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createDesktopQueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    const input = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      input.setRangeText("Transcript: shipping day");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(el.querySelector(".composer")?.textContent).toContain("Jump to the first spoken");
+    await act(async () => el.querySelector<HTMLButtonElement>(".composer .send")!.click());
+    await settle();
+    expect(el.querySelector(".proposal")).toBeNull();
+    expect(el.querySelector(".tc")?.textContent).toBe("00:00:02:15");
+    expect(el.querySelectorAll(".clip")).toHaveLength(project.clips.length);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("copies a global asset only after agent review and supports undo", async () => {
   const { sample } = await import("./sample");
   const project = sample();

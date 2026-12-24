@@ -108,6 +108,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 
 | Local tool | Behavior |
 | --- | --- |
+| `seek_to_speech` | Pass `revision`, `search` and optionally `occurrence` (`first` or `last`). Find spoken words and jump to the matching frame. |
 | `get_transcript` | With transcript access allowed, pass the current `revision` and optional `assetId`, `start`, `end`, `search` or `offset`. Returns up to 40 timed phrases. |
 | `extract_audio` | Pass `clipIds` for one or more video clips and an optional zero-based audio `stream` (default 0). Returns `pending_review`, `applied` or `unchanged` with skipped IDs in `skipped.silent` and `skipped.duplicates`. Reuses a project WAV per source and stream. The linked audio follows the video during moves, trims, splits and deletes. |
 | `get_editor_state` | Read the project name, revision, `direct`, `unsaved`, appearance preference (`theme`), fps, duration, orientation, playhead, selection, assets, reusable title cards (`cards`), project title style (`cardDefaults`), clips, notes and markers. The two title fields are optional. Times use integer frames. |
@@ -157,15 +158,23 @@ Clawcut can grant generated text access under **Transcript access → Local
 MCP clients** in **Global settings** or **Project Settings**. This covers all
 local clients and is independent of direct control. The project choice
 overrides the device default and stays on this Mac. [Transcript access](editing.md#transcript-access)
-is blocked by default. Imported transcript markers remain part of the normal
+for MCP clients is blocked by default. Imported transcript markers remain part of the normal
 state read.
 
 If the task needs spoken words and `transcript.shared` is false, explain how
-to allow Local MCP clients for this project. A denied `get_transcript` call
+to allow Local MCP clients for this project. A denied `get_transcript` or `seek_to_speech` call
 returns `isError` with `structuredContent.code` set to
 `transcript_access_required` and a message with the setting to change.
 Clients cannot grant themselves access. When `transcript.shared` is true,
-call `get_transcript` with a fresh revision.
+call `seek_to_speech` with a fresh revision to navigate. For “take me to
+the last mention of deployment”, use `search` set to `deployment` and
+`occurrence` set to `last`. The default is `first`. The broker checks the
+whole audible timeline. It prefers exact words and permits one unambiguous
+typo in a longer word. Direct mode seeks immediately. In Review mode,
+wait for approval on `pending_review`. No match, competing spellings or
+incomplete coverage leave the playhead in place.
+
+Use `get_transcript` with a fresh revision to read without moving.
 For example, add `"search": "deploy"` to find matching phrases. By default
 the time range is on the audible cut. Pass an eligible `assetId` to search
 a source recording instead. Times are integer frames at 30 fps with an
