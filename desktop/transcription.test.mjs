@@ -111,6 +111,34 @@ it("maps repeated words through actual audible ranges and excludes music and mut
   expect(exportSpeech(plan, new Map())).toBeUndefined();
 });
 
+it("finds words across display rows without crossing silence or separate clips", () => {
+  const plan = compile(project);
+  // The first row is full. The query spans two rows even though the speech is continuous.
+  const first = { start: 0, end: 600, text: " Opening".repeat(11) };
+  const next = { start: 600, end: 900, text: " design" };
+  const last = { start: 900, end: 1300, text: " choices." };
+  const search = (words, input = {}, cut = plan) =>
+    readSpeech(cut, [asset], new Map([["a", { chunks: new Map([[0, words]]) }]]), {
+      search: "design choices",
+      ...input,
+    }).phrases;
+  const take = [first, next, last];
+  expect(search(take)).toMatchObject([{ matchStart: 18, matchEnd: 39, end: 39 }]);
+  expect(search(take)[0].text).toContain("design choices.");
+  expect(search(take, { search: "choices" })).toHaveLength(1);
+  expect(search(take, { end: 18 })).toEqual([]);
+  expect(search([first, next, { ...last, start: 2100, end: 2400 }])).toEqual([]);
+  const split = compile({
+    ...project,
+    clips: [
+      project.clips[0],
+      { ...voice, frames: 27 },
+      { ...voice, id: "other", start: 27, offset: 27, frames: 93 },
+    ],
+  });
+  expect(search(take, {}, split)).toEqual([]);
+});
+
 it("keeps the timeline revision when exporting, aborts on removal and never publishes a discarded result", async (t) => {
   const { actor, engine, tick } = await fixture(t);
   const pending = Promise.withResolvers();

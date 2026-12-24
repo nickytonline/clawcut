@@ -106,18 +106,42 @@ export function exportSpeech(plan, cache) {
 
 // Keep the phrase for context, but seek to the matched words. Two mentions
 // within one phrase are separate hits, including when filtering by frame.
-function findWords({ words, ...phrase }, search) {
+function findWords(rows, index, search) {
+  const { words, ...phrase } = rows[index];
   if (!search) {
     return [phrase];
   }
   const needle = search.toLowerCase();
-  const text = phrase.text.toLowerCase();
+  // A row can end solely because of the display length or duration limit.
+  // Look ahead just far enough for a match that starts in this row.
+  let context = phrase.text;
+  const limit = context.toLowerCase().length;
+  const span = [...words];
+  for (let i = index + 1; i < rows.length && span.at(-1).until < limit + needle.length - 1; i++) {
+    const next = rows[i];
+    if (next.clipId !== phrase.clipId || next.startMs - rows[i - 1].endMs > 1000) {
+      break;
+    }
+    const offset = span.at(-1).until;
+    const chars = context.length;
+    context += next.text;
+    for (const word of next.words) {
+      span.push({
+        ...word,
+        until: offset + word.until,
+        chars: chars + word.chars,
+      });
+    }
+  }
+  const text = context.toLowerCase();
   const hits = [];
-  for (let at = text.indexOf(needle); at !== -1;) {
-    const first = words.find((w) => w.until > at);
-    const last = words.find((w) => w.until >= at + needle.length);
+  for (let at = text.indexOf(needle); at !== -1 && at < limit;) {
+    const first = span.find((w) => w.until > at);
+    const last = span.find((w) => w.until >= at + needle.length);
     hits.push({
       ...phrase,
+      text: context.slice(0, Math.max(phrase.text.length, last.chars)),
+      endMs: Math.max(phrase.endMs, last.end),
       matchStart: Math.floor((first.start * 30) / 1000),
       matchEnd: Math.ceil((last.end * 30) / 1000),
     });
@@ -151,12 +175,17 @@ export function readSpeech(plan, assets, cache, input) {
       phrase.endMs = w.end;
       phrase.text += w.text;
       if (search) {
-        phrase.words.push({ start: w.start, end: w.end, until: phrase.text.toLowerCase().length });
+        phrase.words.push({
+          start: w.start,
+          end: w.end,
+          chars: phrase.text.length,
+          until: phrase.text.toLowerCase().length,
+        });
       }
     }
   }
   const matches = phrases
-    .flatMap((p) => findWords(p, search))
+    .flatMap((_, index) => findWords(phrases, index, search))
     .filter((p) =>
       search
         ? p.matchEnd > start && p.matchStart < end
