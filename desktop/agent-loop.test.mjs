@@ -9,6 +9,7 @@ import {
   animationIntent,
 } from "../out/model.js";
 import { compositionPreview } from "../out/composition.js";
+import { startTranscription } from "./transcription.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
 import { assembleSequence, previewSequence, installComposition } from "./composition.mjs";
 import { visualTarget } from "./visual-edit.mjs";
@@ -292,5 +293,46 @@ it("allows only local transcript observations and never forwards them to a remot
     await f.run({ transcript, remote });
     expect(transcript).toHaveBeenCalledTimes(remote ? 0 : 1);
     expect(f.ask.mock.calls[1][0].includes("local secret")).toBe(!remote);
+  }
+});
+
+it("checks Ollama and MCP independently on each read of cached speech", async (t) => {
+  const project = sample();
+  const phrase = "deployment test canary";
+  const speech = startTranscription(
+    {
+      engine: { version: "fixture" },
+      // Only the fingerprint is read. Supply a completed synthetic cache entry.
+      resolve: () => import.meta.filename,
+      store: { load: async () => [[0, [{ text: phrase, start: 100, end: 600 }]]] },
+    },
+    () => {},
+  );
+  t.onTestFinished(() => speech.stop());
+  speech.send({ type: "SYNC", project, revision: "cut", busy: false });
+  await vi.waitFor(() => expect(speech.status().status).toBe("complete"), { timeout: 4000 });
+  for (const [local, shared] of [
+    [false, false],
+    [true, false],
+    [true, true],
+    [false, true],
+    [false, false],
+  ]) {
+    speech.send({ type: "ACCESS", local, shared });
+    const read = (recipient) => speech.read({ search: "deployment" }, recipient, "cut");
+    expect(read("editor").phrases[0].text).toBe(phrase);
+    if (shared) {
+      expect(read("shared").phrases[0].text).toBe(phrase);
+    } else {
+      expect(() => read("shared")).toThrow("Transcript access unavailable");
+    }
+    const f = fixture(
+      "Where did I mention deployment?",
+      [call("get_transcript", { search: "deployment" }), { answer: "Done", edits: [] }],
+      project,
+    );
+    await f.run({ remote: false, transcript: (args) => speech.read(args, "local", "cut") });
+    expect(f.ask.mock.calls[0][0]).not.toContain(phrase);
+    expect(f.ask.mock.calls[1][0].includes(phrase)).toBe(local);
   }
 });
