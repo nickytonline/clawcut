@@ -6,7 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
-import { chatgptModels, warmChatGPTProfile } from "./chatgpt.mjs";
+import { chatgptModels, forgetChatGPTProfile, warmChatGPTProfile } from "./chatgpt.mjs";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
@@ -48,6 +48,7 @@ vi.mock("./chatgpt.mjs", async (original) => ({
   ...(await original()),
   chatgptModels: vi.fn(async () => []),
   warmChatGPTProfile: vi.fn(),
+  forgetChatGPTProfile: vi.fn(),
 }));
 vi.mock("./openclaw.mjs", async (original) => ({
   ...(await original()),
@@ -2703,9 +2704,11 @@ it.runIf(process.platform === "darwin")(
       shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
       const { id } = await shell.request(shell.event, "new");
       const connect = () => shell.request(shell.event, "connectChatGPT", { id });
+      forgetChatGPTProfile.mockClear();
       shell.openPath.mockClear();
       shell.remote.mockResolvedValueOnce({ response: 0 });
       expect(await connect()).toBeNull();
+      expect(forgetChatGPTProfile).not.toHaveBeenCalled();
       expect(shell.openPath).not.toHaveBeenCalled();
       shell.remote.mockResolvedValueOnce({ response: 1 });
       shell.openPath.mockResolvedValueOnce("launch failed");
@@ -2715,6 +2718,8 @@ it.runIf(process.platform === "darwin")(
       const start = Date.now();
       expect(await connect()).toBeGreaterThanOrEqual(start);
       expect(shell.openPath).toHaveBeenCalledTimes(2);
+      expect(forgetChatGPTProfile).toHaveBeenCalledTimes(2);
+      expect(forgetChatGPTProfile).toHaveBeenCalledBefore(shell.openPath);
     } finally {
       await fs.rm(folder, { recursive: true, force: true });
     }
