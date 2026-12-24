@@ -1,0 +1,188 @@
+// Opt-in. Only synthetic context goes to the local model. Never execute model-proposed edits.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { z } from "zod";
+import { compile, context, empty, modelName, projectSchema, reply } from "../out/model.js";
+import { localModels, modelRequest } from "../desktop/openclaw.mjs";
+import { planningDecision } from "../desktop/media-mcp.mjs";
+import { findTimelineSpeech } from "../desktop/transcript-access.mjs";
+import { locateSpeech } from "../desktop/transcript-view.mjs";
+
+const model = modelName.parse(process.env.CLAWCUT_EVAL_MODEL ?? "qwen3:14b");
+const repeats = z.coerce
+  .number()
+  .int()
+  .min(1)
+  .max(20)
+  .parse(process.env.CLAWCUT_EVAL_RUNS ?? 1);
+const mode = z
+  .enum(["default", "none", "compare"])
+  .parse(process.env.CLAWCUT_EVAL_REASONING ?? "compare");
+const project = projectSchema.parse({
+  ...empty("Synthetic"),
+  assets: [
+    {
+      id: "a0",
+      name: "Demo.mp4",
+      path: "media/a0.mp4",
+      kind: "video",
+      audio: true,
+      peaks: [],
+      frames: 600,
+      width: 1920,
+      height: 1080,
+    },
+  ],
+  clips: [
+    {
+      id: "c0",
+      asset: "a0",
+      track: "video",
+      start: 0,
+      offset: 30,
+      frames: 540,
+      muted: false,
+      fade: false,
+      layout: "fit",
+    },
+  ],
+});
+const plan = compile(project);
+const words = [
+  [2000, "daisies"],
+  [4000, "release"],
+  [4400, "checklist"],
+  [9000, "daisies"],
+].map(([start, text]) => ({ text: " " + text, start, end: start + 300 }));
+const cache = new Map([["a0", { chunks: new Map([[0, words]]) }]]);
+const speech = {
+  status: () => ({ revision: "demo" }),
+  allowed: (recipient) => recipient === "local",
+  locate: (search) => locateSpeech(plan, cache, search),
+};
+const seek = "media__seek_to_speech";
+const read = "media__get_transcript";
+const cases = [
+  {
+    question: "Find the first occurence of daisies",
+    tool: seek,
+    search: "daisies",
+    occurrence: "first",
+    frame: 30,
+  },
+  {
+    question: "Take me to the final time I said daisies",
+    tool: seek,
+    search: "daisies",
+    occurrence: "last",
+    frame: 240,
+  },
+  {
+    question: "Jump to where I mention release checkilst",
+    tool: seek,
+    search: "release checkilst",
+    occurrence: "first",
+    frame: 90,
+    approximate: true,
+  },
+  { question: "How many times did I say daisies?", tool: read, search: "daisies" },
+  {
+    question: "Remove the part where I stumble over my explanation. Check what I said first.",
+    tool: read,
+  },
+  {
+    question: "Build a short showcase from the available footage. Check the Media library first.",
+    tool: "media__list_media",
+  },
+  { question: "What if I removed the first two seconds? Just explain the effect.", tool: "answer" },
+];
+const decision = z.union([planningDecision, reply]);
+
+async function choose(question, effort) {
+  const prompt = JSON.stringify({
+    ...JSON.parse(context(project, question, 0, "c0")),
+    transcript: { available: true, status: "complete", version: 1, done: 540, total: 540 },
+  });
+  const body = modelRequest(prompt, model, false, true);
+  // Exercise the same planner with and without an explicit Ollama override.
+  if (effort === "none") {
+    body.reasoning_effort = "none";
+  } else {
+    delete body.reasoning_effort;
+  }
+  const response = await fetch("http://127.0.0.1:11434/v1/chat/completions", {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(270_000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  assert(response.ok, "Ollama HTTP " + response.status);
+  const data = await response.json();
+  const text = data.choices[0].message.content;
+  const value = JSON.parse(text.replaceAll(/^```(?:json)?\s*|\s*```$/g, ""));
+  const parsed = decision.safeParse(value);
+  assert(parsed.success, "Invalid planner decision: " + JSON.stringify(value).slice(0, 300));
+  return parsed.data;
+}
+
+function verify(expected, choice) {
+  assert.equal(choice.tool ?? "answer", expected.tool);
+  if (!choice.tool) {
+    assert.deepEqual(choice.edits, []);
+    return;
+  }
+  const args = choice.arguments;
+  assert.equal(args.search?.toLowerCase(), expected.search);
+  if (choice.tool === seek) {
+    assert.equal(args.occurrence ?? "first", expected.occurrence);
+    const match = findTimelineSpeech(speech, "demo", "local", args);
+    assert.equal(match.frame, expected.frame);
+    assert.equal(match.approximate, expected.approximate ?? false);
+  } else if (choice.tool === read) {
+    assert.equal(args.assetId, undefined);
+    assert.equal(args.offset ?? 0, 0);
+    assert.equal(args.start ?? 0, 0);
+    assert((args.end ?? 540) >= 540);
+  } else {
+    assert.equal(args.offset ?? 0, 0);
+  }
+}
+
+await test("Local planner decisions with " + model, async (t) => {
+  assert((await localModels()).includes(model), "Choose an installed local Ollama model");
+  const modes = mode === "compare" ? ["none", "default"] : [mode];
+  const samples = Object.fromEntries(modes.map((m) => [m, []]));
+  for (let run = 0; run < repeats; run++) {
+    for (const [i, example] of cases.entries()) {
+      for (const effort of (i + run) % 2 ? modes.toReversed() : modes) {
+        await t.test([effort, run + 1, example.question].join(" · "), async (turn) => {
+          const sample = { tool: false, pass: false };
+          samples[effort].push(sample);
+          const start = performance.now();
+          try {
+            const choice = await choose(example.question, effort);
+            turn.diagnostic(choice.tool ? JSON.stringify(choice) : "answer");
+            sample.tool = (choice.tool ?? "answer") === example.tool;
+            verify(example, choice);
+            sample.pass = true;
+          } finally {
+            sample.ms = Math.round(performance.now() - start);
+            turn.diagnostic(sample.ms + " ms");
+          }
+        });
+      }
+    }
+  }
+  for (const [effort, rows] of Object.entries(samples)) {
+    const times = rows.map((r) => r.ms).sort((a, b) => a - b);
+    const n = times.length;
+    const median = (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2;
+    const tools = rows.filter((r) => r.tool).length;
+    const passed = rows.filter((r) => r.pass).length;
+    const p95 = times[Math.ceil(n * 0.95) - 1];
+    t.diagnostic(
+      `${effort} · tool ${tools}/${n} · all checks ${passed}/${n} · median ${median} ms · p95 ${p95} ms`,
+    );
+  }
+});

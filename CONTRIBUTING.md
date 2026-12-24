@@ -135,6 +135,27 @@ projects.
 
 Run live evaluations locally on a machine with enough memory for the model.
 
+### Local planner evals
+
+Run `mise exec -- npm run eval:planner` with Ollama running and
+`qwen3:14b` installed. This opt-in comparison sends synthetic requests to
+local Ollama only. It runs outside CI and never downloads a model, opens a
+project or executes a proposed edit.
+
+The eval scores the first planner decision, checks the arguments and
+resolves speech targets against a synthetic trimmed timeline. A wrong
+decision fails the run even if the broker would have blocked it. The
+report shows tool accuracy, full checks passed, median and p95 elapsed
+time. Timing includes local inference and validation. It excludes the
+desktop UI and OpenShell. Run with an idle machine for comparisons.
+
+- `CLAWCUT_EVAL_MODEL` selects another installed local model.
+- `CLAWCUT_EVAL_REASONING` accepts `compare` (default), `default` (omit
+  the effort override) or `none` (request no extended reasoning).
+- `CLAWCUT_EVAL_RUNS` repeats each case 1–20 times. Use multiple runs
+  for latency estimates. With fewer than 20 samples, p95 is the slowest
+  observation.
+
 ## OpenShell integration tests
 
 With Docker, OpenShell and the [agent image](docs/openclaw.md#openshell-setup) ready, run
