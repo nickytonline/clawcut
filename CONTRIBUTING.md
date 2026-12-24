@@ -142,12 +142,18 @@ Run `mise exec -- npm run eval:planner` with Ollama running and
 local Ollama only. It runs outside CI and never downloads a model, opens a
 project or executes a proposed edit.
 
-The eval scores the first planner decision, checks the arguments and
-resolves speech targets against a synthetic trimmed timeline. A wrong
-decision fails the run even if the broker would have blocked it. The
-report shows tool accuracy, full checks passed, median and p95 elapsed
-time. Timing includes local inference and validation. It excludes the
-desktop UI and OpenShell. Run with an idle machine for comparisons.
+The first suite scores individual decisions and resolves speech targets
+against a synthetic trimmed timeline. The second checks two-step edits.
+The broker supplies Media metadata or a transcript after the expected
+read. The next decision must propose the requested sequence or the
+combined trim and mute. Scoring stops before dispatching any proposal.
+A wrong decision fails the case without a retry.
+
+Each suite reports correct tool choices, full checks passed, median and
+p95 elapsed time. A two-step case needs both tools in order. Check the
+full score for correct ranges, clip IDs and audio choices. Timing includes
+local inference and validation, including failed attempts. It excludes
+the desktop UI and OpenShell. Run with an idle machine for comparisons.
 
 - `CLAWCUT_EVAL_MODEL` selects another installed local model.
 - `CLAWCUT_EVAL_REASONING` accepts `compare` (default), `default` (omit

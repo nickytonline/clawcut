@@ -6,7 +6,8 @@ import { compile, context, empty, modelName, projectSchema, reply } from "../out
 import { localModels, modelRequest } from "../desktop/openclaw.mjs";
 import { planningDecision } from "../desktop/media-mcp.mjs";
 import { findTimelineSpeech } from "../desktop/transcript-access.mjs";
-import { locateSpeech } from "../desktop/transcript-view.mjs";
+import { runEditorAgent } from "../desktop/agent-loop.mjs";
+import { locateSpeech, readSpeech } from "../desktop/transcript-view.mjs";
 
 const model = modelName.parse(process.env.CLAWCUT_EVAL_MODEL ?? "qwen3:14b");
 const repeats = z.coerce
@@ -96,13 +97,52 @@ const cases = [
   },
   { question: "What if I removed the first two seconds? Just explain the effect.", tool: "answer" },
 ];
+const workflows = [
+  {
+    question:
+      "Check Media first. Build an editable sequence with a one-second title card called Launch, then two seconds from the start of Demo.mp4 and three seconds from the same source starting at ten seconds. Mute only the second shot of footage.",
+    tool: "media__list_media",
+    proposal: "media__propose_sequence",
+    check({ shots, musicId }) {
+      assert.equal(musicId, undefined);
+      assert.deepEqual(
+        shots.map((shot) => (shot.card ? shot : { offset: 0, muted: false, fade: false, ...shot })),
+        [
+          { card: "Launch", frames: 30 },
+          { assetId: "a0", offset: 0, frames: 60, muted: false, fade: false },
+          { assetId: "a0", offset: 300, frames: 90, muted: true, fade: false },
+        ],
+      );
+    },
+  },
+  {
+    question:
+      "Read the timeline transcript first. Trim this clip to start at the first word of release checklist, preserve its original end, and mute it. Propose both edits together.",
+    tool: read,
+    proposal: "media__propose_edits",
+    check({ edits }) {
+      assert.equal(edits.length, 2);
+      assert.deepEqual(
+        edits.find((edit) => edit.op === "trim"),
+        { op: "trim", id: "c0", offset: 120, frames: 450 },
+      );
+      assert.deepEqual(
+        edits.find((edit) => edit.op === "mute"),
+        { op: "mute", id: "c0", muted: true },
+      );
+    },
+  },
+];
 const decision = z.union([planningDecision, reply]);
+const transcriptStatus = () => ({
+  available: true,
+  status: "complete",
+  version: 1,
+  done: 540,
+  total: 540,
+});
 
-async function choose(question, effort) {
-  const prompt = JSON.stringify({
-    ...JSON.parse(context(project, question, 0, "c0")),
-    transcript: { available: true, status: "complete", version: 1, done: 540, total: 540 },
-  });
+async function choose(prompt, effort) {
   const body = modelRequest(prompt, model, false, true);
   // Exercise the same planner with and without an explicit Ollama override.
   if (effort === "none") {
@@ -133,7 +173,11 @@ function verify(expected, choice) {
     return;
   }
   const args = choice.arguments;
-  assert.equal(args.search?.toLowerCase(), expected.search);
+  if (expected.tool === read && expected.proposal) {
+    assert([undefined, "release checklist"].includes(args.search?.toLowerCase()));
+  } else {
+    assert.equal(args.search?.toLowerCase(), expected.search);
+  }
   if (choice.tool === seek) {
     assert.equal(args.occurrence ?? "first", expected.occurrence);
     const match = findTimelineSpeech(speech, "demo", "local", args);
@@ -149,40 +193,78 @@ function verify(expected, choice) {
   }
 }
 
-await test("Local planner decisions with " + model, async (t) => {
-  assert((await localModels()).includes(model), "Choose an installed local Ollama model");
-  const modes = mode === "compare" ? ["none", "default"] : [mode];
-  const samples = Object.fromEntries(modes.map((m) => [m, []]));
-  for (let run = 0; run < repeats; run++) {
-    for (const [i, example] of cases.entries()) {
-      for (const effort of (i + run) % 2 ? modes.toReversed() : modes) {
-        await t.test([effort, run + 1, example.question].join(" · "), async (turn) => {
-          const sample = { tool: false, pass: false };
-          samples[effort].push(sample);
-          const start = performance.now();
-          try {
-            const choice = await choose(example.question, effort);
-            turn.diagnostic(choice.tool ? JSON.stringify(choice) : "answer");
-            sample.tool = (choice.tool ?? "answer") === example.tool;
-            verify(example, choice);
-            sample.pass = true;
-          } finally {
-            sample.ms = Math.round(performance.now() - start);
-            turn.diagnostic(sample.ms + " ms");
+// Let the real broker build the next prompt from the validated read. Stop before
+// dispatching any proposal, including unexpected tools and generated programs.
+async function evaluate(example, effort, sample, turn) {
+  const { question } = example;
+  const prompt = context(project, question, 0, "c0");
+  let steps = 0;
+  await runEditorAgent(
+    prompt,
+    { project, selected: "c0", question, signal: new AbortController().signal },
+    {
+      status() {},
+      labelsAllowed: true,
+      transcriptStatus,
+      transcript: (args) => readSpeech(plan, project.assets, cache, args),
+      async ask(input) {
+        const choice = await choose(input, effort);
+        steps++;
+        turn.diagnostic(choice.tool ? JSON.stringify(choice) : "answer");
+        if (steps === 1) {
+          sample.tool = !example.proposal && (choice.tool ?? "answer") === example.tool;
+          verify(example, choice);
+          if (example.proposal) {
+            return { agentCall: choice };
           }
-        });
+        } else {
+          sample.tool = choice.tool === example.proposal;
+          assert.equal(choice.tool, example.proposal);
+          example.check(choice.arguments);
+        }
+        return { answer: "Evaluation complete", edits: [] };
+      },
+    },
+  );
+  assert.equal(steps, example.proposal ? 2 : 1);
+}
+
+for (const [suite, examples] of [
+  ["decisions", cases],
+  ["workflows", workflows],
+]) {
+  await test("Local planner " + suite + " with " + model, async (t) => {
+    assert((await localModels()).includes(model), "Choose an installed local Ollama model");
+    const modes = mode === "compare" ? ["none", "default"] : [mode];
+    const samples = Object.fromEntries(modes.map((m) => [m, []]));
+    for (let run = 0; run < repeats; run++) {
+      for (const [i, example] of examples.entries()) {
+        for (const effort of (i + run) % 2 ? modes.toReversed() : modes) {
+          await t.test([effort, run + 1, example.question].join(" · "), async (turn) => {
+            const sample = { tool: false, pass: false };
+            samples[effort].push(sample);
+            const start = performance.now();
+            try {
+              await evaluate(example, effort, sample, turn);
+              sample.pass = true;
+            } finally {
+              sample.ms = Math.round(performance.now() - start);
+              turn.diagnostic(sample.ms + " ms");
+            }
+          });
+        }
       }
     }
-  }
-  for (const [effort, rows] of Object.entries(samples)) {
-    const times = rows.map((r) => r.ms).sort((a, b) => a - b);
-    const n = times.length;
-    const median = (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2;
-    const tools = rows.filter((r) => r.tool).length;
-    const passed = rows.filter((r) => r.pass).length;
-    const p95 = times[Math.ceil(n * 0.95) - 1];
-    t.diagnostic(
-      `${effort} · tool ${tools}/${n} · all checks ${passed}/${n} · median ${median} ms · p95 ${p95} ms`,
-    );
-  }
-});
+    for (const [effort, rows] of Object.entries(samples)) {
+      const times = rows.map((r) => r.ms).sort((a, b) => a - b);
+      const n = times.length;
+      const median = (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2;
+      const tools = rows.filter((r) => r.tool).length;
+      const passed = rows.filter((r) => r.pass).length;
+      const p95 = times[Math.ceil(n * 0.95) - 1];
+      t.diagnostic(
+        `${effort} · tool ${tools}/${n} · all checks ${passed}/${n} · median ${median} ms · p95 ${p95} ms`,
+      );
+    }
+  });
+}
