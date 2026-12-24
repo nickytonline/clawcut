@@ -178,9 +178,9 @@ Mac. The cache does not travel with the project folder.
 In **Global settings → Transcript access**, decide whether the local Ollama
 agent and local MCP clients can read generated speech. Both start blocked.
 In **Project Settings → Transcript access**, select **Use global default**,
-**Allow** or **Block** for each. Changes take effect immediately. **Transcript**
-in Assets shows the current permissions. Choose **Manage access** to edit
-them for this project.
+**Allow** or **Block** for each. The same controls appear in **Assets →
+Transcript** so you can change access without leaving your search. Changes
+take effect immediately.
 
 Clawcut remembers overrides on this Mac for the original project folder.
 A copied project starts with the global defaults. Access includes unused

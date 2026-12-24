@@ -26,13 +26,17 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
             },
           ],
         }
-      : undefined,
+      : action === "transcriptAccess" || action === "setTranscriptAccess"
+        ? {
+            defaults: { local: false, shared: false },
+            overrides: action === "setTranscriptAccess" ? { shared: true } : {},
+          }
+        : undefined,
   );
   vi.stubGlobal("desktop", { onTranscript, invoke });
   const project = sample(),
     client = createDesktopQueryClient();
   const jump = vi.fn();
-  const manageAccess = vi.fn();
   const container = document.createElement("div");
   const root = createRoot(container);
   const status = {
@@ -49,16 +53,7 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
   };
   function Host({ id, busy }: { id: string; busy: boolean }) {
     const speech = useTranscript(id, "cut", project, busy);
-    return (
-      <Transcript
-        id={id}
-        revision="cut"
-        project={project}
-        speech={speech}
-        jump={jump}
-        manageAccess={manageAccess}
-      />
-    );
+    return <Transcript id={id} revision="cut" project={project} speech={speech} jump={jump} />;
   }
   const show = (id: string, busy = false) =>
     act(async () =>
@@ -88,16 +83,28 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
     phrase?.click();
     expect(jump).toHaveBeenCalledWith(70);
     expect(container.textContent).toContain("Local MCP clients · Blocked");
+    const clients = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Local MCP clients"]',
+    )!;
+    await act(async () => {
+      clients.value = "allow";
+      clients.dispatchEvent(new Event("change", { bubbles: true }));
+      await delay(0);
+    });
+    expect(invoke).toHaveBeenCalledWith("setTranscriptAccess", {
+      scope: "project",
+      id: "one",
+      recipient: "shared",
+      allow: true,
+    });
     await act(async () => {
       receive({ id: "one", status: { ...status, shared: true } });
       await delay(0);
     });
     expect(container.textContent).toContain("Local MCP clients · Allowed");
     expect(container.textContent).toContain("Local Ollama agent · Blocked");
-    Array.from(container.querySelectorAll("button"))
-      .find((b) => b.textContent === "Manage access")
-      ?.click();
-    expect(manageAccess).toHaveBeenCalledOnce();
+    expect(clients.value).toBe("allow");
+    expect(container.contains(phrase!)).toBe(true);
     await show("one", true);
     expect(invoke).toHaveBeenCalledWith("transcriptControl", {
       id: "one",

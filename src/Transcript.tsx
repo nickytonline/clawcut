@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { time } from "./model";
+import { TranscriptAccess } from "./TranscriptAccess";
 import type { Project } from "./model";
 import { sessionId } from "./desktop-ipc";
 import type { DesktopCommands } from "./desktop-ipc";
@@ -99,14 +100,12 @@ export function Transcript({
   speech,
   project,
   jump,
-  manageAccess,
 }: {
   id: string;
   revision: string;
   speech: ReturnType<typeof useTranscript>;
   project: Project;
   jump: (at: number) => void;
-  manageAccess: () => void;
 }) {
   const { status: s, send, isPending, isError } = speech;
   const [search, filter] = useState("");
@@ -158,53 +157,44 @@ export function Transcript({
       <p className="text-[var(--dim)]">
         Whisper caches timed speech on this Mac. Music tracks are skipped.
       </p>
-      <section
-        className="flex flex-wrap items-center justify-between gap-2 border-y border-(--line) py-2"
-        aria-label="Transcript access"
-      >
-        <div aria-live="polite">
-          <p>Local Ollama agent · {s.local ? "Allowed" : "Blocked"}</p>
-          <p>Local MCP clients · {s.shared ? "Allowed" : "Blocked"}</p>
-        </div>
-        <button type="button" className="soft" onClick={manageAccess}>
-          Manage access
-        </button>
-      </section>
-      <select
-        className="min-w-0 rounded-md border border-(--border) bg-(--field) p-2"
-        aria-label="Transcript source"
-        value={source}
-        onChange={(e) => {
-          choose(e.target.value);
-          setOffset(0);
-        }}
-      >
-        <option value="">Current timeline</option>
-        {project.assets
-          .filter(
-            (a) =>
-              a.audio &&
-              (!project.clips.some((c) => c.asset === a.id) ||
-                project.clips.some((c) => c.asset === a.id && c.track !== "music")),
-          )
-          .map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-      </select>
-      <input
-        className="min-w-0 rounded-md border border-(--border) bg-(--field) p-2"
-        type="search"
-        placeholder="Find spoken words"
-        aria-label="Find spoken words"
-        value={search}
-        maxLength={120}
-        onChange={(e) => {
-          filter(e.target.value);
-          setOffset(0);
-        }}
-      />
+      <TranscriptAccess id={id} current={s} />
+      <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <select
+          className="min-w-0 rounded-md border border-(--border) bg-(--field) p-2"
+          aria-label="Transcript source"
+          value={source}
+          onChange={(e) => {
+            choose(e.target.value);
+            setOffset(0);
+          }}
+        >
+          <option value="">Current timeline</option>
+          {project.assets
+            .filter(
+              (a) =>
+                a.audio &&
+                (!project.clips.some((c) => c.asset === a.id) ||
+                  project.clips.some((c) => c.asset === a.id && c.track !== "music")),
+            )
+            .map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+        </select>
+        <input
+          className="min-w-0 rounded-md border border-(--border) bg-(--field) p-2"
+          type="search"
+          placeholder="Find spoken words"
+          aria-label="Find spoken words"
+          value={search}
+          maxLength={120}
+          onChange={(e) => {
+            filter(e.target.value);
+            setOffset(0);
+          }}
+        />
+      </div>
       <div className="grid max-h-60 min-w-0 grid-cols-1 gap-1 overflow-y-auto p-1">
         {data?.phrases.map(({ assetId, clipId, text, start, matchStart = start }) => {
           const key = [clipId ?? assetId, start, matchStart].join("/");

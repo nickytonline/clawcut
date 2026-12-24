@@ -1680,6 +1680,7 @@ dialog:has(.mcp-setup) {
     filter: invert(1);
   }
 }
+dialog:has(.transcript-view),
 dialog:has(.project-settings) {
   width: min(600px, 96vw);
 }

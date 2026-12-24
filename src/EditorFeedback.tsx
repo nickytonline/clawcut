@@ -280,13 +280,12 @@ function ProjectDialogs({
         id &&
         dialog(
           "Background transcript",
-          <div className="grid min-w-0 gap-3">
+          <div className="transcript-view grid min-w-0 gap-3">
             <Transcript
               key={id}
               id={id}
               revision={revision}
               speech={speech}
-              manageAccess={() => command("projectSettings")}
               project={p}
               jump={(frame) => {
                 show("");

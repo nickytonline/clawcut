@@ -8,7 +8,13 @@ const recipients = [
   ["shared", "Local MCP clients"],
 ] as const;
 
-export function TranscriptAccess({ id }: { id?: string }) {
+export function TranscriptAccess({
+  id,
+  current,
+}: {
+  id?: string;
+  current?: Record<Change["recipient"], boolean>;
+}) {
   const client = useQueryClient();
   const queryKey = ["transcriptAccess", id];
   const access = useQuery({
@@ -31,15 +37,22 @@ export function TranscriptAccess({ id }: { id?: string }) {
   });
   const { data } = access;
   return (
-    <section className="mt-4 shrink-0 border-t border-(--line) pt-3" aria-label="Transcript access">
-      <h3 className="font-semibold">Transcript access</h3>
-      <p className="my-2 text-(--secondary)">
-        {id
-          ? "Changes apply to this project folder on this Mac."
-          : "These defaults apply to all projects on this Mac unless overridden in Project Settings."}{" "}
-        Access includes unused takes. MCP clients may forward text. Agent replies may appear in
-        later chats.
-      </p>
+    <section
+      className={
+        current ? "border-y border-(--line) py-3" : "mt-4 shrink-0 border-t border-(--line) pt-3"
+      }
+      aria-label="Transcript access"
+    >
+      {!current && <h3 className="font-semibold">Transcript access</h3>}
+      {!current && (
+        <p className="my-2 text-(--secondary)">
+          {id
+            ? "Changes apply to this project folder on this Mac."
+            : "These defaults apply to all projects on this Mac unless overridden in Project Settings."}{" "}
+          Access includes unused takes. MCP clients may forward text. Agent replies may appear in
+          later chats.
+        </p>
+      )}
       {data ? (
         <div className="grid gap-2 sm:grid-cols-2">
           {recipients.map(([recipient, label]) => {
@@ -47,8 +60,12 @@ export function TranscriptAccess({ id }: { id?: string }) {
             const override = data.overrides[recipient];
             return id ? (
               <label key={recipient} className="grid min-w-0 gap-1">
-                {label}
+                <span aria-live="polite">
+                  {label}
+                  {current && (current[recipient] ? " · Allowed" : " · Blocked")}
+                </span>
                 <select
+                  className="w-full min-w-0"
                   aria-label={label}
                   disabled={change.isPending}
                   value={override === undefined ? "inherit" : override ? "allow" : "block"}
@@ -88,6 +105,12 @@ export function TranscriptAccess({ id }: { id?: string }) {
         <p role="alert">Couldn’t load transcript access.</p>
       ) : (
         <p role="status">Loading transcript access…</p>
+      )}
+      {current && (
+        <p className="mt-2 text-(--dim)">
+          Access applies to this project on this Mac and includes unused takes. MCP clients may
+          forward text. Agent replies can appear in later chats.
+        </p>
       )}
       {change.isError && <p role="alert">Couldn’t save transcript access. Try again.</p>}
     </section>
