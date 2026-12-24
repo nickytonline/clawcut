@@ -1,4 +1,10 @@
-import { transcriptQuery, transcriptDescription } from "./transcript-view.mjs";
+import { findTimelineSpeech } from "./transcript-access.mjs";
+import {
+  transcriptQuery,
+  transcriptDescription,
+  speechTarget,
+  seekSpeechDescription,
+} from "./transcript-view.mjs";
 import { createActor, toPromise } from "xstate";
 import { approvalSlot } from "./mcp-approval.mjs";
 import {
@@ -82,6 +88,7 @@ const localImage = z.strictObject({ name: z.literal("import_image"), arguments: 
 const localCall = z.discriminatedUnion("name", [
   editorCall,
   z.strictObject({ name: z.literal("get_transcript"), arguments: transcriptQuery }),
+  z.strictObject({ name: z.literal("seek_to_speech"), arguments: speechTarget }),
   proposeClipEdit,
   proposeComposition,
   replay,
@@ -117,7 +124,7 @@ export function catalog(local = false) {
       description:
         local && name === "get_editor_state"
           ? description +
-            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. For spoken words use get_transcript. If transcript.shared is false and speech is needed, explain how to allow Local MCP clients in Project Settings → Transcript access. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
+            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. Use seek_to_speech to find and jump to spoken words. Use get_transcript to read without moving. If transcript.shared is false and speech is needed, explain how to allow Local MCP clients in Project Settings → Transcript access. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
           : local
             ? (name === "extract_audio"
                 ? description
@@ -244,6 +251,14 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(transcriptQuery.extend({ revision }), { target: "draft-7" }),
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
+      {
+        name: "seek_to_speech",
+        description:
+          seekSpeechDescription +
+          " Requires Local MCP clients transcript access and a fresh revision. Respects the editor’s command approval mode.",
+        inputSchema: z.toJSONSchema(speechTarget.extend({ revision }), { target: "draft-7" }),
+        annotations: { ...additive, idempotentHint: true },
+      },
     );
   }
   return tools;
@@ -360,7 +375,7 @@ export function editorBridge(active, send, inspect, web) {
       if (pending.size >= 8) {
         throw new EditorError("Editor busy. Try again.");
       }
-      if (call.name === "get_transcript") {
+      if (call.name === "get_transcript" || call.name === "seek_to_speech") {
         const state = await bridge.call(
           { name: "get_editor_state", arguments: {} },
           undefined,
@@ -378,13 +393,29 @@ export function editorBridge(active, send, inspect, web) {
             "To find spoken words, choose Project Settings → Transcript access → Local MCP clients → Allow. This shares speech from this project, including unused takes, with all local MCP clients.",
           );
         }
+        let match;
         try {
-          return session.speech.read(call.arguments, "shared", version);
+          if (call.name === "get_transcript") {
+            return session.speech.read(call.arguments, "shared", version);
+          }
+          match = findTimelineSpeech(session.speech, version, "shared", call.arguments);
         } catch {
           throw new EditorError(
             "Transcript source unavailable. Read the current editor state again.",
           );
         }
+        if (match.frame === undefined) {
+          return match;
+        }
+        if (match.frame >= state.duration) {
+          throw new EditorError("The timeline changed. Refresh and retry.");
+        }
+        const result = await bridge.call(
+          { name: "request_action", arguments: { action: "seek", frame: match.frame } },
+          version,
+          signal,
+        );
+        return { status: result.status, frame: match.frame, approximate: match.approximate };
       }
       const fromWeb = webCalls.some((schema) => schema.shape.name.value === call.name);
       if (fromWeb) {

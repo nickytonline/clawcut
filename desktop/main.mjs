@@ -1,4 +1,10 @@
-import { permissions, accessFor, changeAccess, effectiveAccess } from "./transcript-access.mjs";
+import {
+  permissions,
+  accessFor,
+  changeAccess,
+  effectiveAccess,
+  findTimelineSpeech,
+} from "./transcript-access.mjs";
 import { startTranscription } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
@@ -38,6 +44,7 @@ import {
   projectSchema,
   videoEditIntent,
   inspectClipIntent,
+  transcriptSearch,
   visualRecipe,
   exportOptions,
   defaultExportResolution,
@@ -1354,6 +1361,7 @@ async function request(event, action, data) {
         .parse(data.event);
       if (event.type === "SYNC") {
         s.speech ??= createTranscription(s);
+        sessionJobs(s).send({ type: "TIMELINE_SYNCED", revision: event.revision });
       }
       s.speech?.send(event);
       return;
@@ -1865,6 +1873,43 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
+      const recipient = provider ?? "local";
+      async function locate(search) {
+        controller.signal.throwIfAborted();
+        jobs.send({ type: "LABEL", label: "Searching the timeline transcript" });
+        const { answer, frame } = findTimelineSpeech(
+          s.speech,
+          data.revision,
+          recipient,
+          search,
+          () =>
+            jobs.send({ type: "TRANSCRIPT_READ", request, recipient, seekRevision: data.revision }),
+        );
+        const appendReply = (history) => [
+          ...history.slice(-99),
+          {
+            chatId: chat,
+            completedAt: new Date().toISOString(),
+            question: message,
+            model: "Local transcript",
+            answer,
+            usedTranscript: true,
+          },
+        ];
+        await updateMessages(s, appendReply, controller.signal);
+        controller.signal.throwIfAborted();
+        log.record("Clawcut", "request.completed", "Local transcript search completed", {
+          durationMs: Math.round(performance.now() - started),
+        });
+        return { answer, edits: [], speechFrame: frame };
+      }
+      const literal = transcriptSearch(message);
+      if (literal) {
+        if (literal.error) {
+          throw Error(literal.error);
+        }
+        return await locate({ search: literal.text });
+      }
       const audio =
         !reference &&
         localExtraction(
@@ -2116,7 +2161,6 @@ async function request(event, action, data) {
         }
         jobs.send({ type: "LABEL", label });
       };
-      const recipient = provider ?? "local";
       const tools = {
         status,
         transcriptRecipient: recipient,
@@ -2205,6 +2249,9 @@ async function request(event, action, data) {
             : await s.agent.ask(modelPrompt, remote, model, options));
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
+      }
+      if (planner && result.speechSearch) {
+        return await locate(result.speechSearch);
       }
       let animation = result.pending;
       if (animation) {

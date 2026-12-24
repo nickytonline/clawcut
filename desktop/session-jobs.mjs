@@ -53,8 +53,14 @@ const lifecycle = createMachine(
                   active: ({ context, event }) => ({
                     ...context.active,
                     transcriptRecipient: event.recipient,
+                    seekRevision: event.seekRevision,
                   }),
                 }),
+              },
+              TIMELINE_SYNCED: {
+                guard: ({ context, event }) =>
+                  !!context.active.seekRevision && context.active.seekRevision !== event.revision,
+                actions: "abort",
               },
               TRANSCRIPT_ACCESS_CHANGED: {
                 guard: ({ context, event }) =>

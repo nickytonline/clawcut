@@ -489,6 +489,7 @@ function WorkspaceAgent({
   const { stop, review, togglePreview, clock } = preview;
   return (
     <Agent
+      seekSpeech={preview.seek}
       transcriptAccess={speech.status}
       connectMcp={mcp.connect}
       layoutMenu={layoutMenu}

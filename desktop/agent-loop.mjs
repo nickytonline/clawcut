@@ -1,9 +1,10 @@
 import { audioProposal } from "../out/audio.js";
-import { transcriptRecipients } from "../out/device-settings.js";
+import { transcriptDenied } from "./transcript-access.mjs";
 import { compile, prepareReply, time, validAction } from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
+  navigationBlocked,
   requestedEdits,
   requestedClip,
   requestedEdit,
@@ -80,6 +81,7 @@ export function replacementCheck(before, after, updated) {
 
 const labels = {
   get_transcript: "Finding speech",
+  seek_to_speech: "Locating speech",
   list_media: "Reading Media",
   list_global_assets: "Reading Global assets",
   propose_global_import: "Checking the global asset",
@@ -157,8 +159,15 @@ export async function runEditorAgent(
     ) {
       return answer("The timeline or transcript access changed. Try again.");
     }
+    const speech = transcriptStatus?.();
     const next =
-      step === 1 ? prompt : JSON.stringify({ ...input, observations, stepsLeft: steps - step + 1 });
+      step === 1 && !speech
+        ? prompt
+        : JSON.stringify({
+            ...input,
+            transcript: speech,
+            ...(step === 1 ? null : { observations, stepsLeft: steps - step + 1 }),
+          });
     if (next.length > 180_000) {
       break;
     }
@@ -202,6 +211,16 @@ export async function runEditorAgent(
       });
       continue;
     }
+    if (name === "seek_to_speech") {
+      if (navigationBlocked(question)) {
+        return answer("I left the playhead in place.");
+      }
+      // A model can identify a phrase from this request, never supply the frame.
+      if (!question.toLowerCase().includes(args.search.toLowerCase())) {
+        return answer("Which spoken words should I find?");
+      }
+      return { speechSearch: args };
+    }
     if (name === "get_transcript") {
       const access = transcriptStatus?.();
       if (!access || !transcriptRecipient || (remote && transcriptRecipient === "local")) {
@@ -210,9 +229,7 @@ export async function runEditorAgent(
         );
       }
       if (!access.available) {
-        return answer(
-          `To find spoken words, choose Project Settings → Transcript access → ${transcriptRecipients[transcriptRecipient]} → Allow. This shares requested text and timings, including unused takes.`,
-        );
+        return answer(transcriptDenied(transcriptRecipient));
       }
       const query = { ...args };
       if (args.assetId && !project.assets.some((asset) => asset.id === args.assetId)) {

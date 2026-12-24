@@ -11,6 +11,7 @@ import {
   visualRecipe,
   videoEditIntent,
   inspectClipIntent,
+  transcriptSearch,
   context,
   animationIntent,
   projectSchema,
@@ -38,6 +39,7 @@ export const promptLimit = 1500;
 export const directSendKey = "clawcut.sendWithoutAsking";
 
 export type AgentProps = {
+  seekSpeech: (frame: number) => void;
   transcriptAccess?: Pick<TranscriptStatus, "chatgpt" | "openai">;
   sidebarTrigger: ReactNode;
   layoutMenu: ReactNode;
@@ -104,14 +106,22 @@ function requestRoute(
   activeSkill: ReturnType<typeof resolveSkill>["selected"],
   reference?: Asset,
 ) {
-  const extracting = !reference && localExtraction(project, question, selected, activeSkill, batch);
-  const inspecting = !extracting && !explicit && inspectClipIntent(question);
+  const search = explicit ? undefined : transcriptSearch(question);
+  const extracting =
+    !search && !reference && localExtraction(project, question, selected, activeSkill, batch);
+  const inspecting = !search && !extracting && !explicit && inspectClipIntent(question);
   const web =
-    !extracting && !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
+    !search &&
+    !extracting &&
+    !explicit &&
+    !activeSkill?.recipe &&
+    !inspecting &&
+    webIntent(question);
   const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
-  const localOnly = !!extracting || (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
-  const customEdit = !web && videoEditIntent(question);
-  return { extracting, inspecting, web, webChoice, localOnly, customEdit };
+  const localOnly =
+    !!search || !!extracting || (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
+  const customEdit = !search && !web && videoEditIntent(question);
+  return { search, extracting, inspecting, web, webChoice, localOnly, customEdit };
 }
 
 function useRequestContext(
@@ -350,6 +360,7 @@ export function useAgentChat(panel: AgentProps) {
   const [error, setError] = useState("");
   const [referenceId, setReferenceId] = useState<string>();
   const session = useAgentSession({
+    seekSpeech: panel.seekSpeech,
     id,
     review,
     edit,
@@ -437,6 +448,7 @@ export function useAgentChat(panel: AgentProps) {
     composer.current?.focus();
   }
   const waiting =
+    !!intent.search?.error ||
     (!!referenceId && !reference) ||
     providerPending(connection, localOnly, sharing.pending) ||
     unknownSkill ||

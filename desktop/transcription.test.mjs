@@ -3,11 +3,16 @@ import { createActor, SimulatedClock, waitFor } from "xstate";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { accessFor, effectiveAccess, permissions } from "./transcript-access.mjs";
+import {
+  accessFor,
+  effectiveAccess,
+  permissions,
+  findTimelineSpeech,
+} from "./transcript-access.mjs";
 import { transcriptionMachine } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
-import { readSpeech, exportSpeech, progress } from "./transcript-view.mjs";
-import { compile } from "../out/model.js";
+import { readSpeech, exportSpeech, progress, locateSpeech } from "./transcript-view.mjs";
+import { compile, transcriptSearch } from "../out/model.js";
 const asset = { id: "a", frames: 120, audio: true, path: "media/a.wav", kind: "audio" };
 const voice = { id: "v", track: "voice", asset: "a", start: 0, offset: 0, frames: 120 };
 const project = { assets: [asset], clips: [{ track: "video", card: "Demo", frames: 210 }, voice] };
@@ -295,4 +300,107 @@ it("prioritizes audible ranges, persists partial coverage and skips music-only s
   expect(
     readSpeech(context.plan, context.assets, context.cache, { assetId: "a" }).coverage,
   ).toEqual({ done: 3600, total: 7200 });
+});
+
+it("locates spoken words on the current cut and leaves interpretation to the planner", () => {
+  const cut = { ...project, clips: [project.clips[0], { ...voice, start: 60 }] };
+  const plan = compile(cut);
+  const cache = new Map([
+    [
+      "a",
+      {
+        chunks: new Map([
+          [
+            0,
+            [
+              { text: " Before", start: 100, end: 250 },
+              { text: " shipping", start: 500, end: 700 },
+              { text: " day", start: 700, end: 1000 },
+            ],
+          ],
+        ]),
+      },
+    ],
+  ]);
+  const speech = {
+    status: () => ({ revision: "a" }),
+    allowed: () => true,
+    locate: (search) => locateSpeech(plan, cache, search),
+  };
+  const locate = (search) => findTimelineSpeech(speech, "a", "local", { search });
+  expect(locate("shipping day")).toMatchObject({
+    frame: 75,
+    approximate: false,
+    answer: expect.stringContaining("00:00:02:15"),
+  });
+  expect(locate("shiping day")).toMatchObject({ frame: 75, approximate: true });
+  expect(locate("launch")).toMatchObject({ status: "not_found" });
+  expect(transcriptSearch("Transcript: shipping day")).toEqual({ text: "shipping day" });
+  for (const question of [
+    "Find the first occurrence of shipping day",
+    "When did I last say shipping day?",
+    "Jump to the part where I say shipping day",
+  ]) {
+    expect(transcriptSearch(question)).toBeUndefined();
+  }
+});
+
+it("keeps transcript reads and seeks on the same frame after an off-second cut", () => {
+  const plan = compile({
+    ...project,
+    clips: [project.clips[0], { ...voice, start: 1, offset: 3 }],
+  });
+  const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+  // The first word starts at the in-point. Frame 1 rounds to 33 ms, inside frame 0.
+  expect(locateSpeech(plan, cache, "first").frames).toEqual([1]);
+  expect(readSpeech(plan, [asset], cache, { search: "first" }).phrases[0].matchStart).toBe(1);
+});
+
+it("prioritizes exact speech over one edit and never guesses between corrections", () => {
+  const plan = compile(project);
+  const find = (text, search, occurrence = "first") => {
+    const tokens = text.split(" ").map((text, i) => ({ text, start: i * 200, end: i * 200 + 150 }));
+    const cache = new Map([["a", { chunks: new Map([[0, tokens]]) }]]);
+    return findTimelineSpeech(
+      {
+        status: () => ({ revision: "a" }),
+        allowed: () => true,
+        locate: (q) => locateSpeech(plan, cache, q),
+      },
+      "a",
+      "local",
+      { search, occurrence },
+    );
+  };
+  const text = "Testing days. Resting days. Testing days.";
+  expect(find(text, "testing days")).toMatchObject({ frame: 0, approximate: false });
+  expect(find(text, "testing days", "last")).toMatchObject({ frame: 24, approximate: false });
+  expect(find(text, "resting days", "last")).toMatchObject({ frame: 12, approximate: false });
+  expect(find(text, "testign days", "last")).toMatchObject({ frame: 24, approximate: true });
+  expect(find(text, "vesting days")).toMatchObject({ status: "ambiguous" });
+  expect(find(text, "test")).toMatchObject({ status: "not_found" });
+  expect(find(text, "testing day")).toMatchObject({ status: "not_found" });
+  expect(find("123456", "123457")).toMatchObject({ status: "not_found" });
+  expect(find(Array(50).fill("tested").join(" "), "tested", "last").frame).toBe(114);
+});
+
+it("finds speech across a continuous split without bridging cuts or pauses", () => {
+  const left = { ...voice, frames: 12 };
+  const right = { ...voice, id: "right", offset: 12, start: 12, frames: 108 };
+  const find = (patch, start = 500) => {
+    const plan = compile({ ...project, clips: [project.clips[0], left, { ...right, ...patch }] });
+    const words = [
+      { text: " product", start: 100, end: 250 },
+      { text: " launch", start, end: start + 200 },
+      { text: " product launch", start: 2500, end: 3000 },
+    ];
+    const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+    return locateSpeech(plan, cache, "product launch").frames;
+  };
+  expect(find({})).toEqual([3, 75]);
+  expect(find({ start: 13 })).toEqual([76]);
+  expect(find({ offset: 13 })).toEqual([74]);
+  expect(find({ track: "clipAudio" })).toEqual([75]);
+  expect(find({ muted: true })).toEqual([]);
+  expect(find({}, 1500)).toEqual([75]);
 });

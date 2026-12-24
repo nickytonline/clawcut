@@ -18,6 +18,8 @@ async function fixture(t) {
   const status = { revision, shared: false, version: 1 };
   const speech = {
     status: () => status,
+    allowed: (recipient) => recipient === "shared" && status.shared,
+    locate: vi.fn(() => ({ coverage: { done: 900, total: 900 }, frames: [30, 240] })),
     read: vi.fn(() => ({ phrases: [{ text: "sensitive" }] })),
   };
   const session = { id: randomUUID(), speech };
@@ -31,9 +33,17 @@ async function fixture(t) {
     preferredResolution: "4K",
   };
   const updates = transcriptUpdates(() => session);
+  const seek = vi.fn(() => ({ status: state.direct ? "dispatched" : "pending_review" }));
   const bridge = editorBridge(
     () => session,
-    (p) => queueMicrotask(() => bridge.reply(session, p.request, state)),
+    (p) =>
+      queueMicrotask(() =>
+        bridge.reply(
+          session,
+          p.request,
+          p.call.name === "request_action" ? seek(p.call.arguments, p.revision) : state,
+        ),
+      ),
   );
   const home = await fs.mkdtemp(path.join(tmpdir(), "transcript-"));
   const stop = await listenEditor(bridge.call, home, undefined, updates);
@@ -41,7 +51,7 @@ async function fixture(t) {
     stop();
     await fs.rm(home, { recursive: true, force: true });
   });
-  return { home, status, session, updates, speech, revision };
+  return { home, status, session, updates, speech, revision, seek, state };
 }
 
 it("only notifies subscribed clients and checks current transcript access on every read", async (t) => {
@@ -126,5 +136,51 @@ it("acknowledges per-request subscriptions before sending updates and ends on sw
     expect(await next()).toMatchObject({ id: 33, result: { resultType: "complete" } });
   } finally {
     socket.destroy();
+  }
+});
+
+it("locates and seeks through one MCP call, preserving transcript and command permissions", async (t) => {
+  const { home, status, revision, speech, state, seek } = await fixture(t);
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(new StdioClientTransport({ ...testClient, env: { HOME: home } }));
+  try {
+    const locate = async (occurrence) => {
+      await client.callTool({ name: "get_editor_state", arguments: {} });
+      return client.callTool({
+        name: "seek_to_speech",
+        arguments: { revision, search: "release", occurrence },
+      });
+    };
+    expect((await locate("first")).structuredContent.code).toBe("transcript_access_required");
+    expect(speech.locate).not.toHaveBeenCalled();
+    expect(seek).not.toHaveBeenCalled();
+    status.shared = true;
+    expect(JSON.parse((await locate("last")).content[0].text)).toMatchObject({
+      status: "pending_review",
+      frame: 240,
+    });
+    expect(seek).toHaveBeenCalledWith({ action: "seek", frame: 240 }, revision);
+    state.direct = true;
+    expect(JSON.parse((await locate("first")).content[0].text)).toMatchObject({
+      status: "dispatched",
+      frame: 30,
+    });
+    expect(seek).toHaveBeenLastCalledWith({ action: "seek", frame: 30 }, revision);
+    speech.locate.mockReturnValueOnce({
+      coverage: { done: 900, total: 900 },
+      frames: [],
+      ambiguous: true,
+    });
+    expect(JSON.parse((await locate("first")).content[0].text).status).toBe("ambiguous");
+    speech.locate.mockReturnValueOnce({
+      coverage: { done: 450, total: 900 },
+      frames: [30],
+    });
+    expect(JSON.parse((await locate("last")).content[0].text).status).toBe("incomplete");
+    status.revision = randomUUID();
+    expect((await locate("first")).isError).toBe(true);
+    expect(seek).toHaveBeenCalledTimes(2);
+  } finally {
+    await client.close();
   }
 });

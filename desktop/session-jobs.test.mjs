@@ -63,3 +63,18 @@ it("cancels only a turn that has read speech for a revoked recipient", () => {
   expect(next.signal.aborted).toBe(false);
   jobs.close();
 });
+
+it("cancels a pending speech seek only when its timeline revision changes", () => {
+  const jobs = sessionJobs({});
+  const controller = new AbortController();
+  const request = "current";
+  jobs.begin("ASK", { request, controller });
+  jobs.send({ type: "TRANSCRIPT_READ", request, recipient: "local" });
+  jobs.send({ type: "TIMELINE_SYNCED", revision: "a" });
+  jobs.send({ type: "TRANSCRIPT_READ", request, recipient: "local", seekRevision: "a" });
+  jobs.send({ type: "TIMELINE_SYNCED", revision: "a" });
+  expect(controller.signal.aborted).toBe(false);
+  jobs.send({ type: "TIMELINE_SYNCED", revision: "b" });
+  expect(controller.signal.aborted).toBe(true);
+  jobs.close();
+});

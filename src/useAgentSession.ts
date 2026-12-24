@@ -4,7 +4,15 @@ import { sessionId } from "./desktop-ipc";
 import type { DesktopCommands } from "./desktop-ipc";
 import type { AgentReview } from "./agent-review";
 import { sequenceIntent } from "./composition";
-import { apply, conversation, editorReply, mediaJob, projectSchema, visualRecipe } from "./model";
+import {
+  apply,
+  conversation,
+  editorReply,
+  validAction,
+  mediaJob,
+  projectSchema,
+  visualRecipe,
+} from "./model";
 import type { EditorReply, Project } from "./model";
 import { useRequestCancellation } from "./useRequestCancellation";
 
@@ -37,10 +45,11 @@ async function ask({ input, historyRevision }: Question) {
           next: apply(input.project, edits, historyRevision),
         }
       : undefined;
-  return { proposal, sources: web };
+  return { proposal, sources: web, speechFrame: response.speechFrame };
 }
 
 type Options = {
+  seekSpeech: (frame: number) => void;
   id?: string;
   review: AgentReview;
   edit: (project: Project, request: string) => boolean;
@@ -52,6 +61,7 @@ type Options = {
 };
 
 export function useAgentSession({
+  seekSpeech,
   id,
   review,
   edit,
@@ -117,8 +127,22 @@ export function useAgentSession({
       if (review.getSnapshot().context.request !== input.request) {
         return;
       }
-      const { proposal, sources } = result;
+      const { proposal, sources, speechFrame } = result;
       onReply(sources);
+      if (
+        speechFrame !== undefined &&
+        !proposal &&
+        review.getSnapshot().matches({ asking: "running" })
+      ) {
+        if (
+          isCurrent(input.revision) &&
+          validAction(input.project, { action: "seek", frame: speechFrame })
+        ) {
+          seekSpeech(speechFrame);
+        } else {
+          setError("The timeline changed. Search again.");
+        }
+      }
       const placement =
         proposal?.composition && !proposal.composition.reviewOnly && sequenceIntent(input.question);
       if (placement === "append" || placement === "replace") {

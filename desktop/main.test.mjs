@@ -1374,6 +1374,188 @@ it("sends only matching timeline text to the chosen ChatGPT plan model without a
   }
 });
 
+it("answers direct transcript searches locally even after an earlier incorrect answer", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-find-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const revision = crypto.randomUUID();
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    await request("transcriptControl", { event: { type: "SYNC", project, revision, busy: true } });
+    const phrase = "Transcript: release checklist";
+    const ask = async (version, remote = false, question = phrase) => {
+      const history = await request("conversation");
+      return request("ask", {
+        project,
+        question,
+        revision: version,
+        at: 0,
+        chatId: "legacy",
+        request: "find" + history.length,
+        remote,
+        provider: remote ? "chatgpt" : undefined,
+        model: remote ? "gpt-5.5" : "test",
+        prompt: context(project, question, 0, undefined, chatContext(project, history, question)),
+      });
+    };
+    const prior = [
+      {
+        chatId: "legacy",
+        model: "test",
+        question: phrase,
+        answer: "The transcript is unavailable.",
+      },
+    ];
+    await fs.writeFile(path.join(folder, ".clawcut", "conversation.json"), JSON.stringify(prior));
+    shell.ask.mockClear();
+    const set = (recipient, allow) =>
+      request("setTranscriptAccess", { scope: "project", recipient, allow });
+    await set("local", false);
+    expect((await ask(revision)).answer).toContain("Local Ollama agent → Allow");
+    await set("local", true);
+    expect((await ask(revision)).answer).toContain("processed audio");
+    expect((await ask(crypto.randomUUID())).answer).toContain("isn't ready");
+    await set("chatgpt", true);
+    for (const invalid of ["Transcript:", "Transcript: " + "x".repeat(121)]) {
+      await expect(ask(revision, true, invalid)).rejects.toThrow("1 to 120 characters");
+    }
+    expect((await ask(revision, true)).answer).toContain("processed audio");
+    expect((await request("conversation")).at(-1)).toMatchObject({
+      model: "Local transcript",
+      usedTranscript: true,
+    });
+    expect(shell.ask).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["planner", "complete"],
+  ["literal", "complete"],
+  ["planner", "revoke"],
+  ["literal", "revoke"],
+  ["planner", "stop"],
+  ["literal", "stop"],
+  ["planner", "edit"],
+])("seeks only after committing the speech reply (%s, %s)", async (route, action) => {
+  const literal = route === "literal";
+  const recipient = literal ? "chatgpt" : "local";
+  const write = fs.writeFile;
+  const writes = vi.spyOn(fs, "writeFile");
+  const transcription = await import("./transcription.mjs");
+  const start = transcription.startTranscription;
+  const cached = vi.spyOn(transcription, "startTranscription").mockImplementation((input, notify) =>
+    start(
+      {
+        ...input,
+        store: {
+          load: async () => [
+            [
+              0,
+              [
+                { text: " Product launch", start: 500, end: 1200 },
+                { text: " Product launch", start: 8200, end: 9100 },
+              ],
+            ],
+          ],
+        },
+      },
+      notify,
+    ),
+  );
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-spoken-"));
+  try {
+    await import("./main.mjs");
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const project = sample();
+    await fs.writeFile(path.join(folder, project.assets[4].path), "synthetic");
+    const revision = crypto.randomUUID();
+    await request("setTranscriptAccess", { scope: "project", recipient, allow: true });
+    // Start the queued cache read without waiting out the transcription debounce.
+    vi.useFakeTimers();
+    try {
+      await request("transcriptControl", {
+        event: { type: "SYNC", project, revision, busy: false },
+      });
+      vi.advanceTimersToNextTimer();
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(
+      () =>
+        expect(
+          shell.send.mock.calls.some(
+            ([name, data]) =>
+              name === "transcript-update" && data.id === id && data.status.status === "complete",
+          ),
+        ).toBe(true),
+      { timeout: 5000 },
+    );
+    shell.ask.mockClear();
+    if (!literal) {
+      shell.ask.mockResolvedValueOnce({
+        agentCall: {
+          tool: "media__seek_to_speech",
+          arguments: { search: "product launch", occurrence: "last" },
+        },
+      });
+    }
+    const question = literal
+      ? "Transcript: product launch"
+      : "Can you take me back to the final mention of product launch?";
+    const answer = literal ? "Found at 00:00:00:15." : "Found at 00:00:08:06.";
+    let staged;
+    writes.mockImplementation(async (file, data, options) => {
+      await write(file, data, options);
+      if (typeof data === "string" && data.includes(answer)) {
+        staged = file;
+        if (action === "revoke") {
+          await request("setTranscriptAccess", { scope: "project", recipient, allow: false });
+        } else if (action === "stop") {
+          await request("cancelAsk", { request: "seek" });
+        } else if (action === "edit") {
+          await request("transcriptControl", {
+            event: { type: "SYNC", project, revision: crypto.randomUUID(), busy: true },
+          });
+        }
+      }
+    });
+    const result = await request("ask", {
+      question,
+      project,
+      revision,
+      at: 0,
+      model: literal ? "gpt-5.5" : "test",
+      remote: literal,
+      provider: literal ? recipient : undefined,
+      chatId: "legacy",
+      request: "seek",
+      prompt: context(project, question, 0),
+    });
+    expect(shell.ask).toHaveBeenCalledTimes(literal ? 0 : 1);
+    expect(staged).toBeDefined();
+    if (action === "complete") {
+      expect(result).toEqual({ speechFrame: literal ? 15 : 246, answer, edits: [] });
+      const history = await request("conversation");
+      expect(history.at(-1)).toMatchObject({ answer, usedTranscript: true });
+      expect(history.at(-1).review).toBeUndefined();
+    } else {
+      expect(result).toEqual({ cancelled: true });
+      expect(await request("conversation")).toEqual([]);
+    }
+    await expect(fs.stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    writes.mockRestore();
+    cached.mockRestore();
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("routes transcript requests by the selected provider and omits the reply on later turns", async () => {
   await import("./main.mjs");
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-speech-routing-"));
@@ -1383,7 +1565,7 @@ it("routes transcript requests by the selected provider and omits the reply on l
     const request = (action, data) => shell.request(shell.event, action, { id, ...data });
     const revision = crypto.randomUUID();
     await request("transcriptControl", { event: { type: "SYNC", project, revision, busy: false } });
-    const question = "Where did I mention deployment?";
+    const question = "Which recording discusses deployment?";
     const ask = async (provider, model, answer) => {
       const history = await request("conversation");
       if (provider === "chatgpt") {

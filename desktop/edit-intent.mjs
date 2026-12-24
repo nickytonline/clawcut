@@ -114,6 +114,23 @@ export function requestedEdits(options, edits) {
   );
 }
 
+// A phrase in the question identifies a target, but an explicit restriction
+// on moving the playhead also applies to planner-selected speech tools.
+export function navigationBlocked(question) {
+  const text = question.toLowerCase().replaceAll("’", "'").replaceAll(/\s+/g, " ");
+  return (
+    /\b(?:read[ -]only|what if|just explain|only explain|(?:just|only) (?:count|summarize))\b/.test(
+      text,
+    ) ||
+    /\b(?:don't|do not|never|without|avoid|no|not) (?:please )?(?:mov(?:e|ing)|jump(?:ing)?|seek(?:ing)?|navigat(?:e|ing)|navigation|reposition(?:ing)?|go(?:ing)? to)\b/.test(
+      text,
+    ) ||
+    /\b(?:leave|keep) (?:the |my )?playhead (?:alone|still|unchanged|in place|where it is|as is)\b/.test(
+      text,
+    )
+  );
+}
+
 export function requestedAction(question, action) {
   const text = question
     .trim()
@@ -124,7 +141,7 @@ export function requestedAction(question, action) {
   }
   const verb = /^[a-z]+/.exec(text)?.[0];
   if (action === "seek") {
-    return /^(?:seek|jump|go to)\b/.test(text);
+    return !navigationBlocked(text) && /^(?:seek|jump|go to)\b/.test(text);
   }
   if (action === "import") {
     return /^import\b/.test(text) && !text.includes("://");

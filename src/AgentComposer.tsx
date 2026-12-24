@@ -118,7 +118,15 @@ function ComposerStatus(chat: Chat) {
 
 function SharingSummary(chat: Chat) {
   const { remote, unavailable, destination, shareSpeech } = chat.connection;
-  const { localOnly, webChoice, composing, memory } = chat.intent;
+  const { localOnly, webChoice, composing, memory, search } = chat.intent;
+  if (search) {
+    return (
+      <p role="status" className="mb-2 text-xs text-(--secondary)">
+        {search.error ?? `Jump to the first spoken “${search.text}” on this timeline.`} No model
+        request.
+      </p>
+    );
+  }
   const { notify, shareNames, sharing } = chat.disclosure;
 
   return (

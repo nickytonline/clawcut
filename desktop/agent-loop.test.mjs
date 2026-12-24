@@ -439,3 +439,29 @@ it("checks Ollama and MCP independently on each read of cached speech", async (t
     }
   }
 });
+
+it("lets the planner extract a spoken phrase and order, never a model-supplied frame", async () => {
+  const target = { search: "product launch", occurrence: "last" };
+  const f = fixture("Take me back to the final time I said Product Launch", [
+    call("seek_to_speech", target),
+  ]);
+  expect(await f.run()).toEqual({ speechSearch: target });
+  expect(f.ask).toHaveBeenCalledOnce();
+  const other = fixture("Summarize the intro", [call("seek_to_speech", target)]);
+  expect(await other.run()).not.toHaveProperty("speechSearch");
+  expect(
+    agentCall.safeParse(call("seek_to_speech", { ...target, frame: 10 }).agentCall).success,
+  ).toBe(false);
+});
+
+it.each([
+  "How often do I say product launch? Do not move the playhead.",
+  "Find product launch without jumping there.",
+  "Read-only: find product launch.",
+  "Where do I say product launch? Don’t seek.",
+  "Find product launch but leave the playhead where it is.",
+])("rejects a planner seek contrary to the current request: %s", async (question) => {
+  const f = fixture(question, [call("seek_to_speech", { search: "product launch" })]);
+  expect(await f.run()).toMatchObject({ edits: [] });
+  expect(f.ask).toHaveBeenCalledOnce();
+});

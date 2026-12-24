@@ -2,7 +2,14 @@ import { assign, createActor, fromPromise, setup } from "xstate";
 import { blockedTranscriptAccess } from "../out/device-settings.js";
 import { compile } from "../out/model.js";
 import { chunkFrames, contentKey, fingerprint, timedWords } from "./transcript-engine.mjs";
-import { audible, exportSpeech, progress, readSpeech, sources } from "./transcript-view.mjs";
+import {
+  audible,
+  exportSpeech,
+  progress,
+  readSpeech,
+  sources,
+  locateSpeech,
+} from "./transcript-view.mjs";
 
 // Finish audible ranges across all sources before filling in unused takes.
 // Missing Whisper still allows previously indexed recordings to be restored.
@@ -265,16 +272,24 @@ export function startTranscription(input, notify) {
   // Remote provider choices are for the editor only, not the public MCP status.
   actor.subscribe(({ context }) => notify({ ...status(), ...context.access }));
   actor.start();
+  function authorized(recipient, revision) {
+    const c = snapshot().context;
+    if (c.revision !== revision || (recipient !== "editor" && c.access[recipient] !== true)) {
+      throw Error("Transcript access unavailable.");
+    }
+    return c;
+  }
   return {
     send: (event) => actor.send(event),
     stop: () => actor.stop(),
     status,
     allowed: (recipient) => snapshot().context.access[recipient] === true,
+    locate(search, recipient, revision) {
+      const c = authorized(recipient, revision);
+      return locateSpeech(c.plan, c.cache, search);
+    },
     read(args, recipient, revision) {
-      const c = snapshot().context;
-      if (c.revision !== revision || (recipient !== "editor" && c.access[recipient] !== true)) {
-        throw Error("Transcript access unavailable.");
-      }
+      const c = authorized(recipient, revision);
       return { ...readSpeech(c.plan, c.assets, c.cache, args), revision, version: c.version };
     },
     async export(plan) {

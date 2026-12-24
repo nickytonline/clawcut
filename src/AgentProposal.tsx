@@ -218,7 +218,9 @@ function ApplyProposal(chat: ProposalProps) {
           }
         }}
       >
-        Run command
+        {proposal.command.action === "seek" && proposal.command.frame !== undefined
+          ? "Go to " + time(proposal.command.frame)
+          : "Run command"}
       </button>
     );
   }
