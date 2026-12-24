@@ -46,39 +46,46 @@ it("shows both defaults, applies project choices and restores inheritance", asyn
     );
     await wait();
   }
+  const clients = () =>
+    el.querySelector<HTMLSelectElement>('select[aria-label="Local MCP clients"]')!;
+  async function choose(value: string) {
+    await act(async () => {
+      clients().value = value;
+      clients().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait();
+    expect(clients().value).toBe(value);
+  }
   try {
     await show();
-    const checkboxes = el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    expect([...checkboxes].map((c) => c.checked)).toEqual([false, false]);
-    await act(async () => checkboxes[1].click());
-    await wait();
+    const controls = el.querySelectorAll("select");
+    expect([...controls].map((control) => control.value)).toEqual(["block", "block"]);
+    for (const control of controls) {
+      expect([...control.options].map((option) => option.text)).toEqual(["Allow", "Block"]);
+    }
+    await choose("allow");
     expect(invoke).toHaveBeenCalledWith("setTranscriptAccess", {
       scope: "global",
       recipient: "shared",
       allow: true,
     });
-    expect([...checkboxes].map((c) => c.checked)).toEqual([false, true]);
+    expect(controls[0].value).toBe("block");
     await show("demo");
-    const clients = el.querySelector<HTMLSelectElement>('select[aria-label="Local MCP clients"]')!;
-    expect(clients.selectedOptions[0].textContent).toContain("Use global default (Allow)");
+    expect(clients().selectedOptions[0].textContent).toBe("Use global default (Allow)");
     for (const [value, allow] of [
       ["block", false],
       ["allow", true],
       ["inherit", null],
     ] as const) {
-      await act(async () => {
-        clients.value = value;
-        clients.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      await wait();
+      await choose(value);
       expect(invoke).toHaveBeenLastCalledWith("setTranscriptAccess", {
         id: "demo",
         scope: "project",
         recipient: "shared",
         allow,
       });
-      expect(clients.value).toBe(value);
     }
+    expect(clients().selectedOptions[0].textContent).toBe("Use global default (Allow)");
   } finally {
     await act(async () => root.unmount());
     client.clear();

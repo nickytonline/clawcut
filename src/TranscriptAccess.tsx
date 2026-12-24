@@ -57,8 +57,8 @@ export function TranscriptAccess({
         <div className="grid gap-2 sm:grid-cols-2">
           {recipients.map(([recipient, label]) => {
             const allowed = data.defaults[recipient];
-            const override = data.overrides[recipient];
-            return id ? (
+            const selected = id ? data.overrides[recipient] : allowed;
+            return (
               <label key={recipient} className="grid min-w-0 gap-1">
                 <span aria-live="polite">
                   {label}
@@ -68,35 +68,30 @@ export function TranscriptAccess({
                   className="w-full min-w-0"
                   aria-label={label}
                   disabled={change.isPending}
-                  value={override === undefined ? "inherit" : override ? "allow" : "block"}
-                  onChange={(event) =>
-                    change.mutate({
-                      scope: "project",
-                      id,
-                      recipient,
-                      allow:
-                        event.target.value === "inherit" ? null : event.target.value === "allow",
-                    })
-                  }
+                  value={selected === undefined ? "inherit" : selected ? "allow" : "block"}
+                  onChange={(event) => {
+                    const choice = event.target.value;
+                    const allow = choice === "allow";
+                    change.mutate(
+                      id
+                        ? {
+                            scope: "project",
+                            id,
+                            recipient,
+                            allow: choice === "inherit" ? null : allow,
+                          }
+                        : { scope: "global", recipient, allow },
+                    );
+                  }}
                 >
-                  <option value="inherit">
-                    Use global default ({allowed ? "Allow" : "Block"})
-                  </option>
+                  {id && (
+                    <option value="inherit">
+                      Use global default ({allowed ? "Allow" : "Block"})
+                    </option>
+                  )}
                   <option value="allow">Allow</option>
                   <option value="block">Block</option>
                 </select>
-              </label>
-            ) : (
-              <label key={recipient} className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={allowed}
-                  disabled={change.isPending}
-                  onChange={(event) =>
-                    change.mutate({ scope: "global", recipient, allow: event.target.checked })
-                  }
-                />
-                {label}
               </label>
             );
           })}
