@@ -135,6 +135,33 @@ projects.
 
 Run live evaluations locally on a machine with enough memory for the model.
 
+### Local planner evals
+
+Run `mise exec -- npm run eval:planner` with Ollama running and
+`qwen3:14b` installed. This opt-in comparison sends synthetic requests to
+local Ollama only. It runs outside CI and never downloads a model, opens a
+project or executes a proposed edit.
+
+The first suite scores individual decisions and resolves speech targets
+against a synthetic trimmed timeline. The second checks two-step edits.
+The broker supplies Media metadata or a transcript after the expected
+read. The next decision must propose the requested sequence or the
+combined trim and mute. Scoring stops before dispatching any proposal.
+A wrong decision fails the case without a retry.
+
+Each suite reports correct tool choices, full checks passed, median and
+p95 elapsed time. A two-step case needs both tools in order. Check the
+full score for correct ranges, clip IDs and audio choices. Timing includes
+local inference and validation, including failed attempts. It excludes
+the desktop UI and OpenShell. Run with an idle machine for comparisons.
+
+- `CLAWCUT_EVAL_MODEL` selects another installed local model.
+- `CLAWCUT_EVAL_REASONING` accepts `compare` (default), `default` (omit
+  the effort override) or `none` (request no extended reasoning).
+- `CLAWCUT_EVAL_RUNS` repeats each case 1–20 times. Use multiple runs
+  for latency estimates. With fewer than 20 samples, p95 is the slowest
+  observation.
+
 ## OpenShell integration tests
 
 With Docker, OpenShell and the [agent image](docs/openclaw.md#openshell-setup) ready, run
