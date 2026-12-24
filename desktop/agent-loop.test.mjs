@@ -327,6 +327,20 @@ it("looks up clip IDs on the timeline and reports the matched word's timecode", 
   });
 });
 
+it.each([{ start: 700 }, { end: 300 }, { start: 600 }, { end: 360 }])(
+  "skips the transcript read when %j has no overlap with the requested clip",
+  async (range) => {
+    const f = fixture("What was said in the clip?", [
+      call("get_transcript", { assetId: "c1", ...range }),
+      { answer: "Done", edits: [] },
+    ]);
+    const transcript = vi.fn();
+    await f.run({ transcript, transcriptStatus: () => ({ available: true }) });
+    expect(transcript).not.toHaveBeenCalled();
+    expect(JSON.parse(f.ask.mock.calls[1][0]).observations[0].result.error).toContain("range");
+  },
+);
+
 it("distinguishes invalid IDs, missing revisions and failed reads from denied permission", async () => {
   const f = fixture("Find a word", [
     call("get_transcript", { assetId: "unknown" }),

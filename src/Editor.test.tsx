@@ -1477,8 +1477,14 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     .mockResolvedValueOnce(100)
     .mockResolvedValueOnce(200)
     .mockResolvedValue(300);
-  const invoke = vi.fn(async (action: string, data?: { choice?: string; enabled?: boolean }) => {
+  let revision = "";
+  const onTranscript = vi.fn((_receive: (message: unknown) => void) => () => {});
+  type Input = { choice?: string; enabled?: boolean; event?: { revision: string } };
+  const invoke = vi.fn(async (action: string, data?: Input) => {
     switch (action) {
+      case "transcriptControl":
+        revision = data?.event?.revision ?? "";
+        return;
       case "mediaNameSharing":
         return false;
       case "setMediaNameSharing":
@@ -1514,6 +1520,7 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
   let dispatch: (action: string) => void = vi.fn();
   vi.stubGlobal("desktop", {
     invoke,
+    onTranscript,
     listen: (fn: typeof dispatch) => {
       dispatch = fn;
       return () => {};
@@ -1634,6 +1641,33 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     expect(el.querySelector(".composer input[type=checkbox]")).toBeNull();
     await act(async () => sharing().click());
     expect(el.querySelector("dialog")?.textContent).toContain("clip timings");
+    const disclosure = () => el.querySelector("dialog")?.textContent;
+    expect(disclosure()).toContain("Checking transcript access");
+    expect(disclosure()).not.toContain("Transcript access is off");
+    for (const chatgpt of [false, true]) {
+      await act(async () => {
+        onTranscript.mock.calls.at(-1)![0]({
+          id: "saved",
+          status: {
+            revision,
+            chatgpt,
+            status: "complete",
+            version: 1,
+            paused: false,
+            shared: false,
+            local: true,
+            done: 90,
+            total: 90,
+            sources: 1,
+            ready: 1,
+          },
+        });
+      });
+      await settle();
+      expect(disclosure()).toContain(
+        chatgpt ? "Transcript access is on" : "Transcript access is off",
+      );
+    }
     const direct = () => el.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
     expect(direct().checked).toBe(true);
     const scope = () => el.querySelector<HTMLSelectElement>("dialog select")!;

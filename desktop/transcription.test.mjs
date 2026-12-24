@@ -167,6 +167,10 @@ it("maps repeated words through actual audible ranges and excludes music and mut
   expect(result.phrases.map((p) => p.start)).toEqual([3, 135]);
   expect(result.phrases.map((p) => p.matchStart)).toEqual([45, 135]);
   expect(readSpeech(plan, [asset], cache, { search: "second", end: 45 }).phrases).toEqual([]);
+  // A phrase spans both boundaries, but the requested interval contains no frames.
+  for (const end of [18, 20]) {
+    expect(readSpeech(plan, [asset], cache, { start: 20, end }).phrases).toEqual([]);
+  }
   expect(result.coverage).toEqual({ done: 210, total: 210 });
   expect(readSpeech(plan, [asset], cache, { assetId: "a" }).phrases).toHaveLength(1);
   expect(() => readSpeech(plan, [asset], cache, { assetId: "other" })).toThrow();

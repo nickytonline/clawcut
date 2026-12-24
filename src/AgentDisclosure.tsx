@@ -13,9 +13,11 @@ function ToolSharing({ shareSpeech }: Pick<Chat["connection"], "shareSpeech">) {
         metadata for that library.
       </p>
       <p>
-        {shareSpeech
-          ? "Transcript access is on. This provider can request speech text and timings, including unused takes."
-          : "Transcript access is off for this provider."}{" "}
+        {shareSpeech === undefined
+          ? "Checking transcript access…"
+          : shareSpeech
+            ? "Transcript access is on. This provider can request speech text and timings, including unused takes."
+            : "Transcript access is off for this provider."}{" "}
         Change it in Project Settings → Transcript access.
       </p>
       <p>Footage, audio, on-screen OCR text, file paths and Global asset names stay local.</p>

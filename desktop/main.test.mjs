@@ -1444,6 +1444,76 @@ it("routes transcript requests by the selected provider and omits the reply on l
   }
 });
 
+it.each(["revoke access", "cancel request"])(
+  "discards the staged transcript reply when interrupted during history write (%s)",
+  async (action) => {
+    const { app } = await import("electron");
+    await import("./main.mjs");
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-speech-cancel-"));
+    const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+    const folder = path.join(dir, "project");
+    const write = fs.writeFile;
+    const writes = vi.spyOn(fs, "writeFile");
+    try {
+      await fs.mkdir(folder);
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id, project } = await shell.request(shell.event, "new");
+      const request = (name, data) => shell.request(shell.event, name, { id, ...data });
+      const revision = crypto.randomUUID();
+      await request("transcriptControl", {
+        event: { type: "SYNC", project, revision, busy: false },
+      });
+      const history = path.join(folder, ".clawcut");
+      const files = () =>
+        fs.readdir(history).then((names) => names.filter((name) => name.endsWith(".json")).sort());
+      const before = await files();
+      const answer = "Staged speech reply";
+      const question = "Which recording discusses deployment?";
+      shell.ask
+        .mockResolvedValueOnce({
+          agentCall: { tool: "media__get_transcript", arguments: { search: "deployment" } },
+        })
+        .mockResolvedValueOnce({ answer, edits: [] });
+      writes.mockImplementation(async (file, data, options) => {
+        await write(file, data, options);
+        if (
+          typeof data === "string" &&
+          data.includes(answer) &&
+          data.includes('"usedTranscript"')
+        ) {
+          if (action === "revoke access") {
+            await request("setTranscriptAccess", {
+              scope: "project",
+              recipient: "local",
+              allow: false,
+            });
+          } else {
+            await request("cancelAsk", { request: "staged" });
+          }
+        }
+      });
+      const result = await request("ask", {
+        question,
+        project,
+        revision,
+        model: "test",
+        remote: false,
+        chatId: "legacy",
+        at: 0,
+        request: "staged",
+        prompt: context(project, question, 0),
+      });
+      expect(result).toEqual({ cancelled: true });
+      expect(await request("conversation")).toEqual([]);
+      expect(await files()).toEqual(before);
+    } finally {
+      writes.mockRestore();
+      paths.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 it("preserves the saved permissions if a change adds an undeclared field", async () => {
   const { app } = await import("electron");
   const access = await import("./transcript-access.mjs");

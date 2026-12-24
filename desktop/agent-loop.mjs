@@ -230,6 +230,10 @@ export async function runEditorAgent(
         query.start = Math.max(clip.start, args.start ?? 0);
         query.end = Math.min(clip.start + clip.frames, args.end ?? Infinity);
       }
+      if (query.end !== undefined && (query.start ?? 0) >= query.end) {
+        remember(name, { error: "Empty transcript range. Check the start and end frames." });
+        continue;
+      }
       try {
         const result = transcript(query);
         remember(name, {

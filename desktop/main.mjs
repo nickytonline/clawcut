@@ -8,6 +8,7 @@ import { sessionJobs } from "./session-jobs.mjs";
 import { chatgptModels, chatgptSetupStatus } from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
+import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { localExtraction, audioProposal } from "../out/audio.js";
@@ -833,7 +834,7 @@ async function webTurn(
     }
   }
   current();
-  await updateMessages(s, (history) => [
+  const appendReply = (history) => [
     ...history.slice(-99),
     {
       chatId: chat,
@@ -845,7 +846,8 @@ async function webTurn(
         ? { request, outcome: "unapplied", changes: [{ description: "Add web asset to Media" }] }
         : undefined,
     },
-  ]);
+  ];
+  await updateMessages(s, appendReply, signal);
   current();
   log.record(
     "Clawcut",
@@ -935,13 +937,23 @@ async function messages(s) {
 
 // A review (including Undo or Redo) can arrive while a model is working.
 // Serialize the read-modify-write so neither update drops the other.
-function updateMessages(s, update) {
+function updateMessages(s, update, signal) {
   const result = (s.historyWrite ?? Promise.resolve()).then(async () => {
+    signal?.throwIfAborted();
     const next = conversation.parse(update(await messages(s)));
     const directory = await inside(s.root, ".clawcut");
     const temp = path.join(directory, randomUUID() + ".json");
-    await fs.writeFile(temp, JSON.stringify(next, null, 2), { flag: "wx", mode: 0o600 });
-    await fs.rename(temp, path.join(directory, "conversation.json"));
+    try {
+      await fs.writeFile(temp, JSON.stringify(next, null, 2), { flag: "wx", mode: 0o600, signal });
+      // Keep the final cancellation check and atomic rename in one event-loop turn.
+      signal?.throwIfAborted();
+      renameSync(temp, path.join(directory, "conversation.json"));
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        await fs.unlink(temp).catch(() => {});
+      }
+      throw error;
+    }
   });
   s.historyWrite = result.catch(() => {});
   return result;
@@ -2337,7 +2349,7 @@ async function request(event, action, data) {
       if (image) {
         changes.push({ description: "Add image to assets" });
       }
-      await updateMessages(s, (history) => [
+      const appendReply = (history) => [
         ...history.slice(-99),
         {
           chatId: chat,
@@ -2365,7 +2377,9 @@ async function request(event, action, data) {
               }
             : undefined,
         },
-      ]);
+      ];
+      await updateMessages(s, appendReply, controller.signal);
+      controller.signal.throwIfAborted();
       const summary =
         jobStarted !== undefined
           ? "Media job returned"

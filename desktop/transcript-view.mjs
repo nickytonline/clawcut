@@ -163,6 +163,9 @@ export function readSpeech(plan, assets, cache, input) {
   const clips = asset
     ? [{ asset: assetId, offset: 0, start: 0, frames: asset.frames }]
     : audible(plan);
+  if (start >= end) {
+    return { coverage: coverage(clips, cache), untrusted: true, phrases: [] };
+  }
   const phrases = [];
   for (const c of clips) {
     let phrase;
