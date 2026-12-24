@@ -11,7 +11,12 @@ import { whisperEngine } from "./transcript-engine.mjs";
 import { transcriptUpdates } from "./transcript-updates.mjs";
 import { readMetadata } from "./read-metadata.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
-import { chatgptModels, chatgptSetupStatus } from "./chatgpt.mjs";
+import {
+  chatgptModels,
+  chatgptSetupStatus,
+  warmChatGPTProfile,
+  forgetChatGPTProfile,
+} from "./chatgpt.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import { renameSync } from "node:fs";
@@ -1455,8 +1460,13 @@ async function request(event, action, data) {
     case "cancelAsk":
       sessionJobs(s).send({ type: "CANCEL_ASK", request: data.request });
       return;
-    case "chatgptModels":
-      return chatgptModels(s.root);
+    case "chatgptModels": {
+      const models = await chatgptModels(s.root);
+      if (models.length && (await readSettings()).modelChoice?.startsWith("@chatgpt/")) {
+        warmChatGPTProfile();
+      }
+      return models;
+    }
     case "chatgptSetupStatus":
       return chatgptSetupStatus(s.root, z.number().int().nonnegative().parse(data.since));
     case "connectChatGPT": {
@@ -1485,6 +1495,7 @@ async function request(event, action, data) {
       if (consent.response !== 1 || session !== s) {
         return null;
       }
+      forgetChatGPTProfile();
       const since = Date.now();
       if (await shell.openPath(script)) {
         throw Error("Run npm run setup:chatgpt in a terminal.");
@@ -1598,6 +1609,9 @@ async function request(event, action, data) {
     case "chooseModel": {
       const { choice: modelChoice } = settingInputs.chooseModel.parse(data);
       await updateSettings({ modelChoice });
+      if (modelChoice.startsWith("@chatgpt/") && (await chatgptModels(s.root)).length) {
+        warmChatGPTProfile();
+      }
       return modelChoice;
     }
     case "models":

@@ -203,6 +203,8 @@ function buildRequest({ prompt, input }, model, remote, planner) {
         { role: "user", content: prompt },
       ],
       stream: false,
+      // Qwen3 can still spend hundreds of tokens reasoning despite /no_think.
+      ...(!remote && model.startsWith("qwen3:") ? { reasoning_effort: "none" } : null),
       ...(remote === "chatgpt"
         ? null
         : { response_format: { type: "json_object" }, temperature: 0 }),
@@ -507,7 +509,10 @@ function relay(request, remote, token, localModel, broker, signal, log) {
         " did not respond within " +
         timeout / 1000 +
         " seconds. Retry or choose another model."
-      : provider + " could not complete the request. Check the connection or choose another model.";
+      : remote === "chatgpt"
+        ? "ChatGPT could not complete the request. Check your connection or sign in again in Agent Settings → Models → OpenAI."
+        : provider +
+          " could not complete the request. Check the connection or choose another model.";
     log?.record(provider, "model.failed", message, { durationMs }, "error");
     return Error(message);
   }

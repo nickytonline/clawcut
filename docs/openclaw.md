@@ -392,6 +392,13 @@ This helper cannot run an agent turn or call tools. The project agent
 still runs inside OpenShell. **OpenAI API** is a separate, API-key-billed
 choice. Clawcut never switches from your plan to API billing automatically.
 
+With ChatGPT selected, the desktop checks the dedicated OAuth profile in
+the background. It reuses a successful check in memory for up to five
+minutes while local account files stay unchanged. The cache holds no
+credentials. Reconnecting or a failed inference clears the check. If your
+session expired, sign in again in Agent Settings → Models → OpenAI and
+resend your request.
+
 ## What the agent can access
 
 - Each open project gets its own local OpenShell sandbox.

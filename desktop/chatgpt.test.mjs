@@ -1,7 +1,11 @@
-import { it, expect, vi } from "vite-plus/test";
+import { it, expect, vi, describe, afterEach } from "vite-plus/test";
 import fs from "node:fs/promises";
 import {
   catalog,
+  forgetChatGPTProfile,
+  hasChatGPTProfile,
+  warmChatGPTProfile,
+  verifyChatGPTProfile,
   chatgpt,
   chatgptSetupStatus,
   inventory,
@@ -101,4 +105,122 @@ it("requires fresh setup results even when reconnecting to the same models", asy
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+function files() {
+  const stat = { isFile: () => true, ctimeNs: 1n };
+  vi.spyOn(fs, "lstat").mockImplementation(async () => stat);
+  return stat;
+}
+
+describe("ChatGPT profile verification", () => {
+  const valid = { profiles: [{ id: profile, provider: "openai", type: "oauth" }] };
+  const stdin = { on: vi.fn(), end: vi.fn() };
+  function respond(data = valid) {
+    execFile.mockImplementationOnce((node, args, options, done) => {
+      done(null, JSON.stringify(data));
+      return { stdin };
+    });
+  }
+  afterEach(() => {
+    forgetChatGPTProfile();
+    execFile.mockReset();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  it("reuses only a successful check for five minutes and checks setup independently", async () => {
+    vi.useFakeTimers();
+    files();
+    respond();
+    respond();
+    respond({ profiles: [] });
+    respond();
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    vi.advanceTimersByTime(299_999);
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    expect(execFile).toHaveBeenCalledOnce();
+    await expect(verifyChatGPTProfile()).resolves.toBe(true);
+    vi.advanceTimersByTime(1);
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    expect(execFile).toHaveBeenCalledTimes(4);
+  });
+  it("checks a replaced profile store before use and refuses an API key", async () => {
+    const stat = files();
+    respond();
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    stat.ctimeNs++;
+    respond({ profiles: [{ ...valid.profiles[0], type: "api_key" }] });
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+    expect(execFile).toHaveBeenCalledTimes(2);
+  });
+  it("checks every time on an unknown store layout", async () => {
+    vi.spyOn(fs, "lstat").mockRejectedValue(Error("unavailable"));
+    respond();
+    respond({ profiles: [] });
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+  });
+  it("shares a warmup and lets one caller cancel while another waits", async () => {
+    files();
+    let finish;
+    execFile.mockImplementationOnce((node, args, options, done) => {
+      finish = () => done(null, JSON.stringify(valid));
+      return { stdin };
+    });
+    warmChatGPTProfile();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const stop = new AbortController();
+    const first = hasChatGPTProfile(stop.signal);
+    const second = hasChatGPTProfile();
+    stop.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    finish();
+    await expect(second).resolves.toBe(true);
+    expect(execFile).toHaveBeenCalledOnce();
+  });
+  it("does not authorize with a result from before a sign-out during the check", async () => {
+    const stat = files();
+    execFile.mockImplementationOnce((node, args, options, done) => {
+      stat.ctimeNs++;
+      done(null, JSON.stringify(valid));
+      return { stdin };
+    });
+    respond({ profiles: [] });
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+  });
+  it("rechecks cached success when reconnect clears it during the final file check", async () => {
+    const stat = files();
+    respond();
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    let reads = 0;
+    fs.lstat.mockImplementation(async (file) => {
+      if (file === inventory && ++reads === 2) {
+        forgetChatGPTProfile();
+      }
+      return stat;
+    });
+    respond({ profiles: [] });
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+    expect(execFile).toHaveBeenCalledTimes(2);
+  });
+  it("drops verification on inference failure without retrying on an API key", async () => {
+    files();
+    vi.stubEnv("OPENAI_API_KEY", "other-billing-route");
+    try {
+      respond();
+      await expect(hasChatGPTProfile()).resolves.toBe(true);
+      execFile.mockImplementationOnce((node, args, options, done) => {
+        done(Error("session expired"));
+        return { stdin };
+      });
+      await expect(chatgpt(selected, "instructions", "question")).rejects.toThrow("sign in again");
+      expect(execFile.mock.lastCall[2].env).not.toHaveProperty("OPENAI_API_KEY");
+      respond({ profiles: [] });
+      await expect(hasChatGPTProfile()).resolves.toBe(false);
+      expect(execFile).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

@@ -10,7 +10,7 @@ import {
   profile,
   runtime,
   setupFailure,
-  hasChatGPTProfile,
+  verifyChatGPTProfile,
   version,
 } from "./chatgpt.mjs";
 
@@ -46,7 +46,7 @@ const login = async () => {
       stdio: "inherit",
     },
   );
-  if (!(await hasChatGPTProfile())) {
+  if (!(await verifyChatGPTProfile())) {
     throw Error("ChatGPT sign-in did not complete.");
   }
 };
@@ -102,7 +102,7 @@ async function connect() {
         }
       },
     );
-  const known = await hasChatGPTProfile();
+  const known = await verifyChatGPTProfile();
   // The renderer only advertises models verified by the latest successful setup.
   await fs.writeFile(inventory, "[]", { mode: 0o600 });
   if (!known) {
