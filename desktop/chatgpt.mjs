@@ -93,8 +93,10 @@ async function profileRevision() {
 
 const profiles = new QueryClient();
 const lifetime = 5 * 60_000;
+let profileGeneration = 0;
 
 export function forgetChatGPTProfile() {
+  profileGeneration++;
   profiles.clear();
 }
 
@@ -107,6 +109,7 @@ export async function hasChatGPTProfile(signal) {
   }
   // Share a background check with a concurrent send. Stopping a turn cancels
   // its wait without letting it send a prompt or cancelling other callers.
+  const generation = profileGeneration;
   const check = profiles.fetchQuery({
     queryKey: ["chatgpt-profile", revision],
     staleTime: (query) => (query.state.data === true ? lifetime : 0),
@@ -122,11 +125,18 @@ export async function hasChatGPTProfile(signal) {
     if (!valid) {
       return false;
     }
-    if ((await profileRevision()) !== revision) {
-      forgetChatGPTProfile();
-      return await verifyChatGPTProfile(signal);
-    }
+    const current = await profileRevision();
     signal?.throwIfAborted();
+    // Reconnect or failed inference can clear a resolved query without changing any files.
+    if (generation === profileGeneration && current !== revision) {
+      forgetChatGPTProfile();
+    }
+    if (generation !== profileGeneration) {
+      const retryGeneration = profileGeneration;
+      const fresh = await verifyChatGPTProfile(signal);
+      signal?.throwIfAborted();
+      return fresh && retryGeneration === profileGeneration;
+    }
     return true;
   } finally {
     listener?.[Symbol.dispose]();

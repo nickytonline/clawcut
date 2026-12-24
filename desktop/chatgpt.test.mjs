@@ -189,6 +189,21 @@ describe("ChatGPT profile verification", () => {
     respond({ profiles: [] });
     await expect(hasChatGPTProfile()).resolves.toBe(false);
   });
+  it("rechecks cached success when reconnect clears it during the final file check", async () => {
+    const stat = files();
+    respond();
+    await expect(hasChatGPTProfile()).resolves.toBe(true);
+    let reads = 0;
+    fs.lstat.mockImplementation(async (file) => {
+      if (file === inventory && ++reads === 2) {
+        forgetChatGPTProfile();
+      }
+      return stat;
+    });
+    respond({ profiles: [] });
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+    expect(execFile).toHaveBeenCalledTimes(2);
+  });
   it("drops verification on inference failure without retrying on an API key", async () => {
     files();
     vi.stubEnv("OPENAI_API_KEY", "other-billing-route");
