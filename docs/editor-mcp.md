@@ -160,7 +160,12 @@ overrides the device default and stays on this Mac. [Transcript access](editing.
 is blocked by default. Imported transcript markers remain part of the normal
 state read.
 
-When `transcript.shared` is true, call `get_transcript` with a fresh revision.
+If the task needs spoken words and `transcript.shared` is false, explain how
+to allow Local MCP clients for this project. A denied `get_transcript` call
+returns `isError` with `structuredContent.code` set to
+`transcript_access_required` and a message with the setting to change.
+Clients cannot grant themselves access. When `transcript.shared` is true,
+call `get_transcript` with a fresh revision.
 For example, add `"search": "deploy"` to find matching phrases. By default
 the time range is on the audible cut. Pass an eligible `assetId` to search
 a source recording instead. Times are integer frames at 30 fps with an

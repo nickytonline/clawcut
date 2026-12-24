@@ -59,7 +59,14 @@ it("only notifies subscribed clients and checks current transcript access on eve
     const call = async (name, args = {}) => a.client.callTool({ name, arguments: args });
     const state = async () => JSON.parse((await call("get_editor_state")).content[0].text);
     const { uri } = (await state()).transcript;
-    expect((await call("get_transcript", { revision })).isError).toBe(true);
+    const denied = await call("get_transcript", { revision });
+    expect(denied).toMatchObject({
+      isError: true,
+      structuredContent: { code: "transcript_access_required" },
+    });
+    expect(denied.content[0].text).toContain("Local MCP clients → Allow");
+    expect(JSON.stringify(denied)).not.toContain("sensitive");
+    expect(status.shared).toBe(false);
     expect(speech.read).not.toHaveBeenCalled();
     await a.client.subscribeResource({ uri });
     status.shared = true;
@@ -73,7 +80,15 @@ it("only notifies subscribed clients and checks current transcript access on eve
     );
     await state();
     status.shared = false;
-    expect((await call("get_transcript", { revision })).isError).toBe(true);
+    expect((await call("get_transcript", { revision })).structuredContent.code).toBe(
+      "transcript_access_required",
+    );
+    await state();
+    status.revision = randomUUID();
+    const unavailable = await call("get_transcript", { revision });
+    expect(unavailable.isError).toBe(true);
+    expect(unavailable.structuredContent).toBeUndefined();
+    expect(unavailable.content[0].text).not.toContain("Allow");
     await a.client.unsubscribeResource({ uri });
     updates.changed();
     await state();

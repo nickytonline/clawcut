@@ -195,6 +195,13 @@ export async function runEditorAgent(
       continue;
     }
     if (name === "get_transcript") {
+      if (!remote && transcriptStatus?.()?.available === false) {
+        return {
+          answer:
+            "To find spoken words, choose Project Settings → Transcript access → Local Ollama agent → Allow. This includes unused takes in this project.",
+          edits: [],
+        };
+      }
       if (!remote && transcript) {
         try {
           const result = transcript(args);

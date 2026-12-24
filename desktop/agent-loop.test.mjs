@@ -331,8 +331,22 @@ it("checks Ollama and MCP independently on each read of cached speech", async (t
       [call("get_transcript", { search: "deployment" }), { answer: "Done", edits: [] }],
       project,
     );
-    await f.run({ remote: false, transcript: (args) => speech.read(args, "local", "cut") });
+    const transcript = vi.fn((args) => speech.read(args, "local", "cut"));
+    const result = await f.run({
+      remote: false,
+      transcript,
+      transcriptStatus: () => ({ available: speech.status().local }),
+    });
     expect(f.ask.mock.calls[0][0]).not.toContain(phrase);
-    expect(f.ask.mock.calls[1][0].includes(phrase)).toBe(local);
+    if (local) {
+      expect(f.ask.mock.calls[1][0]).toContain(phrase);
+    } else {
+      expect(transcript).not.toHaveBeenCalled();
+      expect(f.ask).toHaveBeenCalledOnce();
+      expect(result).toEqual({
+        answer: expect.stringContaining("Local Ollama agent → Allow"),
+        edits: [],
+      });
+    }
   }
 });

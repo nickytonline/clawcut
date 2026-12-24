@@ -117,7 +117,7 @@ export function catalog(local = false) {
       description:
         local && name === "get_editor_state"
           ? description +
-            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. Use get_transcript only when transcript.shared is true. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
+            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. For spoken words use get_transcript. If transcript.shared is false and speech is needed, explain how to allow Local MCP clients in Project Settings → Transcript access. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
           : local
             ? (name === "extract_audio"
                 ? description
@@ -333,6 +333,7 @@ export function publicState(value) {
 
 // Never forward exceptions from IPC, filesystem operations or schema validation.
 class EditorError extends Error {}
+class TranscriptAccessError extends EditorError {}
 
 // Only an explicit project switch can complete in a new renderer session.
 export function editorBridge(active, send, inspect, web) {
@@ -368,9 +369,13 @@ export function editorBridge(active, send, inspect, web) {
         if (session !== active() || state.revision !== version) {
           throw new EditorError("Stale revision. Read the current editor state and retry.");
         }
-        if (!session.speech?.status().shared) {
-          throw new EditorError(
-            "Transcript sharing is off. In Project Settings, allow Local MCP clients under Transcript access.",
+        const status = session.speech?.status();
+        if (!status || status.revision !== version) {
+          throw new EditorError("Transcript is not ready. Refresh the editor state and retry.");
+        }
+        if (!status.shared) {
+          throw new TranscriptAccessError(
+            "To find spoken words, choose Project Settings → Transcript access → Local MCP clients → Allow. This shares speech from this project, including unused takes, with all local MCP clients.",
           );
         }
         try {
@@ -904,6 +909,9 @@ function serve(socket, dispatch, list, updates) {
     } catch (error) {
       return {
         isError: true,
+        ...(error instanceof TranscriptAccessError
+          ? { structuredContent: { code: "transcript_access_required", message: error.message } }
+          : null),
         content: [
           {
             type: "text",
