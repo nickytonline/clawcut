@@ -453,3 +453,15 @@ it("lets the planner extract a spoken phrase and order, never a model-supplied f
     agentCall.safeParse(call("seek_to_speech", { ...target, frame: 10 }).agentCall).success,
   ).toBe(false);
 });
+
+it.each([
+  "How often do I say product launch? Do not move the playhead.",
+  "Find product launch without jumping there.",
+  "Read-only: find product launch.",
+  "Where do I say product launch? Don’t seek.",
+  "Find product launch but leave the playhead where it is.",
+])("rejects a planner seek contrary to the current request: %s", async (question) => {
+  const f = fixture(question, [call("seek_to_speech", { search: "product launch" })]);
+  expect(await f.run()).toMatchObject({ edits: [] });
+  expect(f.ask).toHaveBeenCalledOnce();
+});

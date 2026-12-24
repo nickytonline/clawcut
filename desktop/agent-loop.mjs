@@ -4,6 +4,7 @@ import { compile, prepareReply, time, validAction } from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
+  navigationBlocked,
   requestedEdits,
   requestedClip,
   requestedEdit,
@@ -211,6 +212,9 @@ export async function runEditorAgent(
       continue;
     }
     if (name === "seek_to_speech") {
+      if (navigationBlocked(question)) {
+        return answer("I left the playhead in place.");
+      }
       // A model can identify a phrase from this request, never supply the frame.
       if (!question.toLowerCase().includes(args.search.toLowerCase())) {
         return answer("Which spoken words should I find?");

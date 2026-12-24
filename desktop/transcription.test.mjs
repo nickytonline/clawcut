@@ -383,3 +383,24 @@ it("prioritizes exact speech over one edit and never guesses between corrections
   expect(find("123456", "123457")).toMatchObject({ status: "not_found" });
   expect(find(Array(50).fill("tested").join(" "), "tested", "last").frame).toBe(114);
 });
+
+it("finds speech across a continuous split without bridging cuts or pauses", () => {
+  const left = { ...voice, frames: 12 };
+  const right = { ...voice, id: "right", offset: 12, start: 12, frames: 108 };
+  const find = (patch, start = 500) => {
+    const plan = compile({ ...project, clips: [project.clips[0], left, { ...right, ...patch }] });
+    const words = [
+      { text: " product", start: 100, end: 250 },
+      { text: " launch", start, end: start + 200 },
+      { text: " product launch", start: 2500, end: 3000 },
+    ];
+    const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+    return locateSpeech(plan, cache, "product launch").frames;
+  };
+  expect(find({})).toEqual([3, 75]);
+  expect(find({ start: 13 })).toEqual([76]);
+  expect(find({ offset: 13 })).toEqual([74]);
+  expect(find({ track: "clipAudio" })).toEqual([75]);
+  expect(find({ muted: true })).toEqual([]);
+  expect(find({}, 1500)).toEqual([75]);
+});

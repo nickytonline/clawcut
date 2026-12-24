@@ -245,6 +245,28 @@ const tokens = (text) =>
     .toLowerCase()
     .match(/[\p{L}\p{M}\p{N}_+#]+(?:['’.-][\p{L}\p{M}\p{N}]+)*/gu) ?? [];
 
+// A split preserves the recording only if both clocks remain continuous.
+// Keep the original clip boundaries for transcript reads and their clip IDs.
+function speechRanges(plan) {
+  const ranges = [];
+  const latest = new Map();
+  for (const clip of audible(plan).sort((a, b) => a.start - b.start)) {
+    const previous = latest.get(clip.track);
+    if (
+      previous &&
+      previous.asset === clip.asset &&
+      previous.start + previous.frames === clip.start &&
+      previous.offset + previous.frames === clip.offset
+    ) {
+      previous.frames += clip.frames;
+    } else {
+      ranges.push(clip);
+      latest.set(clip.track, clip);
+    }
+  }
+  return ranges;
+}
+
 // Navigation uses whole words. Keep the read-only transcript tool's literal
 // substring search and pagination independent of approximate navigation.
 export function locateSpeech(plan, cache, search) {
@@ -253,7 +275,7 @@ export function locateSpeech(plan, cache, search) {
   const exact = [];
   const alternatives = new Map();
   if (needle.length) {
-    for (const clip of audible(plan)) {
+    for (const clip of speechRanges(plan)) {
       const window = [];
       let end;
       for (const word of wordsFor(clip, cache)) {
