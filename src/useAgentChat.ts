@@ -106,7 +106,7 @@ function requestRoute(
   activeSkill: ReturnType<typeof resolveSkill>["selected"],
   reference?: Asset,
 ) {
-  const search = !reference && !explicit && transcriptSearch(question);
+  const search = explicit ? undefined : transcriptSearch(question);
   const extracting =
     !search && !reference && localExtraction(project, question, selected, activeSkill, batch);
   const inspecting = !search && !extracting && !explicit && inspectClipIntent(question);
@@ -448,6 +448,7 @@ export function useAgentChat(panel: AgentProps) {
     composer.current?.focus();
   }
   const waiting =
+    !!intent.search?.error ||
     (!!referenceId && !reference) ||
     providerPending(connection, localOnly, sharing.pending) ||
     unknownSkill ||

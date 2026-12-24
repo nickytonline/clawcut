@@ -335,7 +335,7 @@ it("locates spoken words on the current cut and leaves interpretation to the pla
   });
   expect(locate("shiping day")).toMatchObject({ frame: 75, approximate: true });
   expect(locate("launch")).toMatchObject({ status: "not_found" });
-  expect(transcriptSearch("Transcript: shipping day")).toBe("shipping day");
+  expect(transcriptSearch("Transcript: shipping day")).toEqual({ text: "shipping day" });
   for (const question of [
     "Find the first occurrence of shipping day",
     "When did I last say shipping day?",
@@ -343,6 +343,17 @@ it("locates spoken words on the current cut and leaves interpretation to the pla
   ]) {
     expect(transcriptSearch(question)).toBeUndefined();
   }
+});
+
+it("keeps transcript reads and seeks on the same frame after an off-second cut", () => {
+  const plan = compile({
+    ...project,
+    clips: [project.clips[0], { ...voice, start: 1, offset: 3 }],
+  });
+  const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+  // The first word starts at the in-point. Frame 1 rounds to 33 ms, inside frame 0.
+  expect(locateSpeech(plan, cache, "first").frames).toEqual([1]);
+  expect(readSpeech(plan, [asset], cache, { search: "first" }).phrases[0].matchStart).toBe(1);
 });
 
 it("prioritizes exact speech over one edit and never guesses between corrections", () => {

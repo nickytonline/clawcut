@@ -1384,8 +1384,8 @@ it("answers direct transcript searches locally even after an earlier incorrect a
     const revision = crypto.randomUUID();
     const request = (action, data) => shell.request(shell.event, action, { id, ...data });
     await request("transcriptControl", { event: { type: "SYNC", project, revision, busy: true } });
-    const question = "Transcript: release checklist";
-    const ask = async (version, remote = false) => {
+    const phrase = "Transcript: release checklist";
+    const ask = async (version, remote = false, question = phrase) => {
       const history = await request("conversation");
       return request("ask", {
         project,
@@ -1401,7 +1401,12 @@ it("answers direct transcript searches locally even after an earlier incorrect a
       });
     };
     const prior = [
-      { chatId: "legacy", model: "test", question, answer: "The transcript is unavailable." },
+      {
+        chatId: "legacy",
+        model: "test",
+        question: phrase,
+        answer: "The transcript is unavailable.",
+      },
     ];
     await fs.writeFile(path.join(folder, ".clawcut", "conversation.json"), JSON.stringify(prior));
     shell.ask.mockClear();
@@ -1413,6 +1418,9 @@ it("answers direct transcript searches locally even after an earlier incorrect a
     expect((await ask(revision)).answer).toContain("processed audio");
     expect((await ask(crypto.randomUUID())).answer).toContain("isn't ready");
     await set("chatgpt", true);
+    for (const invalid of ["Transcript:", "Transcript: " + "x".repeat(121)]) {
+      await expect(ask(revision, true, invalid)).rejects.toThrow("1 to 120 characters");
+    }
     expect((await ask(revision, true)).answer).toContain("processed audio");
     expect((await request("conversation")).at(-1)).toMatchObject({
       model: "Local transcript",

@@ -122,7 +122,8 @@ function SharingSummary(chat: Chat) {
   if (search) {
     return (
       <p role="status" className="mb-2 text-xs text-(--secondary)">
-        Jump to the first spoken “{search}” on this timeline. No model request.
+        {search.error ?? `Jump to the first spoken “${search.text}” on this timeline.`} No model
+        request.
       </p>
     );
   }

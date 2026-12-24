@@ -85,7 +85,9 @@ function wordsFor(clip, cache) {
       const start = Math.round((clip.start * 1000) / 30 + Math.max(first, word.start) - first);
       const end = Math.round((clip.start * 1000) / 30 + Math.min(last, word.end) - first);
       if (end > start) {
-        words.push({ start, end, text: word.text });
+        // Map integer source times once. Rounded milliseconds can cross a frame boundary.
+        const frame = clip.start + Math.max(0, Math.floor((word.start * 30) / 1000) - clip.offset);
+        words.push({ start, end, frame, text: word.text });
       }
     }
   }
@@ -152,7 +154,7 @@ function findWords(rows, index, search) {
       ...phrase,
       text: context.slice(0, Math.max(phrase.text.length, last.chars)),
       endMs: Math.max(phrase.endMs, last.end),
-      matchStart: Math.floor((first.start * 30) / 1000),
+      matchStart: first.frame,
       matchEnd: Math.ceil((last.end * 30) / 1000),
     });
     at = text.indexOf(needle, last.until);
@@ -191,6 +193,7 @@ export function readSpeech(plan, assets, cache, input) {
         phrase.words.push({
           start: w.start,
           end: w.end,
+          frame: w.frame,
           chars: phrase.text.length,
           until: phrase.text.toLowerCase().length,
         });
@@ -259,7 +262,7 @@ export function locateSpeech(plan, cache, search) {
         }
         end = word.end;
         for (const text of tokens(word.text)) {
-          window.push({ text, start: word.start });
+          window.push({ text, frame: word.frame });
           if (window.length > needle.length) {
             window.shift();
           }
@@ -267,7 +270,7 @@ export function locateSpeech(plan, cache, search) {
             continue;
           }
           const mismatch = needle.findIndex((token, i) => token !== window[i].text);
-          const frame = Math.floor((window[0].start * 30) / 1000);
+          const { frame } = window[0];
           if (mismatch === -1) {
             exact.push(frame);
           } else if (

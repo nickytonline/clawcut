@@ -1903,9 +1903,12 @@ async function request(event, action, data) {
         });
         return { answer, edits: [], speechFrame: frame };
       }
-      const search = !referenceId && transcriptSearch(message);
-      if (search) {
-        return await locate({ search });
+      const literal = transcriptSearch(message);
+      if (literal) {
+        if (literal.error) {
+          throw Error(literal.error);
+        }
+        return await locate({ search: literal.text });
       }
       const audio =
         !reference &&

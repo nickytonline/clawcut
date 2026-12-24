@@ -676,7 +676,12 @@ export function transcriptSearch(question: string) {
     return;
   }
   const search = text.slice(prefix.length).trim();
-  return search.length && search.length <= 120 ? search : undefined;
+  // Keep invalid literal commands local too, even when a remote model is selected.
+  return {
+    text: search,
+    error:
+      !search || search.length > 120 ? "Enter a spoken phrase of 1 to 120 characters." : undefined,
+  };
 }
 
 export function inspectClipIntent(question = "") {
