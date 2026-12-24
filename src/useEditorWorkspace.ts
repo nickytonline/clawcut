@@ -399,6 +399,10 @@ export function useEditorWorkspace() {
           return;
         }
       }
+      if (action === "transcript" && !speech.available) {
+        show("importTranscript");
+        return;
+      }
       if (action === "notes") {
         assets.showNotes();
         return;

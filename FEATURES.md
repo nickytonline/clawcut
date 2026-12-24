@@ -98,7 +98,7 @@ clients have their own model and sharing settings.
 </p>
 
 Press <kbd>⌘</kbd> + <kbd>E</kbd> to export an MP4 at 1080p, 1440p or 4K.
-Open the project menu and choose **Background transcript** to search spoken
+Choose **Transcript** in Assets to search spoken
 words and jump to a moment before export. With [local Whisper](docs/editing.md#captions-and-transcripts)
 installed, Clawcut transcribes recordings during idle time. Export can reuse
 the timed dialogue, transcribe the finished mix or use imported phrases.

@@ -76,6 +76,7 @@ export function useTranscript(
     }
   }, [desktop, id, revision, project, busy, mutate]);
   return {
+    available: Boolean(id && desktop?.onTranscript),
     status: data?.revision === revision ? data : undefined,
     send: mutate,
     isPending,

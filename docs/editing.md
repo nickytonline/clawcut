@@ -95,7 +95,8 @@ edit it inline. The selected note and flag stay highlighted. Choose **Save note*
 (⌘/Ctrl+Enter) to apply the text and status together, or Escape to cancel.
 Use Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z to undo and redo.
 
-Choose **Transcript** to import a text file or paste lines such as
+In **Assets**, choose **Transcript** and then **Import transcript** to load a
+text file or paste lines such as
 `4.5 Open the dashboard`, with times in seconds. **Toggle preview captions**
 beside the sound control follows the playhead. This only affects playback.
 
@@ -152,8 +153,9 @@ Keep the other project files together when moving a project.
 
 ## Captions and transcripts
 
-In a saved desktop project, open the project menu and choose **Background
-transcript**. Search the current cut and choose a phrase to jump to it.
+In a saved desktop project, choose **Transcript** in Assets or **Background
+transcript** in the project menu. Search the current cut and choose a phrase
+to jump to the matching words. The browser sample opens the importer directly.
 Choose an original recording to find unused takes. The percentage measures
 how much of the audible dialogue tracks has been processed. A missing match
 in partially processed audio is inconclusive.
