@@ -118,9 +118,19 @@ const sync = assign(({ context, event }) => {
   const failed = new Set(assets.filter((a) => context.failed.has(a.id)).map((a) => a.id));
   return { assets, cache, pending, plan, busy, revision, failed };
 });
-const failed = assign(({ context }) => ({
-  failed: new Set(context.failed).add(context.job.asset.id),
-}));
+const failed = assign(({ context }) => {
+  const { id } = context.job.asset;
+  const failed = new Set(context.failed).add(id);
+  const entry = context.cache.get(id);
+  if (!entry?.chunks.size) {
+    return { failed };
+  }
+  // A later chunk can fail because the recording changed without a timeline edit.
+  // Recheck earlier words before exposing them, keeping the original SQLite rows.
+  const cache = new Map(context.cache);
+  cache.delete(id);
+  return { failed, cache, pending: new Map(context.pending).set(id, entry) };
+});
 const publish = assign(({ context, event }) => ({
   cache: new Map(context.cache).set(context.job.asset.id, event.output),
   version: context.version + 1,

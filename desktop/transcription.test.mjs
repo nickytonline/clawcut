@@ -233,6 +233,27 @@ it("rejects results for replaced recordings and retries the new source", async (
   expect(engine.transcribe).toHaveBeenCalledTimes(2);
 });
 
+it("withdraws earlier chunks when a source changes during a later chunk", async (t) => {
+  const { actor, engine, tick, file, store } = await fixture(t);
+  const long = { ...asset, frames: 7200 };
+  actor.send({ ...sync, revision: "long", project: { ...project, assets: [long] } });
+  tick();
+  await wait(actor, "queued");
+  tick();
+  const { context: before } = await wait(actor, "queued");
+  const entry = before.cache.get("a");
+  expect(entry.chunks.get(0)).toEqual(words);
+  engine.transcribe.mockImplementationOnce(async () => {
+    await fs.writeFile(file, "replacement");
+    return words;
+  });
+  tick();
+  const { context } = await wait(actor, "failed");
+  expect(context.version).toBeGreaterThan(before.version);
+  expect(readSpeech(context.plan, context.assets, context.cache, {}).phrases).toEqual([]);
+  expect(await store.load(entry.key)).toEqual([[0, words]]);
+});
+
 it("prioritizes audible ranges, persists partial coverage and skips music-only sources", async (t) => {
   const { actor, engine, tick } = await fixture(t);
   const long = { ...asset, frames: 7200 };

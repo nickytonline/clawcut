@@ -15,6 +15,7 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
   const invoke = vi.fn(async (action: string, _args: unknown) =>
     action === "transcriptPage"
       ? {
+          next: 40,
           phrases: [
             {
               assetId: "take",
@@ -51,15 +52,15 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
     shared: false,
     paused: false,
   };
-  function Host({ id, busy }: { id: string; busy: boolean }) {
-    const speech = useTranscript(id, "cut", project, busy);
-    return <Transcript id={id} revision="cut" project={project} speech={speech} jump={jump} />;
+  function Host({ id, busy, revision }: { id: string; busy: boolean; revision: string }) {
+    const speech = useTranscript(id, revision, project, busy);
+    return <Transcript id={id} revision={revision} project={project} speech={speech} jump={jump} />;
   }
-  const show = (id: string, busy = false) =>
+  const show = (id: string, busy = false, revision = "cut") =>
     act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <Host id={id} busy={busy} />
+          <Host id={id} busy={busy} revision={revision} />
         </QueryClientProvider>,
       ),
     );
@@ -110,6 +111,24 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
       id: "one",
       event: { type: "SYNC", project, revision: "cut", busy: true },
     });
+    const lastPage = () =>
+      invoke.mock.calls.findLast(([action]) => action === "transcriptPage")?.[1];
+    for (const revision of ["cut", "edited"]) {
+      const next = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent.includes("Next phrases"),
+      );
+      await act(async () => next!.click());
+      expect(lastPage()).toMatchObject({ query: { offset: 40 } });
+      await show("one", false, revision);
+      await act(async () => {
+        receive({ id: "one", status: { ...status, revision, version: 3 } });
+        await delay(10);
+      });
+      expect(lastPage()).toMatchObject({ revision, query: { offset: 0 } });
+      await act(async () => {
+        await delay(10);
+      });
+    }
     await show("two");
     expect(release).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain("First take");

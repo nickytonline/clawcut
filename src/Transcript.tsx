@@ -104,6 +104,41 @@ const labels = {
   unavailable: "Install Whisper and its base model to continue.",
   failed: "Some recordings could not be processed.",
 };
+function useTranscriptPage(
+  id: string,
+  revision: string,
+  version: number | undefined,
+  source: string,
+  search: string,
+) {
+  const [cursor, setCursor] = useState<{
+    id: string;
+    revision: string;
+    version: number | undefined;
+    offset: number;
+  }>();
+  const offset =
+    cursor?.id === id && cursor.revision === revision && cursor.version === version
+      ? cursor.offset
+      : 0;
+  const { data, isError: failed } = useQuery({
+    queryKey: ["transcript", id, revision, version, source, offset, search],
+    queryFn: async () =>
+      page.parse(
+        await window.desktop.invoke("transcriptPage", {
+          id,
+          revision,
+          query: { assetId: source || undefined, offset, search: search.trim() || undefined },
+        }),
+      ),
+    enabled: version !== undefined,
+    retry: false,
+    gcTime: 0,
+  });
+  const setOffset = (offset: number) => setCursor({ id, revision, version, offset });
+  return { data, failed, offset, setOffset };
+}
+
 export function Transcript({
   id,
   revision,
@@ -120,21 +155,13 @@ export function Transcript({
   const { status: s, send, isPending, isError } = speech;
   const [search, filter] = useState("");
   const [source, choose] = useState("");
-  const [offset, setOffset] = useState(0);
-  const { data, isError: failed } = useQuery({
-    queryKey: ["transcript", id, revision, s?.version, source, offset, search],
-    queryFn: async () =>
-      page.parse(
-        await window.desktop.invoke("transcriptPage", {
-          id,
-          revision,
-          query: { assetId: source || undefined, offset, search: search.trim() || undefined },
-        }),
-      ),
-    enabled: !!s,
-    retry: false,
-    gcTime: 0,
-  });
+  const { data, failed, offset, setOffset } = useTranscriptPage(
+    id,
+    revision,
+    s?.version,
+    source,
+    search,
+  );
   if (!s) {
     return <p role="status">{isError ? "Transcript unavailable." : "Checking recordings…"}</p>;
   }
