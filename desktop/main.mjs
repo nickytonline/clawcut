@@ -1247,7 +1247,9 @@ async function request(event, action, data) {
         await writeSettings(settings);
         if (session) {
           session.access = accessFor(settings, session.accessKey);
-          session.speech?.send({ type: "ACCESS", ...effectiveAccess(session.access) });
+          const access = effectiveAccess(session.access);
+          session.speech?.send({ type: "ACCESS", ...access });
+          sessionJobs(session).send({ type: "TRANSCRIPT_ACCESS_CHANGED", access });
         }
       }
       return accessFor(settings, key);
@@ -2102,18 +2104,26 @@ async function request(event, action, data) {
         }
         jobs.send({ type: "LABEL", label });
       };
+      const recipient = provider ?? "local";
       const tools = {
         status,
+        transcriptRecipient: recipient,
         labelsAllowed: !remote || data.names !== undefined,
         remote: Boolean(remote),
         transcriptStatus: () => {
           const speech = s.speech?.status();
           if (speech && speech.revision === data.revision) {
-            const { status, local, version, done, total } = speech;
-            return { status, available: local, version, done, total };
+            const { status, version, done, total } = speech;
+            return { status, available: s.speech.allowed(recipient), version, done, total };
           }
         },
-        transcript: (args) => s.speech?.read(args, "local", data.revision),
+        transcript: (args) => {
+          const result = s.speech?.read(args, recipient, data.revision);
+          if (result) {
+            jobs.send({ type: "TRANSCRIPT_READ", request, recipient });
+          }
+          return result;
+        },
         listGlobals: () => globals.list(),
         ask: (step) => s.agent.ask(step, remote, model, { ...options, planner: true }),
         inspect: (clip, terms) =>
@@ -2336,6 +2346,7 @@ async function request(event, action, data) {
           animationSource: still && !animation ? still.id : undefined,
           skillDraft: draft,
           answer: response.answer,
+          usedTranscript: jobs.asking?.transcriptRecipient ? true : undefined,
           model:
             audio || repair || inspecting
               ? localLabel

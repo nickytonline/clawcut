@@ -176,7 +176,8 @@ Mac. The cache does not travel with the project folder.
 ### Transcript access
 
 In **Global settings → Transcript access**, choose **Allow** or **Block**
-separately for the local Ollama agent and local MCP clients. Both start blocked.
+separately for **Local Ollama agent**, **ChatGPT plan**, **OpenAI API** and
+**Local MCP clients**. All start blocked.
 In **Project Settings → Transcript access**, select **Use global default**,
 **Allow** or **Block** for each. The same controls appear in **Assets →
 Transcript** so you can change access without leaving your search. Changes
@@ -184,8 +185,9 @@ take effect immediately.
 
 Clawcut remembers overrides on this Mac for the original project folder.
 A copied project starts with the global defaults. Access includes unused
-takes. Clients may retain or forward results, and agent replies can appear
-in future chat context. Direct editing access is a separate permission.
+takes. Remote providers can receive requested words and timings. Audio and
+video stay on this Mac. MCP clients may retain or forward results.
+Direct editing access is a separate permission.
 
 The audio export option reuses complete local timings mapped to the current
 cut. Whisper transcribes the finished mix once for all selected files if

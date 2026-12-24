@@ -40,3 +40,26 @@ it("keeps saves and exports independent and blocks permission changes during web
   expect(jobs.begin("WEB")).toBe(false);
   jobs.close();
 });
+
+it("cancels only a turn that has read speech for a revoked recipient", () => {
+  const jobs = sessionJobs({});
+  const controller = new AbortController();
+  const access = (local, chatgpt) =>
+    jobs.send({ type: "TRANSCRIPT_ACCESS_CHANGED", access: { local, chatgpt } });
+  jobs.begin("ASK", { request: "current", controller });
+  jobs.send({ type: "TRANSCRIPT_READ", request: "old", recipient: "local" });
+  access(false, false);
+  expect(controller.signal.aborted).toBe(false);
+  jobs.send({ type: "TRANSCRIPT_READ", request: "current", recipient: "chatgpt" });
+  jobs.send({ type: "LABEL", label: "Planning" });
+  access(false, true);
+  expect(controller.signal.aborted).toBe(false);
+  access(true, false);
+  expect(controller.signal.aborted).toBe(true);
+  jobs.send({ type: "ANSWERED" });
+  const next = new AbortController();
+  jobs.begin("ASK", { request: "next", controller: next });
+  access(false, false);
+  expect(next.signal.aborted).toBe(false);
+  jobs.close();
+});

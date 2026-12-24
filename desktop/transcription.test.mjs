@@ -3,6 +3,7 @@ import { createActor, SimulatedClock, waitFor } from "xstate";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { accessFor, effectiveAccess, permissions } from "./transcript-access.mjs";
 import { transcriptionMachine } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { readSpeech, exportSpeech, progress } from "./transcript-view.mjs";
@@ -16,6 +17,22 @@ const words = [
   { start: 1500, end: 1900, text: " second" },
 ];
 const wait = (actor, value) => waitFor(actor, (s) => s.matches(value), { timeout: 2000 });
+it("keeps old local grants without granting speech to new providers", () => {
+  const key = "a".repeat(64);
+  const transcriptPermissions = permissions.parse({
+    defaults: { local: false, shared: true },
+    projects: { [key]: { local: true, shared: false } },
+  });
+  const access = accessFor({ transcriptPermissions }, key);
+  expect(access.overrides).toEqual({ local: true, shared: false });
+  expect(effectiveAccess(access)).toEqual({
+    local: true,
+    shared: false,
+    chatgpt: false,
+    openai: false,
+  });
+});
+
 async function fixture(t) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "speech-"));
   const store = transcriptStore(home);

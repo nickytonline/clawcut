@@ -1,4 +1,5 @@
 import { it, expect, vi } from "vite-plus/test";
+import { transcriptRecipients } from "../out/device-settings.js";
 import { sample } from "../src/sample";
 import {
   context,
@@ -283,17 +284,81 @@ it("offers a bounded audio batch only for an explicit extraction request", async
   }
 });
 
-it("allows only local transcript observations and never forwards them to a remote planner", async () => {
-  for (const remote of [true, false]) {
-    const f = fixture("Where did I mention deployment?", [
-      call("get_transcript", { search: "deployment" }),
-      { answer: "Done", edits: [] },
-    ]);
-    const transcript = vi.fn(() => ({ phrases: [{ text: "local secret" }] }));
-    await f.run({ transcript, remote });
-    expect(transcript).toHaveBeenCalledTimes(remote ? 0 : 1);
-    expect(f.ask.mock.calls[1][0].includes("local secret")).toBe(!remote);
-  }
+it.each(["local", "chatgpt", "openai"])(
+  "checks permission for %s before sharing tool output",
+  async (recipient) => {
+    for (const available of [false, true]) {
+      const f = fixture("Where did I mention deployment?", [
+        call("get_transcript", { search: "deployment" }),
+        { answer: "Done", edits: [] },
+      ]);
+      const transcript = vi.fn(() => ({ phrases: [{ text: "recording text", start: 0 }] }));
+      const result = await f.run({
+        transcript,
+        remote: recipient !== "local",
+        transcriptRecipient: recipient,
+        transcriptStatus: () => ({ available }),
+      });
+      expect(f.ask.mock.calls[0][0]).not.toContain("recording text");
+      if (available) {
+        expect(f.ask.mock.calls[1][0]).toContain("recording text");
+      } else {
+        expect(transcript).not.toHaveBeenCalled();
+        expect(f.ask).toHaveBeenCalledOnce();
+        expect(result.answer).toContain(transcriptRecipients[recipient] + " → Allow");
+      }
+    }
+  },
+);
+
+it("looks up clip IDs on the timeline and reports the matched word's timecode", async () => {
+  const f = fixture("Where is the release?", [
+    call("get_transcript", { assetId: "c1", search: "release" }),
+    { answer: "Done", edits: [] },
+  ]);
+  const transcript = vi.fn(() => ({
+    phrases: [{ start: 370, matchStart: 394, text: "the release" }],
+  }));
+  await f.run({ transcript, transcriptStatus: () => ({ available: true }) });
+  expect(transcript).toHaveBeenCalledWith({ start: 360, end: 600, search: "release" });
+  expect(JSON.parse(f.ask.mock.calls[1][0]).observations[0].result).toMatchObject({
+    scope: "timeline",
+    phrases: [{ timecode: "00:00:13:04" }],
+  });
+});
+
+it("distinguishes invalid IDs, missing revisions and failed reads from denied permission", async () => {
+  const f = fixture("Find a word", [
+    call("get_transcript", { assetId: "unknown" }),
+    call("get_transcript", { assetId: "a4" }),
+  ]);
+  const transcript = vi.fn(() => {
+    throw Error("sensitive host error");
+  });
+  const result = await f.run({ transcript, transcriptStatus: () => ({ available: true }) });
+  expect(f.ask.mock.calls[1][0]).toContain("Unknown source ID");
+  expect(transcript).toHaveBeenCalledExactlyOnceWith({ assetId: "a4" });
+  expect(result.answer).toContain("Couldn’t read");
+  expect(result.answer).not.toMatch(/Allow|sensitive/);
+  const stale = fixture("Find a word", [call("get_transcript")]);
+  expect((await stale.run({ transcript })).answer).toContain("isn't ready");
+  expect(transcript).toHaveBeenCalledOnce();
+});
+
+it("stops sharing when access changes between steps and excludes speech replies from future prompts", async () => {
+  const f = fixture("Find a word", [call("get_transcript")]);
+  let available = true;
+  const result = await f.run({
+    transcriptStatus: () => ({ available }),
+    transcript: () => {
+      available = false;
+      return { phrases: [{ text: "private", start: 45 }] };
+    },
+  });
+  expect(f.ask).toHaveBeenCalledOnce();
+  expect(result.answer).toContain("changed");
+  const history = [{ question: "Find a word", answer: "private", usedTranscript: true }];
+  expect(JSON.stringify(chatContext(sample(), history))).not.toContain("private");
 });
 
 it("checks Ollama and MCP independently on each read of cached speech", async (t) => {
@@ -318,9 +383,19 @@ it("checks Ollama and MCP independently on each read of cached speech", async (t
     [false, true],
     [false, false],
   ]) {
-    speech.send({ type: "ACCESS", local, shared });
+    speech.send({ type: "ACCESS", local, shared, chatgpt: !local, openai: !shared });
     const read = (recipient) => speech.read({ search: "deployment" }, recipient, "cut");
     expect(read("editor").phrases[0].text).toBe(phrase);
+    for (const recipient of ["chatgpt", "openai"]) {
+      expect(speech.status()).not.toHaveProperty(recipient);
+      if (speech.allowed(recipient)) {
+        expect(read(recipient).phrases[0].text).toBe(phrase);
+      } else {
+        expect(() => read(recipient)).toThrow("Transcript access unavailable");
+      }
+    }
+    expect(speech.allowed("chatgpt")).toBe(!local);
+    expect(speech.allowed("openai")).toBe(!shared);
     if (shared) {
       expect(read("shared").phrases[0].text).toBe(phrase);
     } else {

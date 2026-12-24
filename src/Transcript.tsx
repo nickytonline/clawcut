@@ -25,12 +25,15 @@ const update = z.object({
     paused: z.boolean(),
     shared: z.boolean(),
     local: z.boolean(),
+    chatgpt: z.boolean().default(false),
+    openai: z.boolean().default(false),
     done: z.int(),
     total: z.int(),
     sources: z.int(),
     ready: z.int(),
   }),
 });
+export type TranscriptStatus = z.infer<typeof update>["status"];
 const page = z.object({
   phrases: z.array(
     z.object({
@@ -55,7 +58,7 @@ export function useTranscript(
   const client = useQueryClient();
   const desktop = window.desktop;
   const queryKey = ["speech", id];
-  const { data } = useQuery<z.infer<typeof update>["status"]>({
+  const { data } = useQuery<TranscriptStatus>({
     queryKey,
     enabled: false,
     gcTime: 0,

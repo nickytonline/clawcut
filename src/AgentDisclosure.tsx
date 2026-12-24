@@ -3,6 +3,26 @@ import { Modal } from "./ui";
 import { directSendKey } from "./useAgentChat";
 import type { Chat } from "./useAgentChat";
 
+function ToolSharing({ shareSpeech }: Pick<Chat["connection"], "shareSpeech">) {
+  return (
+    <>
+      <h3>What tools can share</h3>
+      <p>
+        Up to eight steps can share Media IDs, types, timing, dimensions, audio flags, matches to
+        your words, numeric frame checks and tool results. Mentioning Global assets allows the same
+        metadata for that library.
+      </p>
+      <p>
+        {shareSpeech
+          ? "Transcript access is on. This provider can request speech text and timings, including unused takes."
+          : "Transcript access is off for this provider."}{" "}
+        Change it in Project Settings → Transcript access.
+      </p>
+      <p>Footage, audio, on-screen OCR text, file paths and Global asset names stay local.</p>
+    </>
+  );
+}
+
 export function SharingOptions(chat: Chat) {
   const { id, project } = chat.panel;
   const { sending } = chat.session;
@@ -40,13 +60,7 @@ export function SharingOptions(chat: Chat) {
                 </>
               )}
             </p>
-            <h3>What tools can share</h3>
-            <p>
-              Up to eight steps can share Media IDs, types, timing, dimensions, audio flags, matches
-              to your words, numeric frame checks and tool results. Mentioning Global assets allows
-              the same metadata for that library.
-            </p>
-            <p>Footage, recognized text, file paths and Global asset names stay local.</p>
+            <ToolSharing shareSpeech={chat.connection.shareSpeech} />
             <div className="border-t border-(--line) pt-3">
               <label className="my-1.5 flex cursor-pointer items-center gap-2">
                 <input

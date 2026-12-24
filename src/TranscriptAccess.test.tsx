@@ -13,9 +13,9 @@ const wait = () =>
     await delay(10);
   });
 
-it("shows both defaults, applies project choices and restores inheritance", async () => {
+it("shows independent defaults, applies project choices and restores inheritance", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const defaults = { local: false, shared: false };
+  const defaults = { local: false, shared: false, chatgpt: false, openai: false };
   let override: boolean | null = null;
   const invoke = vi.fn(
     async (action: string, value: DesktopCommands["setTranscriptAccess"]["input"]) => {
@@ -59,7 +59,12 @@ it("shows both defaults, applies project choices and restores inheritance", asyn
   try {
     await show();
     const controls = el.querySelectorAll("select");
-    expect([...controls].map((control) => control.value)).toEqual(["block", "block"]);
+    expect([...controls].map((control) => control.value)).toEqual([
+      "block",
+      "block",
+      "block",
+      "block",
+    ]);
     for (const control of controls) {
       expect([...control.options].map((option) => option.text)).toEqual(["Allow", "Block"]);
     }

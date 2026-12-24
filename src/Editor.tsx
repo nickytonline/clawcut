@@ -461,6 +461,7 @@ function PreviewStage({
 }
 
 function WorkspaceAgent({
+  speech,
   desktop,
   p,
   id,
@@ -488,6 +489,7 @@ function WorkspaceAgent({
   const { stop, review, togglePreview, clock } = preview;
   return (
     <Agent
+      transcriptAccess={speech.status}
       connectMcp={mcp.connect}
       layoutMenu={layoutMenu}
       sidebarTrigger={trigger}

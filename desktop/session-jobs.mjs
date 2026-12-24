@@ -47,6 +47,21 @@ const lifecycle = createMachine(
                   active: ({ context, event }) => ({ ...context.active, label: event.label }),
                 }),
               },
+              TRANSCRIPT_READ: {
+                guard: "sameRequest",
+                actions: assign({
+                  active: ({ context, event }) => ({
+                    ...context.active,
+                    transcriptRecipient: event.recipient,
+                  }),
+                }),
+              },
+              TRANSCRIPT_ACCESS_CHANGED: {
+                guard: ({ context, event }) =>
+                  !!context.active.transcriptRecipient &&
+                  !event.access[context.active.transcriptRecipient],
+                actions: "abort",
+              },
               CANCEL_ASK: { guard: "sameRequest", actions: "abort" },
               ANSWERED: "idle",
             },

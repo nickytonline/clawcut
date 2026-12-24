@@ -84,6 +84,8 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
     phrase?.click();
     expect(jump).toHaveBeenCalledWith(70);
     expect(container.textContent).toContain("Local MCP clients · Blocked");
+    expect(container.textContent).toContain("ChatGPT plan · Blocked");
+    expect(container.textContent).toContain("OpenAI API · Blocked");
     const clients = container.querySelector<HTMLSelectElement>(
       'select[aria-label="Local MCP clients"]',
     )!;
@@ -99,10 +101,12 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
       allow: true,
     });
     await act(async () => {
-      receive({ id: "one", status: { ...status, shared: true } });
+      receive({ id: "one", status: { ...status, shared: true, chatgpt: true } });
       await delay(0);
     });
     expect(container.textContent).toContain("Local MCP clients · Allowed");
+    expect(container.textContent).toContain("ChatGPT plan · Allowed");
+    expect(container.textContent).toContain("OpenAI API · Blocked");
     expect(container.textContent).toContain("Local Ollama agent · Blocked");
     expect(clients.value).toBe("allow");
     expect(container.contains(phrase!)).toBe(true);

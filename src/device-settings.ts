@@ -8,12 +8,34 @@ export const preferredModel = z.union([
   z.string().regex(/^@chatgpt\/gpt-[a-z0-9.-]{1,80}$/),
 ]);
 
-const transcriptFlags = z.strictObject({ local: z.boolean(), shared: z.boolean() });
+export const transcriptRecipients = {
+  local: "Local Ollama agent",
+  shared: "Local MCP clients",
+  chatgpt: "ChatGPT plan",
+  openai: "OpenAI API",
+} as const;
+
+const transcriptFlags = z.strictObject({
+  local: z.boolean(),
+  shared: z.boolean(),
+  chatgpt: z.boolean(),
+  openai: z.boolean(),
+});
+export const blockedTranscriptAccess = {
+  local: false,
+  shared: false,
+  chatgpt: false,
+  openai: false,
+};
 export const transcriptAccess = z.strictObject({
-  defaults: transcriptFlags,
+  // Older installations store only local and shared. An absent override must still inherit.
+  defaults: transcriptFlags.extend({
+    chatgpt: z.boolean().default(false),
+    openai: z.boolean().default(false),
+  }),
   overrides: transcriptFlags.partial(),
 });
-const recipient = z.enum(["local", "shared"]);
+const recipient = transcriptFlags.keyof();
 export const transcriptChange = z.discriminatedUnion("scope", [
   z.strictObject({ scope: z.literal("global"), recipient, allow: z.boolean() }),
   z.strictObject({

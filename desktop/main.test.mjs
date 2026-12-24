@@ -1374,6 +1374,76 @@ it("sends only matching timeline text to the chosen ChatGPT plan model without a
   }
 });
 
+it("routes transcript requests by the selected provider and omits the reply on later turns", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-speech-routing-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await shell.request(shell.event, "new");
+    const request = (action, data) => shell.request(shell.event, action, { id, ...data });
+    const revision = crypto.randomUUID();
+    await request("transcriptControl", { event: { type: "SYNC", project, revision, busy: false } });
+    const question = "Where did I mention deployment?";
+    const ask = async (provider, model, answer) => {
+      const history = await request("conversation");
+      if (provider === "chatgpt") {
+        chatgptModels.mockResolvedValueOnce([model]);
+      }
+      shell.ask.mockResolvedValueOnce({
+        agentCall: { tool: "media__get_transcript", arguments: { search: "deployment" } },
+      });
+      if (answer) {
+        shell.ask.mockResolvedValueOnce({ answer, edits: [] });
+      }
+      return request("ask", {
+        question,
+        project,
+        revision,
+        provider,
+        model,
+        remote: !!provider,
+        chatId: "legacy",
+        at: 0,
+        request: "speech" + history.length,
+        prompt: context(project, question, 0, undefined, chatContext(project, history, question)),
+      });
+    };
+    for (const recipient of ["local", "shared", "chatgpt", "openai"]) {
+      await request("setTranscriptAccess", {
+        scope: "project",
+        recipient,
+        allow: recipient !== "openai",
+      });
+    }
+    expect((await ask("openai", "gpt-4.1-mini")).answer).toContain("OpenAI API → Allow");
+    for (const [provider, model] of [
+      [undefined, "test"],
+      ["chatgpt", "gpt-5.5"],
+      ["openai", "gpt-4.1-mini"],
+    ]) {
+      if (provider === "openai") {
+        await request("setTranscriptAccess", {
+          scope: "project",
+          recipient: provider,
+          allow: true,
+        });
+      }
+      const answer = "Speech-derived reply";
+      expect((await ask(provider, model, answer)).answer).toBe(answer);
+      const step = shell.ask.mock.calls.at(-1)[0];
+      expect(step).not.toContain(answer);
+      expect(JSON.parse(step).observations[0].result).toMatchObject({
+        revision,
+        scope: "timeline",
+        phrases: [],
+      });
+      expect((await request("conversation")).at(-1).usedTranscript).toBe(true);
+    }
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("applies transcript defaults immediately and keeps project overrides on this device", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");
@@ -1415,7 +1485,7 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     ]);
     expect(latest()).toMatchObject({ local: true, shared: false });
     expect(await request("transcriptAccess", { id })).toEqual({
-      defaults: { local: false, shared: true },
+      defaults: { local: false, shared: true, chatgpt: false, openai: false },
       overrides: { local: true, shared: false },
     });
     expect(await request("settings")).not.toHaveProperty("transcriptPermissions");
@@ -1431,6 +1501,13 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     expect(latest()).toMatchObject({ local: true, shared: true });
     await defaults("shared", false);
     expect(latest()).toMatchObject({ local: true, shared: false });
+    await defaults("chatgpt", true);
+    await set(reopened, "chatgpt", false);
+    await set(reopened, "openai", true);
+    expect(latest()).toMatchObject({ local: true, shared: false, chatgpt: false, openai: true });
+    await set(reopened, "chatgpt", null);
+    await set(reopened, "openai", null);
+    expect(latest()).toMatchObject({ chatgpt: true, openai: false });
     await set(reopened, "local", null);
     expect(latest()).toMatchObject({ local: false, shared: false });
   } finally {
