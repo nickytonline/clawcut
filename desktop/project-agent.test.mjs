@@ -162,6 +162,7 @@ it("requires a current plan login and sends only the confirmed prompt to the sel
   const agent = createProjectAgent("/project");
   gate.resolve();
   await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  vi.stubEnv("OPENAI_API_KEY", "other-billing-route");
   const question = "Summarize this";
   const prompt = JSON.stringify({ question });
   const request = () =>
@@ -173,6 +174,7 @@ it("requires a current plan login and sends only the confirmed prompt to the sel
   hasChatGPTProfile.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   await expect(request()).rejects.toThrow("Sign in with ChatGPT");
   expect(chatgpt).not.toHaveBeenCalled();
+  expect(provider).not.toHaveBeenCalled();
   expect(run).toHaveBeenCalledOnce();
 
   const reply = { answer: "A demo", edits: [] };

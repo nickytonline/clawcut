@@ -6,7 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
-import { chatgptModels } from "./chatgpt.mjs";
+import { chatgptModels, warmChatGPTProfile } from "./chatgpt.mjs";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
@@ -47,6 +47,7 @@ vi.mock("./editor-mcp.mjs", async (original) => {
 vi.mock("./chatgpt.mjs", async (original) => ({
   ...(await original()),
   chatgptModels: vi.fn(async () => []),
+  warmChatGPTProfile: vi.fn(),
 }));
 vi.mock("./openclaw.mjs", async (original) => ({
   ...(await original()),
@@ -1872,9 +1873,12 @@ it("remembers explicit provider choices independently of the project and project
     await expect(request("setMcpAlways", { id, allow: "true" })).rejects.toThrow();
     await expect(request("setMcpAlways", { id: "other", allow: true })).rejects.toThrow();
     expect(await request("setMcpAlways", { id, allow: true })).toBe(true);
+    warmChatGPTProfile.mockClear();
+    chatgptModels.mockResolvedValueOnce(["gpt-5.5"]);
     for (const choice of ["qwen3:14b", "@openai", "@chatgpt/gpt-5.5"]) {
       await expect(request("chooseModel", { id, choice })).resolves.toBe(choice);
       expect((await request("settings")).modelChoice).toBe(choice);
+      expect(warmChatGPTProfile).toHaveBeenCalledTimes(choice.startsWith("@chatgpt/") ? 1 : 0);
     }
     await expect(request("chooseModel", { id, choice: "@subscription" })).rejects.toThrow();
     shell.dialog.mockResolvedValueOnce({ filePaths: [dir] });

@@ -509,7 +509,10 @@ function relay(request, remote, token, localModel, broker, signal, log) {
         " did not respond within " +
         timeout / 1000 +
         " seconds. Retry or choose another model."
-      : provider + " could not complete the request. Check the connection or choose another model.";
+      : remote === "chatgpt"
+        ? "ChatGPT could not complete the request. Check your connection or sign in again in Agent Settings → Models → OpenAI."
+        : provider +
+          " could not complete the request. Check the connection or choose another model.";
     log?.record(provider, "model.failed", message, { durationMs }, "error");
     return Error(message);
   }

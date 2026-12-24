@@ -1,5 +1,7 @@
 // Host-side provider adapter only. The agent and its tools stay in OpenShell.
 // Dedicated state prevents API-key fallback or access to the user's other agents.
+import { QueryClient } from "@tanstack/query-core";
+import { addAbortListener } from "node:events";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import fs from "node:fs/promises";
@@ -50,8 +52,91 @@ export function signedIn(data) {
     profiles[0].id === profile
   );
 }
-export async function hasChatGPTProfile(signal) {
+export async function verifyChatGPTProfile(signal) {
   return signedIn(await command(["models", "auth", "list", "--provider", "openai"], "", signal));
+}
+
+// The pinned OpenClaw version stores profiles in its state database. Check metadata
+// only, including uncheckpointed writes. Unknown layouts always use the live CLI.
+const database = path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
+const required = [cli, inventory, env.OPENCLAW_CONFIG_PATH, database];
+const optional = [
+  database + "-wal",
+  path.join(env.OPENCLAW_STATE_DIR, "client", "credentials.sqlite"),
+  path.join(env.CODEX_HOME, "auth.json"),
+  path.join(home, ".env"),
+  path.join(env.OPENCLAW_STATE_DIR, ".env"),
+];
+async function profileRevision() {
+  try {
+    const files = await Promise.all(
+      [...required, ...optional].map(async (file) => {
+        try {
+          const stat = await fs.lstat(file, { bigint: true });
+          if (!stat.isFile()) {
+            throw Error("Unknown profile layout");
+          }
+          return [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join("/");
+        } catch (error) {
+          if (error.code === "ENOENT" && optional.includes(file)) {
+            return null;
+          }
+          throw error;
+        }
+      }),
+    );
+    return JSON.stringify(files);
+  } catch {
+    return undefined;
+  }
+}
+
+const profiles = new QueryClient();
+const lifetime = 5 * 60_000;
+
+export function forgetChatGPTProfile() {
+  profiles.clear();
+}
+
+export async function hasChatGPTProfile(signal) {
+  signal?.throwIfAborted();
+  const revision = await profileRevision();
+  signal?.throwIfAborted();
+  if (!revision) {
+    return verifyChatGPTProfile(signal);
+  }
+  // Share a background check with a concurrent send. Stopping a turn cancels
+  // its wait without letting it send a prompt or cancelling other callers.
+  const check = profiles.fetchQuery({
+    queryKey: ["chatgpt-profile", revision],
+    staleTime: (query) => (query.state.data === true ? lifetime : 0),
+    gcTime: lifetime,
+    networkMode: "always",
+    retry: false,
+    queryFn: ({ signal }) => verifyChatGPTProfile(signal),
+  });
+  const stopped = Promise.withResolvers();
+  const listener = signal && addAbortListener(signal, () => stopped.reject(signal.reason));
+  try {
+    const valid = await Promise.race([check, stopped.promise]);
+    if (!valid) {
+      return false;
+    }
+    if ((await profileRevision()) !== revision) {
+      forgetChatGPTProfile();
+      return await verifyChatGPTProfile(signal);
+    }
+    signal?.throwIfAborted();
+    return true;
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
+
+export function warmChatGPTProfile() {
+  void hasChatGPTProfile().catch(() => {
+    // A failed prefetch cannot authorize a send. Report errors on demand.
+  });
 }
 
 export function catalog(data) {
@@ -146,10 +231,20 @@ export function command(args, input = "", signal) {
 
 export async function chatgpt(selected, system, prompt, signal) {
   const id = model.parse(selected);
-  const data = await command(
-    ["infer", "model", "run", "--local", "--model", "openai/" + id, "--prompt-stdin"],
-    system + "\n\n" + prompt,
-    signal,
-  );
-  return output(data, id);
+  try {
+    const data = await command(
+      ["infer", "model", "run", "--local", "--model", "openai/" + id, "--prompt-stdin"],
+      system + "\n\n" + prompt,
+      signal,
+    );
+    const text = output(data, id);
+    // OpenClaw can update its state database during inference.
+    if (profiles.getQueryCache().getAll().length) {
+      warmChatGPTProfile();
+    }
+    return text;
+  } catch (error) {
+    forgetChatGPTProfile();
+    throw error;
+  }
 }
