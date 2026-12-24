@@ -1,6 +1,12 @@
 import type { mcpTools } from "./mcp-client";
 import type { z } from "zod";
-import type { DeviceSettings, loggingSettings, settingInputs } from "./device-settings";
+import type {
+  DeviceSettings,
+  loggingSettings,
+  settingInputs,
+  transcriptAccess,
+  transcriptChange,
+} from "./device-settings";
 import type { setupStatus } from "./chatgpt-sign-in";
 import type { CompositionPreview } from "./composition";
 import type { DomainRule } from "./domains";
@@ -62,12 +68,13 @@ type Ask = Request &
 // Only actions available to the sandboxed renderer belong here. IPC still crosses
 // a trust boundary, so keep runtime parsing and sender checks in the handlers.
 export type DesktopCommands = {
+  transcriptAccess: Command<{ id?: string }, z.infer<typeof transcriptAccess>>;
+  setTranscriptAccess: Command<z.infer<typeof transcriptChange>, z.infer<typeof transcriptAccess>>;
   transcriptControl: Command<
     Session & {
       event:
         | { type: "SYNC"; revision: string; project: Project; busy: boolean }
-        | { type: "PAUSE" | "RESUME" }
-        | { type: "ACCESS"; shared: boolean; local: boolean };
+        | { type: "PAUSE" | "RESUME" };
     },
     void
   >;

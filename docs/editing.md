@@ -171,11 +171,21 @@ installation or an unreadable recording.
 Timed words are stored locally in `clawcut.sqlite` under Electron’s user
 data directory. Identical recordings can reuse completed work across
 projects. Removing a recording from the project leaves its cache on this
-Mac. The cache does not travel with the project folder. Access to generated
-speech is off by default for both the local Ollama agent and external MCP
-clients. Each checkbox grants access for the open project session, including
-unused takes. Clients can retain or forward results and agent replies can
-appear in future chat context.
+Mac. The cache does not travel with the project folder.
+
+### Transcript access
+
+In **Global settings → Transcript access**, decide whether the local Ollama
+agent and local MCP clients can read generated speech. Both start blocked.
+In **Project Settings → Transcript access**, select **Use global default**,
+**Allow** or **Block** for each. Changes take effect immediately. **Transcript**
+in Assets shows the current permissions. Choose **Manage access** to edit
+them for this project.
+
+Clawcut remembers overrides on this Mac for the original project folder.
+A copied project starts with the global defaults. Access includes unused
+takes. Clients may retain or forward results, and agent replies can appear
+in future chat context. Direct editing access is a separate permission.
 
 The audio export option reuses complete local timings mapped to the current
 cut. If processing is incomplete, speech overlaps across tracks or no cues

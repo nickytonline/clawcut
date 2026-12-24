@@ -153,11 +153,11 @@ The repair holds the whole picture, including any background motion. A three-fra
 
 ## Find recorded speech
 
-Choose **Background transcript** from the project menu and enable access
-for the local Ollama agent. Ask “Where did I mention deployment?” The
+Under **Project Settings → Transcript access**, choose **Allow** for
+**Local Ollama agent**, or inherit the choice from **Global settings**. Ask “Where did I mention deployment?” The
 agent can request timed phrases in the current cut or in an original
-recording. Check progress before relying on a missing match. The grant
-ends when the project closes. Remote planners cannot read generated speech
+recording. Check progress before relying on a missing match. The choice
+persists on this Mac. Remote planners cannot read generated speech
 through this tool. Review chat context before switching providers.
 See [Captions and transcripts](editing.md#captions-and-transcripts).
 

@@ -286,6 +286,7 @@ function ProjectDialogs({
               id={id}
               revision={revision}
               speech={speech}
+              manageAccess={() => command("projectSettings")}
               project={p}
               jump={(frame) => {
                 show("");

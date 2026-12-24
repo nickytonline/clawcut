@@ -118,8 +118,8 @@ export const transcriptionMachine = setup({
     paused: false,
     busy: false,
     exporting: false,
-    shared: false,
-    local: false,
+    shared: input.access?.shared ?? false,
+    local: input.access?.local ?? false,
     unavailable: false,
   }),
   on: {

@@ -1374,6 +1374,71 @@ it("sends only matching timeline text to the chosen ChatGPT plan model without a
   }
 });
 
+it("applies transcript defaults immediately and keeps project overrides on this device", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "speech-permissions-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  const original = path.join(dir, "original");
+  const copy = path.join(dir, "copy");
+  const open = async (folder, action = "open") => {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await request(action);
+    await request("transcriptControl", {
+      id,
+      event: { type: "SYNC", revision: crypto.randomUUID(), project, busy: false },
+    });
+    return id;
+  };
+  const latest = () =>
+    shell.send.mock.calls.findLast(([name]) => name === "transcript-update")[1].status;
+  const set = (id, recipient, allow) =>
+    request("setTranscriptAccess", { scope: "project", id, recipient, allow });
+  const defaults = (recipient, allow) =>
+    request("setTranscriptAccess", { scope: "global", recipient, allow });
+  try {
+    await fs.mkdir(original);
+    const id = await open(original, "new");
+    const before = await fs.readFile(path.join(original, "project.json"), "utf8");
+    expect(latest()).toMatchObject({ local: false, shared: false });
+    await expect(
+      request("transcriptControl", { id, event: { type: "ACCESS", shared: true, local: true } }),
+    ).rejects.toThrow();
+    await expect(defaults("shared", "yes")).rejects.toThrow();
+    await defaults("shared", true);
+    expect(latest()).toMatchObject({ local: false, shared: true });
+    await Promise.all([
+      set(id, "shared", false),
+      set(id, "local", true),
+      request("setAutosave", { enabled: false }),
+    ]);
+    expect(latest()).toMatchObject({ local: true, shared: false });
+    expect(await request("transcriptAccess", { id })).toEqual({
+      defaults: { local: false, shared: true },
+      overrides: { local: true, shared: false },
+    });
+    expect(await request("settings")).not.toHaveProperty("transcriptPermissions");
+    expect(await fs.readFile(path.join(original, "project.json"), "utf8")).toBe(before);
+    await fs.cp(original, copy, { recursive: true });
+    const other = await open(copy);
+    expect(latest()).toMatchObject({ local: false, shared: true });
+    expect((await request("transcriptAccess", { id: other })).overrides).toEqual({});
+    await expect(set(id, "local", false)).rejects.toThrow();
+    const reopened = await open(original);
+    expect(latest()).toMatchObject({ local: true, shared: false });
+    await set(reopened, "shared", null);
+    expect(latest()).toMatchObject({ local: true, shared: true });
+    await defaults("shared", false);
+    expect(latest()).toMatchObject({ local: true, shared: false });
+    await set(reopened, "local", null);
+    expect(latest()).toMatchObject({ local: false, shared: false });
+  } finally {
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("keeps Media name consent on this device and scoped to the original project folder", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");

@@ -108,7 +108,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 
 | Local tool | Behavior |
 | --- | --- |
-| `get_transcript` | With session sharing enabled, pass the current `revision` and optional `assetId`, `start`, `end`, `search` or `offset`. Returns up to 40 timed phrases. |
+| `get_transcript` | With transcript access allowed, pass the current `revision` and optional `assetId`, `start`, `end`, `search` or `offset`. Returns up to 40 timed phrases. |
 | `extract_audio` | Pass `clipIds` for one or more video clips and an optional zero-based audio `stream` (default 0). Returns `pending_review`, `applied` or `unchanged` with skipped IDs in `skipped.silent` and `skipped.duplicates`. Reuses a project WAV per source and stream. The linked audio follows the video during moves, trims, splits and deletes. |
 | `get_editor_state` | Read the project name, revision, `direct`, `unsaved`, appearance preference (`theme`), fps, duration, orientation, playhead, selection, assets, reusable title cards (`cards`), project title style (`cardDefaults`), clips, notes and markers. The two title fields are optional. Times use integer frames. |
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
@@ -153,10 +153,12 @@ A `trim` that changes an existing title card’s duration returns `pending_revie
 
 Read `get_editor_state` and check `transcript` when available. Its `version`
 changes as the cache fills. Its `revision` follows edits. Only the person in
-Clawcut can grant generated text access through **Project menu → Background
-transcript → Share speech with local MCP clients**, independently of direct
-control. This covers all local clients for this project session. Imported
-transcript markers remain part of the normal state read.
+Clawcut can grant generated text access under **Transcript access → Local
+MCP clients** in **Global settings** or **Project Settings**. This covers all
+local clients and is independent of direct control. The project choice
+overrides the device default and stays on this Mac. [Transcript access](editing.md#transcript-access)
+is blocked by default. Imported transcript markers remain part of the normal
+state read.
 
 When `transcript.shared` is true, call `get_transcript` with a fresh revision.
 For example, add `"search": "deploy"` to find matching phrases. By default

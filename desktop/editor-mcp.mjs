@@ -240,7 +240,7 @@ export function catalog(local = false) {
         name: "get_transcript",
         description:
           transcriptDescription +
-          " Requires sharing via the project menu under Background transcript and a fresh revision.",
+          " Requires Local MCP clients access under Transcript access in Project Settings or Global settings and a fresh revision.",
         inputSchema: z.toJSONSchema(transcriptQuery.extend({ revision }), { target: "draft-7" }),
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
@@ -370,7 +370,7 @@ export function editorBridge(active, send, inspect, web) {
         }
         if (!session.speech?.status().shared) {
           throw new EditorError(
-            "Transcript sharing is off. Enable MCP access under Background transcript in the project menu.",
+            "Transcript sharing is off. In Project Settings, allow Local MCP clients under Transcript access.",
           );
         }
         try {

@@ -44,7 +44,7 @@ async function fixture(t) {
   return { home, status, session, updates, speech, revision };
 }
 
-it("only notifies subscribed clients and checks the live session grant on every read", async (t) => {
+it("only notifies subscribed clients and checks current transcript access on every read", async (t) => {
   const { home, status, updates, speech, revision } = await fixture(t);
   const connect = async () => {
     const client = new Client({ name: "test", version: "1" });

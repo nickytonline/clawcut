@@ -32,6 +32,7 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
   const project = sample(),
     client = createDesktopQueryClient();
   const jump = vi.fn();
+  const manageAccess = vi.fn();
   const container = document.createElement("div");
   const root = createRoot(container);
   const status = {
@@ -48,7 +49,16 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
   };
   function Host({ id, busy }: { id: string; busy: boolean }) {
     const speech = useTranscript(id, "cut", project, busy);
-    return <Transcript id={id} revision="cut" project={project} speech={speech} jump={jump} />;
+    return (
+      <Transcript
+        id={id}
+        revision="cut"
+        project={project}
+        speech={speech}
+        jump={jump}
+        manageAccess={manageAccess}
+      />
+    );
   }
   const show = (id: string, busy = false) =>
     act(async () =>
@@ -76,13 +86,17 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
     expect(phrase).toBeDefined();
     phrase?.click();
     expect(jump).toHaveBeenCalledWith(70);
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click(),
-    );
-    expect(invoke).toHaveBeenCalledWith("transcriptControl", {
-      id: "one",
-      event: { type: "ACCESS", local: true, shared: false },
+    expect(container.textContent).toContain("Local MCP clients · Blocked");
+    await act(async () => {
+      receive({ id: "one", status: { ...status, shared: true } });
+      await delay(0);
     });
+    expect(container.textContent).toContain("Local MCP clients · Allowed");
+    expect(container.textContent).toContain("Local Ollama agent · Blocked");
+    Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent === "Manage access")
+      ?.click();
+    expect(manageAccess).toHaveBeenCalledOnce();
     await show("one", true);
     expect(invoke).toHaveBeenCalledWith("transcriptControl", {
       id: "one",

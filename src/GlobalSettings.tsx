@@ -1,3 +1,4 @@
+import { TranscriptAccess } from "./TranscriptAccess";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
 import type { z } from "zod";
@@ -165,6 +166,7 @@ export function GlobalSettings({
         </label>
         {saveResolution.isError && <p role="alert">Couldn’t save the export resolution.</p>}
       </section>
+      {window.desktop?.onTranscript && <TranscriptAccess />}
       <LogLevelSetting current={settings.logging} />
     </>
   );

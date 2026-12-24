@@ -1,3 +1,4 @@
+import { permissions, accessFor, changeAccess, effectiveAccess } from "./transcript-access.mjs";
 import { startTranscription } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
@@ -42,7 +43,12 @@ import {
   exportResolution,
   reportSchema,
 } from "../out/model.js";
-import { settingsResponse, preferredModel, settingInputs } from "../out/device-settings.js";
+import {
+  settingsResponse,
+  preferredModel,
+  settingInputs,
+  transcriptChange,
+} from "../out/device-settings.js";
 import { sequenceIntent } from "../out/composition.js";
 import { renderComposition, installComposition, previewSequence } from "./composition.mjs";
 import { projectPath, proposeClipEdit, proposeComposition } from "../out/editor-tools.js";
@@ -103,6 +109,7 @@ function createTranscription(s) {
       store: speechStore,
       resolve: (name) => inside(s.root, name),
       engine: whisperEngine(s, worker),
+      access: effectiveAccess(s.access),
     },
     (status) => {
       if (session !== s || win.isDestroyed()) {
@@ -237,6 +244,8 @@ function createPlayback(root) {
 async function activate(next, expected, request) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
+  next.accessKey = (await projectIdentity(next.root)).key;
+  next.access = await withSettings((settings) => accessFor(settings, next.accessKey));
   checkSwitch(expected);
   retire(next, request);
   next.playback = createPlayback(next.root);
@@ -328,6 +337,7 @@ async function readSettings() {
         .catch(defaultExportResolution)
         .parse(settings.exportResolution),
       mcpAlways: settings.mcpAlways === true,
+      transcriptPermissions: permissions.safeParse(settings.transcriptPermissions).data,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
       logLevel: logLevel.safeParse(settings.logLevel).data,
     };
@@ -341,11 +351,14 @@ async function readSettings() {
 }
 let settingsWrite = Promise.resolve();
 function updateSettings(change) {
-  const pending = settingsWrite.then(async () => {
-    const settings = { ...(await readSettings()), ...change };
+  return withSettings(async (current) => {
+    const settings = { ...current, ...change };
     await writeSettings(settings);
     return settings;
   });
+}
+function withSettings(operation) {
+  const pending = settingsWrite.then(async () => operation(await readSettings()));
   settingsWrite = pending.then(
     () => {},
     () => {},
@@ -1221,6 +1234,25 @@ async function request(event, action, data) {
       logging: loggingSettings(),
     });
   }
+  if (action === "transcriptAccess" || action === "setTranscriptAccess") {
+    const change = action === "setTranscriptAccess" ? transcriptChange.parse(data) : undefined;
+    const { id } = change ?? z.strictObject({ id: z.string().min(1).optional() }).parse(data);
+    return withSettings(async (settings) => {
+      if (id && session?.id !== id) {
+        throw Error("The project changed.");
+      }
+      const key = id ? session.accessKey : undefined;
+      if (change) {
+        settings.transcriptPermissions = changeAccess(settings, change, key);
+        await writeSettings(settings);
+        if (session) {
+          session.access = accessFor(settings, session.accessKey);
+          session.speech?.send({ type: "ACCESS", ...effectiveAccess(session.access) });
+        }
+      }
+      return accessFor(settings, key);
+    });
+  }
   if (action === "setExportResolution") {
     const { resolution } = settingInputs.setExportResolution.parse(data);
     return (await updateSettings({ exportResolution: resolution })).exportResolution;
@@ -1276,9 +1308,12 @@ async function request(event, action, data) {
       properties: ["openDirectory", "createDirectory"],
     });
     if (result.canceled) {
-      return current;
+      return { projectsDirectory: current.projectsDirectory };
     }
-    return updateSettings({ projectsDirectory: await fs.realpath(result.filePaths[0]) });
+    const { projectsDirectory } = await updateSettings({
+      projectsDirectory: await fs.realpath(result.filePaths[0]),
+    });
+    return { projectsDirectory };
   }
   if (action === "bootstrap") {
     return openStarter();
@@ -1300,7 +1335,6 @@ async function request(event, action, data) {
             revision: z.uuid(),
             busy: z.boolean(),
           }),
-          z.strictObject({ type: z.literal("ACCESS"), shared: z.boolean(), local: z.boolean() }),
           z.strictObject({ type: z.enum(["RESUME", "PAUSE"]) }),
         ])
         .parse(data.event);

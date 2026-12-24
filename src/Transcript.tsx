@@ -99,12 +99,14 @@ export function Transcript({
   speech,
   project,
   jump,
+  manageAccess,
 }: {
   id: string;
   revision: string;
   speech: ReturnType<typeof useTranscript>;
   project: Project;
   jump: (at: number) => void;
+  manageAccess: () => void;
 }) {
   const { status: s, send, isPending, isError } = speech;
   const [search, filter] = useState("");
@@ -154,28 +156,20 @@ export function Transcript({
         </label>
       )}
       <p className="text-[var(--dim)]">
-        Whisper caches timed speech on this Mac. Music tracks are skipped. Access below lasts until
-        this project closes. External clients may forward text. Agent replies can become part of
-        later chat context.
+        Whisper caches timed speech on this Mac. Music tracks are skipped.
       </p>
-      <label>
-        <input
-          type="checkbox"
-          disabled={isPending}
-          checked={s.local}
-          onChange={(e) => send({ type: "ACCESS", local: e.target.checked, shared: s.shared })}
-        />{" "}
-        Allow the local Ollama agent to read speech
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          disabled={isPending}
-          checked={s.shared}
-          onChange={(e) => send({ type: "ACCESS", local: s.local, shared: e.target.checked })}
-        />{" "}
-        Share speech with local MCP clients
-      </label>
+      <section
+        className="flex flex-wrap items-center justify-between gap-2 border-y border-(--line) py-2"
+        aria-label="Transcript access"
+      >
+        <div aria-live="polite">
+          <p>Local Ollama agent · {s.local ? "Allowed" : "Blocked"}</p>
+          <p>Local MCP clients · {s.shared ? "Allowed" : "Blocked"}</p>
+        </div>
+        <button type="button" className="soft" onClick={manageAccess}>
+          Manage access
+        </button>
+      </section>
       <select
         className="min-w-0 rounded-md border border-(--border) bg-(--field) p-2"
         aria-label="Transcript source"

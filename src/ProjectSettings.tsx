@@ -1,3 +1,4 @@
+import { TranscriptAccess } from "./TranscriptAccess";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { AppearanceSetting } from "./AppearanceSetting";
@@ -69,6 +70,7 @@ export default function ProjectSettings({
               </span>
             </div>
           )}
+          {window.desktop?.onTranscript && <TranscriptAccess id={id} />}
           <h3 className="mt-5 mb-2 border-t border-(--line) pt-4">Agent</h3>
         </>
       )}
@@ -79,7 +81,7 @@ export default function ProjectSettings({
             setModelsOpened(true);
           }
         }}
-        className="flex min-h-0 grow flex-col"
+        className="flex min-h-48 grow flex-col"
       >
         <Tabs.List aria-label="Agent settings" className="flex gap-2 border-b border-(--line)">
           <Tabs.Tab value="models">
