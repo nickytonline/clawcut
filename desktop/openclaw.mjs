@@ -203,6 +203,8 @@ function buildRequest({ prompt, input }, model, remote, planner) {
         { role: "user", content: prompt },
       ],
       stream: false,
+      // Qwen3 can still spend hundreds of tokens reasoning despite /no_think.
+      ...(!remote && model.startsWith("qwen3:") ? { reasoning_effort: "none" } : null),
       ...(remote === "chatgpt"
         ? null
         : { response_format: { type: "json_object" }, temperature: 0 }),

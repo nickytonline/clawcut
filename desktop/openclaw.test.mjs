@@ -73,3 +73,11 @@ it("resolves a configured sandbox but never launches one from the active project
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("disables extra Qwen3 reasoning on local tool selection only", () => {
+  const prompt = JSON.stringify({ question: "Locate the last mention of daisies" });
+  expect(modelRequest(prompt, "qwen3:14b", false, true).reasoning_effort).toBe("none");
+  expect(modelRequest(prompt, "other", false, true)).not.toHaveProperty("reasoning_effort");
+  expect(modelRequest(prompt, "gpt-5.5", "chatgpt", true)).not.toHaveProperty("reasoning_effort");
+  expect(modelRequest(prompt, "gpt-4.1-mini", true, true)).not.toHaveProperty("reasoning_effort");
+});
