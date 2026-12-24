@@ -2,11 +2,18 @@
 import { it, expect, vi, beforeEach } from "vite-plus/test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  onlineManager,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { createDesktopQueryClient } from "./desktop-query";
 import type { DeviceSettings } from "./device-settings";
 import type { Extraction } from "./model";
 import { Editor } from "./Editor";
+// Load the lazy settings dialog up front so opening it never waits on a module import.
+import "./ProjectSettings";
 
 const preferences: DeviceSettings = {
   projectsDirectory: "/demo",
@@ -21,7 +28,10 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
   };
+  // Deliver query updates inside the act() that caused them instead of on a later timer.
+  notifyManager.setScheduler(queueMicrotask);
   return () => {
+    notifyManager.setScheduler(defaultScheduler);
     HTMLDialogElement.prototype.showModal = original;
   };
 });
@@ -390,12 +400,8 @@ it("confirms deleting even hidden assets and restores them and their clips in on
   }
 });
 
-const settle = () =>
-  act(async () => {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  });
+// Flush pending promises and the React updates they cause. No timers involved.
+const settle = () => act(async () => {});
 
 it.each([true, false])(
   "opens the Assets transcript with background support set to %s",
@@ -1548,17 +1554,16 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     expect(picker.value).toBe("test:local");
     expect(picker.textContent).not.toContain("Add ChatGPT subscription");
     await choose("@models");
-    await vi.waitFor(async () => {
-      await settle();
-      expect(
-        el
-          .querySelector('dialog[aria-label="Agent Settings"] [role="tab"][aria-selected="true"]')
-          ?.textContent?.trim(),
-      ).toBe("Models");
-    });
+    await settle();
+    expect(
+      el
+        .querySelector('dialog[aria-label="Agent Settings"] [role="tab"][aria-selected="true"]')
+        ?.textContent?.trim(),
+    ).toBe("Models");
     expect(button("Ollama").getAttribute("aria-selected")).toBe("true");
     expect(button("Connect to ChatGPT").closest("[hidden]")).not.toBeNull();
     expect(button("test:local").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Refresh Ollama models").disabled).toBe(false);
     local.push("added:4b");
     await click("Refresh Ollama models");
     await settle();
@@ -1808,10 +1813,8 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     )!;
     expect(gear.title).toBe("Agent settings");
     await act(async () => gear.click());
-    await vi.waitFor(async () => {
-      await settle();
-      expect(el.querySelector("dialog .project-settings")).toBeTruthy();
-    });
+    await settle();
+    expect(el.querySelector("dialog .project-settings")).toBeTruthy();
     const agentSettings = el.querySelector('dialog[aria-label="Agent Settings"]')!;
     expect(agentSettings.querySelector("h3")?.textContent).not.toBe("Agent");
     expect(agentSettings.querySelector("input[readonly]")).toBeNull();
@@ -2719,10 +2722,8 @@ it("reveals a new title in Assets, keeps overrides local and waits for explicit 
     );
     await settle();
     await act(async () => dispatch("projectSettings"));
-    await vi.waitFor(async () => {
-      await settle();
-      expect(el.querySelector("dialog .project-settings")).toBeTruthy();
-    });
+    await settle();
+    expect(el.querySelector("dialog .project-settings")).toBeTruthy();
     await click("Title card defaults…");
     expect(field("family").value).toBe("System");
     field("family").value = "Georgia";
