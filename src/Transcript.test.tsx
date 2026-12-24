@@ -83,7 +83,8 @@ it("follows the live project, opens timed speech and unsubscribes on switch and 
     const phrase = Array.from(container.querySelectorAll("button")).find((b) =>
       b.textContent.includes("First take"),
     );
-    expect(phrase).toBeDefined();
+    expect(phrase?.querySelector("kbd")?.textContent).toBe("00:00:02:10");
+    expect(phrase?.querySelector("span")?.textContent).toBe("First take");
     phrase?.click();
     expect(jump).toHaveBeenCalledWith(70);
     expect(container.textContent).toContain("Local MCP clients · Blocked");

@@ -205,21 +205,27 @@ export function Transcript({
           setOffset(0);
         }}
       />
-      <div className="grid max-h-60 gap-1 overflow-auto">
+      <div className="grid max-h-60 min-w-0 grid-cols-1 gap-1 overflow-y-auto p-1">
         {data?.phrases.map(({ assetId, clipId, text, start, matchStart = start }) => {
           const key = [clipId ?? assetId, start, matchStart].join("/");
+          const content = (
+            <>
+              <kbd className="whitespace-nowrap">{time(matchStart)}</kbd>
+              <span className="min-w-0 wrap-anywhere">{text}</span>
+            </>
+          );
           return source ? (
-            <p key={key}>
-              {time(matchStart)} {text}
+            <p key={key} className="transcript-phrase">
+              {content}
             </p>
           ) : (
             <button
               type="button"
               key={key}
-              className="h-auto justify-start gap-2 py-2 text-left whitespace-normal wrap-anywhere"
+              className="transcript-phrase"
               onClick={() => jump(matchStart)}
             >
-              <kbd>{time(matchStart)}</kbd> {text}
+              {content}
             </button>
           );
         })}

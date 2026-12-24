@@ -1617,6 +1617,9 @@ main > .notice {
   }
 }
 
+.transcript-phrase {
+  @apply grid w-full min-w-0 grid-cols-[max-content_minmax(0,1fr)] items-start gap-2 px-1 py-2 text-left whitespace-normal;
+}
 dialog:has(.folder-setting) {
   width: min(680px, 96vw);
   overflow-y: auto;
