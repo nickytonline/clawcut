@@ -1243,7 +1243,7 @@ async function request(event, action, data) {
       }
       const key = id ? session.accessKey : undefined;
       if (change) {
-        settings.transcriptPermissions = changeAccess(settings, change, key);
+        settings.transcriptPermissions = permissions.parse(changeAccess(settings, change, key));
         await writeSettings(settings);
         if (session) {
           session.access = accessFor(settings, session.accessKey);

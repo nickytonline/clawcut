@@ -1444,6 +1444,35 @@ it("routes transcript requests by the selected provider and omits the reply on l
   }
 });
 
+it("preserves the saved permissions if a change adds an undeclared field", async () => {
+  const { app } = await import("electron");
+  const access = await import("./transcript-access.mjs");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "speech-permissions-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const change = vi.spyOn(access, "changeAccess");
+  const request = shell.request.bind(null, shell.event);
+  const file = path.join(dir, "userData", "settings.json");
+  const setLocal = (allow) =>
+    request("setTranscriptAccess", { scope: "global", recipient: "local", allow });
+  try {
+    await setLocal(false);
+    const before = await fs.readFile(file, "utf8");
+    const saved = JSON.parse(before).transcriptPermissions;
+    change.mockReturnValueOnce({
+      ...saved,
+      defaults: { ...saved.defaults, local: true, extra: true },
+    });
+    await expect(setLocal(true)).rejects.toThrow(/extra/);
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    expect((await request("transcriptAccess", {})).defaults.local).toBe(false);
+  } finally {
+    change.mockRestore();
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("applies transcript defaults immediately and keeps project overrides on this device", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");
@@ -1478,6 +1507,8 @@ it("applies transcript defaults immediately and keeps project overrides on this 
       request("transcriptControl", { id, event: { type: "ACCESS", shared: true, local: true } }),
     ).rejects.toThrow();
     await expect(defaults("shared", "yes")).rejects.toThrow();
+    await expect(defaults("extra", true)).rejects.toThrow();
+    await expect(set(id, "extra", true)).rejects.toThrow();
     await defaults("shared", true);
     expect(latest()).toMatchObject({ local: false, shared: true });
     await Promise.all([
