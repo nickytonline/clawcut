@@ -155,8 +155,8 @@ The repair holds the whole picture, including any background motion. A three-fra
 
 Under **Project Settings → Transcript access**, choose **Allow** for
 the provider you’re using or inherit its choice from **Global settings**.
-The local Ollama agent, ChatGPT plan, OpenAI API and local MCP clients
-each start blocked. Allowing a remote provider lets it request text and
+Local Ollama starts allowed. ChatGPT plan, OpenAI API and local MCP clients
+start blocked. Existing choices are preserved. Allowing a remote provider lets it request text and
 timings from this project, including unused takes. Audio and video stay local.
 
 Ask “Where did I mention deployment?” The agent can search the current

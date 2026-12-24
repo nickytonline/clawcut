@@ -1471,6 +1471,8 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     await fs.mkdir(original);
     const id = await open(original, "new");
     const before = await fs.readFile(path.join(original, "project.json"), "utf8");
+    expect(latest()).toMatchObject({ local: true, shared: false, chatgpt: false, openai: false });
+    await defaults("local", false);
     expect(latest()).toMatchObject({ local: false, shared: false });
     await expect(
       request("transcriptControl", { id, event: { type: "ACCESS", shared: true, local: true } }),

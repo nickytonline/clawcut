@@ -9,7 +9,7 @@ export const permissions = z.strictObject({
 // Never send the folder identity or another project's choices to the renderer.
 export function accessFor({ transcriptPermissions }, key) {
   return {
-    defaults: { ...blockedTranscriptAccess, ...transcriptPermissions?.defaults },
+    defaults: { ...blockedTranscriptAccess, local: true, ...transcriptPermissions?.defaults },
     overrides: transcriptPermissions?.projects[key] ?? {},
   };
 }
