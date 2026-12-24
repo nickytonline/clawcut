@@ -95,7 +95,8 @@ edit it inline. The selected note and flag stay highlighted. Choose **Save note*
 (⌘/Ctrl+Enter) to apply the text and status together, or Escape to cancel.
 Use Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z to undo and redo.
 
-Choose **Transcript** to import a text file or paste lines such as
+In **Assets**, choose **Transcript** and then **Import transcript** to load a
+text file or paste lines such as
 `4.5 Open the dashboard`, with times in seconds. **Toggle preview captions**
 beside the sound control follows the playhead. This only affects playback.
 
@@ -152,9 +153,45 @@ Keep the other project files together when moving a project.
 
 ## Captions and transcripts
 
-Clawcut transcribes the finished MP4 audio once on this device. This includes
-the mix you hear after trims and mutes. Review the words and timing before
-uploading the SRT or VTT with the video. The TXT file omits timestamps.
+In a saved desktop project, choose **Transcript** in Assets or **Background
+transcript** in the project menu. Search the current cut and choose a phrase
+to jump to the matching words. The browser sample opens the importer directly.
+Choose an original recording to find unused takes. The percentage measures
+how much of the audible dialogue tracks has been processed. A missing match
+in partially processed audio is inconclusive.
+
+With Whisper installed, Clawcut starts automatically after a short idle
+period. It prioritizes Voice, Clip audio and embedded sound, then other
+recordings. Sources used only on Music are skipped. Playback, scrubbing,
+media preparation and export interrupt work. **Pause** stops new work until
+you resume or reopen the project. Completed two-minute windows stay cached.
+An interrupted window starts over. Use **Retry** after fixing a missing
+installation or an unreadable recording.
+
+Timed words are stored locally in `clawcut.sqlite` under Electron’s user
+data directory. Identical recordings can reuse completed work across
+projects. Removing a recording from the project leaves its cache on this
+Mac. The cache does not travel with the project folder.
+
+### Transcript access
+
+In **Global settings → Transcript access**, choose **Allow** or **Block**
+separately for the local Ollama agent and local MCP clients. Both start blocked.
+In **Project Settings → Transcript access**, select **Use global default**,
+**Allow** or **Block** for each. The same controls appear in **Assets →
+Transcript** so you can change access without leaving your search. Changes
+take effect immediately.
+
+Clawcut remembers overrides on this Mac for the original project folder.
+A copied project starts with the global defaults. Access includes unused
+takes. Clients may retain or forward results, and agent replies can appear
+in future chat context. Direct editing access is a separate permission.
+
+The audio export option reuses complete local timings mapped to the current
+cut. Whisper transcribes the finished mix once for all selected files if
+Music is audible, processing is incomplete, speech overlaps across tracks
+or no cues are available. Check the words and timing before uploading SRT
+or WebVTT. The TXT file omits timestamps.
 Export history keeps copies of the selected files. If transcription fails
 after rendering, Clawcut saves the MP4 and reports the missing files.
 

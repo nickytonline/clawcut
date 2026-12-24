@@ -20,6 +20,7 @@ declare global {
     desktop: {
       invoke: DesktopInvoke;
       onEditorCall?: (fn: (value: unknown) => void) => () => void;
+      onTranscript?: (fn: (value: unknown) => void) => () => void;
       onMediaJob?: (fn: (job: unknown) => void) => () => void;
       listen: (fn: (event: string) => void) => () => void;
     };

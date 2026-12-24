@@ -78,6 +78,7 @@ export function replacementCheck(before, after, updated) {
 }
 
 const labels = {
+  get_transcript: "Finding speech",
   list_media: "Reading Media",
   list_global_assets: "Reading Global assets",
   propose_global_import: "Checking the global asset",
@@ -97,7 +98,18 @@ const labels = {
 export async function runEditorAgent(
   prompt,
   options,
-  { ask, inspect, render, verify, status, labelsAllowed = false, listGlobals, remote = false },
+  {
+    ask,
+    inspect,
+    render,
+    verify,
+    status,
+    transcript,
+    transcriptStatus,
+    labelsAllowed = false,
+    listGlobals,
+    remote = false,
+  },
 ) {
   const { project, signal, question, selected, reference } = options;
   const input = JSON.parse(prompt);
@@ -170,6 +182,7 @@ export async function runEditorAgent(
         playhead: input.playhead,
         duration: plan.duration,
         assetCount: project.assets.length,
+        transcript: remote ? undefined : transcriptStatus?.(),
         clips: plan.clips.map(({ id, asset, audio, kind, start, frames }) => ({
           id,
           asset,
@@ -179,6 +192,31 @@ export async function runEditorAgent(
           frames,
         })),
       });
+      continue;
+    }
+    if (name === "get_transcript") {
+      if (!remote && transcriptStatus?.()?.available === false) {
+        return {
+          answer:
+            "To find spoken words, choose Project Settings → Transcript access → Local Ollama agent → Allow. This includes unused takes in this project.",
+          edits: [],
+        };
+      }
+      if (!remote && transcript) {
+        try {
+          const result = transcript(args);
+          if (result) {
+            remember(name, result);
+            continue;
+          }
+        } catch {
+          // Keep local access failures out of model context.
+        }
+      }
+      remember(
+        name,
+        "Unavailable. Use an approved local Ollama session and enable transcript access.",
+      );
       continue;
     }
     if (name === "list_media") {

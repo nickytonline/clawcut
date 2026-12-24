@@ -9,6 +9,7 @@ import {
   animationIntent,
 } from "../out/model.js";
 import { compositionPreview } from "../out/composition.js";
+import { startTranscription } from "./transcription.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
 import { assembleSequence, previewSequence, installComposition } from "./composition.mjs";
 import { visualTarget } from "./visual-edit.mjs";
@@ -37,7 +38,7 @@ function fixture(question, responses, project = sample(), history = []) {
     ...tools,
     analyze,
     controller,
-    run: () =>
+    run: (extra = {}) =>
       runEditorAgent(
         prompt,
         {
@@ -49,7 +50,7 @@ function fixture(question, responses, project = sample(), history = []) {
           analyze,
           publish: vi.fn(),
         },
-        tools,
+        { ...tools, ...extra },
       ),
   };
 }
@@ -279,5 +280,73 @@ it("offers a bounded audio batch only for an explicit extraction request", async
     "Make a title",
   ]) {
     expect((await fixture(question, [proposal], p).run()).extraction).toBeUndefined();
+  }
+});
+
+it("allows only local transcript observations and never forwards them to a remote planner", async () => {
+  for (const remote of [true, false]) {
+    const f = fixture("Where did I mention deployment?", [
+      call("get_transcript", { search: "deployment" }),
+      { answer: "Done", edits: [] },
+    ]);
+    const transcript = vi.fn(() => ({ phrases: [{ text: "local secret" }] }));
+    await f.run({ transcript, remote });
+    expect(transcript).toHaveBeenCalledTimes(remote ? 0 : 1);
+    expect(f.ask.mock.calls[1][0].includes("local secret")).toBe(!remote);
+  }
+});
+
+it("checks Ollama and MCP independently on each read of cached speech", async (t) => {
+  const project = sample();
+  const phrase = "deployment test canary";
+  const speech = startTranscription(
+    {
+      engine: { version: "fixture" },
+      // Only the fingerprint is read. Supply a completed synthetic cache entry.
+      resolve: () => import.meta.filename,
+      store: { load: async () => [[0, [{ text: phrase, start: 100, end: 600 }]]] },
+    },
+    () => {},
+  );
+  t.onTestFinished(() => speech.stop());
+  speech.send({ type: "SYNC", project, revision: "cut", busy: false });
+  await vi.waitFor(() => expect(speech.status().status).toBe("complete"), { timeout: 4000 });
+  for (const [local, shared] of [
+    [false, false],
+    [true, false],
+    [true, true],
+    [false, true],
+    [false, false],
+  ]) {
+    speech.send({ type: "ACCESS", local, shared });
+    const read = (recipient) => speech.read({ search: "deployment" }, recipient, "cut");
+    expect(read("editor").phrases[0].text).toBe(phrase);
+    if (shared) {
+      expect(read("shared").phrases[0].text).toBe(phrase);
+    } else {
+      expect(() => read("shared")).toThrow("Transcript access unavailable");
+    }
+    const f = fixture(
+      "Where did I mention deployment?",
+      [call("get_transcript", { search: "deployment" }), { answer: "Done", edits: [] }],
+      project,
+    );
+    const transcript = vi.fn((args) => speech.read(args, "local", "cut"));
+    const result = await f.run({
+      remote: false,
+      transcript,
+      transcriptStatus: () => ({ available: speech.status().local }),
+    });
+    expect(f.ask.mock.calls[0][0]).not.toContain(phrase);
+    if (local) {
+      expect(f.ask.mock.calls[1][0]).toContain(phrase);
+    } else {
+      expect(transcript).not.toHaveBeenCalled();
+      expect(f.ask).toHaveBeenCalledOnce();
+      expect(result).toEqual({
+        answer: expect.stringContaining("Local Ollama agent → Allow"),
+        edits: [],
+      });
+    }
   }
 });

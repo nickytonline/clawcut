@@ -62,6 +62,23 @@ the next operation may start.
 | `npm run setup:openclaw` | Set up OpenShell, rebuild both images and verify sandbox startup.         |
 | `npm run test:openshell` | Run the [live sandbox tests](#openshell-integration-tests).              |
 
+## Transcript timing checks
+
+`npm test` generates a short video with a tone at a known frame. It checks the
+transcript and caption times against decoded export audio after a trim, a
+move and a muted repeat. No model is needed for this check.
+
+The separate **whisper** job in App checks generates speech on the macOS
+runner and runs the local multilingual Whisper `base` model. The first run
+downloads the weights and subsequent runs can restore them from cache.
+To run both checks on macOS after [setting up Whisper](docs/editing.md#captions-and-transcripts)
+and the media worker, use
+
+```sh
+mise exec -- npm run build:model
+CLAWCUT_TEST_WHISPER=1 mise exec -- node_modules/.bin/vp test run desktop/transcript-media.test.mjs
+```
+
 ## Desktop workflow
 
 Use `npm run dev` for desktop development. On macOS, changes under

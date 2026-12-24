@@ -98,8 +98,11 @@ clients have their own model and sharing settings.
 </p>
 
 Press <kbd>⌘</kbd> + <kbd>E</kbd> to export an MP4 at 1080p, 1440p or 4K.
-For captions, import timed text or use local Whisper to transcribe the
-finished audio. SRT, WebVTT and plain text files sit beside the video.
+Choose **Transcript** in Assets to search spoken
+words and jump to a moment before export. With [local Whisper](docs/editing.md#captions-and-transcripts)
+installed, Clawcut transcribes recordings during idle time. Export can reuse
+the timed dialogue, transcribe the finished mix or use imported phrases.
+SRT, WebVTT and plain text files sit beside the video.
 
 Open **Export history** to check the result. Each version keeps the
 project snapshot, technical checks and story-beat frames. If the shorter

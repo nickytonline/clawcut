@@ -1,3 +1,4 @@
+import { transcriptQuery, transcriptDescription } from "./transcript-view.mjs";
 import { createActor, toPromise } from "xstate";
 import { approvalSlot } from "./mcp-approval.mjs";
 import {
@@ -80,6 +81,7 @@ const mediaInput = imageInput.extend({
 const localImage = z.strictObject({ name: z.literal("import_image"), arguments: imageInput });
 const localCall = z.discriminatedUnion("name", [
   editorCall,
+  z.strictObject({ name: z.literal("get_transcript"), arguments: transcriptQuery }),
   proposeClipEdit,
   proposeComposition,
   replay,
@@ -115,7 +117,7 @@ export function catalog(local = false) {
       description:
         local && name === "get_editor_state"
           ? description +
-            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults and captionSources. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
+            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. For spoken words use get_transcript. If transcript.shared is false and speech is needed, explain how to allow Local MCP clients in Project Settings → Transcript access. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
           : local
             ? (name === "extract_audio"
                 ? description
@@ -234,6 +236,14 @@ export function catalog(local = false) {
         annotations: { ...additive, openWorldHint: true, idempotentHint: true },
       },
       ...webTools(revision),
+      {
+        name: "get_transcript",
+        description:
+          transcriptDescription +
+          " Requires Local MCP clients access under Transcript access in Project Settings or Global settings and a fresh revision.",
+        inputSchema: z.toJSONSchema(transcriptQuery.extend({ revision }), { target: "draft-7" }),
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
     );
   }
   return tools;
@@ -323,6 +333,7 @@ export function publicState(value) {
 
 // Never forward exceptions from IPC, filesystem operations or schema validation.
 class EditorError extends Error {}
+class TranscriptAccessError extends EditorError {}
 
 // Only an explicit project switch can complete in a new renderer session.
 export function editorBridge(active, send, inspect, web) {
@@ -348,6 +359,32 @@ export function editorBridge(active, send, inspect, web) {
       }
       if (pending.size >= 8) {
         throw new EditorError("Editor busy. Try again.");
+      }
+      if (call.name === "get_transcript") {
+        const state = await bridge.call(
+          { name: "get_editor_state", arguments: {} },
+          undefined,
+          signal,
+        );
+        if (session !== active() || state.revision !== version) {
+          throw new EditorError("Stale revision. Read the current editor state and retry.");
+        }
+        const status = session.speech?.status();
+        if (!status || status.revision !== version) {
+          throw new EditorError("Transcript is not ready. Refresh the editor state and retry.");
+        }
+        if (!status.shared) {
+          throw new TranscriptAccessError(
+            "To find spoken words, choose Project Settings → Transcript access → Local MCP clients → Allow. This shares speech from this project, including unused takes, with all local MCP clients.",
+          );
+        }
+        try {
+          return session.speech.read(call.arguments, "shared", version);
+        } catch {
+          throw new EditorError(
+            "Transcript source unavailable. Read the current editor state again.",
+          );
+        }
       }
       const fromWeb = webCalls.some((schema) => schema.shape.name.value === call.name);
       if (fromWeb) {
@@ -518,7 +555,15 @@ export function editorBridge(active, send, inspect, web) {
           );
         }
         if (call.name === "get_editor_state") {
-          return publicState(response);
+          const state = publicState(response);
+          const transcript = session.speech?.status();
+          if (transcript && transcript.revision === state.revision) {
+            state.transcript = {
+              ...transcript,
+              uri: "clawcut://project/" + session.id + "/transcript",
+            };
+          }
+          return state;
         }
         if (call.name === "export_video") {
           const result = z
@@ -772,9 +817,12 @@ async function prepareVideo({
   return confirmed({ ...choices, ...response.data.content });
 }
 
-function serve(socket, dispatch, list) {
-  const server = new Server(identity, { capabilities, instructions });
-  registerSkills(server, list);
+function serve(socket, dispatch, list, updates) {
+  const server = new Server(identity, {
+    capabilities: updates ? { ...capabilities, resources: { subscribe: true } } : capabilities,
+    instructions,
+  });
+  registerSkills(server, list, updates);
   const client = editorClient();
   server.setRequestHandler(ListToolsRequestSchema, () => ({ ...complete, tools: catalog(true) }));
   server.setRequestHandler(toolRequest, async ({ params }, { signal, requestId }) => {
@@ -861,6 +909,9 @@ function serve(socket, dispatch, list) {
     } catch (error) {
       return {
         isError: true,
+        ...(error instanceof TranscriptAccessError
+          ? { structuredContent: { code: "transcript_access_required", message: error.message } }
+          : null),
         content: [
           {
             type: "text",
@@ -877,6 +928,7 @@ function serve(socket, dispatch, list) {
   const transport = new EditorTransport(socket, socket, {
     maxBufferSize: 4 * Math.ceil(imageLimit / 3) + 65_536,
   });
+  updates?.connect(server, transport, socket);
   server.onerror = () => socket.destroy();
   socket.once("close", () => {
     client.close();
@@ -885,7 +937,7 @@ function serve(socket, dispatch, list) {
   void server.connect(transport).catch(() => socket.destroy());
 }
 
-export async function listenEditor(dispatch, home, list = async () => []) {
+export async function listenEditor(dispatch, home, list = async () => [], updates) {
   const file = await socketPath(home, true);
   // Never unlink a live editor's socket or replace an unrelated file.
   let old;
@@ -919,7 +971,7 @@ export async function listenEditor(dispatch, home, list = async () => []) {
     clients.add(socket);
     socket.on("error", () => socket.destroy());
     socket.once("close", () => clients.delete(socket));
-    serve(socket, dispatch, list);
+    serve(socket, dispatch, list, updates);
   });
   listener.maxConnections = 4;
   listener.listen(file);

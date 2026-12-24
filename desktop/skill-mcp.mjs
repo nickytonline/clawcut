@@ -79,7 +79,7 @@ const resource = (entry) => ({
   description: entry.frontmatter.description,
   mimeType: "text/markdown",
 });
-export function registerSkills(server, list) {
+export function registerSkills(server, list, updates) {
   const handler = (method, schema, respond) =>
     server.setRequestHandler(
       z.object({ method: z.literal(method), params: schema }),
@@ -106,16 +106,31 @@ export function registerSkills(server, list) {
   };
   handler("server/discover", params.optional(), () => ({
     supportedVersions: ["2026-07-28"],
-    capabilities,
+    capabilities: updates ? { ...capabilities, resources: { subscribe: true } } : capabilities,
     _meta: { "io.modelcontextprotocol/serverInfo": identity },
   }));
   handler("skills/list", page, async () => ({ skills: (await list()).map((i) => i.entry) }));
   handler("skills/get", read, async (p) => ({ skill: (await get(p)).entry }));
-  handler("resources/list", page, async () => ({
-    resources: (await list()).map((i) => resource(i.entry)),
-  }));
+  handler("resources/list", page, async () => {
+    const resources = (await list()).map((i) => resource(i.entry));
+    const status = updates?.current();
+    if (status) {
+      resources.push({
+        uri: status.uri,
+        name: "Transcript availability",
+        mimeType: "application/json",
+      });
+    }
+    return { resources };
+  });
   handler("resources/templates/list", page, () => ({ resourceTemplates: [] }));
-  handler("resources/read", read, async (p) => ({
-    contents: [{ uri: p.uri, mimeType: "text/markdown", text: (await get(p)).text }],
-  }));
+  handler("resources/read", read, async (p) => {
+    const status = updates?.current();
+    if (status?.uri === p.uri) {
+      return {
+        contents: [{ uri: p.uri, mimeType: "application/json", text: JSON.stringify(status) }],
+      };
+    }
+    return { contents: [{ uri: p.uri, mimeType: "text/markdown", text: (await get(p)).text }] };
+  });
 }

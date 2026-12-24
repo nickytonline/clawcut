@@ -63,7 +63,13 @@ function imageBytes() {
 
 it("publishes tool schemas and annotations before a project opens", async () => {
   const { call, tools } = await openEditor({ mount: false });
-  const reads = new Set(["get_editor_state", "discover_web_assets", "fetch_webpage", "web_search"]);
+  const reads = new Set([
+    "get_transcript",
+    "get_editor_state",
+    "discover_web_assets",
+    "fetch_webpage",
+    "web_search",
+  ]);
   for (const { name, annotations } of tools) {
     expect(annotations.readOnlyHint, name).toBe(reads.has(name));
     expect(annotations.openWorldHint, name).toBe(name.includes("web") || name === "allow_domain");
@@ -103,6 +109,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     "discover_web_assets",
     "import_web_asset",
     "web_search",
+    "get_transcript",
   ]);
   expect(tools[1].inputSchema.required).toContain("revision");
   const creation = tools.find((tool) => tool.name === "create_project").inputSchema;

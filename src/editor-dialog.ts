@@ -18,6 +18,7 @@ const standard = z.enum([
   "beat",
   "note",
   "transcript",
+  "importTranscript",
   "history",
 ]);
 const asset = z.enum(["renameAsset", "editCard", "moveAsset", "removeAsset"]);

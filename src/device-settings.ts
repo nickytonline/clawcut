@@ -8,6 +8,21 @@ export const preferredModel = z.union([
   z.string().regex(/^@chatgpt\/gpt-[a-z0-9.-]{1,80}$/),
 ]);
 
+const transcriptFlags = z.strictObject({ local: z.boolean(), shared: z.boolean() });
+export const transcriptAccess = z.strictObject({
+  defaults: transcriptFlags,
+  overrides: transcriptFlags.partial(),
+});
+const recipient = z.enum(["local", "shared"]);
+export const transcriptChange = z.discriminatedUnion("scope", [
+  z.strictObject({ scope: z.literal("global"), recipient, allow: z.boolean() }),
+  z.strictObject({
+    scope: z.literal("project"),
+    id: z.string().min(1),
+    recipient,
+    allow: z.boolean().nullable(),
+  }),
+]);
 export const loggingSettings = z.object({ level: logLevel, overridden: z.boolean() });
 export const deviceSettings = z.object({
   projectsDirectory: z.string(),

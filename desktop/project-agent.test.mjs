@@ -55,6 +55,7 @@ function fixture() {
               { name: "propose_clip_edit" },
               { name: "propose_composition" },
               { name: "propose_sequence" },
+              { name: "get_transcript" },
             ],
           },
         });

@@ -397,6 +397,61 @@ const settle = () =>
     });
   });
 
+it.each([true, false])(
+  "opens the Assets transcript with background support set to %s",
+  async (supported) => {
+    const { sample } = await import("./sample");
+    const project = sample();
+    project.markers = [];
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("desktop", {
+      listen: vi.fn(),
+      onTranscript: supported ? vi.fn(() => () => {}) : undefined,
+      invoke: async (action: string) => {
+        if (action === "bootstrap") {
+          return { id: "demo", project };
+        }
+        return action === "changed" ? false : [];
+      },
+    });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    const click = (selector: string, label: string) =>
+      act(async () => {
+        const button = Array.from(el.querySelectorAll<HTMLButtonElement>(selector)).find(
+          (b) => b.textContent?.trim() === label,
+        );
+        expect(button).toBeDefined();
+        button!.click();
+      });
+    try {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={createDesktopQueryClient()}>
+            <Editor />
+          </QueryClientProvider>,
+        ),
+      );
+      await settle();
+      await click(".library-foot button", "Transcript");
+      if (supported) {
+        expect(el.querySelector('dialog[aria-label="Background transcript"]')).toBeTruthy();
+        expect(
+          el.querySelector('input[type="file"][aria-label="Load timestamped text"]'),
+        ).toBeNull();
+        await click("dialog button", "Import transcript");
+      }
+      expect(el.querySelector('dialog[aria-label="Import transcript"] textarea')).toBeTruthy();
+      expect(el.querySelector('dialog input[aria-label="Load timestamped text"]')).toBeTruthy();
+    } finally {
+      await act(async () => root.unmount());
+      el.remove();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 function playhead(el: HTMLElement) {
   const ruler = el.querySelector<HTMLElement>('[aria-label="Playhead"]')!;
   ruler.setPointerCapture = vi.fn();

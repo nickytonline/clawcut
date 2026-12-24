@@ -13,6 +13,7 @@ import {
   Settings,
 } from "lucide-react";
 import { captionSources, fps, time, uid } from "./model";
+import { Transcript } from "./Transcript";
 import { ExportForm } from "./ExportForm";
 import { Modal } from "./ui";
 import { HistoryView } from "./HistoryView";
@@ -233,6 +234,8 @@ function SettingsDialogs({
 }
 
 function ProjectDialogs({
+  speech,
+  revision,
   id,
   p,
   modal,
@@ -252,7 +255,7 @@ function ProjectDialogs({
         [FolderOpen, "Open project", "open"],
         [Save, "Save project", "save"],
         [Upload, "Add media", "import"],
-        [FileText, "Import transcript", "transcript"],
+        [FileText, speech.available ? "Background transcript" : "Import transcript", "transcript"],
         [Settings, "Global settings", "settings"],
         [Settings, "Project settings", "projectSettings"],
         [Logs, "Project logs", "logs"],
@@ -273,6 +276,31 @@ function ProjectDialogs({
   return (
     <>
       {modal === "file" && dialog(p.name, fileButtons)}
+      {modal === "transcript" &&
+        id &&
+        dialog(
+          "Background transcript",
+          <div className="transcript-view grid min-w-0 gap-3">
+            <Transcript
+              key={id}
+              id={id}
+              revision={revision}
+              speech={speech}
+              project={p}
+              jump={(frame) => {
+                show("");
+                preview.seek(frame);
+              }}
+            />
+            <button
+              type="button"
+              className="soft justify-self-start"
+              onClick={() => show("importTranscript")}
+            >
+              <FileText /> Import transcript
+            </button>
+          </div>,
+        )}
       <AssetDialogs modal={modal} dialog={dialog} {...assets.dialogs} />
       {modal === "desktop" &&
         dialog(
@@ -319,6 +347,7 @@ function ProjectDialogs({
         dialog(
           "Export video",
           <ExportForm
+            coverage={speech.status}
             portrait={p.portrait}
             preferredResolution={preferredResolution}
             format={video.format}
@@ -362,13 +391,13 @@ function AnnotationDialog({
   const { at } = preview;
   return (
     <>
-      {["beat", "note", "transcript"].includes(modal) &&
+      {["beat", "note", "importTranscript"].includes(modal) &&
         dialog(
           (
             {
               beat: "Story beat",
               note: "Add note",
-              transcript: "Transcript markers",
+              importTranscript: "Import transcript",
             } as Record<string, string>
           )[modal],
           <form
@@ -415,10 +444,10 @@ function AnnotationDialog({
             }}
           >
             <label>
-              {modal === "transcript"
+              {modal === "importTranscript"
                 ? "One phrase per line, starting with seconds"
                 : time(at) + " · frame " + at}
-              {modal === "transcript" && (
+              {modal === "importTranscript" && (
                 <input
                   aria-label="Load timestamped text"
                   type="file"
@@ -442,7 +471,7 @@ function AnnotationDialog({
                 required
                 name="text"
                 placeholder={
-                  modal === "transcript" ? "0 Welcome\n4.5 Open the dashboard" : "Enter text…"
+                  modal === "importTranscript" ? "0 Welcome\n4.5 Open the dashboard" : "Enter text…"
                 }
               />
             </label>
