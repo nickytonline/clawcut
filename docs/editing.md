@@ -188,10 +188,10 @@ takes. Clients may retain or forward results, and agent replies can appear
 in future chat context. Direct editing access is a separate permission.
 
 The audio export option reuses complete local timings mapped to the current
-cut. If processing is incomplete, speech overlaps across tracks or no cues
-are available, Whisper transcribes the finished mix once for all selected
-files. Check the words and timing before uploading SRT or WebVTT. The TXT
-file omits timestamps.
+cut. Whisper transcribes the finished mix once for all selected files if
+Music is audible, processing is incomplete, speech overlaps across tracks
+or no cues are available. Check the words and timing before uploading SRT
+or WebVTT. The TXT file omits timestamps.
 Export history keeps copies of the selected files. If transcription fails
 after rendering, Clawcut saves the MP4 and reports the missing files.
 

@@ -50,6 +50,51 @@ it("restores committed SQLite chunks after edits and reuses identical content", 
   expect(engine.transcribe).toHaveBeenCalledOnce();
   expect(context.cache.get("a").chunks.get(0)).toEqual(words);
 });
+it("checks cached speech after an edit and drops replaced recordings of the same length", async (t) => {
+  const { actor, engine, tick, file } = await fixture(t);
+  tick();
+  await wait(actor, "complete");
+  actor.send({ ...sync, revision: "trim" });
+  const unchanged = await wait(actor, "complete");
+  expect(unchanged.context.cache.get("a").chunks.get(0)).toEqual(words);
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+
+  await fs.writeFile(file, "different");
+  actor.send({ ...sync, revision: "replacement" });
+  expect(actor.getSnapshot().context.cache.has("a")).toBe(false);
+  const { context } = await wait(actor, "queued");
+  expect(progress(context.plan, context.cache).done).toBe(0);
+  expect(readSpeech(context.plan, context.assets, context.cache, {}).phrases).toEqual([]);
+  tick();
+  await wait(actor, "queued");
+  engine.transcribe.mockResolvedValueOnce([]);
+  tick();
+  const refreshed = await wait(actor, "complete");
+  expect(refreshed.context.cache.get("a").chunks.get(0)).toEqual([]);
+  expect(engine.transcribe).toHaveBeenCalledTimes(2);
+});
+
+it("discards an interrupted cache check and recovers from a missing recording", async (t) => {
+  const { actor, tick, file } = await fixture(t);
+  tick();
+  await wait(actor, "complete");
+  actor.send({ ...sync, revision: "edited" });
+  expect(actor.getSnapshot().value).toBe("checking");
+  actor.send({ ...sync, revision: "removed", project: { assets: [], clips: [] } });
+  await fs.unlink(file);
+  expect(actor.getSnapshot().value).toBe("idle");
+  expect(actor.getSnapshot().context.cache.size).toBe(0);
+  expect(actor.getSnapshot().context.pending.size).toBe(0);
+  actor.send({ ...sync, revision: "restore" });
+  tick();
+  await wait(actor, "failed");
+  await fs.writeFile(file, "synthetic");
+  actor.send({ type: "RESUME" });
+  tick();
+  const { context } = await wait(actor, "complete");
+  expect(context.cache.get("a").chunks.get(0)).toEqual(words);
+});
+
 it("retains a running job across a trim but cancels for playback and ignores late results", async (t) => {
   const { actor, engine, tick } = await fixture(t);
   const pending = Promise.withResolvers();
@@ -109,6 +154,16 @@ it("maps repeated words through actual audible ranges and excludes music and mut
   expect(readSpeech(plan, [asset], cache, { assetId: "a" }).phrases).toHaveLength(1);
   expect(() => readSpeech(plan, [asset], cache, { assetId: "other" })).toThrow();
   expect(exportSpeech(plan, new Map())).toBeUndefined();
+});
+
+it("uses the finished mix for audible Music but reuses cached dialogue if Music is muted or outside the cut", () => {
+  const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+  const music = { ...voice, id: "music", track: "music" };
+  const result = (clip) =>
+    exportSpeech(compile({ ...project, clips: [...project.clips, clip] }), cache);
+  expect(result(music)).toBeUndefined();
+  expect(result({ ...music, muted: true })).toHaveLength(1);
+  expect(result({ ...music, start: 210 })).toHaveLength(1);
 });
 
 it("finds words across display rows without crossing silence or separate clips", () => {

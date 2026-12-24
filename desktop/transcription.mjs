@@ -73,6 +73,29 @@ async function processJob({ input, signal }) {
   return { ...entry, chunks: new Map(entry.chunks).set(at, words) };
 }
 
+// Edits can keep the same asset ID, path and duration after a file replacement.
+// Only expose cached words again once the broker has verified the file identity.
+async function verifySources({ input: { pending, resolve, cache }, signal }) {
+  const verified = new Map(cache);
+  await Promise.all(
+    Array.from(pending, async ([id, entry]) => {
+      // A job retained through the edit may have already published a newer entry.
+      if (verified.has(id)) {
+        return;
+      }
+      try {
+        const file = await resolve(entry.path);
+        if (!signal.aborted && entry.stamp === (await fingerprint(file))) {
+          verified.set(id, entry);
+        }
+      } catch {
+        // The scheduler handles missing or inaccessible sources as ordinary jobs.
+      }
+    }),
+  );
+  return verified;
+}
+
 const sync = assign(({ context, event }) => {
   const { project, busy, revision } = event;
   if (context.revision === revision) {
@@ -81,14 +104,19 @@ const sync = assign(({ context, event }) => {
   const plan = compile(project);
   const assets = sources(project, plan);
   const cache = new Map();
+  const pending = new Map();
   for (const a of assets) {
-    const entry = context.cache.get(a.id);
+    const entry = context.cache.get(a.id) ?? context.pending.get(a.id);
     if (entry?.path === a.path && entry.frames === a.frames) {
-      cache.set(a.id, entry);
+      if (entry.chunks.size) {
+        pending.set(a.id, entry);
+      } else {
+        cache.set(a.id, entry);
+      }
     }
   }
   const failed = new Set(assets.filter((a) => context.failed.has(a.id)).map((a) => a.id));
-  return { assets, cache, plan, busy, revision, failed };
+  return { assets, cache, pending, plan, busy, revision, failed };
 });
 const failed = assign(({ context }) => ({
   failed: new Set(context.failed).add(context.job.asset.id),
@@ -99,7 +127,7 @@ const publish = assign(({ context, event }) => ({
 }));
 
 export const transcriptionMachine = setup({
-  actors: { process: fromPromise(processJob) },
+  actors: { process: fromPromise(processJob), verify: fromPromise(verifySources) },
   guards: {
     paused: ({ context: c }) => c.busy || c.paused || c.exporting,
     missing: ({ context: c }) => !!nextJob(c),
@@ -113,6 +141,7 @@ export const transcriptionMachine = setup({
     assets: [],
     plan: { clips: [], duration: 0 },
     cache: new Map(),
+    pending: new Map(),
     failed: new Set(),
     version: 0,
     paused: false,
@@ -142,12 +171,27 @@ export const transcriptionMachine = setup({
       entry: assign({ job: undefined }),
       always: [
         { guard: ({ context: c }) => !c.assets.length, target: "idle" },
+        { guard: ({ context: c }) => c.pending.size > 0, target: "checking" },
         { guard: "paused", target: "paused" },
         { guard: "missing", target: "queued" },
         { guard: "unavailable", target: "unavailable" },
         { guard: ({ context: c }) => !!c.failed.size, target: "failed" },
         { target: "complete" },
       ],
+    },
+    checking: {
+      invoke: {
+        src: "verify",
+        input: ({ context }) => context,
+        onDone: {
+          target: "schedule",
+          actions: assign(({ context, event }) => ({
+            pending: new Map(),
+            cache: event.output,
+            version: context.version + 1,
+          })),
+        },
+      },
     },
     queued: { after: { 1200: "running" } },
     running: {

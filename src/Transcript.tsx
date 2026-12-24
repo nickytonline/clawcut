@@ -10,7 +10,16 @@ import type { DesktopCommands } from "./desktop-ipc";
 const update = z.object({
   id: z.string(),
   status: z.object({
-    status: z.enum(["idle", "queued", "running", "complete", "paused", "unavailable", "failed"]),
+    status: z.enum([
+      "idle",
+      "checking",
+      "queued",
+      "running",
+      "complete",
+      "paused",
+      "unavailable",
+      "failed",
+    ]),
     version: z.int(),
     revision: z.string(),
     paused: z.boolean(),
@@ -87,6 +96,7 @@ export function useTranscript(
 
 const labels = {
   idle: "No dialogue sources",
+  checking: "Checking recordings",
   queued: "Waiting for idle time",
   running: "Transcribing locally",
   paused: "Paused",
