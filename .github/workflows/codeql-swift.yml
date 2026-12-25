@@ -1,0 +1,50 @@
+name: CodeQL Swift
+
+# The only Swift source is the camera helper. Skip its macOS build when it is unchanged.
+on:
+  pull_request:
+    paths: ["**/*.swift", ".github/workflows/codeql-swift.yml"]
+  push:
+    branches: [main]
+    paths: ["**/*.swift", ".github/workflows/codeql-swift.yml"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (swift)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the manual build covers every Swift source
+        run: |
+          # Package.swift is the SwiftPM manifest, not part of the camera executable.
+          uncovered=$(git ls-files -- '*.swift' ':!Package.swift' ':!backend/camera.swift')
+          if [[ -n "$uncovered" ]]; then
+            echo "::error::Update the CodeQL Swift build to compile these new sources."
+            printf '%s\n' "$uncovered"
+            exit 1
+          fi
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: swift
+          build-mode: manual
+      # Compile the helper the way setup does. Autobuild spends minutes in SwiftPM first.
+      - run: swiftc backend/camera.swift -o "$RUNNER_TEMP/clawcut-camera"
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:swift
