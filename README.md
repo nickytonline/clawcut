@@ -8,6 +8,10 @@ in the editor, or connect your own agent over MCP.
 
 [![Clawcut showing the “Made in Clawcut” title card above a multitrack timeline, with project assets on the left and the Agent panel on the right](docs/images/clawcut-editor.webp)](FEATURES.md)
 
+## Demo
+
+[![Watch the Clawcut demo on YouTube](https://img.youtube.com/vi/niwyfcQ-nbk/maxresdefault.jpg)](https://youtu.be/niwyfcQ-nbk)
+
 ## Desktop setup
 
 Install [mise](https://mise.jdx.dev/) and FFmpeg. Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
