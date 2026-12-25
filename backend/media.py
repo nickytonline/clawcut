@@ -29,8 +29,11 @@ def run(*args):
     return result.stdout
 
 
-def ff(*args):
-    return run("ffmpeg", "-nostdin", "-v", "error", "-n", *args)
+def ff(*args, control=None):
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-n", *args]
+    if control is not None:
+        return control(list(map(str, command)))
+    return run(*command)
 
 
 def source(root, relative):
@@ -619,7 +622,7 @@ def playback_proxy(root, relative):
     return name
 
 
-def process(root, job):
+def process(root, job, *, control=None):
     if job["op"] == "web-document":
         if __package__:
             from .web_document import extract_document
@@ -652,7 +655,7 @@ def process(root, job):
             audio = Path(tmp) / "video.wav"
             ff(*safe, "-ss", start / 30, "-i", path, "-map", "0:a:0", "-vn",
                "-t", (at + length + 30 - start) / 30, "-af", aligned_audio(16000),
-               "-ac", 1, "-ar", 16000, "-c:a", "pcm_s16le", audio)
+               "-ac", 1, "-ar", 16000, "-c:a", "pcm_s16le", audio, control=control)
             with wave.open(str(audio)) as wav:
                 duration_ms = wav.getnframes() * 1000 // wav.getframerate()
                 # Only skip exact digital silence, including both overlap regions.
@@ -661,7 +664,7 @@ def process(root, job):
                         break
                 else:
                     return []
-            return list(captions.timed_words(captions.recognize(audio, engine),
+            return list(captions.timed_words(captions.recognize(audio, engine, control=control),
                                              round(start * 1000 / 30), at * 1000 / 30,
                                              (at + length) * 1000 / 30, duration_ms=duration_ms))
     if job["op"] == "check-resolution":
@@ -753,12 +756,16 @@ def process(root, job):
 if __name__ == "__main__":
     try:
         job = json.load(sys.stdin)
+        control = None
         if job.get("op") == "transcribe":
-            # The broker cancels the whole process group. Unwind the context
-            # managers as well so partial audio and CLI JSON are removed.
+            if sys.argv[2:] == ["--controlled"]:
+                from functools import partial
+                from transcription_control import run_controlled
+                control = partial(run_controlled, control=3)
+            # Unwind scratch directories if the worker itself is terminated.
             def cancel_transcription(_signum, _stack):
                 raise SystemExit(1)
             signal.signal(signal.SIGTERM, cancel_transcription)
-        print(json.dumps(process(Path(sys.argv[1]), job)))
+        print(json.dumps(process(Path(sys.argv[1]), job, control=control)))
     except Exception as exc:
         sys.exit(str(exc))

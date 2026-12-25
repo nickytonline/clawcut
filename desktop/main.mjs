@@ -554,15 +554,23 @@ async function openStarter() {
 function worker(s, job, signal, group) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const child = spawn(python, ["-B", path.join(base, "backend/media.py"), s.root], {
+    const args = ["-B", path.join(base, "backend/media.py"), s.root];
+    if (group) {
+      args.push("--controlled");
+    }
+    const child = spawn(python, args, {
       cwd: base,
+      stdio: group ? ["pipe", "pipe", "pipe", "pipe"] : "pipe",
       detached: !!signal && process.platform !== "win32",
       windowsHide: true,
     });
     group?.add(child);
     const cancel = () => {
-      group?.delete(child);
-      cancelGroup(child);
+      if (group) {
+        group.delete(child);
+      } else {
+        cancelGroup(child);
+      }
     };
     signal?.addEventListener("abort", cancel, { once: true });
     let out = "",

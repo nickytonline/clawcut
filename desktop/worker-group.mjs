@@ -14,36 +14,45 @@ function signalGroup(child, name) {
   }
 }
 
-// Holds the workers of one engine. The transcription machine decides when.
+// Only the Python parent stays awake. Its private control pipe closes on
+// cancellation or if Electron exits, even when the tool group is stopped.
 export function suspension() {
   const children = new Set();
   let held = false;
   const hold = (next) => {
     held = next;
     for (const child of children) {
-      signalGroup(child, held ? "SIGSTOP" : "SIGCONT");
+      child.stdio[3].write(held ? "P" : "R");
     }
   };
   return {
     suspend: () => hold(true),
     resume: () => hold(false),
     add(child) {
+      if (!child.pid) {
+        return;
+      }
+      const pipe = child.stdio[3];
+      // A hold can race the worker's exit. Closing the pipe also cancels
+      // the tool if the control channel itself breaks.
+      pipe.on("error", () => pipe.destroy());
       children.add(child);
-      // Playback can start after the job was accepted but before it spawned.
       if (held) {
-        signalGroup(child, "SIGSTOP");
+        pipe.write("P");
       }
     },
-    delete: (child) => children.delete(child),
+    delete(child) {
+      if (children.delete(child)) {
+        child.stdio[3].destroy();
+      }
+    },
   };
 }
 
-// The analysis worker and FFmpeg or Whisper share a private process group.
+// Other cancellable jobs use a single process group.
 export function cancelGroup(child) {
   if (process.platform !== "win32") {
     signalGroup(child, "SIGTERM");
-    // A stopped process handles SIGTERM only once it continues.
-    signalGroup(child, "SIGCONT");
     return;
   }
   if (!child.pid || child.exitCode !== null) {
