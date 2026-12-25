@@ -1,11 +1,12 @@
 import { audioProposal } from "../out/audio.js";
 import { transcriptDenied } from "./transcript-access.mjs";
-import { compile, prepareReply, time, validAction } from "../out/model.js";
+import { compile, namedClips, prepareReply, time, validAction } from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
   navigationBlocked,
   requestedEdits,
+  spokenTrims,
   requestedClip,
   requestedEdit,
   clarifyEdit,
@@ -61,6 +62,74 @@ function mediaPage(items, offset, labels, question, clips = []) {
     total: items.length,
     next: offset + assets.length < items.length ? offset + assets.length : undefined,
   };
+}
+
+// Use word frames from the compiled timeline. Millisecond display times
+// and transcript page offsets are not source in-points.
+function transcriptPhrases(clips, query, result, trims, duration) {
+  const phrases = result.phrases.map((p) => ({ ...p, timecode: time(p.matchStart ?? p.start) }));
+  if (
+    query.assetId ||
+    !query.search ||
+    !trims.length ||
+    !result.coverage?.total ||
+    result.coverage.done !== result.coverage.total ||
+    query.offset ||
+    query.start ||
+    (query.end ?? duration) < duration ||
+    result.next !== undefined
+  ) {
+    return phrases;
+  }
+  const matches = [];
+  for (const trim of trims) {
+    if (!trim.question.toLowerCase().includes(query.search.toLowerCase())) {
+      continue;
+    }
+    // Speech belongs to the audible clip. A linked video has the same
+    // source timing, but only the requested member may be proposed.
+    const groups = Map.groupBy(phrases, (phrase) => {
+      const source = clips.get(phrase.clipId);
+      if (source?.linkedTo && trim.targets(source.linkedTo)) {
+        return source.linkedTo;
+      }
+      return source && trim.targets(source.id) ? source.id : undefined;
+    });
+    groups.delete(undefined);
+    // A singular request with no distinct named targets must not turn
+    // into a proposal to trim every clip that contains the same phrase.
+    if (groups.size > 1 && !trim.perClip) {
+      return phrases;
+    }
+    for (const [id, group] of groups) {
+      if (group.length > 1 && !trim.occurrence) {
+        return phrases;
+      }
+      const last = trim.occurrence === "last" || trim.occurrence === "final";
+      matches.push({ clip: clips.get(id), phrase: group.at(last ? -1 : 0) });
+    }
+  }
+  // Only add hints after ruling out ambiguous matches on every target.
+  for (const { clip, phrase } of matches) {
+    const removed = phrase.matchStart - clip.start;
+    if (removed > 0 && removed < clip.frames) {
+      phrase.trimToStart = {
+        op: "trim",
+        id: clip.id,
+        offset: clip.offset + removed,
+        frames: clip.frames - removed,
+      };
+    }
+  }
+  // Send only the requested occurrences and one frame coordinate system.
+  return matches.length && trims.some((trim) => trim.verify)
+    ? matches.map(({ clip, phrase }) => ({
+        clipId: clip.id,
+        text: phrase.text,
+        timecode: phrase.timecode,
+        trimToStart: phrase.trimToStart,
+      }))
+    : phrases;
 }
 
 export function replacementCheck(before, after, updated) {
@@ -125,11 +194,37 @@ export async function runEditorAgent(
   const mediaIds = new Set();
   const listedGlobals = new Set();
   let globalAssets;
-  const remember = (tool, data) => observations.push({ tool, result: data });
+  // Examples in the prompt should use the exact same names as calls.
+  const remember = (name, result) =>
+    observations.push({
+      tool: name === "validation" ? name : "media__" + name,
+      result,
+    });
   let attempts = 0,
     previous,
     lastIssue;
   const authorized = allowsPreview(question);
+  const trims = spokenTrims(question).map((trim) => ({
+    ...trim,
+    perClip:
+      /\b(?:each|both|every)\b/i.test(trim.question) ||
+      namedClips(project, trim.question).length > 1,
+    targets: (id) =>
+      requestedClip(options, id) && requestedClip({ ...options, question: trim.question }, id),
+  }));
+  const verifiedTrims = trims.filter((trim) => trim.verify);
+  const needsMatch = (id) => verifiedTrims.some((trim) => trim.targets(id));
+  function matchesSpeech(edit) {
+    return observations.some(
+      ({ tool, result }) =>
+        tool === "media__get_transcript" &&
+        result.scope === "timeline" &&
+        result.phrases.some(
+          ({ trimToStart: trim }) =>
+            trim?.id === edit.id && trim.offset === edit.offset && trim.frames === edit.frames,
+        ),
+    );
+  }
   function checkEdits(edits) {
     if (!requestedEdits(options, edits)) {
       return clarifyEdit();
@@ -154,7 +249,7 @@ export async function runEditorAgent(
       status("Step " + step + " · Planning with results");
     }
     if (
-      observations.some(({ tool, result }) => tool === "get_transcript" && result.phrases) &&
+      observations.some(({ tool, result }) => tool === "media__get_transcript" && result.phrases) &&
       !transcriptStatus?.()?.available
     ) {
       return answer("The timeline or transcript access changed. Try again.");
@@ -184,10 +279,34 @@ export async function runEditorAgent(
     if (input.composition && decision.edits?.length) {
       return clarifyEdit();
     }
-    if (!decision.agentCall) {
+    // Validate both reply envelopes before either can reach review. A
+    // duration-only trim tool cannot express a transcript match.
+    const call = decision.agentCall && planningDecision.parse(decision.agentCall);
+    if (verifiedTrims.length) {
+      if (call?.tool === "media__seek_to_speech") {
+        remember(
+          "validation",
+          "A trim needs a transcript read and a proposal. Leave the playhead in place.",
+        );
+        continue;
+      }
+      const edits = call?.tool === "media__propose_edits" ? call.arguments.edits : decision.edits;
+      if (
+        (call?.tool === "media__propose_trim" && needsMatch(call.arguments.clipId)) ||
+        edits?.some((edit) => edit.op === "trim" && needsMatch(edit.id) && !matchesSpeech(edit))
+      ) {
+        lastIssue = "The trim did not match a word in the timeline transcript.";
+        remember(
+          "validation",
+          "Search the timeline for the spoken words. Copy the matching trimToStart exactly, including the source offset and length. If unavailable, ask for clarification.",
+        );
+        continue;
+      }
+    }
+    if (!call) {
       return decision.edits?.length ? (checkEdits(decision.edits) ?? decision) : decision;
     }
-    const { tool, arguments: args } = planningDecision.parse(decision.agentCall);
+    const { tool, arguments: args } = call;
     const name = tool.slice("media__".length);
     if (previous && (name !== "propose_clip_edit" || !args.replace)) {
       return previous;
@@ -256,7 +375,7 @@ export async function runEditorAgent(
         remember(name, {
           ...result,
           scope: query.assetId ? "source" : "timeline",
-          phrases: result.phrases.map((p) => ({ ...p, timecode: time(p.matchStart ?? p.start) })),
+          phrases: transcriptPhrases(clips, query, result, trims, plan.duration),
         });
       } catch {
         return answer(
@@ -392,7 +511,10 @@ export async function runEditorAgent(
         .concat(args.musicId)
         .filter(Boolean);
       if (ids.some((id) => !mediaIds.has(id))) {
-        remember(name, "Call list_media first. Use only IDs returned by it.");
+        remember(
+          name,
+          "Call list_media first. Copy assetId and musicId from assets[].id, never selected or usedBy. Check the next page if needed.",
+        );
         continue;
       }
       if (args.scenes && !validSceneSources(args.scenes, project.assets)) {

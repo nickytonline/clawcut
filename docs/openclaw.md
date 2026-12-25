@@ -41,6 +41,27 @@ For local models, start [Ollama](https://ollama.com/) and run
 skip Ollama if you use a [ChatGPT plan](#optional-chatgpt-plan).
 Start Clawcut with `npm run dev` and open a saved project.
 
+### Reduce Ollama memory
+
+Ollama reserves memory for the whole context window when it loads a model. It
+defaults to 32K tokens on machines with 24–48 GB of GPU or unified memory. For
+`qwen3:14b` on a 32 GB M2 Max, a 16K window reduced loaded memory from 14.4 GB to
+11.2 GB with the same planner evaluation score (6 of 7 multistep edits). A
+synthetic project with 100 clips needed about 10,350 tokens, so avoid 8K for
+larger projects.
+
+Choose 16K with the context length slider in the Ollama app's settings. If you
+start the server yourself, run:
+
+```sh
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve
+```
+
+The setting applies to every model that server loads. Send a request in Clawcut,
+then check the `CONTEXT` and `SIZE` columns in `ollama ps`. Raise the limit if other
+tools need it. Ollama keeps an idle model loaded for five minutes. Run
+`ollama stop <model>` to release its memory before a large export.
+
 ### Verify a media request
 
 To reproduce the isolation check, generate a two-second test recording

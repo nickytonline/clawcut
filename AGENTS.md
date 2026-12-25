@@ -46,6 +46,16 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 - For local MCP, start with `desktop/mcp-adapter.test.mjs`, `desktop/mcp-socket.test.mjs`, `src/McpSetup.test.ts` and `desktop/editor-mcp.test.jsx`. The last uses a real stdio client. Run `mise run mcp:check` for Go changes.
 - For documentation, check relative links, anchors, screenshots and command names against [setup](setup) and [package.json](package.json). Run `git diff --cached --check` and inspect the staged diff before committing.
 
+## Share the machine
+
+Several agents and worktrees often share one computer, one Ollama server and one CI queue.
+
+- Run focused tests while iterating. Run the full suite once the change is ready, and again only if the code changes.
+- Check for another full suite, live eval or export before starting one (`pgrep -fl 'vp test|eval.mjs|ffmpeg'`). Wait for it to finish. Overlapping suites have caused timeouts that looked like flaky tests. Rerun a timeout alone before investigating it.
+- Run one Ollama workload at a time, including live evals, integration tests and requests in the open editor. Requests share a queue, so overlapping runs time out and their latency results are invalid. Check `ollama ps` first. Run `ollama stop <model>` when an eval session ends.
+- Batch review fixes into one push. Each push to a pull request starts about 30 runner-minutes of checks, much of it on macOS.
+- After a pull request merges, check its worktree for uncommitted work and list it for the person to remove. Each installed worktree uses roughly 0.7–3 GB. Never remove a worktree you didn't create without asking.
+
 ## Product direction
 
 - V1 focuses on helping a person assemble and revise a real work demo video with agentic assistance.
@@ -66,6 +76,13 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 - Capture screenshots from the running editor using sample projects. Check for usernames, absolute paths, private notes and account details before publishing. Use the live MCP Tools tab for discovery instead of duplicating the tool catalog.
 - Prefer small, inspectable changes that can be undone and reviewed.
 - Do not send footage, audio, or personal details to outside services.
+
+## Waiting on checks and approvals
+
+- Wait for CI with one blocking command, `gh pr checks <number> --required --watch --fail-fast`. It returns when the required checks finish or one fails. Avoid fixed sleeps and repeated status calls.
+- Checks outside the required set, such as CodeQL's Swift analysis, can take much longer. Report them as pending and carry on unless the change affects them.
+- Finish edits and checks first, then ask once for the related commands that need approval, such as staging and committing. Each separate request can wait on a person.
+- After a DNS error such as `ENOTFOUND` in a sandbox, request network access. Retrying inside the sandbox cannot succeed.
 
 ## State machines
 

@@ -1,3 +1,4 @@
+import { spokenTrims } from "./edit-intent.mjs";
 import {
   transcriptQuery,
   transcriptDescription,
@@ -88,3 +89,65 @@ propose_clip_edit {clipId,description,script,replace?:{from,to}}. Python def edi
 extract_audio {clipIds:[...],stream?:0} only to extract or detach embedded audio from explicitly requested video clips. Use one batch. Stream indices start at zero.
 propose_edits {edits:[...]} for ordinary timeline operations, up to 10. request_action {action,frame?,clipId?} for a requested UI command. propose_trim {clipId,mode,seconds?} for first_seconds, first_half, remove_start or edge_silence.
 Choose one proposal when ready. For hypothetical questions explain the effect in {"answer":"...","edits":[]}. Always include the empty edits array. If the current request is read-only, answer or use only reads.`;
+
+export const speechTrimInstruction = `For a trim at specific spoken words, first return {"tool":"media__get_transcript","arguments":{"search":"exact spoken words"}}. Omit all other fields. A transcript offset is only for pagination using a returned next.`;
+
+const matchedTrimInstruction = `The timeline search is complete. When a matching trimToStart is present, use {"tool":"media__propose_edits","arguments":{"edits":[...]}}. Copy the entire trimToStart object unchanged to preserve the end. Include all other requested operations in that array. Never turn a timecode into an offset or call propose_trim for speech.`;
+
+export const sequenceInstruction = `For an editable sequence from listed Media use media__propose_sequence, never place or propose_edits. Build shots in requested order. Example of a two-second title followed by four seconds of muted footage starting five seconds into a recording: {"tool":"media__propose_sequence","arguments":{"shots":[{"card":"Overview","frames":60},{"assetId":"listed ID","offset":150,"frames":120,"muted":true}]}}. Use assets[].id, never usedBy or selected. Reuse the same assetId for multiple ranges. Multiply each duration and source start by fps separately. Cards fade automatically and do not count as footage. Footage defaults to offset 0, muted false, fade false. Omit unused fields, never use null. Only include musicId for a requested music track covering the cut.`;
+
+const transcriptInstruction = `For a specific timeline phrase use {"tool":"media__get_transcript","arguments":{"search":"literal phrase"}}. An empty search cannot identify the matching words. If several takes match and the choice is unclear, return {"answer":"Which take ...?","edits":[]}. For an explicit source search, list Media first. A filename identifies the asset, not the words. For example, "Interview.mov for hello" means {"assetId":"ID from Media","search":"hello"}. Check each requested recording separately in order. Finish all requested reads before proposing anything. For a sequence starting at a source match, copy its assetId and use matchStart as the shot offset in frames. Use media__propose_sequence with one shot per requested range.`;
+
+const matchedSpeechInstruction = `The timeline search is complete. Answer from the observations. When the user wants to choose between takes, ask which matching take to use in {"answer":"...","edits":[]}. Do not repeat the search.`;
+
+export function plannerGuidance(input) {
+  const question = input.question ?? "";
+  const trim = input.transcript?.available && spokenTrims(question).length > 0;
+  const transcriptRequest = input.transcript?.available && /\btranscripts?\b/i.test(question);
+  const timelineRead = input.observations?.findLast(
+    ({ tool, result }) =>
+      tool === "media__get_transcript" &&
+      result?.scope === "timeline" &&
+      result.next === undefined &&
+      result.coverage?.total &&
+      result.coverage.done === result.coverage.total &&
+      Array.isArray(result.phrases) &&
+      result.phrases.some((phrase) => phrase?.trimToStart || phrase?.matchStart !== undefined),
+  );
+
+  const guidance = [];
+  if (trim) {
+    if (!timelineRead) {
+      guidance.push(speechTrimInstruction);
+    } else if (timelineRead.result.phrases.some((phrase) => phrase?.trimToStart)) {
+      guidance.push(matchedTrimInstruction);
+    } else {
+      guidance.push(
+        "No verified start was found. Ask for clarification before proposing a spoken trim.",
+      );
+    }
+  }
+  if (input.observations?.some(({ tool }) => tool === "media__list_media")) {
+    guidance.push(sequenceInstruction);
+  }
+  if (transcriptRequest && !trim) {
+    const takes = new Set(timelineRead?.result.phrases.map((phrase) => phrase.clipId));
+    if (takes.size > 1 && /\bask me\b.*\b(?:take|clip)\b/i.test(question)) {
+      guidance.push(
+        `The transcript found matches in ${takes.size} different clips. The requested next step is a clarification. Return only {"answer":"...","edits":[]} asking the user to choose between the matching timecodes. No tool call.`,
+      );
+    } else {
+      guidance.push(timelineRead ? matchedSpeechInstruction : transcriptInstruction);
+    }
+  }
+  if (
+    input.observations?.some(
+      ({ tool, result }) => tool === "media__get_transcript" && result?.scope === "source",
+    )
+  ) {
+    guidance.push(
+      "A source shot accepts only assetId, offset, frames and optional muted or fade. Keeping the recording's own audio is the default. Omit muted and musicId to keep it. Never copy Media metadata such as audio into a shot.",
+    );
+  }
+  return guidance;
+}

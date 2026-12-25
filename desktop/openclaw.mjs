@@ -1,5 +1,5 @@
 import { videoEditIntent } from "../out/model.js";
-import { plannerPrompt } from "./agent-tools.mjs";
+import { plannerGuidance, plannerPrompt } from "./agent-tools.mjs";
 import { videoPrompt, videoDecision, videoResponse, inspectionHint } from "./visual-edit.mjs";
 import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
 import {
@@ -169,6 +169,8 @@ const draftPrompt =
 const promptSchema = z.looseObject({
   question: z.string().optional(),
   webChoice: z.boolean().optional(),
+  observations: z.array(z.looseObject({ tool: z.string() })).optional(),
+  transcript: z.looseObject({ available: z.boolean() }).optional(),
 });
 
 function parsePrompt(prompt) {
@@ -194,6 +196,7 @@ function buildRequest({ prompt, input }, model, remote, planner) {
       editorInstruction,
       commandInstruction,
       remote ? "" : networkInstruction,
+      ...plannerGuidance(input),
       !remote && model.startsWith("qwen3:") ? "/no_think" : "",
     ].join("\n");
     return {

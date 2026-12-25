@@ -5,18 +5,24 @@ import {
   context,
   chatContext,
   apply,
+  unlink,
   prepareReply,
   compile,
   animationIntent,
 } from "../out/model.js";
+import { planAudio, placeAudio } from "../out/audio.js";
 import { compositionPreview } from "../out/composition.js";
 import { startTranscription } from "./transcription.mjs";
+import { readSpeech } from "./transcript-view.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
 import { assembleSequence, previewSequence, installComposition } from "./composition.mjs";
 import { visualTarget } from "./visual-edit.mjs";
-import { agentCall } from "./agent-tools.mjs";
+import { agentCall, sequenceInstruction, speechTrimInstruction } from "./agent-tools.mjs";
+import { modelRequest } from "./openclaw.mjs";
 
 const call = (name, args = {}) => ({ agentCall: { tool: "media__" + name, arguments: args } });
+const plannerInstructions = (prompt) =>
+  modelRequest(prompt, "qwen3:14b", false, true).messages[0].content;
 const pending = { preview: { token: "preview" } };
 const evidence = (seen) => ({
   ocr: true,
@@ -210,6 +216,44 @@ it("builds a source-backed sequence with separate music, requiring discovery fir
     assembleSequence(p, { shots: [{ assetId: "a0", frames: 60, offset: 350 }] }, true),
   ).toThrow();
 });
+it("previews a title and two ranges of one listed source with independent audio", async () => {
+  const p = sample();
+  p.assets[1].audio = true;
+  const f = fixture(
+    "Check Media and build a title followed by two shots. Mute only the last.",
+    [],
+    p,
+  );
+  f.ask.mockResolvedValueOnce(call("list_media")).mockImplementationOnce(async (prompt) => {
+    expect(plannerInstructions(prompt)).toContain(sequenceInstruction);
+    const { assets } = JSON.parse(prompt).observations[0].result;
+    const { id, usedBy } = assets[1];
+    expect(usedBy).toEqual(["c1"]);
+    return call("propose_sequence", {
+      shots: [
+        { card: "Setup", frames: 45 },
+        { assetId: id, frames: 90 },
+        { assetId: id, offset: 150, frames: 60, muted: true },
+      ],
+    });
+  });
+  const render = (_name, args) =>
+    previewSequence(p, "test", args, async (plan) => {
+      expect(plan.clips).toMatchObject([
+        { card: "Setup", frames: 45 },
+        { asset: "a1", start: 45, frames: 90, offset: 0, audio: true, fade: false },
+        { asset: "a1", start: 135, frames: 60, offset: 150, audio: false, fade: false },
+      ]);
+      return Buffer.alloc(5);
+    });
+  expect((await f.run({ render })).pending.preview).toMatchObject({
+    editable: true,
+    reviewOnly: true,
+  });
+  expect(plannerInstructions(f.ask.mock.calls[0][0])).not.toContain(sequenceInstruction);
+  expect(p.clips).toEqual(sample().clips);
+});
+
 it("cannot turn a failed render into a sandbox bypass or disclose diagnostics", async () => {
   const f = fixture(question, [inspect, edit, edit]);
   f.render.mockRejectedValueOnce(Error("Could not verify the offline media sandbox"));
@@ -308,6 +352,296 @@ it.each(["local", "chatgpt", "openai"])(
         expect(result.answer).toContain(transcriptRecipients[recipient] + " → Allow");
       }
     }
+  },
+);
+
+it("reserves spoken trim instructions for requested trims with transcript access", () => {
+  const trim = "Trim this clip to the word deployment.";
+  const allowed = { transcript: { available: true } };
+  expect(
+    plannerInstructions(JSON.stringify({ question: "Trim this clip by two seconds.", ...allowed })),
+  ).not.toContain(speechTrimInstruction);
+  expect(plannerInstructions(JSON.stringify({ question: trim, ...allowed }))).toContain(
+    speechTrimInstruction,
+  );
+  expect(
+    plannerInstructions(JSON.stringify({ question: trim, transcript: { available: false } })),
+  ).not.toContain(speechTrimInstruction);
+  expect(
+    plannerInstructions(
+      JSON.stringify({ question: "Check where I lost my train of thought.", ...allowed }),
+    ),
+  ).not.toContain(speechTrimInstruction);
+});
+
+it("maps a matched word inside a phrase to a source trim and reviews the mute with it", async () => {
+  const p = sample();
+  p.assets[1].audio = true;
+  p.clips[4].muted = true;
+  Object.assign(p.clips[1], { offset: 24, frames: 180 });
+  const plan = compile(p);
+  const words = [
+    { text: "the", start: 1200, end: 1500 },
+    { text: " deployment", start: 2000, end: 2300 },
+  ];
+  const cache = new Map([["a1", { chunks: new Map([[0, words]]) }]]);
+  const f = fixture("Read the transcript. Trim this clip to deployment and mute it.", [], p);
+  f.ask
+    .mockResolvedValueOnce(call("get_transcript", { search: "deployment" }))
+    .mockImplementationOnce(async (prompt) => {
+      const [phrase] = JSON.parse(prompt).observations[0].result.phrases;
+      expect(phrase).toMatchObject({ start: 372, matchStart: 396, clipId: "c1" });
+      return call("propose_edits", {
+        edits: [phrase.trimToStart, { op: "mute", id: "c1", muted: true }],
+      });
+    });
+  const reply = await f.run({
+    transcript: (args) => readSpeech(plan, p.assets, cache, args),
+    transcriptStatus: () => ({ available: true }),
+  });
+  expect(reply.edits).toEqual([
+    { op: "trim", id: "c1", offset: 60, frames: 144 },
+    { op: "mute", id: "c1", muted: true },
+  ]);
+  expect(p.clips[1]).toMatchObject({ offset: 24, frames: 180, muted: false });
+});
+
+it("verifies a selected video's spoken start through its linked audio only", async () => {
+  const p = sample();
+  p.assets[1].audio = true;
+  p.clips[4].muted = true;
+  Object.assign(p.clips[1], { offset: 24, frames: 180 });
+  const linked = placeAudio(p, planAudio(p, { clipIds: ["c1"] }), [
+    {
+      ...p.assets[4],
+      id: "wav",
+      path: "media/wav.wav",
+      frames: 240,
+      extractedFrom: { asset: "a1", stream: 0 },
+    },
+  ]);
+  const words = [{ text: "deployment", start: 2000, end: 2300 }];
+  const cache = new Map([["wav", { chunks: new Map([[0, words]]) }]]);
+  const trim = { op: "trim", id: "c1", offset: 60, frames: 144 };
+  for (const cut of [linked, unlink(linked, "c1")]) {
+    const f = fixture(
+      "Trim this clip to start at the word deployment and keep the original end.",
+      [
+        call("get_transcript", { search: "deployment" }),
+        call("propose_edits", { edits: [trim] }),
+        { answer: "Which recording?", edits: [] },
+      ],
+      cut,
+    );
+    const result = await f.run({
+      transcriptStatus: () => ({ available: true }),
+      transcript: (args) => readSpeech(compile(cut), cut.assets, cache, args),
+    });
+    if (cut === linked) {
+      expect(result.edits).toEqual([trim]);
+      const applied = apply(cut, result.edits);
+      expect(applied.clips.at(-1)).toMatchObject({ linkedTo: "c1", offset: 60, frames: 144 });
+    } else {
+      expect(result.edits).toEqual([]);
+    }
+  }
+});
+
+function deploymentMatches(rows) {
+  return {
+    transcriptStatus: () => ({ available: true }),
+    transcript: () => ({
+      coverage: { done: 540, total: 540 },
+      phrases: rows.map(([clipId, matchStart]) => ({
+        clipId,
+        matchStart,
+        start: matchStart,
+        text: "deployment",
+      })),
+    }),
+  };
+}
+
+it.each([
+  ["first", 30, 45],
+  ["last", 60, 75],
+])("selects the %s mention separately for each named clip", async (occurrence, a, b) => {
+  const edits = [
+    { op: "trim", id: "c1", offset: a, frames: 240 - a },
+    { op: "trim", id: "c2", offset: b, frames: 300 - b },
+  ];
+  const f = fixture(
+    `Trim Projects.mov and Insights.mov to start at the ${occurrence} mention of deployment in each clip and keep the original end.`,
+    [
+      call("get_transcript", { search: "deployment" }),
+      call("propose_edits", { edits }),
+      { answer: "Which take?", edits: [] },
+    ],
+  );
+  const result = await f.run(
+    deploymentMatches([
+      ["c1", 390],
+      ["c1", 420],
+      ["c2", 645],
+      ["c2", 675],
+    ]),
+  );
+  expect(result.edits).toEqual(edits);
+  const phrases = JSON.parse(f.ask.mock.calls[1][0]).observations[0].result.phrases;
+  expect(phrases.map((p) => p.trimToStart)).toEqual(edits);
+});
+
+it("asks for a target when the same words appear on several unnamed clips", async () => {
+  const f = fixture("Trim the clip to start at the word deployment and keep the ending.", [
+    call("get_transcript", { search: "deployment" }),
+    call("propose_edits", { edits: [{ op: "trim", id: "c1", offset: 30, frames: 210 }] }),
+    { answer: "Which clip?", edits: [] },
+  ]);
+  const result = await f.run(
+    deploymentMatches([
+      ["c1", 390],
+      ["c2", 645],
+    ]),
+  );
+  expect(result.edits).toEqual([]);
+  expect(f.ask.mock.calls[1][0]).not.toContain("trimToStart");
+  expect(plannerInstructions(f.ask.mock.calls[1][0])).toContain("Ask for clarification");
+});
+
+it.each(["direct", "tool", "duration"])(
+  "scopes spoken validation to the requested clip for %s",
+  async (route) => {
+    const spoken = { op: "trim", id: "c1", offset: 30, frames: 210 };
+    const duration = { op: "trim", id: "c2", offset: 0, frames: 60 };
+    const edits = [spoken, duration];
+    const proposal =
+      route === "direct"
+        ? { answer: "Trim", edits }
+        : route === "tool"
+          ? call("propose_edits", { edits })
+          : call("propose_trim", { clipId: "c2", mode: "first_seconds", seconds: 2 });
+    const f = fixture(
+      "Trim Projects.mov to start at the word deployment and keep the original end. Trim Insights.mov to two seconds.",
+      [
+        call("get_transcript", { search: "deployment" }),
+        call("propose_trim", { clipId: "c1", mode: "first_half" }),
+        proposal,
+        { answer: "Which clip?", edits: [] },
+      ],
+    );
+    const result = await f.run(
+      deploymentMatches([
+        ["c1", 390],
+        ["c2", 645],
+      ]),
+    );
+    expect(result.edits).toEqual(route === "duration" ? [duration] : edits);
+    expect(f.ask).toHaveBeenCalledTimes(3);
+    const phrases = JSON.parse(f.ask.mock.calls[1][0]).observations[0].result.phrases;
+    expect(phrases.filter((p) => p.trimToStart).map((p) => p.trimToStart)).toEqual([spoken]);
+  },
+);
+
+it("keeps spoken start hints out of an end trim", async () => {
+  const edits = [{ op: "trim", id: "c1", offset: 0, frames: 30 }];
+  const f = fixture("Trim this clip to end at the word deployment and keep its original start.", [
+    call("get_transcript", { search: "deployment" }),
+    call("propose_edits", { edits }),
+  ]);
+  const result = await f.run(deploymentMatches([["c1", 390]]));
+  expect(result.edits).toEqual(edits);
+  const next = f.ask.mock.calls[1][0];
+  expect(next).not.toContain("trimToStart");
+  expect(plannerInstructions(next)).not.toContain("trimToStart");
+});
+
+it("checks a spoken trim when asked to keep the ending", async () => {
+  const f = fixture("Trim this clip to start at the word deployment and keep the ending.", [
+    call("propose_edits", { edits: [{ op: "trim", id: "c1", offset: 1, frames: 239 }] }),
+    { answer: "Which word?", edits: [] },
+  ]);
+  expect((await f.run()).edits).toEqual([]);
+});
+
+it.each(["direct", "tool", "duration", "seek"])(
+  "rejects a mismatched spoken trim from %s and allows a corrected proposal",
+  async (route) => {
+    const p = sample();
+    p.assets[1].audio = true;
+    Object.assign(p.clips[1], { offset: 24, frames: 180 });
+    const correct = { op: "trim", id: "c1", offset: 60, frames: 144 };
+    // In bounds, but belongs to the first occurrence rather than the last.
+    const edits = [{ ...correct, offset: 36, frames: 168 }];
+    const wrong =
+      route === "direct"
+        ? { answer: "Trim", edits }
+        : route === "tool"
+          ? call("propose_edits", { edits })
+          : route === "seek"
+            ? call("seek_to_speech", { search: "deployment" })
+            : call("propose_trim", { clipId: "c1", mode: "first_half" });
+    const f = fixture(
+      "Trim this clip to start at the last mention of deployment and preserve its end.",
+      [
+        call("get_transcript", { search: "deployment", start: 0, end: compile(p).duration }),
+        wrong,
+        call("propose_edits", { edits: [correct] }),
+      ],
+      p,
+    );
+    const result = await f.run({
+      transcriptStatus: () => ({ available: true }),
+      transcript: () => ({
+        coverage: { done: 180, total: 180 },
+        phrases: [372, 396].map((matchStart) => ({
+          clipId: "c1",
+          start: 366,
+          matchStart,
+          text: "deployment",
+        })),
+      }),
+    });
+    expect(result.edits).toEqual([correct]);
+    const observations = JSON.parse(f.ask.mock.calls[2][0]).observations;
+    expect(observations[0].result.phrases).toMatchObject([{ trimToStart: correct }]);
+    expect(observations.at(-1).tool).toBe("validation");
+  },
+);
+
+it.each([
+  ["How often did I say deployment?", { search: "deployment" }],
+  ["Trim this clip to deployment.", { assetId: "a1", search: "deployment" }],
+  ["Trim this clip to deployment.", {}],
+])("omits trim hints outside a requested timeline match for %s with %j", async (question, args) => {
+  const f = fixture(question, [call("get_transcript", args), { answer: "Done", edits: [] }]);
+  await f.run({
+    transcript: () => ({
+      coverage: { done: 240, total: 240 },
+      phrases: [{ clipId: "c1", start: 375, matchStart: 380, text: "deployment" }],
+    }),
+    transcriptStatus: () => ({ available: true }),
+  });
+  expect(f.ask.mock.calls[1][0]).not.toContain("trimToStart");
+});
+
+it.each([{ done: 100 }, { next: 40 }, { search: "other" }, { offset: 40 }, { end: 400 }])(
+  "keeps an unverified word trim out of review for %j",
+  async ({ done = 240, next, search = "deployment", offset, end }) => {
+    const f = fixture("Trim this clip to start at the word deployment and keep the end.", [
+      call("get_transcript", { search, offset, end }),
+      call("propose_edits", { edits: [{ op: "trim", id: "c1", offset: 20, frames: 220 }] }),
+      { answer: "Which word?", edits: [] },
+    ]);
+    const result = await f.run({
+      transcript: () => ({
+        coverage: { done, total: 240 },
+        next,
+        phrases: [{ clipId: "c1", start: 375, matchStart: 380, text: search }],
+      }),
+      transcriptStatus: () => ({ available: true }),
+    });
+    expect(result.edits).toEqual([]);
+    expect(f.ask.mock.calls[1][0]).not.toContain("trimToStart");
   },
 );
 
