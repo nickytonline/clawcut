@@ -77,6 +77,13 @@ Several agents and worktrees often share one computer, one Ollama server and one
 - Prefer small, inspectable changes that can be undone and reviewed.
 - Do not send footage, audio, or personal details to outside services.
 
+## Waiting on checks and approvals
+
+- Wait for CI with one blocking command, `gh pr checks <number> --required --watch --fail-fast`. It returns when the required checks finish or one fails. Avoid fixed sleeps and repeated status calls.
+- Checks outside the required set, such as CodeQL's Swift analysis, can take much longer. Report them as pending and carry on unless the change affects them.
+- Finish edits and checks first, then ask once for the related commands that need approval, such as staging and committing. Each separate request can wait on a person.
+- After a DNS error such as `ENOTFOUND` in a sandbox, request network access. Retrying inside the sandbox cannot succeed.
+
 ## State machines
 
 - Never implement an implicit state machine. Always use XState for application workflows in the renderer and Electron desktop process. Define the states, events and allowed transitions before wiring up the UI or IPC handlers.
