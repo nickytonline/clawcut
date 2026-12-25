@@ -93,8 +93,7 @@ import { adapterSetup } from "./mcp-adapter.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
 app.setName("Clawcut");
-// Preserve the full Unicode profile path on Windows, including when Electron
-// receives the Chromium switch after the development app entry point.
+// Use the same absolute profile for Chromium and editor settings.
 const profile = process.argv
   .find((arg) => arg.startsWith("--user-data-dir="))
   ?.slice("--user-data-dir=".length);

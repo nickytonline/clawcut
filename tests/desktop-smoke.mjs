@@ -24,10 +24,10 @@ const source = path.join(root, "Import été.mp4");
 const env = {
   ...process.env,
   HOME: root,
+  ...(development ? { CLAWCUT_DEV_PROFILE: profile } : {}),
   CLAWCUT_PYTHON: python,
   CLAWCUT_OPENSHELL: path.join(root, "absent"),
 };
-const flag = "--user-data-dir=" + profile;
 await fs.mkdir(profile);
 await fs.mkdir(project);
 await fs.writeFile(
@@ -65,8 +65,8 @@ execFileSync("ffmpeg", [
   source,
 ]);
 const launch = development
-  ? [process.execPath, [process.env.npm_execpath, "run", "dev", "--", flag]]
-  : [executable, [flag]];
+  ? [process.execPath, [process.env.npm_execpath, "run", "dev"]]
+  : [executable, ["--user-data-dir=" + profile]];
 console.log("Running", process.platform, process.arch, ...launch, command);
 const app = spawn(...launch, {
   env,
