@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import { agentImage, mediaImage, findOpenShell, openShellEndpoint } from "./openshell-config.mjs";
 
 const version = "v0.1.12";
@@ -10,10 +9,6 @@ const version = "v0.1.12";
 const digest = "83d3bdc5ef140ccfa4cdbca02a0777b8754ebf560d44645b626022db975f97d8";
 const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
 const notice = (message) => process.stdout.write(message + "\n");
-const runtime = path.join(import.meta.dirname, "..", ".clawcut", "runtime");
-const devMarker = path.join(runtime, "agent-setup-checked");
-const dev = process.argv.includes("--dev");
-const build = process.argv.includes("--build");
 
 async function installOpenShell(dockerDesktop) {
   notice("Installing NVIDIA OpenShell " + version + " and its local gateway with Homebrew…");
@@ -79,32 +74,6 @@ function imagesReady() {
   }
 }
 
-async function confirmSetup(cli, dockerDesktop) {
-  notice(cli ? "Clawcut sandbox images are missing." : "NVIDIA OpenShell is missing.");
-  if (process.env.CI || !process.stdin.isTTY || !process.stdout.isTTY) {
-    return false;
-  }
-  if (!cli) {
-    notice(
-      "Setup installs OpenShell " +
-        version +
-        " with Homebrew and starts a background gateway service.",
-    );
-    if (dockerDesktop) {
-      notice("New gateways use bridge networking for the Docker Desktop supervisor.");
-    }
-  }
-  const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = await prompt.question(
-      "Set up OpenShell and build the sandbox images now? [y/N] ",
-    );
-    return /^y(es)?$/i.test(answer.trim());
-  } finally {
-    prompt.close();
-  }
-}
-
 async function setupAgent() {
   const endpoint = openShellEndpoint();
   const dockerDesktop = usingDockerDesktop();
@@ -112,13 +81,9 @@ async function setupAgent() {
   if (!cli && !appleSilicon) {
     throw Error("Install NVIDIA OpenShell with its Docker driver and start its local gateway.");
   }
-  const rebuild = (!dev && !build) || !cli || !imagesReady();
-  if (rebuild && (dev || build) && !(await confirmSetup(cli, dockerDesktop))) {
-    if (dev) {
-      notice("Skipping agent setup. Run npm run setup:openclaw when ready.");
-      return;
-    }
-    throw Error("The desktop build requires OpenShell and both sandbox images.");
+  const checkOnly = process.argv.includes("--check");
+  if (checkOnly && (!cli || !imagesReady())) {
+    throw Error("The agent requires OpenShell and both sandbox images.");
   }
   cli ??= await installOpenShell(dockerDesktop);
   const args = ["--gateway-endpoint", endpoint, "sandbox"];
@@ -128,7 +93,7 @@ async function setupAgent() {
   } catch {
     throw Error("Cannot reach the OpenShell gateway at " + endpoint + ". Check openshell status.");
   }
-  if (rebuild) {
+  if (!checkOnly) {
     // Only send the sandbox image files to Docker, never the project.
     for (const [image, directory] of [
       [mediaImage, "media-sandbox"],
@@ -166,21 +131,13 @@ async function setupAgent() {
   notice("OpenShell sandbox ready.");
 }
 
-if (
-  !process.argv.includes("--chatgpt-only") &&
-  !(dev && (process.env.CI || existsSync(devMarker)))
-) {
+if (!process.argv.includes("--chatgpt-only")) {
   try {
     await setupAgent();
-    mkdirSync(runtime, { recursive: true });
-    writeFileSync(devMarker, "", { flag: "a" });
   } catch (error) {
     process.stderr.write("Clawcut agent setup failed: " + error.message + "\n");
     process.stderr.write("After fixing the issue, run npm run setup:openclaw.\n");
-    if (!dev) {
-      process.exit(1);
-    }
-    notice("Continuing with the editor.");
+    process.exit(1);
   }
 }
 

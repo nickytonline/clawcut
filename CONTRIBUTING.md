@@ -51,6 +51,7 @@ the next operation may start.
 | `npm start`              | Launch the packaged editor without rebuilding.                                     |
 | `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
 | `npm run test:tla`       | Model-check [agent review](#agent-review-model) with TLA-TS. |
+| `npm run test:mcp` | Build and exercise native MCP, skills and subscriptions. Quit other editors first. |
 | `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |

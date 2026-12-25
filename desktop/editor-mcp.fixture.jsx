@@ -304,7 +304,7 @@ export async function openEditor({ withAgent = false, mount = true, elicit } = {
     delete document.documentElement.dataset.theme;
     localStorage.removeItem("clawcut.appearance");
     await client.close();
-    stop();
+    await stop();
     await act(async () => root.unmount());
     container.remove();
     cache.clear();

@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { localDestination } from "./project-files.mjs";
 
 // A folder uses the same suggested name as the native Save dialog.
 export function exportPath(destination, home, name) {
-  const expanded = destination.startsWith("~/")
-    ? path.join(home, destination.slice(2))
-    : destination;
+  const expanded = localDestination(destination, home);
   return /\.mp4$/i.test(destination) ? expanded : path.join(expanded, name);
 }
 

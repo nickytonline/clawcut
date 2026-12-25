@@ -8,8 +8,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { sample } from "../src/sample";
-import { testClient } from "../tests/mcp-client.mjs";
-import { connectSocket, socketPath } from "./mcp-socket.mjs";
+import { rawClient, testClient } from "../tests/mcp-client.mjs";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 import { transcriptUpdates } from "./transcript-updates.mjs";
 
@@ -48,7 +47,7 @@ async function fixture(t) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "transcript-"));
   const stop = await listenEditor(bridge.call, home, undefined, updates);
   t.onTestFinished(async () => {
-    stop();
+    await stop();
     await fs.rm(home, { recursive: true, force: true });
   });
   return { home, status, session, updates, speech, revision, seek, state };
@@ -111,7 +110,7 @@ it("only notifies subscribed clients and checks current transcript access on eve
 
 it("acknowledges per-request subscriptions before sending updates and ends on switch", async (t) => {
   const { home, updates, session } = await fixture(t);
-  const socket = await connectSocket(await socketPath(home));
+  const socket = rawClient(home);
   const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value);
   const { uri } = updates.current();

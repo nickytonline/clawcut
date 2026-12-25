@@ -40,13 +40,18 @@ export async function listenWindows(adapter, accept, stopped) {
   });
   const lines = createInterface({ input: child.stdout });
   const ready = Promise.withResolvers();
-  const close = () => child.kill();
+  const closed = Promise.withResolvers();
+  const close = () => {
+    child.kill();
+    return closed.promise;
+  };
   const timer = setTimeout(close, 10_000);
   child.once("error", ready.reject);
   child.stdin.on("error", close);
   child.once("close", () => {
     ready.reject(Error("Cannot start the private MCP pipe. Quit other copies of Clawcut."));
     stopped();
+    closed.resolve();
   });
   lines.on("line", (line) => {
     if (line === "ready") {

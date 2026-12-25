@@ -11,7 +11,7 @@ import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 import { connectSocket, socketPath } from "./mcp-socket.mjs";
 import { editorCall } from "../out/editor-tools.js";
 
-import { testClient, nodeClient, nativeAdapter } from "../tests/mcp-client.mjs";
+import { rawClient, testClient, nodeClient, nativeAdapter } from "../tests/mcp-client.mjs";
 
 const dispatch = () => ({});
 
@@ -61,7 +61,7 @@ it.skipIf(process.platform === "win32")(
           await fs.chmod(directory, 0o700);
         }
       }
-      stop();
+      await stop();
       await expect(connectSocket(file)).rejects.toMatchObject({ code: "ENOENT" });
       const closed = spawnSync(testClient.command, testClient.args, {
         env: { HOME: home },
@@ -102,11 +102,11 @@ it.each([
       expect(tools[0].name).toBe("get_editor_state");
       const closed = Promise.withResolvers();
       client.onclose = () => closed.resolve();
-      stop();
+      await stop();
       await closed.promise;
     } finally {
       await client.close();
-      stop();
+      await stop();
       await fs.rm(home, { recursive: true, force: true });
     }
   },
@@ -238,7 +238,7 @@ it("elicits a missing export path via the SDK and never exports on decline or in
     expect(prompt.mock.calls[0][0].params.requestedSchema.required).toEqual(["path"]);
   } finally {
     await client.close();
-    stop();
+    await stop();
     await fs.rm(home, { recursive: true, force: true });
   }
 });
@@ -246,7 +246,7 @@ it("elicits a missing export path via the SDK and never exports on decline or in
 async function modernClient(dispatch) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-form-"));
   const stop = await listenEditor(dispatch, home);
-  const socket = await connectSocket(await socketPath(home));
+  const socket = rawClient(home);
   const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
   let id = 0;
   const tool = async (name, args = {}, extra = {}, capabilities = { elicitation: {} }) => {
@@ -270,7 +270,7 @@ async function modernClient(dispatch) {
     tool,
     close: async () => {
       socket.destroy();
-      stop();
+      await stop();
       await fs.rm(home, { recursive: true, force: true });
     },
   };

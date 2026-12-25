@@ -58,6 +58,8 @@ jobs:
       - run: npm run build
       - name: Check repeat build
         run: npm run build
+      - name: Check native MCP transport, skills, subscriptions and client settings
+        run: npm run test:mcp
       - name: Exercise development Electron and native stdio
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run test:desktop -- --dev
       - name: Exercise packaged Electron and its bundled helper

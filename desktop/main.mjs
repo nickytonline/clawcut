@@ -72,7 +72,7 @@ import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
-import { projectIdentity, replace } from "./project-files.mjs";
+import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
@@ -1399,9 +1399,7 @@ async function request(event, action, data) {
       const create = action === "createProjectPath";
       checkSwitch(s);
       const folder = projectPath.parse(data.path).replace(/[\\/]$/, "");
-      const destination = folder.startsWith("~/")
-        ? path.join(app.getPath("home"), folder.slice(2))
-        : folder;
+      const destination = localDestination(folder, app.getPath("home"));
       return loadProject(destination, create, s, z.uuid().optional().parse(data.request));
     }
     case "beforeNewProject": {

@@ -123,7 +123,7 @@ Inset · picture only
     expect(calls).toHaveLength(1);
   } finally {
     child.kill();
-    stop();
+    await stop();
     await fs.rm(home, { recursive: true, force: true });
   }
 });

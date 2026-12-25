@@ -57,3 +57,26 @@ it("protects new and changed destinations while rendering and cleans up failed r
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+it("keeps Windows destinations local and preserves Unicode and spaces", async () => {
+  const { localDestination } = await import("./project-files.mjs");
+  const { projectPath } = await import("../out/editor-tools.js");
+  const home = "C:/Users/Démo";
+  const resolve = (value) => localDestination(projectPath.parse(value), home, path.win32);
+  const file = "D:/First cut/été.mp4".replaceAll("/", path.win32.sep);
+  expect(resolve(file)).toBe(file);
+  expect(resolve("~/First cut")).toBe(path.win32.join(home, "First cut"));
+  for (const input of [
+    "C:relative",
+    "C:/a/../b",
+    "C:/a/.. /b",
+    "~/../outside",
+    "//host/share",
+    "D:/CON.txt",
+    "~/file:stream",
+    "/tmp/clip",
+  ]) {
+    expect(() => resolve(input)).toThrow();
+  }
+  expect(() => localDestination(file, "/home", path.posix)).toThrow();
+});

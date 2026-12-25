@@ -15,7 +15,8 @@ needs no external MCP client. For an agent running in another app, see
   checksum-verified [OpenShell 0.1.12 installer](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12).
   Homebrew starts the gateway as a background service. Other platforms
   require an existing OpenShell installation with the Docker driver.
-  The command rebuilds both the [OpenClaw image](../desktop/sandbox/Dockerfile)
+  Run `npm run setup:openclaw -- --check` to verify an existing installation without rebuilding.
+  The full setup command rebuilds both the [OpenClaw image](../desktop/sandbox/Dockerfile)
   and [offline media image](../desktop/media-sandbox/Dockerfile). Use the same
   Docker engine as the gateway. No host OpenClaw installation is needed.
 
