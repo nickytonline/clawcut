@@ -163,9 +163,12 @@ in partially processed audio is inconclusive.
 With Whisper installed, Clawcut starts automatically after a short idle
 period. It prioritizes Voice, Clip audio and embedded sound, then other
 recordings. Sources used only on Music are skipped. Playback, scrubbing,
-media preparation and export interrupt work. **Pause** stops new work until
-you resume or reopen the project. Completed two-minute windows stay cached.
-An interrupted window starts over. Use **Retry** after fixing a missing
+media preparation and export interrupt work. On macOS and Linux, playback,
+scrubbing and media preparation hold the current two-minute window and let it
+continue afterward. It keeps its memory while held. On Windows the window
+starts over. **Pause** stops new work until you resume or reopen the project.
+**Pause** and export cancel the current window on every platform. Completed
+windows stay cached. Use **Retry** after fixing a missing
 installation or an unreadable recording.
 
 Opening a project restores saved words without waiting for idle time.

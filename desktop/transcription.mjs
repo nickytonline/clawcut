@@ -1,4 +1,4 @@
-import { assign, createActor, fromPromise, setup } from "xstate";
+import { assign, createActor, fromPromise, not, setup } from "xstate";
 import { blockedTranscriptAccess } from "../out/device-settings.js";
 import { compile } from "../out/model.js";
 import { chunkFrames, contentKey, fingerprint, timedWords } from "./transcript-engine.mjs";
@@ -145,6 +145,9 @@ const publish = assign(({ context, event }) => ({
 }));
 const settled = assign({ interrupted: false });
 
+// Only a recognizer can be held. Lookups hash in this process, so they cancel.
+const canHold = ({ job, engine }) => !!job.entry && !!engine.suspension;
+
 export const transcriptionMachine = setup({
   actors: { process: fromPromise(processJob), verify: fromPromise(verifySources) },
   guards: {
@@ -158,6 +161,7 @@ export const transcriptionMachine = setup({
     },
     missing: ({ context: c }) => !!nextJob(c),
     unavailable: ({ context: c }) => c.unavailable,
+    busy: ({ context: c }) => c.busy,
   },
 }).createMachine({
   id: "transcription",
@@ -229,11 +233,23 @@ export const transcriptionMachine = setup({
       entry: assign({ job: ({ context }) => nextJob(context) }),
       // The settled action clears this when a job finishes or fails on its own.
       exit: assign({ interrupted: true }),
+      // Playback, scrubbing and file work hold the recognizer in place, so short
+      // interruptions cannot keep discarding a window. Pause, export, a removed
+      // source and closing the project still leave this state and cancel it.
+      initial: "active",
+      states: {
+        active: { always: { guard: "busy", target: "suspended" } },
+        suspended: {
+          entry: ({ context }) => context.engine.suspension.suspend(),
+          exit: ({ context }) => context.engine.suspension.resume(),
+          always: { guard: not("busy"), target: "active" },
+        },
+      },
       on: {
         SYNC: [
           {
             guard: ({ context: c, event: e }) =>
-              !e.busy &&
+              (!e.busy || canHold(c)) &&
               sources(e.project, compile(e.project)).some(
                 (a) =>
                   a.id === c.job.asset.id &&
@@ -266,10 +282,16 @@ export function startTranscription(input, notify) {
   const actor = createActor(transcriptionMachine, { input });
   const snapshot = () => actor.getSnapshot();
   function status() {
-    const { context: c, value } = snapshot();
+    const current = snapshot();
+    const { context: c, value } = current;
+    let status = value;
+    if (current.matches({ running: "suspended" })) {
+      status = "paused";
+    } else if (current.matches("running")) {
+      status = c.job.entry ? "running" : "checking";
+    }
     return {
-      // A lookup reads saved words. Only a job with an entry runs Whisper.
-      status: value === "running" && !c.job.entry ? "checking" : value,
+      status,
       revision: c.revision,
       version: c.version,
       paused: c.paused,
