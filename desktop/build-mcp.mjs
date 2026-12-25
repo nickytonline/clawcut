@@ -1,5 +1,27 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
+import path from "node:path";
 import { adapterTarget } from "./mcp-adapter.mjs";
+
+// Agent sandboxes often block Go's shared build cache. Use one in this checkout instead.
+function goCache() {
+  if (process.env.GOCACHE) {
+    return process.env.GOCACHE;
+  }
+  const shared = spawnSync("go", ["env", "GOCACHE"], { encoding: "utf8" }).stdout?.trim();
+  if (!shared || !path.isAbsolute(shared)) {
+    return shared;
+  }
+  try {
+    mkdirSync(shared, { recursive: true });
+    rmdirSync(mkdtempSync(path.join(shared, "clawcut-")));
+    return shared;
+  } catch {
+    return path.resolve(import.meta.dirname, "../.clawcut/tmp/go-cache");
+  }
+}
+
+const cache = goCache();
 
 const { adapter } = adapterTarget({ development: !process.argv.includes("--production") });
 if (!adapter || !["x64", "arm64"].includes(process.arch)) {
@@ -12,6 +34,7 @@ const result = spawnSync(
     cwd: new URL("../cmd/clawcut-mcp/", import.meta.url),
     env: {
       ...process.env,
+      ...(cache && { GOCACHE: cache }),
       CGO_ENABLED: "0",
       GOOS: process.platform === "win32" ? "windows" : process.platform,
       GOARCH: process.arch === "x64" ? "amd64" : process.arch,
