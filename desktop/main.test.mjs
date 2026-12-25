@@ -1479,16 +1479,9 @@ it.each([
     await fs.writeFile(path.join(folder, project.assets[4].path), "synthetic");
     const revision = crypto.randomUUID();
     await request("setTranscriptAccess", { scope: "project", recipient, allow: true });
-    // Start the queued cache read without waiting out the transcription debounce.
-    vi.useFakeTimers();
-    try {
-      await request("transcriptControl", {
-        event: { type: "SYNC", project, revision, busy: false },
-      });
-      vi.advanceTimersToNextTimer();
-    } finally {
-      vi.useRealTimers();
-    }
+    await request("transcriptControl", {
+      event: { type: "SYNC", project, revision, busy: false },
+    });
     await vi.waitFor(
       () =>
         expect(
