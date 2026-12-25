@@ -1,6 +1,6 @@
 # Clawcut feature tour
 
-[Run Clawcut](README.md#set-up-on-macos) · [Timeline](#cut-on-the-timeline) · [Agent](#preview-a-trim) · [MCP](#bring-your-own-agent) · [Export](#export-a-version)
+[Run Clawcut](README.md#desktop-setup) · [Timeline](#cut-on-the-timeline) · [Agent](#preview-a-trim) · [MCP](#bring-your-own-agent) · [Export](#export-a-version)
 
 Our example project, Orbit, has two shots. Saturn gets nine seconds, then Uranus gets
 six. The last shot lingers a little too long. Here’s how to try a shorter
@@ -69,7 +69,7 @@ anything.”* Then ask for a specific edit.
 
 The screenshots show **Always allow**, an optional setting. Clawcut starts
 in **Review**. Use **MCP → Access** to change or revoke direct control.
-Clients on your Mac account can read project metadata and open or create
+Clients running as your OS account can read project metadata and open or create
 projects by path even in Review.
 
 [Connect your client](docs/editor-mcp.md#manual-setup) · [Understand access modes](docs/editor-mcp.md#choose-how-to-review-requests)

@@ -1,4 +1,4 @@
-# Editor MCP on macOS
+# Editor MCP
 
 Open a saved project in Clawcut. The desktop starts a local broker automatically. The cut in the window includes unsaved changes and undo history. The editor works without a model.
 
@@ -12,23 +12,16 @@ From Agent Settings, setup opens inside the same dialog. Choose **Back to Agent 
 
 ### Manual setup
 
-The Mac adapter uses Go’s standard library. It runs without a language runtime on the client's PATH. Development and production have separate executable paths. The setup dialog checks that the matching file is executable before offering a command.
+Choose the native executable matching the running editor. The adapter needs no language runtime on your client's PATH. Development uses `out/clawcut-mcp` on macOS and Linux or `out\clawcut-mcp.exe` on Windows. For production use the [helper inside the package](desktop.md#build-and-launch). Update the path and reconnect if you move the app.
 
-From the repository root, set `ADAPTER` to the staged helper for a local production build (`npm run build` or `npm start`).
+Set the development path in a macOS or Linux shell with `ADAPTER="$PWD/out/clawcut-mcp"`. In PowerShell, use
 
-```sh
-ADAPTER="$PWD/out/production/Contents/Helpers/clawcut-mcp"
+```powershell
+$ADAPTER = (Resolve-Path -LiteralPath '.\out\clawcut-mcp.exe').Path
+codex mcp add clawcut -- "$ADAPTER"
 ```
 
-For development (`npm run dev`), point it to the development helper.
-
-```sh
-ADAPTER="$PWD/out/clawcut-mcp"
-```
-
-When the macOS app is packaged, the packager must copy the matching executable to [Contents/Helpers](https://developer.apple.com/library/archive/technotes/tn2206/_index.html) and sign it before signing the enclosing app. For an app installed at `/Applications/Clawcut.app`, the command will be `/Applications/Clawcut.app/Contents/Helpers/clawcut-mcp`. The dialog resolves the running app's location. The current build only stages the helper.
-
-Run the command for your client on the same Mac.
+The setup dialog quotes PowerShell literals with single quotes and doubles embedded apostrophes. In JSON, escape each backslash, for example `"C:\\Video Projects\\Démo\\out\\clawcut-mcp.exe"`. Run the command for your client under the same account.
 
 | Client | Command |
 | --- | --- |
@@ -41,7 +34,7 @@ Run the command for your client on the same Mac.
 
 In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers), use the generated `code --add-mcp` command. Start Clawcut's server from **MCP: List Servers** in the Command Palette.
 
-For JSON clients, merge the `clawcut` entry below into your existing `mcpServers`. Use the absolute path to the executable on your Mac.
+For JSON clients, merge the `clawcut` entry below into your existing `mcpServers`. Use the absolute path to the executable on your computer.
 
 - [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `~/.cursor/mcp.json`.
 - [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers) opens the file from **Settings → Developer → Edit Config**. Quit and reopen Claude after saving.
@@ -52,18 +45,18 @@ For JSON clients, merge the `clawcut` entry below into your existing `mcpServers
 {
   "mcpServers": {
     "clawcut": {
-      "command": "/absolute/path/to/clawcut/out/production/Contents/Helpers/clawcut-mcp",
+      "command": "/Applications/Clawcut.app/Contents/Helpers/clawcut-mcp",
       "args": []
     }
   }
 }
 ```
 
-Existing clients that run `desktop/mcp-stdio.mjs` with Node still work. To switch, replace the Node command with the executable path, clear the old script argument and reconnect. If you move the repository, update the executable path too.
+The legacy Node adapter works only with Unix sockets. Switch by using the native executable as the command with no arguments. Keep one editor open. Reconnect after restarting it.
 
-Each adapter connects to `~/.clawcut-mcp/editor.sock`. The directory has mode 0700 and the socket has mode 0600. Quit the first editor before starting another. Reconnect your client after restarting Electron.
+On macOS and Linux the adapter checks ownership and permissions on `~/.clawcut-mcp` (0700) and `editor.sock` (0600). On Windows a child of Electron owns a local-only named pipe restricted to the user SID. The adapter checks both the pipe owner and the server process token before forwarding data. Electron connects through a separate private pipe per client. The listener checks Electron’s process ID. No network port is opened for this transport.
 
-**Any process running as your macOS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can create or open a project by path without a prompt, even in Review. They cannot enumerate projects, read arbitrary files or change their own review mode.
+**Any process running as your OS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can create or open a project by path without a prompt, even in Review. They cannot enumerate projects, read arbitrary files or change their own review mode.
 
 ## Browse tools and hints
 
@@ -83,7 +76,7 @@ Use **MCP → Access** in the toolbar. Changes apply immediately and leave the d
 | --- | --- |
 | Review | Inspect edits and commands except project creation and opening. This is the default. |
 | This session | All local clients on this account can edit, save, export to local paths, allow network domains and run commands directly until the project switches, the window reloads or the app quits. |
-| Always allow | The same direct access applies across projects and restarts on this Mac. Clawcut stores the choice in device settings. |
+| Always allow | The same direct access applies across projects and restarts on this device. Clawcut stores the choice in device settings. |
 
 Choose **Review** to revoke direct access. Unsaved changes block MCP project switches in every mode. Custom MCP renders still require review. In-app agent approvals are independent.
 
@@ -157,7 +150,7 @@ changes as the cache fills. Its `revision` follows edits. Only the person in
 Clawcut can grant generated text access under **Transcript access → Local
 MCP clients** in **Global settings** or **Project Settings**. This covers all
 local clients and is independent of direct control. The project choice
-overrides the device default and stays on this Mac. [Transcript access](editing.md#transcript-access)
+overrides the device default and stays on this device. [Transcript access](editing.md#transcript-access)
 for MCP clients is blocked by default. Imported transcript markers remain part of the normal
 state read.
 
@@ -218,7 +211,7 @@ Confirmation leaves the project and device defaults unchanged. Explain limits be
 
 ### Export a video
 
-Read `get_editor_state` for the current `revision`, `exportDefaults` and available `captionSources`. Call `export_video` with just the revision to choose a location and export an MP4 at the saved resolution (initially 4K). Supply an existing folder such as `~/Movies` to use the project name, or a full MP4 path to choose the name. Use absolute or `~/` paths on the Mac running Clawcut.
+Read `get_editor_state` for the current `revision`, `exportDefaults` and available `captionSources`. Call `export_video` with just the revision to choose a location and export an MP4 at the saved resolution (initially 4K). Supply an existing folder such as `~/Movies` to use the project name, or a full MP4 path to choose the name. Use absolute or `~/` paths on the computer running Clawcut.
 
 With no `path`, clients supporting form elicitation prompt for a destination. Other clients open Clawcut’s Save dialog. Declining or cancelling stops the export.
 

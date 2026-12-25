@@ -1,6 +1,6 @@
 # Contributing to Clawcut
 
-Start with the [macOS setup](README.md#set-up-on-macos). Read the
+Start with the [desktop setup](README.md#desktop-setup). Read the
 [working agreements](AGENTS.md) and [product requirements](docs/PRD.md)
 before changing editor behavior. Keep each contribution focused. Include
 a reproduction or example, the tests you ran and any checks you skipped.
@@ -8,7 +8,7 @@ Use synthetic media for tests and screenshots.
 
 ## Development
 
-Run `./setup --dev` to start development or `./setup --no-launch` for a full build. Activate mise in your shell
+Run `./setup --dev` on macOS or Linux or `.\setup.ps1 -Dev` in PowerShell. See [native checks and artifact retention](docs/desktop.md). Activate mise in your shell
 (`eval "$(mise activate zsh)"` for zsh) or prefix npm commands with
 `mise exec --`. Clawcut and its tests use the repository's `.venv`.
 
@@ -42,13 +42,13 @@ the next operation may start.
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
-| `npm run build:mcp`      | Rebuild just the macOS dev helper. Add `-- --production` to rebuild the staged helper. |
+| `npm run build:mcp`      | Rebuild just the native dev helper. Add `-- --production` to rebuild the staged helper. |
 | `mise run mcp:check`     | Check the Go module, formatting, vet, race tests, lint and GoReleaser configuration. |
 | `mise run mcp:vuln`      | Run govulncheck against the public Go vulnerability database. |
-| `mise run mcp:snapshot`  | Build local Apple Silicon and Intel snapshots in `out/goreleaser`. Nothing is published. |
+| `mise run mcp:snapshot`  | Build x64 and arm64 snapshots for all three platforms in `out/goreleaser`. Nothing is published. |
 | `npm run dev:web`        | Run the browser demo with synthetic media.                               |
-| `npm run build` | Build the local production editor and stage its MCP helper. |
-| `npm start`              | Build and launch the desktop editor.                                     |
+| `npm run build` | Package the editor and its native MCP helper under `release/`. |
+| `npm start`              | Launch the packaged editor without rebuilding.                                     |
 | `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
 | `npm run test:tla`       | Model-check [agent review](#agent-review-model) with TLA-TS. |
 | `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
@@ -81,7 +81,7 @@ CLAWCUT_TEST_WHISPER=1 mise exec -- node_modules/.bin/vp test run desktop/transc
 
 ## Desktop workflow
 
-Use `npm run dev` for desktop development. On macOS, changes under
+Use `npm run dev` for desktop development. Changes under
 `cmd/clawcut-mcp` to Go sources, `go.mod` or `go.sum` rebuild the helper.
 Reconnect external clients to pick up the new binary. The editor stays open.
 CSS and compatible React component

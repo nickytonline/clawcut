@@ -9,19 +9,8 @@ needs no external MCP client. For an agent running in another app, see
 
 ## OpenShell setup
 
-For the built-in agent, start Docker before [editor setup](../README.md#set-up-on-macos).
-If you already installed dependencies, use `npm run setup:openclaw` to set up or repair the agent.
-Prefix npm commands with `mise exec --` if mise is inactive.
+[Editor setup](../README.md#desktop-setup), development and production builds work independently of the agent. To enable the built-in agent on a host with OpenShell support, start Docker and run `npm run setup:openclaw` from the checkout. Prefix npm commands with `mise exec --` if mise is inactive. If isolation fails, the agent stays unavailable and you can continue editing.
 
-- `npm install` installs JavaScript dependencies and sets up the Git hook. It skips OpenShell setup.
-- `npm run dev` checks once per checkout through `predev`. You can decline
-  setup and keep editing. A successful check or skip is remembered in
-  `.clawcut/runtime/agent-setup-checked`. Failed checks retry on the next run.
-- `npm run build` always runs `prebuild`, including through `npm start` and
-  `./setup`. It checks Docker, the local gateway and both image tags, then
-  starts a disposable sandbox with the agent policy. If anything is missing,
-  accept the terminal setup offer or run `npm run setup:openclaw` first.
-  Unattended builds fail if the prerequisites are missing.
 - `npm run setup:openclaw` installs a missing CLI on Apple Silicon with the
   checksum-verified [OpenShell 0.1.12 installer](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12).
   Homebrew starts the gateway as a background service. Other platforms
@@ -49,7 +38,7 @@ Setup leaves existing gateway configurations alone.
 For local models, start [Ollama](https://ollama.com/) and run
 `ollama pull qwen2.5:7b` or choose another installed model. You can
 skip Ollama if you use a [ChatGPT plan](#optional-chatgpt-plan).
-Start Clawcut with `npm start` and open a saved project.
+Start Clawcut with `npm run dev` and open a saved project.
 
 ### Verify a media request
 

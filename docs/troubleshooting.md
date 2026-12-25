@@ -6,7 +6,7 @@ Run `mise current` from the repository root and check the versions in
 [mise.toml](../mise.toml). If an untrusted config blocks mise, inspect
 the file before running `mise trust`. Check `ffprobe -version` and look for
 `libx264`, `libmp3lame` and `aac` in `ffmpeg -hide_banner -encoders`.
-Rerun `./setup --dev` to prepare Pillow and Electron. This replaces
+Rerun `.\setup.ps1 -Dev` in PowerShell or `./setup --dev` on macOS or Linux to prepare Pillow and Electron. This replaces
 `node_modules` and launches the app.
 
 ## MCP cannot connect
@@ -14,7 +14,7 @@ Rerun `./setup --dev` to prepare Pillow and Electron. This replaces
 Quit other copies of Clawcut and open a saved project. Check the server
 status in **MCP**. Copy the command again if you switched between a
 development and production build or moved the checkout. Restart your
-client session on the same Mac and account. See [manual setup](editor-mcp.md#manual-setup).
+client session on the same device and OS account. See [manual setup](editor-mcp.md#manual-setup).
 
 ## Agent shows Unavailable
 

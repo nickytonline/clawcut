@@ -184,10 +184,10 @@ In **Project Settings → Transcript access**, select **Use global default**,
 Transcript** so you can change access without leaving your search. Changes
 take effect immediately.
 
-Clawcut remembers overrides on this Mac for the original project folder.
+Clawcut remembers overrides on this device for the original project folder.
 A copied project starts with the global defaults. Access includes unused
 takes. Remote providers can receive requested words and timings. Audio and
-video stay on this Mac. MCP clients may retain or forward results.
+video stay on this device. MCP clients may retain or forward results.
 Direct editing access is a separate permission.
 
 The audio export option reuses complete local timings mapped to the current
