@@ -685,7 +685,22 @@ export function editorBridge(active, send, inspect, web) {
 // discovery path sends a version per request. SDK 1 also strips resultType
 // while validating tools/call, so add the envelope after that validation.
 class EditorTransport extends StdioServerTransport {
-  modern = new Set();
+  // Track outstanding client requests and the response format each expects.
+  pending = new Map();
+  constructor(socket, options) {
+    super(socket, socket, options);
+    this.socket = socket;
+    // A Unix half-close means no more input. Flush queued replies, but
+    // never wait indefinitely for a prompt or a cancelled request.
+    socket.once("end", () => {
+      if (!this.pending.size) {
+        socket.end();
+        return;
+      }
+      const timer = setTimeout(() => socket.destroy(), 2000);
+      socket.once("close", () => clearTimeout(timer));
+    });
+  }
   start() {
     const receive = this.onmessage;
     this.onmessage = (message) => {
@@ -704,26 +719,38 @@ class EditorTransport extends StdioServerTransport {
             });
             return;
           }
-          this.modern.add(message.id);
         }
+        this.pending.set(message.id, version !== undefined);
+      } else if (message.method === "notifications/cancelled") {
+        this.pending.delete(message.params?.requestId);
       }
       receive?.(message);
     };
     return super.start();
   }
-  send(message) {
-    if ("id" in message && this.modern.delete(message.id) && "result" in message) {
+  async send(message) {
+    // Server-initiated requests can use the same ID as a client request.
+    if (!("id" in message) || "method" in message) {
+      return super.send(message);
+    }
+    const modern = this.pending.get(message.id);
+    if (modern && "result" in message) {
       if (message.result.resultType === "input_required") {
         // The legacy SDK adds a default content array to every tool result.
         const { inputRequests, requestState } = message.result;
-        return super.send({
+        message = {
           ...message,
           result: { resultType: "input_required", inputRequests, requestState },
-        });
+        };
+      } else {
+        message = { ...message, result: { ...message.result, resultType: "complete" } };
       }
-      return super.send({ ...message, result: { ...message.result, resultType: "complete" } });
     }
-    return super.send(message);
+    await super.send(message);
+    this.pending.delete(message.id);
+    if (this.socket.readableEnded && !this.pending.size) {
+      this.socket.end();
+    }
   }
 }
 
@@ -957,7 +984,7 @@ function serve(socket, dispatch, list, updates) {
     }
   });
   // Override the SDK's 10 MiB receive default for an 8 MiB base64 payload.
-  const transport = new EditorTransport(socket, socket, {
+  const transport = new EditorTransport(socket, {
     maxBufferSize: 4 * Math.ceil(imageLimit / 3) + 65_536,
   });
   updates?.connect(server, transport, socket);
@@ -1017,7 +1044,7 @@ export async function listenEditor(dispatch, home, list = async () => [], update
     }
     await fs.unlink(file);
   }
-  const listener = createServer(accept);
+  const listener = createServer({ allowHalfOpen: true }, accept);
   listener.maxConnections = 4;
   listener.listen(file);
   await once(listener, "listening");

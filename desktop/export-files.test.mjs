@@ -55,6 +55,12 @@ it("protects new and changed destinations while rendering and cleans up failed r
     expect(await fs.readFile(video, "utf8")).toBe("changed during render");
     expect((await fs.readdir(dir)).sort()).toEqual(["demo.mp4", "render.mp4"]);
 
+    // A freshly approved, unchanged file must still be replaceable.
+    const [approved] = await exportDestinations(dir, video, []);
+    await saveExportFile(source, await snapshotExport(approved));
+    expect(await fs.readFile(video, "utf8")).toBe("rendered");
+    expect((await fs.readdir(dir)).sort()).toEqual(["demo.mp4", "render.mp4"]);
+
     await fs.symlink(source, picked + ".txt");
     await expect(exportDestinations(dir, video, ["txt"])).rejects.toThrow("regular file");
     await fs.mkdir(picked + ".srt");

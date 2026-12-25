@@ -87,35 +87,36 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.runIf(process.platform === "win32")(
-  "drains a delayed response after Windows stdio EOF and releases the client",
-  async () => {
-    const stop = await listenEditor(async () => {
-      await delay(100);
-      return { revision: "after-eof" };
-    });
-    const child = spawn(nativeAdapter, [], { stdio: ["pipe", "pipe", "inherit"] });
-    const closed = once(child, "close");
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    try {
-      child.stdin.end(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "get_editor_state", arguments: {} },
-        }) + "\n",
-      );
-      const reply = JSON.parse((await lines.next()).value);
-      expect(JSON.parse(reply.result.content[0].text)).toEqual({ revision: "after-eof" });
-      expect(await closed).toEqual([0, null]);
-    } finally {
-      child.kill();
-      await stop();
-    }
-  },
-  10_000,
-);
+it("drains a delayed response after stdio EOF and releases the client", async () => {
+  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-eof-"));
+  const stop = await listenEditor(async () => {
+    await delay(100);
+    return { revision: "after-eof" };
+  }, home);
+  const child = spawn(nativeAdapter, [], {
+    env: { HOME: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  try {
+    child.stdin.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "get_editor_state", arguments: {} },
+      }) + "\n",
+    );
+    const reply = JSON.parse((await lines.next()).value);
+    expect(JSON.parse(reply.result.content[0].text)).toEqual({ revision: "after-eof" });
+    expect(await closed).toEqual([0, null]);
+  } finally {
+    child.kill();
+    await stop();
+    await fs.rm(home, { recursive: true, force: true });
+  }
+}, 10_000);
 
 it.each([
   { name: "Go", ...testClient },
