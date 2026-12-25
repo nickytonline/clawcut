@@ -5,7 +5,7 @@ import { parseEnv, promisify } from "node:util";
 
 const run = promisify(execFile);
 export const mediaImage = "clawcut-media:3";
-export const agentImage = "clawcut-agent:2026.12.14-node26.15.1";
+export const agentImage = "clawcut-agent:2026.12.14-readyz";
 
 // Only consult the application environment and its developer configuration.
 // Never discover executable code from the active video project.

@@ -130,7 +130,8 @@ async function ask(turn) {
 }
 
 try {
-  while (!(await fetch(base + "/healthz").catch(() => null))?.ok) {
+  // /healthz passes while startup is still pending. /readyz waits for chat admission.
+  while (!(await fetch(base + "/readyz").catch(() => null))?.ok) {
     await delay(100);
   }
   send({ ready: true });
