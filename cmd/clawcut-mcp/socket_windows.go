@@ -120,11 +120,29 @@ func bridge(client net.Conn, sid *windows.SID) {
 	if windows.GetNamedPipeClientProcessId(handle(editor), &pid) != nil || int(pid) != os.Getppid() {
 		return
 	}
-	done := make(chan struct{}, 2)
-	copyStream := func(dst, src net.Conn) { _, _ = io.Copy(dst, src); done <- struct{}{} }
-	go copyStream(editor, client)
-	go copyStream(client, editor)
-	<-done
+	// The public message pipe supports CloseWrite. Electron's private byte
+	// pipe does not. On a clean stdin EOF leave the response path open for
+	// a bounded drain, but close both ends immediately on errors or editor exit.
+	input := make(chan error, 1)
+	output := make(chan struct{})
+	go func() {
+		_, err := io.Copy(editor, client)
+		input <- err
+	}()
+	go func() {
+		_, _ = io.Copy(client, editor)
+		close(output)
+	}()
+	select {
+	case <-output:
+	case err := <-input:
+		if err == nil {
+			select {
+			case <-output:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
 }
 
 func listen() error {

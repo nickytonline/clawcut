@@ -3,7 +3,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import fs from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vite-plus/test";
@@ -83,6 +85,36 @@ it.skipIf(process.platform === "win32")(
       await fs.rm(home, { recursive: true, force: true });
     }
   },
+);
+
+it.runIf(process.platform === "win32")(
+  "drains a delayed response after Windows stdio EOF and releases the client",
+  async () => {
+    const stop = await listenEditor(async () => {
+      await delay(100);
+      return { revision: "after-eof" };
+    });
+    const child = spawn(nativeAdapter, [], { stdio: ["pipe", "pipe", "inherit"] });
+    const closed = once(child, "close");
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    try {
+      child.stdin.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "get_editor_state", arguments: {} },
+        }) + "\n",
+      );
+      const reply = JSON.parse((await lines.next()).value);
+      expect(JSON.parse(reply.result.content[0].text)).toEqual({ revision: "after-eof" });
+      expect(await closed).toEqual([0, null]);
+    } finally {
+      child.kill();
+      await stop();
+    }
+  },
+  10_000,
 );
 
 it.each([

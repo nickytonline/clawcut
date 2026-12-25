@@ -57,7 +57,10 @@ export async function listenWindows(adapter, accept, stopped) {
     if (line === "ready") {
       ready.resolve();
     } else if (/^\\\\\.\\pipe\\clawcut-mcp-S-[\d-]+-[0-9a-f]{48}$/.test(line)) {
-      void connectSocket(line).then(accept, close);
+      void connectSocket(line).then(accept, () => {
+        // This client’s private pipe may already have expired. The listener
+        // still owns the public endpoint and every other connected client.
+      });
     } else {
       close();
     }
