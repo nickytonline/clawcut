@@ -48,7 +48,8 @@ jobs:
       - name: Install FFmpeg on macOS
         if: runner.os == 'macOS'
         run: command -v ffmpeg || brew install ffmpeg
-      - name: Set up in PowerShell
+      - &windows-setup
+        name: Set up in PowerShell
         if: runner.os == 'Windows'
         run: |
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
@@ -61,9 +62,12 @@ jobs:
         run: ./setup --install-only
       - run: go -C cmd/clawcut-mcp test ${{ runner.os == 'macOS' && '-race' || '' }} ./...
       - run: npm run build
+      # On Windows, the rebuild job below runs this and the MCP check.
       - name: Check repeat build
+        if: runner.os != 'Windows'
         run: npm run build
       - name: Check native MCP transport, skills, subscriptions and client settings
+        if: runner.os != 'Windows'
         run: npm run test:mcp
       - name: Exercise development Electron and native stdio
         run: ${{ runner.os == 'Linux' && 'dbus-run-session -- xvfb-run -a ' || '' }}npm run test:desktop -- --dev
@@ -86,10 +90,27 @@ jobs:
           test -n "${{ steps.upload.outputs.artifact-id }}"
           echo "[Download ${{ steps.archive.outputs.name }}](${{ steps.upload.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
 
+  rebuild:
+    name: rebuild and MCP (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+      - *windows-setup
+      - run: npm run build
+      - name: Check repeat build
+        run: npm run build
+      - name: Check native MCP transport, skills, subscriptions and client settings
+        run: npm run test:mcp
+
   verified:
     name: All native desktop artifacts
     if: always()
-    needs: desktop
+    needs: [desktop, rebuild]
     runs-on: ubuntu-24.04
     steps:
-      - run: test "${{ needs.desktop.result }}" = success
+      - run: test "${{ needs.desktop.result }}" = success && test "${{ needs.rebuild.result }}" = success
