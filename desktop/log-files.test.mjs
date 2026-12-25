@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -46,7 +47,33 @@ it("keeps full, separate archives when views roll over or clear and omits privat
         .split("\n")
         .map((line) => JSON.parse(line)),
     ).toHaveLength(201);
-    expect((await fs.stat(structured)).mode & 0o077).toBe(0);
+    if (process.platform === "win32") {
+      // NTFS inherits the profile directory's ACL. POSIX mode bits on Windows
+      // only reflect the read-only attribute and cannot prove private access.
+      const grants = execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$acl = Get-Acl -LiteralPath $env:LOG_FILE
+           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+           $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+             Where-Object { $_.AccessControlType -eq 'Allow' } |
+             ForEach-Object { $_.IdentityReference.Value -replace [regex]::Escape($sid), 'current' }`,
+        ],
+        { env: { ...process.env, LOG_FILE: structured }, encoding: "utf8" },
+      )
+        .trim()
+        .split(/\r?\n/);
+      expect(grants).toContain("current");
+      // Everyone, Authenticated Users and BUILTIN\Users.
+      for (const group of ["S-1-1-0", "S-1-5-11", "S-1-5-32-545"]) {
+        expect(grants).not.toContain(group);
+      }
+    } else {
+      expect((await fs.stat(structured)).mode & 0o077).toBe(0);
+    }
     const raw = await fs.readFile(
       path.join(
         root,

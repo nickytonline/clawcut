@@ -27,18 +27,6 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@v5
       - run: npm ci --ignore-scripts
-      - name: Check React Doctor warnings and errors
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [ -n "$BASE_SHA" ] && git rev-parse --verify --quiet "$BASE_SHA^{commit}" >/dev/null; then
-            npm run doctor:ci -- --scope changed --base "$BASE_SHA"
-          else
-            npm run doctor:ci -- --scope full
-          fi
-      - name: Check TypeScript, lint and formatting
-        run: npm run check
       - name: Install FFmpeg on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -52,13 +40,27 @@ jobs:
         if: runner.os == 'macOS'
         run: command -v ffmpeg || brew install ffmpeg
       - name: Prepare the media worker
+        id: media
         run: |
           python -m venv .venv
           node desktop/python.mjs -m pip install -r requirements.txt
+      - name: Check React Doctor warnings and errors
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE_SHA" ] && git rev-parse --verify --quiet "$BASE_SHA^{commit}" >/dev/null; then
+            npm run doctor:ci -- --scope changed --base "$BASE_SHA"
+          else
+            npm run doctor:ci -- --scope full
+          fi
+      - name: Check TypeScript, lint and formatting
+        run: npm run check
       - name: Run the full Python suite
+        if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: npm run test:python
       - name: Run the full Vitest suite
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: npm run test:vitest
       - name: Build the renderer
         run: node_modules/.bin/vp build
