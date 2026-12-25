@@ -22,11 +22,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      # Skip steps rather than the job, so the required check still reports a result.
+      # Pushes to main and failed comparisons always run everything.
+      - name: Check for Go helper changes
+        id: scope
+        shell: bash
+        run: |
+          # The first parent of a pull request's merge commit is its base.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
+            cmd .goreleaser.yaml mise.toml .github/workflows/mcp.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No Go helper changes. Skipping." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: jdx/mise-action@v5
       - run: mise run mcp:check
+        if: steps.scope.outputs.changed == 'true'
       - run: mise run mcp:vuln
+        if: steps.scope.outputs.changed == 'true'
       - run: mise run mcp:snapshot
+        if: steps.scope.outputs.changed == 'true'
       - run: npm ci --ignore-scripts
       - run: npm run build:desktop
       - run: npm run build:mcp -- --production
