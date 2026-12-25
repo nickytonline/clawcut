@@ -127,6 +127,44 @@ class MediaTest(TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid export frame rate"):
                 process(self.root, dict(job, options=dict(options, fps=rate)))
 
+    def test_late_clips_seek_without_changing_pictures_or_sound(self):
+        from unittest.mock import patch
+        from backend import media
+        # A screen recording with no new frames for eleven seconds before some
+        # in-points. Reordered frames can make a seek land after that pause.
+        for name, b_frames in (("plain", 0), ("reordered", 2)):
+            ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=30", "-f", "lavfi", "-i", "sine=r=44100:d=30",
+               "-vf", "select='lt(mod(t,17),6)'", "-fps_mode", "vfr", "-c:v", "libx264", "-bf", b_frames,
+               "-g", 60, self.root/f"media/{name}.mp4")
+        placements = [(420, 0), (509, 3), (660, 0), (5, 0)]
+        (self.root/".clawcut/tmp").mkdir(parents=True)
+
+        def decoded(plan, fps):
+            with TemporaryDirectory() as folder, patch.dict("os.environ", CLAWCUT_VIDEO_ENCODER="software"):
+                movie = media.render(self.root, plan, Path(folder), False, fps)
+                return run("ffmpeg", "-v", "error", "-i", movie, "-map", 0, "-f", "streamhash", "-")
+
+        for name, seeks in (("plain", [13, 15, 21, 0]), ("reordered", [0, 0, 21, 0])):
+            path = self.root/f"media/{name}.mp4"
+            self.assertEqual([media.seek_input(path, offset)[1] for offset, _ in placements], seeks)
+            clips = [dict(track="video", kind="video", path=f"media/{name}.mp4", audio=True, asset="a",
+                          start=i * 12, offset=offset, frames=12, openingHold=hold, layout="fit", fade=False)
+                     for i, (offset, hold) in enumerate(placements)]
+            plan = dict(width=320, height=180, duration=48, clips=clips)
+            job = dict(clip=dict(clips[2]), frames=3, portrait=False)
+            for check in (lambda: decoded(plan, 30), lambda: decoded(plan, 60),
+                          lambda: media.compare_opening(self.root, job)):
+                with self.subTest(name=name):
+                    seeked = check()
+                    with patch.object(media, "seek_input", return_value=([], 0)):
+                        self.assertTrue(seeked == check(), "Seeking changed the decoded output")
+
+    def test_late_picture_start_decodes_from_the_beginning(self):
+        from backend.media import seek_input
+        ff("-f", "lavfi", "-i", "sine=d=16", "-itsoffset", 0.5, "-f", "lavfi", "-i",
+           "testsrc2=s=160x90:r=30:d=15", "-map", "1:v", "-map", "0:a", self.root/"media/late.mkv")
+        self.assertEqual(seek_input(self.root/"media/late.mkv", 420), ([], 0))
+
     def test_one_frame_cards_keep_their_order_and_duration(self):
         from unittest.mock import patch
         clips = []
