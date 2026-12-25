@@ -1630,7 +1630,16 @@ async function request(event, action, data) {
       return modelChoice;
     }
     case "models":
-      return localModels();
+      // An editor-only installation may have no local model service.
+      // Distinguish a stopped service from a running one with no models.
+      try {
+        return await localModels();
+      } catch (error) {
+        if (error.cause?.code === "ECONNREFUSED") {
+          return null;
+        }
+        throw error;
+      }
     case "conversation":
       await s.historyWrite;
       return messages(s);

@@ -57,9 +57,10 @@ Use an absolute path for `CLAWCUT_PYTHON`. Without it, the packaged worker uses 
 
 ## Native verification
 
-Quit other editors first. From the checkout run these commands on the native desktop. Linux CI uses `xvfb-run -a` for the two windowed checks.
+Quit other editors first. From the checkout run these commands on the native desktop. Linux CI uses `dbus-run-session -- xvfb-run -a` for the two windowed checks.
 
 ```sh
+mise exec -- npm run test:mcp
 mise exec -- npm run test:desktop -- --dev
 mise exec -- npm run build
 mise exec -- npm run build

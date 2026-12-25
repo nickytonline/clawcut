@@ -27,7 +27,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y apparmor ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+          sudo apt-get install -y apparmor dbus-daemon ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
       - name: Allow Chromium's user namespace sandbox for these two executables
         if: runner.os == 'Linux'
         run: |
@@ -61,13 +61,13 @@ jobs:
       - name: Check native MCP transport, skills, subscriptions and client settings
         run: npm run test:mcp
       - name: Exercise development Electron and native stdio
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run test:desktop -- --dev
+        run: ${{ runner.os == 'Linux' && 'dbus-run-session -- xvfb-run -a ' || '' }}npm run test:desktop -- --dev
       - name: Exercise packaged Electron and its bundled helper
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run test:desktop
+        run: ${{ runner.os == 'Linux' && 'dbus-run-session -- xvfb-run -a ' || '' }}npm run test:desktop
       - name: Archive verified output with modes, links and SHA-256
         id: archive
         run: node tests/archive-desktop.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: ${{ steps.archive.outputs.name }}

@@ -6,6 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
+import { localModels } from "./openclaw.mjs";
 import { chatgptModels, forgetChatGPTProfile, warmChatGPTProfile } from "./chatgpt.mjs";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
@@ -1858,10 +1859,16 @@ it("remembers explicit provider choices independently of the project and project
     shell.dialog.mockResolvedValueOnce({ filePaths: [path.join(dir, "project")] });
     await fs.mkdir(path.join(dir, "project"));
     const { id } = await request("new");
+    localModels.mockRejectedValueOnce(Error("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+    await expect(request("models", { id })).resolves.toBeNull();
+    localModels.mockResolvedValueOnce([]);
+    await expect(request("models", { id })).resolves.toEqual([]);
+    localModels.mockRejectedValueOnce(Error("Unexpected response"));
+    await expect(request("models", { id })).rejects.toThrow("Unexpected response");
     await expect(request("mcpSetup", { id: "other" })).rejects.toThrow();
     expect(await request("mcpSetup", { id })).toMatchObject({
       adapter: null,
-      mode: process.platform === "darwin" ? "packaged" : "unsupported",
+      mode: "packaged",
       running: false,
       tools: expect.arrayContaining([
         {
