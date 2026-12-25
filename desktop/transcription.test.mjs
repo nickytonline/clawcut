@@ -295,6 +295,27 @@ it.each([
   expect(actor.getSnapshot().context.version).toBe(version);
 });
 
+it("defers a replacement lookup when playback starts during fingerprinting", async (t) => {
+  const { actor, engine, file, store, tick } = await fixture(t);
+  engine.suspension = { suspend: vi.fn(), resume: vi.fn() };
+  const load = vi.spyOn(store, "load");
+  await fs.writeFile(file, "different recording");
+  tick();
+  actor.send({ ...sync, busy: true });
+  await wait(actor, "paused");
+  expect(load).not.toHaveBeenCalled();
+  expect(actor.getSnapshot().context.cache.has(asset.id)).toBe(false);
+  expect(engine.transcribe).not.toHaveBeenCalled();
+  actor.send(sync);
+  expect(actor.getSnapshot().matches("queued")).toBe(true);
+  tick();
+  await wait(actor, "queued");
+  expect(load).toHaveBeenCalledOnce();
+  tick();
+  await wait(actor, "complete");
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+});
+
 it("cancels a cache lookup for playback because hashing cannot be held", async (t) => {
   const { store, engine } = await fixture(t);
   engine.suspension = { suspend: vi.fn(), resume: vi.fn() };

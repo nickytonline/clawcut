@@ -59,7 +59,12 @@ async function processJob({ input, signal }) {
   } = input;
   const file = await resolve(asset.path);
   const stamp = await fingerprint(file);
-  if (!entry || stamp !== entry.stamp) {
+  // A retained recognizer may already be suspended. Let the scheduler start
+  // a separate, cancellable lookup instead of hashing inside that job.
+  if (entry && stamp !== entry.stamp) {
+    return { replaced: true };
+  }
+  if (!entry) {
     const key = await contentKey(file, asset, engine.version, signal);
     const rows = await store.load(key);
     const chunks = new Map(rows.map(([frame, words]) => [frame, timedWords.parse(words)]));
@@ -144,6 +149,13 @@ const publish = assign(({ context, event }) => ({
   version: context.version + 1,
 }));
 const settled = assign({ interrupted: false });
+const invalidateSource = assign(({ context }) => {
+  const cache = new Map(context.cache);
+  const pending = new Map(context.pending);
+  cache.delete(context.job.asset.id);
+  pending.delete(context.job.asset.id);
+  return { cache, pending, version: context.version + 1, interrupted: context.busy };
+});
 
 // Only a recognizer can be held. Lookups hash in this process, so they cancel.
 const canHold = ({ job, engine }) => !!job.entry && !!engine.suspension;
@@ -265,6 +277,11 @@ export const transcriptionMachine = setup({
         src: "process",
         input: ({ context }) => context,
         onDone: [
+          {
+            guard: ({ event }) => event.output?.replaced,
+            target: "schedule",
+            actions: invalidateSource,
+          },
           {
             guard: ({ event }) => event.output === null,
             target: "schedule",
