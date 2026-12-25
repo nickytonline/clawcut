@@ -33,5 +33,5 @@ func connect() (connection, error) {
 }
 
 func listen() error {
-	return fmt.Errorf("Electron owns the Unix socket")
+	return fmt.Errorf("the Unix socket is managed by Electron")
 }

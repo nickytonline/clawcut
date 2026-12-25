@@ -27,7 +27,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+          sudo apt-get install -y apparmor ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+      - name: Allow Chromium's user namespace sandbox for these two executables
+        if: runner.os == 'Linux'
+        run: |
+          sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          profile clawcut-dev "$PWD/node_modules/electron/dist/electron" flags=(unconfined) {
+            userns,
+          }
+          profile clawcut-app "$PWD/release/Clawcut-linux-x64/Clawcut" flags=(unconfined) {
+            userns,
+          }
+          EOF
       - name: Install FFmpeg on macOS
         if: runner.os == 'macOS'
         run: command -v ffmpeg || brew install ffmpeg
@@ -43,11 +55,11 @@ jobs:
         if: runner.os != 'Windows'
         run: ./setup --install-only
       - run: go -C cmd/clawcut-mcp test ./...
-      - name: Exercise development Electron and native stdio
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run test:desktop -- --dev
       - run: npm run build
       - name: Check repeat build
         run: npm run build
+      - name: Exercise development Electron and native stdio
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run test:desktop -- --dev
       - name: Exercise packaged Electron and its bundled helper
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run test:desktop
       - name: Archive verified output with modes, links and SHA-256

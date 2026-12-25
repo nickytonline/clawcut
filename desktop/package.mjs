@@ -35,7 +35,7 @@ const app = path.join(
   path.dirname(helper),
   process.platform === "darwin" ? "../Resources/app" : "app",
 );
-for (const file of [
+const required = [
   executable,
   helper,
   ...[
@@ -46,12 +46,15 @@ for (const file of [
     "backend/media.py",
     "out/model.js",
   ].map((name) => path.join(app, name)),
-]) {
-  const info = await stat(file);
-  if (!info.isFile() || !info.size) {
-    throw Error("Missing or empty build output: " + file);
-  }
-}
+];
+await Promise.all(
+  required.map(async (file) => {
+    const info = await stat(file);
+    if (!info.isFile() || !info.size) {
+      throw Error("Missing or empty build output: " + file);
+    }
+  }),
+);
 process.stdout.write(
   "Built " + executable + "\nLaunch with npm start. No development server is needed.\n",
 );

@@ -34,24 +34,22 @@ it.skipIf(process.platform === "win32")(
       }
       await expect(listenEditor(dispatch, home)).rejects.toThrow("Another Clawcut");
       (await connectSocket(file)).destroy();
-      {
-        for (const [entry, unsafeMode, safeMode] of [
-          [file, 0o666, 0o600],
-          [directory, 0o755, 0o700],
-        ]) {
-          await fs.chmod(entry, unsafeMode);
-          try {
-            const rejected = spawnSync(nativeAdapter, [], {
-              env: { HOME: home },
-              timeout: 2000,
-              encoding: "utf8",
-            });
-            expect(rejected.status).toBe(1);
-            expect(rejected.stdout).toBe("");
-            expect(rejected.stderr).toContain("private editor socket");
-          } finally {
-            await fs.chmod(entry, safeMode);
-          }
+      for (const [entry, unsafeMode, safeMode] of [
+        [file, 0o666, 0o600],
+        [directory, 0o755, 0o700],
+      ]) {
+        await fs.chmod(entry, unsafeMode);
+        try {
+          const rejected = spawnSync(nativeAdapter, [], {
+            env: { HOME: home },
+            timeout: 2000,
+            encoding: "utf8",
+          });
+          expect(rejected.status).toBe(1);
+          expect(rejected.stdout).toBe("");
+          expect(rejected.stderr).toContain("private editor socket");
+        } finally {
+          await fs.chmod(entry, safeMode);
         }
       }
       if (process.getuid() !== 0) {

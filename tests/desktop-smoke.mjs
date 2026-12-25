@@ -46,7 +46,7 @@ await fs.writeFile(
   path.join(profile, "settings.json"),
   JSON.stringify({
     projectsDirectory: root,
-    lastProject: project,
+    lastProject: await fs.realpath(project),
     mcpAlways: true,
     autosave: false,
   }),
@@ -143,8 +143,18 @@ try {
   assert.ok(tools.some((tool) => tool.name === "get_editor_state"));
   const initial = await until(() => state().catch(() => null));
   // Never act on a user's running editor.
+  if (initial.name !== name) {
+    console.error("Unexpected project. Disposable profile entries", await fs.readdir(profile));
+  }
   assert.equal(initial.name, name);
-  assert.equal(initial.direct, true);
+  // The review machine starts in Review until it loads the profile's grant.
+  const ready = () =>
+    until(async () => {
+      const current = await state();
+      assert.equal(current.name, name);
+      return current.direct;
+    });
+  await ready();
   const { skills } = await client.request(
     { method: "skills/list", params: {} },
     z.object({ skills: z.array(z.object({ uri: z.string() })) }),
@@ -173,6 +183,7 @@ try {
   await action("save");
   await until(async () => !(await state()).unsaved);
   await write("open_project", { path: project });
+  await ready();
   assert.equal((await state()).clips[0].asset, assetId);
   const result = await write("export_video", { path: destination, resolution: "1080p", fps: 30 });
   assert.equal(result.status, "exported");
