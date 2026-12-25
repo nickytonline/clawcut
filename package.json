@@ -27,7 +27,7 @@
     "doctor:ci": "react-doctor --yes --no-telemetry --no-supply-chain --blocking warning --verbose",
     "test": "npm run test:vitest && npm run test:python",
     "test:vitest": "npm run build:desktop && vp test run",
-    "test:python": "node desktop/python.mjs -m unittest discover -s tests -v",
+    "test:python": "node desktop/python.mjs -m tests.run",
     "test:mcp": "npm run build:desktop && vp test run --no-file-parallelism desktop/mcp-adapter.test.mjs desktop/mcp-socket.test.mjs desktop/skill-mcp.test.mjs desktop/transcript-updates.test.mjs src/McpSetup.test.ts",
     "test:desktop": "node tests/desktop-smoke.mjs",
     "test:tla": "tla src/agent-review.tla.ts -noTE",
