@@ -20,12 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
+        suite: [full]
+        tests: [""]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    env:
+    env: &app-env
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-    steps:
+    steps: &app-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -50,6 +52,7 @@ jobs:
           python -m venv .venv
           node desktop/python.mjs -m pip install -r requirements.txt
       - name: Check React Doctor warnings and errors
+        if: matrix.suite != 'mcp'
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -60,15 +63,48 @@ jobs:
             npm run doctor:ci -- --scope full
           fi
       - name: Check TypeScript, lint and formatting
+        if: matrix.suite != 'mcp'
         run: npm run check
       - name: Run the full Python suite
-        if: ${{ !cancelled() && steps.media.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.media.outcome == 'success' && matrix.suite != 'mcp' }}
         run: npm run test:python
-      - name: Run the full Vitest suite
+      - name: Run Vitest
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
-        run: npm run test:vitest
+        shell: bash
+        run: npm run test:vitest -- ${{ matrix.tests }}
       - name: Build the renderer
+        if: matrix.suite != 'mcp'
         run: node_modules/.bin/vp build
+
+  # Windows runs test files one at a time because MCP fixtures share the account's
+  # private pipe. Two runners keep that isolation and halve the wait. editor-mcp is
+  # about half the suite. The second job excludes only that file, so new tests always run.
+  app-windows:
+    name: app tests (windows-latest, ${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        suite: [mcp, everything else]
+        include:
+          - suite: mcp
+            tests: desktop/editor-mcp.test.jsx
+          - suite: everything else
+            tests: --exclude desktop/editor-mcp.test.jsx
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env: *app-env
+    steps: *app-steps
+
+  # Keep the required check's name. It passes only when both Windows jobs pass.
+  app-windows-result:
+    name: app (windows-latest)
+    if: always()
+    needs: app-windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.app-windows.result }}" = success
 
   whisper:
     name: ${{ matrix.os == 'macos-latest' && 'whisper' || format('whisper ({0})', matrix.os) }}
