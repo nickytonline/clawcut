@@ -59,15 +59,15 @@ def transcribe(video, engine):
     return list(speech_cues(recognize(video, engine)))
 
 
-def timed_words(segments, origin, first, last):
+def timed_words(segments, origin, first, last, *, duration_ms):
     # Overlap gives the recognizer context. Assign a word to the window
     # containing its midpoint. Times are absolute source milliseconds.
     for segment in segments:
         words = segment.get("words") or [dict(start=segment["start"], end=segment["end"],
                                              word=segment["text"])]
         for word in words:
-            start = origin + round(word["start"] * 1000)
-            end = origin + round(word["end"] * 1000)
+            start = origin + max(0, round(word["start"] * 1000))
+            end = origin + min(duration_ms, round(word["end"] * 1000))
             if start < end and first <= (start + end) / 2 < last and word["word"].strip():
                 yield dict(start=start, end=end, text=word["word"])
 

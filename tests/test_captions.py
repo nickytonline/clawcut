@@ -21,11 +21,14 @@ class CaptionTests(TestCase):
         self.options = dict(source="audio", formats=["srt", "vtt", "txt"])
         self.job = dict(op="export", options=self.options, plan=self.plan, project=dict(markers=[]))
 
-    def test_cached_dialogue_skips_whisper_for_all_formats(self):
+    def write_voice(self, pcm):
         (self.root / "media").mkdir()
         with wave.open(str(self.root / "media" / "voice.wav"), "wb") as wav:
             wav.setparams((1, 2, 16000, 0, "NONE", ""))
-            wav.writeframes(bytes(96000))
+            wav.writeframes(pcm)
+
+    def test_cached_dialogue_skips_whisper_for_all_formats(self):
+        self.write_voice(bytes(96000))
         self.plan["clips"].append(dict(track="voice", kind="audio", path="media/voice.wav", audio=True,
                                        start=0, offset=0, frames=90, layout="fit"))
         self.job["speech"] = [dict(words=[dict(start=0.2, end=0.7, word=" Done")])]
@@ -39,10 +42,39 @@ class CaptionTests(TestCase):
         self.assertIn("00:00:00.200 --> 00:00:00.700", (folder / "video.vtt").read_text())
         self.assertEqual((folder / "video.txt").read_text(), "Done\n")
 
+    def transcribe_window(self, at, frames, segments):
+        job = dict(op="transcribe", path="media/voice.wav", at=at, frames=frames)
+        with (patch("backend.media.os.nice", create=True),
+              patch("backend.captions.local_engine", return_value=("whisper", "model")),
+              patch("backend.captions.recognize", return_value=segments) as recognize):
+            return process(self.root, job), recognize
+
+    def test_digital_silence_completes_without_recognition(self):
+        self.write_voice(bytes(5 * 16000 * 2))
+        words, recognize = self.transcribe_window(0, 150, [dict(start=0, end=1, text=" You")])
+        recognize.assert_not_called()
+        self.assertEqual(words, [])
+
+    def test_quiet_sample_in_trailing_overlap_still_runs_recognition(self):
+        # The only nonzero sample is in the last second, beyond the requested window.
+        self.write_voice(bytes(5 * 16000 * 2 - 2) + b"\x01\x00")
+        words, recognize = self.transcribe_window(0, 120, [dict(start=-1, end=0.2, text=" Hi")])
+        recognize.assert_called_once()
+        self.assertEqual(words, [dict(start=0, end=200, text=" Hi")])
+
+    def test_partial_tail_clips_before_assigning_words_to_window(self):
+        self.write_voice(b"\x01\x00" * 40000)  # 2.5s of audio in a longer source
+        segments = [dict(words=[dict(start=1.2, end=10, word=" tail"),
+                                dict(start=1.5, end=1.8, word=" outside")])]
+        # Request 2–3s. The extracted audio starts at 1s with overlap.
+        words, recognize = self.transcribe_window(60, 30, segments)
+        recognize.assert_called_once()
+        self.assertEqual(words, [dict(start=2200, end=2500, text=" tail")])
+
     def test_boundary_words_have_one_owner_and_source_timestamps(self):
         segments = [dict(words=[dict(start=0.7, end=1.3, word=" boundary")])]
-        self.assertEqual(list(captions.timed_words(segments, 119000, 0, 120000)), [])
-        self.assertEqual(list(captions.timed_words(segments, 119000, 120000, 240000)),
+        self.assertEqual(list(captions.timed_words(segments, 119000, 0, 120000, duration_ms=2000)), [])
+        self.assertEqual(list(captions.timed_words(segments, 119000, 120000, 240000, duration_ms=2000)),
                          [dict(start=119700, end=120300, text=" boundary")])
 
     def test_one_local_pass_for_all_requested_files(self):
