@@ -1,0 +1,7 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -8653,3 +8653,3 @@
+             } else {
+-                tokens[j    ].t0 = t_last;
++                tokens[j    ].t0 = std::max(t_last, t0);
+             }

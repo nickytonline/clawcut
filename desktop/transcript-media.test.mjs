@@ -51,6 +51,10 @@ async function fixture(t, live) {
     "aac",
     path.join(root, asset.path),
   ]);
+  if (live && process.env.CLAWCUT_WHISPER_POC === "1") {
+    await fs.mkdir(".clawcut/tmp", { recursive: true });
+    await fs.copyFile(path.join(root, asset.path), ".clawcut/tmp/take.mp4");
+  }
   const take = {
     id: "take1",
     track: "video",

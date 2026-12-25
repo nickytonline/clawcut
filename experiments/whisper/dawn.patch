@@ -1,0 +1,10 @@
+--- a/ggml/src/ggml-webgpu/ggml-webgpu.cpp
++++ b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+@@ -3994,5 +3994,5 @@
+                          &options, wgpu::CallbackMode::AllowSpontaneous,
+-                         [&adapter](wgpu::RequestAdapterStatus status, wgpu::Adapter _adapter, const char * message) {
++                         [&adapter](wgpu::RequestAdapterStatus status, wgpu::Adapter _adapter, wgpu::StringView message) {
+                              if (status != wgpu::RequestAdapterStatus::Success) {
+-                                 GGML_LOG_ERROR("ggml_webgpu: Failed to get an adapter: %s\n", message);
++                                 GGML_LOG_ERROR("ggml_webgpu: Failed to get an adapter: %s\n", std::string(message).c_str());
+                                  return;
