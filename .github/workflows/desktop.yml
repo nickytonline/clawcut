@@ -59,7 +59,7 @@ jobs:
       - name: Set up in the native shell
         if: runner.os != 'Windows'
         run: ./setup --install-only
-      - run: go -C cmd/clawcut-mcp test ./...
+      - run: go -C cmd/clawcut-mcp test ${{ runner.os == 'macOS' && '-race' || '' }} ./...
       - run: npm run build
       - name: Check repeat build
         run: npm run build
