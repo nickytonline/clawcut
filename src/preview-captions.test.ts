@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { it, expect, vi } from "vite-plus/test";
+import { afterEach, it, expect, vi } from "vite-plus/test";
 import { attachCaptions, previewCaptions } from "./preview-captions";
 import { compile } from "./model";
 import { sample } from "./sample";
@@ -25,10 +25,34 @@ it("matches imported phrase timing across pauses and excludes beats and out-of-c
   ]);
 });
 
-it("trims native cues to the clip, applies source offset and releases them on detach", () => {
-  const track = { addCue: vi.fn(), removeCue: vi.fn(), mode: "disabled" };
+function captionTrack() {
+  // Chromium throws when a cue is removed twice or was cleared by a track load.
+  const cues: Array<unknown> = [];
+  const track = {
+    cues,
+    mode: "disabled",
+    addCue: vi.fn((cue: unknown) => cues.push(cue)),
+    removeCue: vi.fn((cue: unknown) => {
+      const at = cues.indexOf(cue);
+      if (at < 0) {
+        throw new DOMException("The specified cue is not listed in the TextTrack's list of cues.");
+      }
+      cues.splice(at, 1);
+    }),
+  };
   const node = document.createElement("track");
+  let readyState = 0;
   Object.defineProperty(node, "track", { value: track });
+  Object.defineProperty(node, "readyState", { get: () => readyState });
+  const failLoad = () => {
+    cues.length = 0;
+    readyState = 3;
+    node.dispatchEvent(new Event("error"));
+  };
+  return { node, track, failLoad };
+}
+
+function stubCues() {
   vi.stubGlobal(
     "VTTCue",
     class {
@@ -39,22 +63,51 @@ it("trims native cues to the clip, applies source offset and releases them on de
       ) {}
     },
   );
-  try {
-    const clip = { ...compile(sample()).clips[0], start: 30, frames: 60, offset: 15 };
-    const detach = attachCaptions(node, clip, [
-      { start: 0, end: 30, text: "Before" },
-      { start: 30, end: 60, text: "A & <B>" },
-      { start: 60, end: 120, text: "Across the cut" },
-      { start: 120, end: 150, text: "After" },
-    ]);
-    expect(track.mode).toBe("hidden");
-    expect(track.addCue.mock.calls).toEqual([
-      [{ startTime: 0.5, endTime: 1.5, text: "A &amp; &lt;B>" }],
-      [{ startTime: 1.5, endTime: 2.5, text: "Across the cut" }],
-    ]);
-    detach?.();
-    expect(track.removeCue.mock.calls).toEqual(track.addCue.mock.calls);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("trims native cues to the clip and keeps them after the source-less track fails to load", () => {
+  stubCues();
+  const { node, track, failLoad } = captionTrack();
+  const clip = { ...compile(sample()).clips[0], start: 30, frames: 60, offset: 15 };
+  const captions = [
+    { start: 0, end: 30, text: "Before" },
+    { start: 30, end: 60, text: "A & <B>" },
+    { start: 60, end: 120, text: "Across the cut" },
+    { start: 120, end: 150, text: "After" },
+  ];
+  const expected = [
+    { startTime: 0.5, endTime: 1.5, text: "A &amp; &lt;B>" },
+    { startTime: 1.5, endTime: 2.5, text: "Across the cut" },
+  ];
+  const detach = attachCaptions(node, clip, captions);
+  expect(track.mode).toBe("hidden");
+  failLoad();
+  expect(track.cues).toEqual(expected);
+  detach?.();
+  expect(track.cues).toEqual([]);
+
+  // Edits rebind the same element, which never loads again.
+  const again = attachCaptions(node, clip, captions);
+  expect(track.cues).toEqual(expected);
+  again?.();
+  expect(track.cues).toEqual([]);
+});
+
+it("detaches before the track settles or after its cues were cleared", () => {
+  stubCues();
+  const clip = compile(sample()).clips[0];
+  const captions = [{ start: 0, end: 30, text: "Words" }];
+  const early = captionTrack();
+  attachCaptions(early.node, clip, captions)?.();
+  early.failLoad();
+  expect(early.track.addCue).not.toHaveBeenCalled();
+
+  const cleared = captionTrack();
+  const detach = attachCaptions(cleared.node, clip, captions);
+  cleared.failLoad();
+  expect(cleared.track.cues).toHaveLength(1);
+  cleared.track.cues.length = 0;
+  expect(() => detach?.()).not.toThrow();
 });

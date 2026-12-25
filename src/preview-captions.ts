@@ -22,6 +22,31 @@ export function previewCaptions(markers: Project["markers"], duration: number): 
   }));
 }
 
+// HTMLTrackElement.ERROR
+const loadFailed = 3;
+
+function clipCues(
+  clip: ReturnType<typeof compile>["clips"][number],
+  captions: Array<Caption>,
+): Array<VTTCue> {
+  const cues: Array<VTTCue> = [];
+  for (const { start, end, text } of captions) {
+    if (start >= clip.start + clip.frames) {
+      break;
+    }
+    if (end > clip.start) {
+      cues.push(
+        new VTTCue(
+          (clip.offset + Math.max(0, start - clip.start)) / fps,
+          (clip.offset + Math.min(clip.frames, end - clip.start)) / fps,
+          text.replaceAll("&", "&amp;").replaceAll("<", "&lt;"),
+        ),
+      );
+    }
+  }
+  return cues;
+}
+
 // Native tracks use source time. The visible caption follows the timeline
 // clock instead so it also covers cards, held frames and overlapping tracks.
 export function attachCaptions(
@@ -34,25 +59,26 @@ export function attachCaptions(
   }
   const track = node.track;
   track.mode = "hidden";
-  const cues: Array<VTTCue> = [];
-  for (const { start, end, text } of captions) {
-    if (start >= clip.start + clip.frames) {
-      break;
+  const cues = clipCues(clip, captions);
+  const add = () => {
+    for (const cue of cues) {
+      track.addCue(cue);
     }
-    if (end <= clip.start) {
-      continue;
-    }
-    const cue = new VTTCue(
-      (clip.offset + Math.max(0, start - clip.start)) / fps,
-      (clip.offset + Math.min(clip.frames, end - clip.start)) / fps,
-      text.replaceAll("&", "&amp;").replaceAll("<", "&lt;"),
-    );
-    track.addCue(cue);
-    cues.push(cue);
+  };
+  // Chromium fails the load of a track without a source shortly after it is
+  // enabled, and clears its cues when it does. Cues added after that remain.
+  if (node.readyState === loadFailed) {
+    add();
+  } else {
+    node.addEventListener("error", add, { once: true });
   }
   return () => {
+    node.removeEventListener("error", add);
+    const attached = new Set(track.cues);
     for (const cue of cues) {
-      track.removeCue(cue);
+      if (attached.has(cue)) {
+        track.removeCue(cue);
+      }
     }
   };
 }
