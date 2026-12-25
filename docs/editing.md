@@ -183,9 +183,13 @@ windows stay cached. Use **Retry** after fixing a missing
 installation or an unreadable recording.
 
 Opening a project restores saved words without waiting for idle time.
-Clawcut reads each recording in full to match it to its saved words, so large
-files take longer. If playback or scrubbing interrupts that check, it starts
-over after the editor is idle.
+Clawcut reads each recording in full the first time to match it to its saved
+words, so large files take longer. It then remembers the match and skips that
+read until the file is changed, moved or replaced. Recordings on exFAT, FAT,
+HFS+, Windows or network drives are read each time because their change times
+aren't reliable enough. An external drive may be read again after you reconnect
+it. If playback or scrubbing interrupts a read, it starts over after the
+editor is idle.
 
 Timed words are stored locally in `clawcut.sqlite` under Electron’s user
 data directory. Identical recordings can reuse completed work across
