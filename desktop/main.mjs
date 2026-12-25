@@ -73,7 +73,7 @@ import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
-import { exportDestinations, exportPath, saveExportFile } from "./export-files.mjs";
+import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
@@ -1108,8 +1108,8 @@ async function exportVideo(s, project, plan, options, destination) {
     }
     filePath = picked.filePath;
   }
-  const targets = await exportDestinations(s.root, filePath, options.formats, !destination);
-  const conflicts = targets.filter((file) => file.confirm);
+  const candidates = await exportDestinations(s.root, filePath, options.formats, !destination);
+  const conflicts = candidates.filter((file) => file.confirm);
   if (conflicts.length) {
     const { response } = await dialog.showMessageBox(win, {
       type: "warning",
@@ -1125,6 +1125,10 @@ async function exportVideo(s, project, plan, options, destination) {
     if (response !== 1 || session !== s) {
       return null;
     }
+  }
+  const targets = await Array.fromAsync(candidates, snapshotExport);
+  if (session !== s) {
+    return null;
   }
   const started = performance.now();
   s.log.record("Clawcut", "export.started", "Export started");

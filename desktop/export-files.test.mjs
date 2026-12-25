@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vite-plus/test";
-import { exportDestinations, exportPath, saveExportFile } from "./export-files.mjs";
+import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
 
 it("resolves MCP folders and explicit MP4 paths and protects project folders through links", async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-destination-"));
@@ -41,14 +41,17 @@ it("protects new and changed destinations while rendering and cleans up failed r
     await expect(saveExportFile(source, fresh)).rejects.toMatchObject({ code: "EEXIST" });
     expect(await fs.readFile(video, "utf8")).toBe("created during render");
 
-    // Model an existing export. Two same-size writes in one filesystem clock
-    // tick can share both timestamps on Windows.
-    await fs.utimes(video, 1, 1);
     // The native dialog didn't confirm the auto-appended .mp4 path.
-    const [existing] = await exportDestinations(dir, picked, []);
-    expect(existing.confirm).toBe(true);
+    const [candidate] = await exportDestinations(dir, picked, []);
+    expect(candidate.confirm).toBe(true);
+    const existing = await snapshotExport(candidate);
     await fs.writeFile(video, "changed during render");
     await expect(saveExportFile(source, existing)).rejects.toThrow("changed during export");
+    // Also simulate a filesystem where all metadata agrees despite new bytes.
+    const previous = await fs.lstat(video, { bigint: true });
+    await expect(saveExportFile(source, { ...existing, previous })).rejects.toThrow(
+      "changed during export",
+    );
     expect(await fs.readFile(video, "utf8")).toBe("changed during render");
     expect((await fs.readdir(dir)).sort()).toEqual(["demo.mp4", "render.mp4"]);
 
