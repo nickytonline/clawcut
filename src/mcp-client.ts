@@ -34,15 +34,19 @@ export const agents = [
 ] as const;
 export type Agent = (typeof agents)[number];
 
-function quote(value: string) {
+function quote(value: string, windows: boolean) {
+  if (windows) {
+    return "'" + value.replaceAll("'", "''") + "'";
+  }
   return "'" + value.replaceAll("'", String.raw`'\''`) + "'";
 }
 
 export function instructions(name: Agent[0], adapter: string) {
-  const launch = quote(adapter);
+  const windows = /^[a-z]:[\\/]/i.test(adapter);
+  const launch = quote(adapter, windows);
   const cli = (command: string, next = "Start a new " + name + " session.") => ({
     label: "command",
-    step: "Run this command in Terminal on this Mac.",
+    step: windows ? "Run this command in PowerShell." : "Run this command in a terminal.",
     snippet: command,
     next,
   });
@@ -78,8 +82,17 @@ export function instructions(name: Agent[0], adapter: string) {
     case "OpenCode":
       return cli("opencode mcp add clawcut -- " + launch);
     case "VS Code":
+      if (windows) {
+        return {
+          label: "configuration",
+          step: "In VS Code, run MCP: Open User Configuration. Merge the clawcut entry into servers in mcp.json.",
+          snippet: JSON.stringify({ servers: { clawcut: { type: "stdio", ...server } } }, null, 2),
+          next: "Save the file, run MCP: List Servers and start clawcut.",
+        };
+      }
       return cli(
-        "code --add-mcp " + quote(JSON.stringify({ name: "clawcut", type: "stdio", ...server })),
+        "code --add-mcp " +
+          quote(JSON.stringify({ name: "clawcut", type: "stdio", ...server }), windows),
         "In VS Code, run MCP: List Servers from the Command Palette. Select clawcut and start it.",
       );
     case "Claude Desktop":

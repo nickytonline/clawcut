@@ -11,11 +11,19 @@ export function adapterTarget({
   executable = process.execPath,
   development = false,
 } = {}) {
-  if (platform !== "darwin") {
+  if (!["darwin", "linux", "win32"].includes(platform)) {
     return { mode: "unsupported", adapter: null };
   }
+  const name = platform === "win32" ? "clawcut-mcp.exe" : "clawcut-mcp";
   if (development && !packaged) {
-    return { mode: "development", adapter: path.join(root, "out", "clawcut-mcp") };
+    return { mode: "development", adapter: path.join(root, "out", name) };
+  }
+  if (platform !== "darwin") {
+    const dir = packaged ? path.dirname(executable) : path.join(root, "out", "production");
+    return {
+      mode: packaged ? "packaged" : "production",
+      adapter: path.join(dir, "resources", name),
+    };
   }
   const contents = packaged
     ? path.resolve(path.dirname(executable), "..")

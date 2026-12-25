@@ -49,8 +49,8 @@ export function TranscriptAccess({
       {!current && (
         <p className="my-2 text-(--secondary)">
           {id
-            ? "Changes apply to this project folder on this Mac."
-            : "These defaults apply to all projects on this Mac unless overridden in Project Settings."}{" "}
+            ? "Changes apply to this project folder on this device."
+            : "These defaults apply to all projects on this device unless overridden in Project Settings."}{" "}
           {warning}
         </p>
       )}
@@ -111,7 +111,7 @@ export function TranscriptAccess({
         <p role="status">Loading transcript access…</p>
       )}
       {current && (
-        <p className="mt-2 text-(--dim)">Changes apply to this project on this Mac. {warning}</p>
+        <p className="mt-2 text-(--dim)">Changes apply to this project on this device. {warning}</p>
       )}
       {change.isError && <p role="alert">Couldn’t save transcript access. Try again.</p>}
     </section>

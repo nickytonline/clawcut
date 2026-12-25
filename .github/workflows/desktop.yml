@@ -1,0 +1,90 @@
+name: Desktop builds
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+      - name: Install Ubuntu media and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apparmor dbus-daemon ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+      - name: Allow Chromium's user namespace sandbox for these two executables
+        if: runner.os == 'Linux'
+        run: |
+          sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          profile clawcut-dev "$PWD/node_modules/electron/dist/electron" flags=(unconfined) {
+            userns,
+          }
+          profile clawcut-app "$PWD/release/Clawcut-linux-x64/Clawcut" flags=(unconfined) {
+            userns,
+          }
+          EOF
+      - name: Install FFmpeg on macOS
+        if: runner.os == 'macOS'
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Set up in PowerShell
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          .\setup.ps1 -InstallOnly
+      - name: Set up in the native shell
+        if: runner.os != 'Windows'
+        run: ./setup --install-only
+      - run: go -C cmd/clawcut-mcp test ./...
+      - run: npm run build
+      - name: Check repeat build
+        run: npm run build
+      - name: Check native MCP transport, skills, subscriptions and client settings
+        run: npm run test:mcp
+      - name: Exercise development Electron and native stdio
+        run: ${{ runner.os == 'Linux' && 'dbus-run-session -- xvfb-run -a ' || '' }}npm run test:desktop -- --dev
+      - name: Exercise packaged Electron and its bundled helper
+        run: ${{ runner.os == 'Linux' && 'dbus-run-session -- xvfb-run -a ' || '' }}npm run test:desktop
+      - name: Archive verified output with modes, links and SHA-256
+        id: archive
+        run: node tests/archive-desktop.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: artifacts/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 90
+      - name: Require artifact
+        shell: bash
+        run: |
+          test -n "${{ steps.upload.outputs.artifact-id }}"
+          echo "[Download ${{ steps.archive.outputs.name }}](${{ steps.upload.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
+
+  verified:
+    name: All native desktop artifacts
+    if: always()
+    needs: desktop
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.desktop.result }}" = success

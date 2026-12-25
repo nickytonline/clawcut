@@ -1,33 +1,39 @@
 # ![Clawcut](docs/images/clawcut.svg)
 
-**A local-first video editor for narrated software demos.** Cut screen recordings,
-line up a voiceover and export an MP4 on your Mac. Edit by hand, ask OpenClaw
+**A local-first video editor for narrated software demos on Windows, Linux and macOS.**
+Cut screen recordings, line up a voiceover and export an MP4 on your computer. Edit by hand, ask OpenClaw
 in the editor, or connect your own agent over MCP.
 
-[Feature tour](FEATURES.md) · [Run the editor](#set-up-on-macos) · [Built-in agent](#openshell-setup) · [Connect via MCP](#connect-an-agent-via-mcp)
+[Feature tour](FEATURES.md) · [Run the editor](#desktop-setup) · [Built-in agent](#openshell-setup) · [Connect via MCP](#connect-an-agent-via-mcp)
 
 [![Clawcut showing the “Made in Clawcut” title card above a multitrack timeline, with project assets on the left and the Agent panel on the right](docs/images/clawcut-editor.webp)](FEATURES.md)
 
-Clawcut started as a hackathon project. The Electron app targets Windows, Linux and macOS. So far, the desktop app has been tested only on macOS.
+## Desktop setup
 
-## Set up on macOS
+Install [mise](https://mise.jdx.dev/) and FFmpeg. Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
 
-Install [mise](https://mise.jdx.dev/) and FFmpeg, then launch the editor in development mode.
+| Platform | Prerequisites |
+| --- | --- |
+| Windows | Run `winget install jdx.mise` and `winget install Gyan.FFmpeg`, then reopen PowerShell. |
+| Ubuntu 24.04 | Install mise and run `sudo apt install ffmpeg libgtk-3-0t64 libnss3 libasound2t64`. Check [AppArmor permissions](docs/desktop.md#ubuntu-sandbox) before launching. |
+| macOS | Run `brew install mise ffmpeg`. Install Xcode command line tools for signing local builds. |
+
+Clone the repository and review [mise.toml](mise.toml) before trusting it.
 
 ```sh
-brew install mise ffmpeg
 git clone https://github.com/nickytonline/clawcut.git
 cd clawcut
-./setup --dev
+mise trust
 ```
 
-If mise asks you to trust the checkout, review [mise.toml](mise.toml), run
-`mise trust` and retry. [Setup](setup) installs the pinned toolchain, prepares
-the Python worker, runs `npm ci` and opens Electron. You can skip the OpenShell
-prompt and use the timeline, export and local MCP without Docker or a model.
+If Windows blocks scripts, review [setup.ps1](setup.ps1) and follow the [PowerShell execution policy guidance](docs/troubleshooting.md#powershell-blocks-setup).
+
+Run `.\setup.ps1 -Dev` in [PowerShell](setup.ps1) or `./setup --dev` in a [macOS or Linux shell](setup). Setup installs the pinned runtimes, prepares a Python virtual environment with Pillow, runs `npm ci`, downloads Electron and opens the editor. Use `-InstallOnly` or `--install-only` to stop before launch. Quit Electron to stop the development server.
+
+Timeline editing, preview, export and local MCP work without Docker, OpenShell or an AI model.
 
 **Try it.** Press Space to play the starter project. Pause and press S to split
-a clip, then ⌘Z to undo. Choose **File → New Project** to start your own.
+a clip, then Ctrl+Z or ⌘Z to undo. Choose **File → New Project** to start your own.
 
 ## OpenShell setup
 
@@ -55,12 +61,9 @@ See [OpenShell setup and model options](docs/openclaw.md#openshell-setup) for de
 The dialog supplies the absolute path for the running build. If you switch
 builds, update your client’s command and reconnect.
 
-| Running editor | MCP executable relative to the checkout |
-| --- | --- |
-| Development (`npm run dev`) | `out/clawcut-mcp` |
-| Local production (`npm start`) | `out/production/Contents/Helpers/clawcut-mcp` |
+See [helper locations](docs/desktop.md#build-and-launch) for packaged builds.
 
-**Review** is the default for edits. Local clients on your Mac account can
+**Review** is the default for edits. Local clients under your OS account can
 read filenames, titles and notes, and can create or open projects by path
 without a prompt. Check what your client sends to its model provider.
 [See client commands, tools and permissions](docs/editor-mcp.md).
@@ -72,13 +75,11 @@ After setup, run these commands from the repository root.
 | Command | What it does |
 | --- | --- |
 | `mise exec -- npm run dev` | Launch Electron with hot reload. |
-| `mise exec -- npm run build` | Build locally without launching. |
-| `mise exec -- npm start` | Build and launch the production editor. |
+| `mise exec -- npm run build` | Package the native app with the production Vite bundle. |
+| `mise exec -- npm start` | Launch the existing build without a Vite dev server or a rebuild. |
 | `mise exec -- npm test` | Run Vitest and Python tests. |
 | `mise exec -- npm run check` | Check types, lint and formatting. |
 
-Production builds require Docker, OpenShell and both sandbox images, even
-if you edit manually. From a fresh checkout, run `./setup` to build and
-launch or `./setup --no-launch` to build only. The app runs from the checkout.
+See [desktop builds](docs/desktop.md) for output locations, runtime dependencies and downloadable CI artifacts.
 
 [Editing guide](docs/editing.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [Coding agents](AGENTS.md) · [MIT license](LICENSE)

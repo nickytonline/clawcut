@@ -36,7 +36,7 @@ A healthy Gateway stays warm across saves, model changes and chat changes. A bou
 
 ## Local editor clients
 
-The [stdio adapter](editor-mcp.md) connects to the running editor through a private macOS socket. It reads the live cut and checks its revision before edits. Review is the default. This session ends on a project switch or window restart. Always allow is a device preference for all same-account clients. With direct access, a local client can use `allow_domain` to add a read-only HTTPS rule without opening Settings. In Review, the editor shows the hostname and whether subdomains are included. The same domain validation, local approval checks and sandbox restart apply. OpenClaw cannot call this tool or change the review mode.
+The [stdio adapter](editor-mcp.md) connects to the running editor through a private Unix socket or Windows named pipe. It reads the live cut and checks its revision before edits. Review is the default. This session ends on a project switch or window restart. Always allow is a device preference for all same-account clients. With direct access, a local client can use `allow_domain` to add a read-only HTTPS rule without opening Settings. In Review, the editor shows the hostname and whether subdomains are included. The same domain validation, local approval checks and sandbox restart apply. OpenClaw cannot call this tool or change the review mode.
 
 New Project uses the same unsaved changes prompt and folder picker as the File menu. The current Gateway stays active on cancellation or save failure. A successful switch retires the old session, releases pending upload bytes and starts a Gateway for the chosen folder. OpenClaw never receives the socket, client upload bytes or project creation tool.
 

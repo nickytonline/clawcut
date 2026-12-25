@@ -1,6 +1,6 @@
 # Contributing to Clawcut
 
-Start with the [macOS setup](README.md#set-up-on-macos). Read the
+Start with the [desktop setup](README.md#desktop-setup). Read the
 [working agreements](AGENTS.md) and [product requirements](docs/PRD.md)
 before changing editor behavior. Keep each contribution focused. Include
 a reproduction or example, the tests you ran and any checks you skipped.
@@ -8,7 +8,7 @@ Use synthetic media for tests and screenshots.
 
 ## Development
 
-Run `./setup --dev` to start development or `./setup --no-launch` for a full build. Activate mise in your shell
+Run `./setup --dev` on macOS or Linux or `.\setup.ps1 -Dev` in PowerShell. See [native checks and artifact retention](docs/desktop.md). Activate mise in your shell
 (`eval "$(mise activate zsh)"` for zsh) or prefix npm commands with
 `mise exec --`. Clawcut and its tests use the repository's `.venv`.
 
@@ -42,15 +42,16 @@ the next operation may start.
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
-| `npm run build:mcp`      | Rebuild just the macOS dev helper. Add `-- --production` to rebuild the staged helper. |
+| `npm run build:mcp`      | Rebuild just the native dev helper. Add `-- --production` to rebuild the staged helper. |
 | `mise run mcp:check`     | Check the Go module, formatting, vet, race tests, lint and GoReleaser configuration. |
 | `mise run mcp:vuln`      | Run govulncheck against the public Go vulnerability database. |
-| `mise run mcp:snapshot`  | Build local Apple Silicon and Intel snapshots in `out/goreleaser`. Nothing is published. |
+| `mise run mcp:snapshot`  | Build x64 and arm64 snapshots for all three platforms in `out/goreleaser`. Nothing is published. |
 | `npm run dev:web`        | Run the browser demo with synthetic media.                               |
-| `npm run build` | Build the local production editor and stage its MCP helper. |
-| `npm start`              | Build and launch the desktop editor.                                     |
+| `npm run build` | Package the editor and its native MCP helper under `release/`. |
+| `npm start`              | Launch the packaged editor without rebuilding.                                     |
 | `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
 | `npm run test:tla`       | Model-check [agent review](#agent-review-model) with TLA-TS. |
+| `npm run test:mcp` | Build and exercise native MCP, skills and subscriptions. Quit other editors first. |
 | `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
@@ -68,20 +69,25 @@ the next operation may start.
 transcript and caption times against decoded export audio after a trim, a
 move and a muted repeat. No model is needed for this check.
 
-The separate **whisper** job in App checks generates speech on the macOS
-runner and runs the local multilingual Whisper `base` model. The first run
-downloads the weights and subsequent runs can restore them from cache.
-To run both checks on macOS after [setting up Whisper](docs/editing.md#captions-and-transcripts)
-and the media worker, use
+App checks run the full Vitest and Python suites on Windows, Ubuntu and macOS.
+On Windows, Vitest runs one file at a time because MCP tests share the account's
+private pipe. Close other Clawcut instances first. Tests that create symlinks
+need permission to do so (for example, Windows Developer Mode).
 
-```sh
-mise exec -- npm run build:model
-CLAWCUT_TEST_WHISPER=1 mise exec -- node_modules/.bin/vp test run desktop/transcript-media.test.mjs
-```
+The separate **whisper** jobs on all three runners use the same
+[spoken fixture from Whisper](https://github.com/openai/whisper/blob/31243bad24cc746f07d4c8bfdd2d974872cb1803/tests/jfk.flac).
+Only the opt-in test fetches the sample and checks its SHA-256 before decoding.
+CI caches the multilingual Whisper `base` checkpoint per OS. To run both tests
+after [setting up Whisper](docs/editing.md#captions-and-transcripts) and the
+media worker, run `mise exec -- npm run build:model`, then set
+`CLAWCUT_TEST_WHISPER=1` in the environment (`$env:CLAWCUT_TEST_WHISPER='1'`
+in PowerShell, `export CLAWCUT_TEST_WHISPER=1` in a POSIX shell) and run
+`mise exec -- npm exec -- vp test run desktop/transcript-media.test.mjs`.
+Unset the variable to restore offline defaults.
 
 ## Desktop workflow
 
-Use `npm run dev` for desktop development. On macOS, changes under
+Use `npm run dev` for desktop development. Changes under
 `cmd/clawcut-mcp` to Go sources, `go.mod` or `go.sum` rebuild the helper.
 Reconnect external clients to pick up the new binary. The editor stays open.
 CSS and compatible React component

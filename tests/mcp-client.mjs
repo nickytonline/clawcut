@@ -1,11 +1,20 @@
-// Exercise the native adapter on macOS. Other hosts can still run the editor
-// protocol tests using the pre-existing Node adapter.
+import { adapterTarget } from "../desktop/mcp-adapter.mjs";
+import { spawn } from "node:child_process";
+import { Duplex } from "node:stream";
 import path from "node:path";
 
-export const nativeAdapter = path.resolve(import.meta.dirname, "../out/clawcut-mcp");
+export const nativeAdapter = adapterTarget({ development: true }).adapter;
 export const nodeClient = {
   command: process.execPath,
   args: [path.resolve(import.meta.dirname, "../desktop/mcp-stdio.mjs")],
 };
-export const testClient =
-  process.platform === "darwin" ? { command: nativeAdapter, args: [] } : nodeClient;
+export const testClient = { command: nativeAdapter, args: [] };
+
+// Use the compiled transport for per-request protocol tests as well.
+export function rawClient(home) {
+  const child = spawn(nativeAdapter, [], {
+    env: { HOME: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  return Duplex.from({ readable: child.stdout, writable: child.stdin });
+}

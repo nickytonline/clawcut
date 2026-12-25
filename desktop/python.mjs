@@ -10,7 +10,15 @@ const local = path.resolve(
   ".venv",
   process.platform === "win32" ? "Scripts/python.exe" : "bin/python3",
 );
-export const python = existsSync(local) ? local : "python3";
+const configured = process.env.CLAWCUT_PYTHON;
+export const python =
+  configured && path.isAbsolute(configured)
+    ? configured
+    : existsSync(local)
+      ? local
+      : process.platform === "win32"
+        ? "python"
+        : "python3";
 
 if (import.meta.main) {
   const result = spawnSync(python, process.argv.slice(2), { stdio: "inherit" });

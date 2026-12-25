@@ -15,6 +15,6 @@ try {
   process.stdin.on("error", () => socket.destroy());
   process.stdin.pipe(socket).pipe(process.stdout);
 } catch {
-  process.stderr.write("Open Clawcut on this Mac under the same account before connecting.\n");
+  process.stderr.write("Open Clawcut on this device under the same account before connecting.\n");
   process.exitCode = 1;
 }

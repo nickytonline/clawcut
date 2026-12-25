@@ -38,8 +38,13 @@ export function useOllamaModels(id?: string) {
     queryKey: ["models", id],
     enabled: Boolean(id),
     retry: false,
-    queryFn: async () =>
-      modelName.array().parse(await window.desktop.invoke("models", { id: sessionId(id) })),
+    queryFn: async () => {
+      const models = await window.desktop.invoke("models", { id: sessionId(id) });
+      if (models === null) {
+        throw Error("Ollama is unavailable");
+      }
+      return modelName.array().parse(models);
+    },
   });
 }
 

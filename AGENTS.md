@@ -8,23 +8,22 @@ Run commands at the repository root. Check `git status --short --branch` first.
 Keep existing work intact and stage only the files or hunks for your task.
 
 Clawcut targets Electron on Windows, Linux and macOS. Design changes for all
-three platforms. The desktop app has been tested on macOS only. The setup
-commands below describe the macOS development environment. A browser-only
+three platforms. See [native setup and verification](docs/desktop.md). A browser-only
 edition is a future possibility. Keep current work focused on Electron.
 
-- **Existing checkout.** Check `mise current`, `ffprobe -version` and `.venv/bin/python3 -c 'import PIL'`. Use `mise exec -- npm run dev` when dependencies are ready.
-- **First desktop run on macOS.** Install mise and FFmpeg (`brew install mise ffmpeg`). Review [mise.toml](mise.toml) and use `mise trust` if prompted. Run `./setup --dev`. It installs the pinned runtimes, prepares the Python environment, replaces `node_modules` with `npm ci` and launches Electron. Skip the OpenShell prompt for editor-only work. Quit Electron to stop the server.
+- **Existing checkout.** Check `mise current`, `ffprobe -version` and `mise exec -- node desktop/python.mjs -c 'import PIL'`. Use `mise exec -- npm run dev` when dependencies are ready.
+- **First desktop run.** Follow [desktop setup](README.md#desktop-setup). Run `.\setup.ps1 -Dev` on native Windows or `./setup --dev` on Linux and macOS. These replace `node_modules` with `npm ci`. Quit Electron to stop the server.
 - **Headless checks.** For a fresh checkout without a GUI, follow the [app workflow](.github/workflows/app.yml). With mise and FFmpeg installed, run the following once.
 
 ```sh
 mise install
 mise exec -- npm ci --ignore-scripts
-mise exec -- python3 -m venv .venv
-.venv/bin/python3 -m pip install -r requirements.txt
+mise exec -- python -m venv .venv
+mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 ```
 
-The headless path skips Electron installation and the commit hook. Run
-`./setup --dev` when you need the desktop. Use the project-local Vite+
+The headless path skips Electron installation and the commit hook. Follow
+the desktop setup above when you need Electron. Use the project-local Vite+
 binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 
 ## Pick the right workflow
@@ -35,8 +34,8 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 | Desktop and IPC | Start in `desktop/main.mjs` and `desktop/preload.cjs`. Use a disposable project with synthetic assets. The editor reopens the last project and autosaves edits. |
 | Editing and rendering | Start with `src/model.ts`, `src/Editor.tsx` and `backend/media.py`. Keep frame math, preview and export aligned. |
 | Built-in OpenClaw | Start Docker and Ollama. Follow [OpenShell setup](docs/openclaw.md#openshell-setup). Run `mise exec -- npm run setup:openclaw` to rebuild sandbox images when needed. Open a saved project and check Agent readiness. |
-| External editor MCP | Use [the client guide](docs/editor-mcp.md). Keep one editor open. Connect to `out/clawcut-mcp` in development or `out/production/Contents/Helpers/clawcut-mcp` after a production build. Reconnect after a rebuild. Start with `get_editor_state` and refresh the revision before each write. |
-| Production build | `mise exec -- npm run build` checks Docker, OpenShell and both images, then builds in the checkout. `mise exec -- npm start` rebuilds and launches. Distribution packaging remains open. |
+| External editor MCP | Use [the client guide](docs/editor-mcp.md). Keep one editor open. Use the native path shown in MCP → Connect an agent. Reconnect after a rebuild. Start with `get_editor_state` and refresh the revision before each write. |
+| Production build | `mise exec -- npm run build` packages the editor under `release/`. `mise exec -- npm start` launches that build. Use `mise exec -- npm run test:desktop` for the native smoke check after quitting other editors. |
 
 ## Verify the change
 
@@ -95,7 +94,7 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 - Keep voice and music on independent audio tracks. V1 includes keeping, muting or extracting embedded audio. Extracted audio belongs on a separate Clip audio track, linked to its video by default until the person unlinks it.
 - Use Vite+ tooling, including Vitest, Oxlint, and Oxfmt.
 - Use Zod to validate project data, API boundaries and agent tool input at runtime.
-- Keep shared editor logic independent of the host OS. Isolate platform differences in the desktop process and build tooling. Resolve native helpers by OS and architecture, use platform-aware paths and pass arguments without shell interpolation. Preserve existing platform-specific limits such as the macOS MCP adapter until an equivalent implementation is verified elsewhere.
+- Keep shared editor logic independent of the host OS. Isolate platform differences in the desktop process and build tooling. Resolve native helpers by OS and architecture, use platform-aware paths and pass arguments without shell interpolation. Verify the native MCP transport and packaged executable on each target.
 - For performance-sensitive media work, measure cold start, sustained throughput and playback impact on representative hardware. Detect usable accelerators at runtime and keep a local CPU path available.
 - Clawcut is an Electron app with a native menu for creating, opening, and saving project folders. Keep privileged APIs in the main process and expose narrow, validated operations through the sandboxed preload.
 - A saved project folder defines the agent's filesystem scope. Launch OpenClaw only after its folder is chosen. Use NVIDIA OpenShell to enforce that boundary for the agent and its child processes. Keep host project access behind the Clawcut broker. Do not add an alternative sandbox or an unsandboxed fallback.

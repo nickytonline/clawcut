@@ -21,7 +21,7 @@ const scope = (
     Local MCP clients on this account can create and open projects by path in every mode when the
     current project is saved. Direct access also lets them export to a local path, edit, save,
     change appearance, run commands and allow network domains without review. This session ends when
-    you reopen or switch projects. Always allow covers every project on this Mac across restarts.
+    you reopen or switch projects. Always allow covers every project on this device across restarts.
     Choose Review to revoke direct access.
   </p>
 );
@@ -79,7 +79,7 @@ function AccessPanel({ actor }: { actor: McpActor }) {
                 {
                   review: "Ask before applying edits and commands.",
                   session: "Allow direct control until you switch projects, reload or quit.",
-                  always: "Allow direct control across projects and restarts on this Mac.",
+                  always: "Allow direct control across projects and restarts on this device.",
                 }[key]
               }
             </span>
@@ -547,7 +547,7 @@ function ProgramSummary({
           <SceneList scenes={call.arguments.scenes} project={project} request={request} />
         )}
         <p className="my-2 text-sm text-(--secondary)">
-          Only the listed pictures go into each render. The project folder stays on this Mac.
+          Only the listed pictures go into each render. The project folder stays on this device.
         </p>
       </>
     );

@@ -40,7 +40,7 @@ class CaptionTests(TestCase):
         folder = self.root / "exports" / result["version"]
         self.assertIn("00:00:00,200 --> 00:00:00,700", (folder / "video.srt").read_text())
         self.assertIn("00:00:00.200 --> 00:00:00.700", (folder / "video.vtt").read_text())
-        self.assertEqual((folder / "video.txt").read_text(), "Done\n")
+        self.assertEqual((folder / "video.txt").read_bytes(), b"Done\n")
 
     def transcribe_window(self, at, frames, segments):
         job = dict(op="transcribe", path="media/voice.wav", at=at, frames=frames)

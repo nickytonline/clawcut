@@ -72,8 +72,8 @@ import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
-import { projectIdentity, replace } from "./project-files.mjs";
-import { exportDestinations, exportPath, saveExportFile } from "./export-files.mjs";
+import { localDestination, projectIdentity, replace } from "./project-files.mjs";
+import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
 import { projectLog } from "./project-log.mjs";
 import { animationTarget, makeAnimation } from "./animation.mjs";
@@ -93,6 +93,13 @@ import { adapterSetup } from "./mcp-adapter.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
 app.setName("Clawcut");
+// Use the same absolute profile for Chromium and editor settings.
+const profile = process.argv
+  .find((arg) => arg.startsWith("--user-data-dir="))
+  ?.slice("--user-data-dir=".length);
+if (profile && path.isAbsolute(profile)) {
+  app.setPath("userData", profile);
+}
 const devPort = process.env.CLAWCUT_DEV_PORT;
 const development = !app.isPackaged && devPort && /^\d{1,5}$/.test(devPort);
 const page = development
@@ -548,13 +555,23 @@ function worker(s, job, signal) {
     signal?.throwIfAborted();
     const child = spawn(python, ["-B", path.join(base, "backend/media.py"), s.root], {
       cwd: base,
-      detached: !!signal,
+      detached: !!signal && process.platform !== "win32",
+      windowsHide: true,
     });
     // The analysis worker and FFmpeg share a private process group on macOS.
     const cancel = () => {
       if (child.pid && child.exitCode === null) {
         try {
-          process.kill(-child.pid, "SIGTERM");
+          if (process.platform === "win32") {
+            const killer = spawn(
+              path.join(process.env.SystemRoot, "System32", "taskkill.exe"),
+              ["/PID", String(child.pid), "/T", "/F"],
+              { windowsHide: true, stdio: "ignore" },
+            );
+            killer.on("error", () => child.kill());
+          } else {
+            process.kill(-child.pid, "SIGTERM");
+          }
         } catch {
           /* Already exited. */
         }
@@ -1091,8 +1108,8 @@ async function exportVideo(s, project, plan, options, destination) {
     }
     filePath = picked.filePath;
   }
-  const targets = await exportDestinations(s.root, filePath, options.formats, !destination);
-  const conflicts = targets.filter((file) => file.confirm);
+  const candidates = await exportDestinations(s.root, filePath, options.formats, !destination);
+  const conflicts = candidates.filter((file) => file.confirm);
   if (conflicts.length) {
     const { response } = await dialog.showMessageBox(win, {
       type: "warning",
@@ -1108,6 +1125,10 @@ async function exportVideo(s, project, plan, options, destination) {
     if (response !== 1 || session !== s) {
       return null;
     }
+  }
+  const targets = await Array.fromAsync(candidates, snapshotExport);
+  if (session !== s) {
+    return null;
   }
   const started = performance.now();
   s.log.record("Clawcut", "export.started", "Export started");
@@ -1380,10 +1401,10 @@ async function request(event, action, data) {
     case "createProjectPath": {
       const create = action === "createProjectPath";
       checkSwitch(s);
-      const folder = projectPath.parse(data.path).replace(/\/$/, "");
-      const destination = folder.startsWith("~/")
-        ? path.join(app.getPath("home"), folder.slice(2))
-        : folder;
+      const folder = projectPath
+        .parse(data.path)
+        .replace(process.platform === "win32" ? /[\\/]$/ : /\/$/, "");
+      const destination = localDestination(folder, app.getPath("home"));
       return loadProject(destination, create, s, z.uuid().optional().parse(data.request));
     }
     case "beforeNewProject": {
@@ -1615,7 +1636,16 @@ async function request(event, action, data) {
       return modelChoice;
     }
     case "models":
-      return localModels();
+      // An editor-only installation may have no local model service.
+      // Distinguish a stopped service from a running one with no models.
+      try {
+        return await localModels();
+      } catch (error) {
+        if (error.cause?.code === "ECONNREFUSED") {
+          return null;
+        }
+        throw error;
+      }
     case "conversation":
       await s.historyWrite;
       return messages(s);
@@ -2576,12 +2606,19 @@ app
       minWidth: 1050,
       minHeight: 700,
     });
-    if (process.platform === "darwin" && process.versions.electron) {
+    if (process.versions.electron) {
       void listenEditor(
         bridge.call,
         undefined,
         skillCatalog(() => session, app.getPath("userData")),
         updates,
+        {
+          packaged: app.isPackaged,
+          development,
+          stopped: () => {
+            stopMcp = undefined;
+          },
+        },
       )
         .then((close) => {
           if (win.isDestroyed()) {

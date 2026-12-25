@@ -3,7 +3,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import fs from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vite-plus/test";
@@ -11,28 +13,29 @@ import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 import { connectSocket, socketPath } from "./mcp-socket.mjs";
 import { editorCall } from "../out/editor-tools.js";
 
-import { testClient, nodeClient, nativeAdapter } from "../tests/mcp-client.mjs";
+import { rawClient, testClient, nodeClient, nativeAdapter } from "../tests/mcp-client.mjs";
 
 const dispatch = () => ({});
 
-it("restricts socket access and refuses to replace an active endpoint or unrelated file", async () => {
-  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
-  let stop;
-  try {
-    stop = await listenEditor(dispatch, home);
-    const file = await socketPath(home);
-    const directory = path.dirname(file);
-    for (const [entry, mode] of [
-      [file, 0o600],
-      [directory, 0o700],
-    ]) {
-      const stat = await fs.lstat(entry);
-      expect(stat.mode & 0o777).toBe(mode);
-      expect(stat.uid).toBe(process.getuid());
-    }
-    await expect(listenEditor(dispatch, home)).rejects.toThrow("Another Clawcut");
-    (await connectSocket(file)).destroy();
-    if (process.platform === "darwin") {
+it.skipIf(process.platform === "win32")(
+  "restricts socket access and refuses to replace an active endpoint or unrelated file",
+  async () => {
+    const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
+    let stop;
+    try {
+      stop = await listenEditor(dispatch, home);
+      const file = await socketPath(home);
+      const directory = path.dirname(file);
+      for (const [entry, mode] of [
+        [file, 0o600],
+        [directory, 0o700],
+      ]) {
+        const stat = await fs.lstat(entry);
+        expect(stat.mode & 0o777).toBe(mode);
+        expect(stat.uid).toBe(process.getuid());
+      }
+      await expect(listenEditor(dispatch, home)).rejects.toThrow("Another Clawcut");
+      (await connectSocket(file)).destroy();
       for (const [entry, unsafeMode, safeMode] of [
         [file, 0o666, 0o600],
         [directory, 0o755, 0o700],
@@ -51,42 +54,73 @@ it("restricts socket access and refuses to replace an active endpoint or unrelat
           await fs.chmod(entry, safeMode);
         }
       }
-    }
-    if (process.getuid() !== 0) {
-      // Exercise the kernel denial when directory traversal isn't granted.
-      await fs.chmod(directory, 0o600);
-      try {
-        await expect(connectSocket(file)).rejects.toMatchObject({ code: "EACCES" });
-      } finally {
-        await fs.chmod(directory, 0o700);
+      if (process.getuid() !== 0) {
+        // Exercise the kernel denial when directory traversal isn't granted.
+        await fs.chmod(directory, 0o600);
+        try {
+          await expect(connectSocket(file)).rejects.toMatchObject({ code: "EACCES" });
+        } finally {
+          await fs.chmod(directory, 0o700);
+        }
       }
+      await stop();
+      await expect(connectSocket(file)).rejects.toMatchObject({ code: "ENOENT" });
+      const closed = spawnSync(testClient.command, testClient.args, {
+        env: { HOME: home },
+        encoding: "utf8",
+      });
+      expect(closed.status).toBe(1);
+      expect(closed.stdout).toBe("");
+      expect(closed.stderr).toContain("Open Clawcut");
+      await fs.writeFile(file, "keep");
+      await expect(listenEditor(dispatch, home)).rejects.toThrow("Unsafe");
+      expect(await fs.readFile(file, "utf8")).toBe("keep");
+      await fs.chmod(directory, 0o755);
+      await expect(socketPath(home)).rejects.toThrow("owner-only");
+      await fs.rename(directory, directory + "-moved");
+      await fs.symlink(directory + "-moved", directory);
+      await expect(socketPath(home)).rejects.toThrow("owner-only");
+    } finally {
+      stop?.();
+      await fs.rm(home, { recursive: true, force: true });
     }
-    stop();
-    await expect(connectSocket(file)).rejects.toMatchObject({ code: "ENOENT" });
-    const closed = spawnSync(testClient.command, testClient.args, {
-      env: { HOME: home },
-      encoding: "utf8",
-    });
-    expect(closed.status).toBe(1);
-    expect(closed.stdout).toBe("");
-    expect(closed.stderr).toContain("Open Clawcut");
-    await fs.writeFile(file, "keep");
-    await expect(listenEditor(dispatch, home)).rejects.toThrow("Unsafe");
-    expect(await fs.readFile(file, "utf8")).toBe("keep");
-    await fs.chmod(directory, 0o755);
-    await expect(socketPath(home)).rejects.toThrow("owner-only");
-    await fs.rename(directory, directory + "-moved");
-    await fs.symlink(directory + "-moved", directory);
-    await expect(socketPath(home)).rejects.toThrow("owner-only");
+  },
+);
+
+it("drains a delayed response after stdio EOF and releases the client", async () => {
+  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-eof-"));
+  const stop = await listenEditor(async () => {
+    await delay(100);
+    return { revision: "after-eof" };
+  }, home);
+  const child = spawn(nativeAdapter, [], {
+    env: { HOME: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  try {
+    child.stdin.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "get_editor_state", arguments: {} },
+      }) + "\n",
+    );
+    const reply = JSON.parse((await lines.next()).value);
+    expect(JSON.parse(reply.result.content[0].text)).toEqual({ revision: "after-eof" });
+    expect(await closed).toEqual([0, null]);
   } finally {
-    stop?.();
+    child.kill();
+    await stop();
     await fs.rm(home, { recursive: true, force: true });
   }
-});
+}, 10_000);
 
 it.each([
-  ...(process.platform === "darwin" ? [{ name: "Go", ...testClient }] : []),
-  { name: "legacy Node", ...nodeClient },
+  { name: "Go", ...testClient },
+  ...(process.platform === "win32" ? [] : [{ name: "legacy Node", ...nodeClient }]),
 ])(
   "discovers tools through the $name adapter and exits when the editor closes",
   async ({ command, args }) => {
@@ -101,11 +135,11 @@ it.each([
       expect(tools[0].name).toBe("get_editor_state");
       const closed = Promise.withResolvers();
       client.onclose = () => closed.resolve();
-      stop();
+      await stop();
       await closed.promise;
     } finally {
       await client.close();
-      stop();
+      await stop();
       await fs.rm(home, { recursive: true, force: true });
     }
   },
@@ -237,7 +271,7 @@ it("elicits a missing export path via the SDK and never exports on decline or in
     expect(prompt.mock.calls[0][0].params.requestedSchema.required).toEqual(["path"]);
   } finally {
     await client.close();
-    stop();
+    await stop();
     await fs.rm(home, { recursive: true, force: true });
   }
 });
@@ -245,7 +279,7 @@ it("elicits a missing export path via the SDK and never exports on decline or in
 async function modernClient(dispatch) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-form-"));
   const stop = await listenEditor(dispatch, home);
-  const socket = await connectSocket(await socketPath(home));
+  const socket = rawClient(home);
   const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
   let id = 0;
   const tool = async (name, args = {}, extra = {}, capabilities = { elicitation: {} }) => {
@@ -269,7 +303,7 @@ async function modernClient(dispatch) {
     tool,
     close: async () => {
       socket.destroy();
-      stop();
+      await stop();
       await fs.rm(home, { recursive: true, force: true });
     },
   };

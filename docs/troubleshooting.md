@@ -6,22 +6,30 @@ Run `mise current` from the repository root and check the versions in
 [mise.toml](../mise.toml). If an untrusted config blocks mise, inspect
 the file before running `mise trust`. Check `ffprobe -version` and look for
 `libx264`, `libmp3lame` and `aac` in `ffmpeg -hide_banner -encoders`.
-Rerun `./setup --dev` to prepare Pillow and Electron. This replaces
+Rerun `.\setup.ps1 -Dev` in PowerShell or `./setup --dev` on macOS or Linux to prepare Pillow and Electron. This replaces
 `node_modules` and launches the app.
+
+## PowerShell blocks setup
+
+Review [setup.ps1](../setup.ps1) before running it. Check `Get-ExecutionPolicy -List`.
+If local policy allows, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`
+in the same PowerShell session and retry `.\setup.ps1 -Dev`. This setting ends when
+the session closes. [Group Policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+takes precedence. On managed devices, follow your administrator’s policy.
 
 ## MCP cannot connect
 
 Quit other copies of Clawcut and open a saved project. Check the server
 status in **MCP**. Copy the command again if you switched between a
 development and production build or moved the checkout. Restart your
-client session on the same Mac and account. See [manual setup](editor-mcp.md#manual-setup).
+client session on the same device and OS account. See [manual setup](editor-mcp.md#manual-setup).
 
 ## Agent shows Unavailable
 
 Check `docker info`, `openshell status` and `openshell sandbox list`. Follow the
 [OpenShell guide](openclaw.md#openshell-setup) to repair the gateway or rebuild
 the images. Check `ollama list` and refresh **Agent Settings → Models → Ollama**
-if the model is missing. Editing and export remain available in development.
+if the model is missing. Editing and export work in both development and packaged builds without an agent.
 
 ## Demonstrating isolation
 

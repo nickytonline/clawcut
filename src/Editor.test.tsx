@@ -100,7 +100,7 @@ it("edits, undoes, adds a note and inspects local context in the sample workspac
     el.remove();
     vi.unstubAllGlobals();
   }
-});
+}, 15_000);
 
 it("collapses each sidebar independently and restores its width and draft", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

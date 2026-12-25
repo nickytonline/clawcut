@@ -7,33 +7,14 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
-	"syscall"
 )
 
-func privateEntry(path string, kind os.FileMode) bool {
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode().Type() != kind || info.Mode().Perm()&0o077 != 0 {
-		return false
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Getuid()
+type connection interface {
+	net.Conn
+	CloseWrite() error
 }
 
-func connect() (*net.UnixConn, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return nil, fmt.Errorf("cannot locate the home directory")
-	}
-	dir := filepath.Join(home, ".clawcut-mcp")
-	path := filepath.Join(dir, "editor.sock")
-	if !privateEntry(dir, os.ModeDir) || !privateEntry(path, os.ModeSocket) {
-		return nil, fmt.Errorf("a private editor socket is required")
-	}
-	return net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
-}
-
-func relay(socket *net.UnixConn, input io.Reader, output io.Writer) error {
+func relay(socket connection, input io.Reader, output io.Writer) error {
 	// Drain any final responses after stdin closes. When the editor quits,
 	// exit even if the client is still holding stdin open.
 	go func() {
@@ -48,9 +29,16 @@ func relay(socket *net.UnixConn, input io.Reader, output io.Writer) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--listen" {
+		if err := listen(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	socket, err := connect()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Open Clawcut on this Mac under the same account before connecting.", err)
+		fmt.Fprintln(os.Stderr, "Open Clawcut on this computer under the same account before connecting.", err)
 		os.Exit(1)
 	}
 	if err := relay(socket, os.Stdin, os.Stdout); err != nil {

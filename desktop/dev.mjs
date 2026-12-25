@@ -35,10 +35,7 @@ const server = await createServer({
           return;
         }
         const name = path.relative(process.cwd(), file).split(path.sep).join("/");
-        if (
-          process.platform === "darwin" &&
-          /^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)
-        ) {
+        if (/^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)) {
           clearTimeout(mcpTimer);
           mcpTimer = setTimeout(() => {
             if (rebuild("build:mcp")) {
@@ -83,11 +80,16 @@ try {
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => child?.kill(signal));
   }
+  // Pass profile paths straight to Electron. npm scripts run through cmd.exe
+  // on Windows, which can split or re-encode a path supplied after "npm run dev".
+  const profile = process.env.CLAWCUT_DEV_PROFILE;
+  const args = profile ? ["--user-data-dir=" + profile, "."] : ["."];
   while (true) {
-    child = spawn(electron, ["."], {
+    child = spawn(electron, args, {
       env: { ...process.env, CLAWCUT_DEV_PORT: String(port), CLAWCUT_DEVTOOLS: "1" },
       stdio: ["inherit", "inherit", "inherit", "ipc"],
     });
+    server.config.logger.info("Electron PID " + child.pid);
     const [code, signal] = await once(child, "exit");
     if (code === 75) {
       server.config.logger.info("Restarting Electron…");

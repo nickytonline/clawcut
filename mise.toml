@@ -4,7 +4,7 @@ python = "3.15"
 go = "1.27.5"
 
 [tasks."mcp:check"]
-description = "Check the macOS MCP helper"
+description = "Check the native MCP helper"
 tools = { golangci-lint = "2.15.0", goreleaser = "2.20.3" }
 run = [
   "go -C cmd/clawcut-mcp mod tidy -diff",
@@ -20,6 +20,6 @@ description = "Check the helper against the Go vulnerability database"
 run = "go -C cmd/clawcut-mcp run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./..."
 
 [tasks."mcp:snapshot"]
-description = "Build both macOS architectures locally without publishing"
+description = "Build all MCP targets locally without publishing"
 tools = { goreleaser = "2.20.3" }
 run = "goreleaser build --snapshot --clean"

@@ -59,8 +59,23 @@ export const clearAnnotations = z.strictObject({
 export const projectPath = z
   .string()
   .max(4096)
-  .regex(/^~?\/[^/\p{Cc}\p{Cf}]+(?:\/[^/\p{Cc}\p{Cf}]+)*\/?$/u)
-  .refine((value) => !value.split("/").some((part) => part === "." || part === ".."));
+  .refine((value) => {
+    // The renderer accepts either syntax. Only drive-rooted paths treat
+    // backslashes as separators here. The host rechecks ~/ paths on use.
+    const drive = /^[a-z]:[\\/]/i.test(value);
+    if ((!drive && !/^~?\//.test(value)) || /[\p{Cc}\p{Cf}]/u.test(value)) {
+      return false;
+    }
+    if (drive && /[:*?"<>|]|[. ](?:[\\/]|$)/.test(value.slice(2))) {
+      return false;
+    }
+    const start = drive ? 3 : value.startsWith("~/") ? 2 : 1;
+    const parts = value.slice(start).split(drive ? /[\\/]/ : "/");
+    if (parts.at(-1) === "") {
+      parts.pop();
+    }
+    return parts.length > 0 && parts.every((part) => part && part !== "." && part !== "..");
+  });
 
 // Only the local editor MCP can request a host destination.
 export const videoExport = z.strictObject({
@@ -70,7 +85,7 @@ export const videoExport = z.strictObject({
     .extend({
       path: projectPath
         .optional()
-        .describe("Existing folder or full MP4 path on this Mac. Omit to prompt."),
+        .describe("Existing folder or full MP4 path on this device. Omit to prompt."),
       rememberResolution: z
         .boolean()
         .optional()

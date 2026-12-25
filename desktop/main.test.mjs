@@ -6,6 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
+import { localModels } from "./openclaw.mjs";
 import { chatgptModels, forgetChatGPTProfile, warmChatGPTProfile } from "./chatgpt.mjs";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
@@ -1858,10 +1859,16 @@ it("remembers explicit provider choices independently of the project and project
     shell.dialog.mockResolvedValueOnce({ filePaths: [path.join(dir, "project")] });
     await fs.mkdir(path.join(dir, "project"));
     const { id } = await request("new");
+    localModels.mockRejectedValueOnce(Error("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+    await expect(request("models", { id })).resolves.toBeNull();
+    localModels.mockResolvedValueOnce([]);
+    await expect(request("models", { id })).resolves.toEqual([]);
+    localModels.mockRejectedValueOnce(Error("Unexpected response"));
+    await expect(request("models", { id })).rejects.toThrow("Unexpected response");
     await expect(request("mcpSetup", { id: "other" })).rejects.toThrow();
     expect(await request("mcpSetup", { id })).toMatchObject({
       adapter: null,
-      mode: process.platform === "darwin" ? "packaged" : "unsupported",
+      mode: "packaged",
       running: false,
       tools: expect.arrayContaining([
         {
@@ -2545,12 +2552,12 @@ it("creates and opens a new or empty destination by path without native dialogs"
   const request = shell.request.bind(null, shell.event);
   try {
     const first = path.join(root, "Original");
-    const target = path.join(root, "New demo");
+    const target = path.join(root, process.platform === "win32" ? "New demo" : "New demo\\");
     const blank = path.join(root, "Blank");
     const link = path.join(root, "Link");
     await fs.mkdir(first);
     await fs.mkdir(blank);
-    await fs.symlink(blank, link);
+    await fs.symlink(blank, link, "dir");
     shell.dialog.mockResolvedValueOnce({ filePaths: [first] });
     const { id } = await request("new");
     const dialogs = shell.dialog.mock.calls.length;
@@ -2578,7 +2585,7 @@ it("creates and opens a new or empty destination by path without native dialogs"
     await request("dirty", { id, value: false });
     const next = await create(target);
     expect(next.id).not.toBe(id);
-    expect(next.project).toMatchObject({ name: "New demo", assets: [], clips: [] });
+    expect(next.project).toMatchObject({ name: path.basename(target), assets: [], clips: [] });
     expect(JSON.parse(await fs.readFile(path.join(target, "project.json"), "utf8"))).toEqual(
       next.project,
     );
