@@ -15,12 +15,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  isolation:
+  sandbox:
+    name: sandbox (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The network and agent suites use the same pattern to select and to skip,
+        # so every test in openshell.integration.mjs runs in exactly one of them.
+        # Node ignores these flags after the file name.
+        suite: [network, agent, animation]
+        include:
+          - suite: network
+            run: npm run build:model && node --test --test-name-pattern="$NETWORK_TESTS" tests/openshell.integration.mjs
+          - suite: agent
+            run: npm run build:model && node --test --test-skip-pattern="$NETWORK_TESTS" tests/openshell.integration.mjs
+          - suite: animation
+            run: npm run test:animation
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       CLAWCUT_OPENSHELL_GATEWAY: https://127.0.0.1:17670
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      NETWORK_TESTS: "^(default deny|exact host|include subdomains)$"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,17 +59,27 @@ jobs:
           openshell --gateway-endpoint "$CLAWCUT_OPENSHELL_GATEWAY" sandbox list
       - run: npm ci --ignore-scripts
       - run: npm run setup:openclaw
-      - run: npm run test:openshell
       - name: Install host rendering dependencies
+        if: matrix.suite == 'animation'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg python3-venv
           python3 -m venv .venv
           .venv/bin/python3 -m pip install -r requirements.txt
-      - run: npm run test:animation
+      - name: Run the ${{ matrix.suite }} tests
+        run: ${{ matrix.run }}
       - name: Stop the runner gateway
         if: always()
         run: |
           XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export XDG_RUNTIME_DIR
           systemctl --user stop openshell-gateway
+
+  # Keep the required check's name. It passes only when every suite passes.
+  isolation:
+    if: always()
+    needs: sandbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.sandbox.result }}" = success
