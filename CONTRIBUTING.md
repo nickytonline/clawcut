@@ -69,16 +69,21 @@ the next operation may start.
 transcript and caption times against decoded export audio after a trim, a
 move and a muted repeat. No model is needed for this check.
 
-The separate **whisper** job in App checks generates speech on the macOS
-runner and runs the local multilingual Whisper `base` model. The first run
-downloads the weights and subsequent runs can restore them from cache.
-To run both checks on macOS after [setting up Whisper](docs/editing.md#captions-and-transcripts)
-and the media worker, use
+App checks run the full Vitest and Python suites on Windows, Ubuntu and macOS.
+On Windows, Vitest runs one file at a time because MCP tests share the account's
+private pipe. Close other Clawcut instances first. Tests that create symlinks
+need permission to do so (for example, Windows Developer Mode).
 
-```sh
-mise exec -- npm run build:model
-CLAWCUT_TEST_WHISPER=1 mise exec -- node_modules/.bin/vp test run desktop/transcript-media.test.mjs
-```
+The separate **whisper** jobs on all three runners use the same
+[spoken fixture from Whisper](https://github.com/openai/whisper/blob/31243bad24cc746f07d4c8bfdd2d974872cb1803/tests/jfk.flac).
+Only the opt-in test fetches the sample and checks its SHA-256 before decoding.
+CI caches the multilingual Whisper `base` checkpoint per OS. To run both tests
+after [setting up Whisper](docs/editing.md#captions-and-transcripts) and the
+media worker, run `mise exec -- npm run build:model`, then set
+`CLAWCUT_TEST_WHISPER=1` in the environment (`$env:CLAWCUT_TEST_WHISPER='1'`
+in PowerShell, `export CLAWCUT_TEST_WHISPER=1` in a POSIX shell) and run
+`mise exec -- npm exec -- vp test run desktop/transcript-media.test.mjs`.
+Unset the variable to restore offline defaults.
 
 ## Desktop workflow
 

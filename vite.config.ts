@@ -8,7 +8,11 @@ export default defineConfig({
     "{src,desktop}/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "vp lint -c vite.lint.config.ts",
     "{src,desktop}/**/*": "vp fmt --check --no-error-on-unmatched-pattern",
   },
-  test: { exclude: [...configDefaults.exclude, "**/.clawcut/**"] },
+  test: {
+    exclude: [...configDefaults.exclude, "**/.clawcut/**"],
+    // Windows MCP fixtures share the current account's exclusive named pipe.
+    fileParallelism: process.platform !== "win32",
+  },
   build: {
     rolldownOptions: {
       output: {

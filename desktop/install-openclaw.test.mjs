@@ -14,26 +14,16 @@ async function fixture(test) {
     await copyFile(path.join(import.meta.dirname, file), path.join(desktop, file));
   }
   await writeFile(path.join(root, "calls"), "");
-  for (const [name, script] of [
-    ["docker", 'case "$1" in info) exit "$INFO";; image) exit "$IMAGES";; build) exit 0;; esac'],
-    ["openshell", 'case "$4" in list) exit 0;; create) [ ! -f fail-probe ];; esac'],
-    ["curl", "echo wrong-checksum"],
-  ]) {
-    await writeFile(
-      path.join(root, name),
-      '#!/bin/sh\necho "' + name + ' $*" >> calls\n' + script,
-      {
-        mode: 0o755,
-      },
-    );
-  }
+  const cli = process.platform === "win32" ? "openshell.exe" : "openshell";
+  await writeFile(path.join(root, cli), "", { mode: 0o755 });
+  const tools = new URL("../tests/setup-tools.mjs", import.meta.url).href;
   return {
     root,
     calls: () => readFile(path.join(root, "calls"), "utf8"),
     run: (mode, env = {}) => {
       return spawnSync(
         process.execPath,
-        ["desktop/install-openclaw.mjs", ...(mode ? [mode] : [])],
+        ["--import", tools, "desktop/install-openclaw.mjs", ...(mode ? [mode] : [])],
         {
           cwd: root,
           encoding: "utf8",

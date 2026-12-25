@@ -17,7 +17,7 @@ it("resolves MCP folders and explicit MP4 paths and protects project folders thr
     ).rejects.toMatchObject({ code: "ENOENT" });
     const media = path.join(root, "media");
     await fs.mkdir(media);
-    await fs.symlink(media, path.join(root, "alias"));
+    await fs.symlink(media, path.join(root, "alias"), "dir");
     await expect(
       exportDestinations(root, path.join(root, "alias", "demo.mp4"), [], false),
     ).rejects.toThrow("managed project");

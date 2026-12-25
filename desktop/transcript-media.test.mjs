@@ -1,4 +1,5 @@
 import { expect, it } from "vite-plus/test";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,15 +24,21 @@ async function fixture(t, live) {
     width: 320,
     height: 180,
   };
-  const audio = path.join(root, "voice.aiff");
+  const audio = path.join(root, "speech.flac");
   if (live) {
-    execFileSync("/usr/bin/say", [
-      "-r",
-      "175",
-      "-o",
-      audio,
-      "This is the first take. We have just finished the deployment.",
-    ]);
+    // Use the same spoken sample as Whisper's own tests on every host.
+    const response = await fetch(
+      "https://raw.githubusercontent.com/openai/whisper/31243bad24cc746f07d4c8bfdd2d974872cb1803/tests/jfk.flac",
+      { signal: AbortSignal.timeout(30_000) },
+    );
+    if (!response.ok) {
+      throw Error("Cannot fetch Whisper speech fixture: " + response.status);
+    }
+    const sample = Buffer.from(await response.arrayBuffer());
+    expect(createHash("sha256").update(sample).digest("hex")).toBe(
+      "63a4b1e4c1dc655ac70961ffbf518acd249df237e5a0152faae9a4a836949715",
+    );
+    await fs.writeFile(audio, sample);
   }
   execFileSync("ffmpeg", [
     "-v",
@@ -41,7 +48,7 @@ async function fixture(t, live) {
     "-i",
     "color=blue:s=320x180:r=30:d=5",
     ...(live
-      ? ["-i", audio]
+      ? ["-i", audio, "-af", "adelay=500:all=1"]
       : ["-f", "lavfi", "-i", "sine=frequency=880:duration=0.5", "-af", "adelay=1000:all=1,apad"]),
     "-t",
     "5",
@@ -88,15 +95,16 @@ async function fixture(t, live) {
     clips: [title, { ...take, offset: 15, frames: 135 }, { ...take, id: "muted", muted: true }],
   };
   const plan = { ...compile(project), width: 320, height: 180 };
+  const term = live ? "americans" : "deployment";
   const search = (query) =>
-    readSpeech(plan, project.assets, cache, { search: "deployment", ...query }).phrases;
+    readSpeech(plan, project.assets, cache, { search: term, ...query }).phrases;
   const speech = exportSpeech(plan, cache);
   expect(speech).toHaveLength(1);
   const options = { fps: 30, formats: ["srt", "vtt", "txt"], source: "audio" };
   const { version } = worker({}, { op: "export", project, plan, speech, options });
   const file = (format) => path.join(root, "exports", version, "video." + format);
   for (const format of options.formats) {
-    expect(await fs.readFile(file(format), "utf8")).toMatch(/deployment/i);
+    expect((await fs.readFile(file(format), "utf8")).toLowerCase()).toContain(term);
   }
   return { file, search, speech, words };
 }
@@ -132,10 +140,10 @@ it.runIf(process.env.CLAWCUT_TEST_WHISPER === "1")(
   "finds real local Whisper speech in an edited video",
   async (t) => {
     const { search, words, speech } = await fixture(t, true);
-    const source = words.find((w) => /deployment/i.test(w.text));
+    const source = words.find((w) => /americans/i.test(w.text));
     expect(source.start).toBeGreaterThan(1800);
     expect(source.start).toBeLessThan(3600);
-    const edited = speech[0].words.find((w) => /deployment/i.test(w.word));
+    const edited = speech[0].words.find((w) => /americans/i.test(w.word));
     expect(edited.start).toBeCloseTo(source.start / 1000 + 1.5, 3);
     expect(
       search({ start: Math.floor(edited.start * 30), end: Math.ceil(edited.end * 30) }),

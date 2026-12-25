@@ -7,6 +7,17 @@ import { startSandbox } from "./openshell.mjs";
 import { sandboxLifecycle } from "./sandbox-lifecycle.mjs";
 import { createActor, fromCallback, fromPromise, SimulatedClock, toPromise } from "xstate";
 
+// Execute the test CLI with Node directly. Windows cannot launch a shebang
+// script via execFile or spawn. Keep the actual child processes and stdio.
+vi.mock("node:child_process", async (original) => {
+  const child = await original();
+  return {
+    ...child,
+    execFile: (file, args, ...rest) => child.execFile(process.execPath, [file, ...args], ...rest),
+    spawn: (file, args, options) => child.spawn(process.execPath, [file, ...args], options),
+  };
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -21,12 +32,11 @@ it("refuses a remote OpenShell gateway", () => {
 async function fixture(test, mode = "ok") {
   const dir = await mkdtemp(path.join(tmpdir(), "clawcut-cli-"));
   const log = path.join(dir, "commands");
-  const cli = path.join(dir, "openshell");
+  const cli = path.join(dir, "openshell.cjs");
   vi.stubEnv("OPENAI_API_KEY", "fake-key");
   await writeFile(
     cli,
-    `#!/usr/bin/env node
-const fs = require("node:fs");
+    `const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (process.env.OPENAI_API_KEY) process.exit(3);
 const log = ${JSON.stringify(log)};

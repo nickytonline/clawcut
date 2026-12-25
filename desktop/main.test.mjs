@@ -2557,7 +2557,7 @@ it("creates and opens a new or empty destination by path without native dialogs"
     const link = path.join(root, "Link");
     await fs.mkdir(first);
     await fs.mkdir(blank);
-    await fs.symlink(blank, link);
+    await fs.symlink(blank, link, "dir");
     shell.dialog.mockResolvedValueOnce({ filePaths: [first] });
     const { id } = await request("new");
     const dialogs = shell.dialog.mock.calls.length;
