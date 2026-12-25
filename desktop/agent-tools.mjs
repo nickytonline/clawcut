@@ -1,4 +1,4 @@
-import { requestedEdit } from "./edit-intent.mjs";
+import { spokenTrims } from "./edit-intent.mjs";
 import {
   transcriptQuery,
   transcriptDescription,
@@ -102,10 +102,7 @@ const matchedSpeechInstruction = `The timeline search is complete. Answer from t
 
 export function plannerGuidance(input) {
   const question = input.question ?? "";
-  const trim =
-    input.transcript?.available &&
-    requestedEdit(question, "trim") &&
-    /\b(?:transcripts?|words?|phrase|said|say|spoken|occurrence|mention)\b/i.test(question);
+  const trim = input.transcript?.available && spokenTrims(question).length > 0;
   const transcriptRequest = input.transcript?.available && /\btranscripts?\b/i.test(question);
   const timelineRead = input.observations?.findLast(
     ({ tool, result }) =>
@@ -120,7 +117,15 @@ export function plannerGuidance(input) {
 
   const guidance = [];
   if (trim) {
-    guidance.push(timelineRead ? matchedTrimInstruction : speechTrimInstruction);
+    if (!timelineRead) {
+      guidance.push(speechTrimInstruction);
+    } else if (timelineRead.result.phrases.some((phrase) => phrase?.trimToStart)) {
+      guidance.push(matchedTrimInstruction);
+    } else {
+      guidance.push(
+        "No verified start was found. Ask for clarification before proposing a spoken trim.",
+      );
+    }
   }
   if (input.observations?.some(({ tool }) => tool === "media__list_media")) {
     guidance.push(sequenceInstruction);

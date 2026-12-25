@@ -1,12 +1,12 @@
 import { audioProposal } from "../out/audio.js";
 import { transcriptDenied } from "./transcript-access.mjs";
-import { compile, prepareReply, time, validAction } from "../out/model.js";
+import { compile, namedClips, prepareReply, time, validAction } from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
   navigationBlocked,
   requestedEdits,
-  requestsSpokenStart,
+  spokenTrims,
   requestedClip,
   requestedEdit,
   clarifyEdit,
@@ -66,42 +66,51 @@ function mediaPage(items, offset, labels, question, clips = []) {
 
 // Use word frames from the compiled timeline. Millisecond display times
 // and transcript page offsets are not source in-points.
-function transcriptPhrases(options, clips, query, result, spokenStart, duration) {
-  const { question } = options;
+function transcriptPhrases(clips, query, result, trims, duration) {
   const phrases = result.phrases.map((p) => ({ ...p, timecode: time(p.matchStart ?? p.start) }));
   if (
     query.assetId ||
     !query.search ||
-    !requestedEdit(question, "trim") ||
-    !question.toLowerCase().includes(query.search.toLowerCase()) ||
+    !trims.length ||
     !result.coverage?.total ||
-    result.coverage.done !== result.coverage.total
+    result.coverage.done !== result.coverage.total ||
+    query.offset ||
+    query.start ||
+    (query.end ?? duration) < duration ||
+    result.next !== undefined
   ) {
     return phrases;
   }
-  let matches = phrases.filter((p) => clips.has(p.clipId) && requestedClip(options, p.clipId));
-  if (spokenStart) {
-    // A truncated read cannot establish the requested occurrence.
-    if (
-      query.offset ||
-      query.start ||
-      (query.end ?? duration) < duration ||
-      result.next !== undefined
-    ) {
+  const matches = [];
+  for (const trim of trims) {
+    if (!trim.question.toLowerCase().includes(query.search.toLowerCase())) {
+      continue;
+    }
+    // Speech belongs to the audible clip. A linked video has the same
+    // source timing, but only the requested member may be proposed.
+    const groups = Map.groupBy(phrases, (phrase) => {
+      const source = clips.get(phrase.clipId);
+      if (source?.linkedTo && trim.targets(source.linkedTo)) {
+        return source.linkedTo;
+      }
+      return source && trim.targets(source.id) ? source.id : undefined;
+    });
+    groups.delete(undefined);
+    // A singular request with no distinct named targets must not turn
+    // into a proposal to trim every clip that contains the same phrase.
+    if (groups.size > 1 && !trim.perClip) {
       return phrases;
     }
-    if (matches.length > 1) {
-      if (/\b(?:last|final) (?:occurrence|mention|time)\b/i.test(question)) {
-        matches = matches.slice(-1);
-      } else if (/\bfirst (?:occurrence|mention|time)\b/i.test(question)) {
-        matches = matches.slice(0, 1);
-      } else {
+    for (const [id, group] of groups) {
+      if (group.length > 1 && !trim.occurrence) {
         return phrases;
       }
+      const last = trim.occurrence === "last" || trim.occurrence === "final";
+      matches.push({ clip: clips.get(id), phrase: group.at(last ? -1 : 0) });
     }
   }
-  for (const phrase of matches) {
-    const clip = clips.get(phrase.clipId);
+  // Only add hints after ruling out ambiguous matches on every target.
+  for (const { clip, phrase } of matches) {
     const removed = phrase.matchStart - clip.start;
     if (removed > 0 && removed < clip.frames) {
       phrase.trimToStart = {
@@ -112,13 +121,13 @@ function transcriptPhrases(options, clips, query, result, spokenStart, duration)
       };
     }
   }
-  // Send only the requested occurrence and one frame coordinate system.
-  return spokenStart && matches.length === 1
-    ? matches.map(({ clipId, text, timecode, trimToStart }) => ({
-        clipId,
-        text,
-        timecode,
-        trimToStart,
+  // Send only the requested occurrences and one frame coordinate system.
+  return matches.length && trims.some((trim) => trim.verify)
+    ? matches.map(({ clip, phrase }) => ({
+        clipId: clip.id,
+        text: phrase.text,
+        timecode: phrase.timecode,
+        trimToStart: phrase.trimToStart,
       }))
     : phrases;
 }
@@ -195,7 +204,16 @@ export async function runEditorAgent(
     previous,
     lastIssue;
   const authorized = allowsPreview(question);
-  const spokenStart = requestsSpokenStart(question);
+  const trims = spokenTrims(question).map((trim) => ({
+    ...trim,
+    perClip:
+      /\b(?:each|both|every)\b/i.test(trim.question) ||
+      namedClips(project, trim.question).length > 1,
+    targets: (id) =>
+      requestedClip(options, id) && requestedClip({ ...options, question: trim.question }, id),
+  }));
+  const verifiedTrims = trims.filter((trim) => trim.verify);
+  const needsMatch = (id) => verifiedTrims.some((trim) => trim.targets(id));
   function matchesSpeech(edit) {
     return observations.some(
       ({ tool, result }) =>
@@ -264,7 +282,7 @@ export async function runEditorAgent(
     // Validate both reply envelopes before either can reach review. A
     // duration-only trim tool cannot express a transcript match.
     const call = decision.agentCall && planningDecision.parse(decision.agentCall);
-    if (spokenStart) {
+    if (verifiedTrims.length) {
       if (call?.tool === "media__seek_to_speech") {
         remember(
           "validation",
@@ -274,8 +292,8 @@ export async function runEditorAgent(
       }
       const edits = call?.tool === "media__propose_edits" ? call.arguments.edits : decision.edits;
       if (
-        call?.tool === "media__propose_trim" ||
-        edits?.some((edit) => edit.op === "trim" && !matchesSpeech(edit))
+        (call?.tool === "media__propose_trim" && needsMatch(call.arguments.clipId)) ||
+        edits?.some((edit) => edit.op === "trim" && needsMatch(edit.id) && !matchesSpeech(edit))
       ) {
         lastIssue = "The trim did not match a word in the timeline transcript.";
         remember(
@@ -357,7 +375,7 @@ export async function runEditorAgent(
         remember(name, {
           ...result,
           scope: query.assetId ? "source" : "timeline",
-          phrases: transcriptPhrases(options, clips, query, result, spokenStart, plan.duration),
+          phrases: transcriptPhrases(clips, query, result, trims, plan.duration),
         });
       } catch {
         return answer(

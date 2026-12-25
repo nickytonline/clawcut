@@ -95,16 +95,34 @@ export function asksForEdit(question) {
   return Object.keys(commands).some((op) => requestedEdit(question, op));
 }
 
-// Only bind an explicit spoken in-point with a fixed end. "Read the transcript
-// and trim two seconds" still uses the ordinary duration tools.
-export function requestsSpokenStart(question) {
-  const text = question.toLowerCase().replaceAll(/\s+/g, " ");
-  return (
-    requestedEdit(text, "trim") &&
-    /\b(?:start|begin) (?:at|on|with)\b/.test(text) &&
-    /\b(?:words?|phrase|said|say|occurrence|mention)\b/.test(text) &&
-    /\b(?:preserve|keep|leave|retain) (?:(?:its|the|original|current) )*end\b/.test(text)
+// Keep "and keep the end" and lists of filenames with their trim, but
+// don't let a second trim inherit the first one's spoken-word constraint.
+export function spokenTrims(question) {
+  if (!requestedEdit(question, "trim")) {
+    return [];
+  }
+  const parts = question.split(
+    /(?:[.!?;,]\s+|\n+|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:trim|cut|shorten|tighten)\b)/i,
   );
+  return parts.flatMap((part) => {
+    const text = part.toLowerCase().replaceAll(/\s+/g, " ");
+    const speech =
+      /\b(?:words?|phrase|said|say|spoken|occurrence|mention)\b/.test(text) ||
+      (/\btranscripts?\b/i.test(question) && !/\b(?:seconds?|secs?|frames?)\b/.test(text));
+    const endTrim =
+      /\b(?:end|finish|stop|end point|out[ -]?point) (?:at|on|with|before|after)\b/.test(text) ||
+      /\b(?:preserve|keep|leave|retain) (?:(?:its|the|original|current) )*(?:start|beginning)\b/.test(
+        text,
+      );
+    if (!speech || endTrim || !requestedEdit(part, "trim")) {
+      return [];
+    }
+    const verify =
+      /\b(?:start|begin) (?:at|on|with)\b/.test(text) &&
+      /\b(?:preserve|keep|leave|retain) (?:(?:its|the|original|current) )*end(?:ing)?\b/.test(text);
+    const occurrence = /\b(first|last|final) (?:occurrence|mention|time)\b/.exec(text)?.[1];
+    return [{ question: part, verify, occurrence }];
+  });
 }
 
 export function clarifyEdit() {
