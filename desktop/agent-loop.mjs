@@ -6,6 +6,7 @@ import {
   requestedAction,
   navigationBlocked,
   requestedEdits,
+  requestsSpokenStart,
   requestedClip,
   requestedEdit,
   clarifyEdit,
@@ -61,6 +62,65 @@ function mediaPage(items, offset, labels, question, clips = []) {
     total: items.length,
     next: offset + assets.length < items.length ? offset + assets.length : undefined,
   };
+}
+
+// Use word frames from the compiled timeline. Millisecond display times
+// and transcript page offsets are not source in-points.
+function transcriptPhrases(options, clips, query, result, spokenStart, duration) {
+  const { question } = options;
+  const phrases = result.phrases.map((p) => ({ ...p, timecode: time(p.matchStart ?? p.start) }));
+  if (
+    query.assetId ||
+    !query.search ||
+    !requestedEdit(question, "trim") ||
+    !question.toLowerCase().includes(query.search.toLowerCase()) ||
+    !result.coverage?.total ||
+    result.coverage.done !== result.coverage.total
+  ) {
+    return phrases;
+  }
+  let matches = phrases.filter((p) => clips.has(p.clipId) && requestedClip(options, p.clipId));
+  if (spokenStart) {
+    // A truncated read cannot establish the requested occurrence.
+    if (
+      query.offset ||
+      query.start ||
+      (query.end ?? duration) < duration ||
+      result.next !== undefined
+    ) {
+      return phrases;
+    }
+    if (matches.length > 1) {
+      if (/\b(?:last|final) (?:occurrence|mention|time)\b/i.test(question)) {
+        matches = matches.slice(-1);
+      } else if (/\bfirst (?:occurrence|mention|time)\b/i.test(question)) {
+        matches = matches.slice(0, 1);
+      } else {
+        return phrases;
+      }
+    }
+  }
+  for (const phrase of matches) {
+    const clip = clips.get(phrase.clipId);
+    const removed = phrase.matchStart - clip.start;
+    if (removed > 0 && removed < clip.frames) {
+      phrase.trimToStart = {
+        op: "trim",
+        id: clip.id,
+        offset: clip.offset + removed,
+        frames: clip.frames - removed,
+      };
+    }
+  }
+  // Send only the requested occurrence and one frame coordinate system.
+  return spokenStart && matches.length === 1
+    ? matches.map(({ clipId, text, timecode, trimToStart }) => ({
+        clipId,
+        text,
+        timecode,
+        trimToStart,
+      }))
+    : phrases;
 }
 
 export function replacementCheck(before, after, updated) {
@@ -125,11 +185,28 @@ export async function runEditorAgent(
   const mediaIds = new Set();
   const listedGlobals = new Set();
   let globalAssets;
-  const remember = (tool, data) => observations.push({ tool, result: data });
+  // Examples in the prompt should use the exact same names as calls.
+  const remember = (name, result) =>
+    observations.push({
+      tool: name === "validation" ? name : "media__" + name,
+      result,
+    });
   let attempts = 0,
     previous,
     lastIssue;
   const authorized = allowsPreview(question);
+  const spokenStart = requestsSpokenStart(question);
+  function matchesSpeech(edit) {
+    return observations.some(
+      ({ tool, result }) =>
+        tool === "media__get_transcript" &&
+        result.scope === "timeline" &&
+        result.phrases.some(
+          ({ trimToStart: trim }) =>
+            trim?.id === edit.id && trim.offset === edit.offset && trim.frames === edit.frames,
+        ),
+    );
+  }
   function checkEdits(edits) {
     if (!requestedEdits(options, edits)) {
       return clarifyEdit();
@@ -154,7 +231,7 @@ export async function runEditorAgent(
       status("Step " + step + " · Planning with results");
     }
     if (
-      observations.some(({ tool, result }) => tool === "get_transcript" && result.phrases) &&
+      observations.some(({ tool, result }) => tool === "media__get_transcript" && result.phrases) &&
       !transcriptStatus?.()?.available
     ) {
       return answer("The timeline or transcript access changed. Try again.");
@@ -184,10 +261,34 @@ export async function runEditorAgent(
     if (input.composition && decision.edits?.length) {
       return clarifyEdit();
     }
-    if (!decision.agentCall) {
+    // Validate both reply envelopes before either can reach review. A
+    // duration-only trim tool cannot express a transcript match.
+    const call = decision.agentCall && planningDecision.parse(decision.agentCall);
+    if (spokenStart) {
+      if (call?.tool === "media__seek_to_speech") {
+        remember(
+          "validation",
+          "A trim needs a transcript read and a proposal. Leave the playhead in place.",
+        );
+        continue;
+      }
+      const edits = call?.tool === "media__propose_edits" ? call.arguments.edits : decision.edits;
+      if (
+        call?.tool === "media__propose_trim" ||
+        edits?.some((edit) => edit.op === "trim" && !matchesSpeech(edit))
+      ) {
+        lastIssue = "The trim did not match a word in the timeline transcript.";
+        remember(
+          "validation",
+          "Search the timeline for the spoken words. Copy the matching trimToStart exactly, including the source offset and length. If unavailable, ask for clarification.",
+        );
+        continue;
+      }
+    }
+    if (!call) {
       return decision.edits?.length ? (checkEdits(decision.edits) ?? decision) : decision;
     }
-    const { tool, arguments: args } = planningDecision.parse(decision.agentCall);
+    const { tool, arguments: args } = call;
     const name = tool.slice("media__".length);
     if (previous && (name !== "propose_clip_edit" || !args.replace)) {
       return previous;
@@ -256,7 +357,7 @@ export async function runEditorAgent(
         remember(name, {
           ...result,
           scope: query.assetId ? "source" : "timeline",
-          phrases: result.phrases.map((p) => ({ ...p, timecode: time(p.matchStart ?? p.start) })),
+          phrases: transcriptPhrases(options, clips, query, result, spokenStart, plan.duration),
         });
       } catch {
         return answer(
@@ -392,7 +493,10 @@ export async function runEditorAgent(
         .concat(args.musicId)
         .filter(Boolean);
       if (ids.some((id) => !mediaIds.has(id))) {
-        remember(name, "Call list_media first. Use only IDs returned by it.");
+        remember(
+          name,
+          "Call list_media first. Copy assetId and musicId from assets[].id, never selected or usedBy. Check the next page if needed.",
+        );
         continue;
       }
       if (args.scenes && !validSceneSources(args.scenes, project.assets)) {

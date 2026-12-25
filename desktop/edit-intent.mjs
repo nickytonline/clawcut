@@ -95,6 +95,18 @@ export function asksForEdit(question) {
   return Object.keys(commands).some((op) => requestedEdit(question, op));
 }
 
+// Only bind an explicit spoken in-point with a fixed end. "Read the transcript
+// and trim two seconds" still uses the ordinary duration tools.
+export function requestsSpokenStart(question) {
+  const text = question.toLowerCase().replaceAll(/\s+/g, " ");
+  return (
+    requestedEdit(text, "trim") &&
+    /\b(?:start|begin) (?:at|on|with)\b/.test(text) &&
+    /\b(?:words?|phrase|said|say|occurrence|mention)\b/.test(text) &&
+    /\b(?:preserve|keep|leave|retain) (?:(?:its|the|original|current) )*end\b/.test(text)
+  );
+}
+
 export function clarifyEdit() {
   return {
     answer: "Which change would you like me to propose? Please specify the action and target.",
