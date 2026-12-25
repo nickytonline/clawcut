@@ -1,7 +1,7 @@
 # ![Clawcut](docs/images/clawcut.svg)
 
-**A local-first video editor for narrated software demos.** Cut screen recordings,
-line up a voiceover and export an MP4 on your computer. Edit by hand, ask OpenClaw
+**A local-first video editor for narrated software demos on Windows, Linux and macOS.**
+Cut screen recordings, line up a voiceover and export an MP4 on your computer. Edit by hand, ask OpenClaw
 in the editor, or connect your own agent over MCP.
 
 [Feature tour](FEATURES.md) · [Run the editor](#desktop-setup) · [Built-in agent](#openshell-setup) · [Connect via MCP](#connect-an-agent-via-mcp)
@@ -75,8 +75,8 @@ After setup, run these commands from the repository root.
 | Command | What it does |
 | --- | --- |
 | `mise exec -- npm run dev` | Launch Electron with hot reload. |
-| `mise exec -- npm run build` | Build locally without launching. |
-| `mise exec -- npm start` | Launch the existing build. |
+| `mise exec -- npm run build` | Package the native app with the production Vite bundle. |
+| `mise exec -- npm start` | Launch the existing build without a Vite dev server or a rebuild. |
 | `mise exec -- npm test` | Run Vitest and Python tests. |
 | `mise exec -- npm run check` | Check types, lint and formatting. |
 

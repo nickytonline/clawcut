@@ -18,12 +18,12 @@ edition is a future possibility. Keep current work focused on Electron.
 ```sh
 mise install
 mise exec -- npm ci --ignore-scripts
-mise exec -- python3 -m venv .venv
-.venv/bin/python3 -m pip install -r requirements.txt
+mise exec -- python -m venv .venv
+mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 ```
 
-The headless path skips Electron installation and the commit hook. Run
-`./setup --dev` when you need the desktop. Use the project-local Vite+
+The headless path skips Electron installation and the commit hook. Follow
+the desktop setup above when you need Electron. Use the project-local Vite+
 binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 
 ## Pick the right workflow

@@ -52,7 +52,7 @@ For JSON clients, merge the `clawcut` entry below into your existing `mcpServers
 }
 ```
 
-The legacy Node adapter works only with Unix sockets. Switch by using the native executable as the command with no arguments. Keep one editor open. Reconnect after restarting it.
+The legacy Node adapter works only with Unix sockets. Switch by using the native executable as the command with no arguments. Keep one editor open. Reconnect after restarting it. If you write a stdio client, keep stdin open until you receive the last reply. After input closes, the transport allows up to two seconds for pending responses to drain.
 
 On macOS and Linux the adapter checks ownership and permissions on `~/.clawcut-mcp` (0700) and `editor.sock` (0600). On Windows a child of Electron owns a local-only named pipe restricted to the user SID. The adapter checks both the pipe owner and the server process token before forwarding data. Electron connects through a separate private pipe per client. The listener checks Electron’s process ID. No network port is opened for this transport.
 

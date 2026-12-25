@@ -57,6 +57,18 @@ Use an absolute path for `CLAWCUT_PYTHON`. Without it, the packaged worker uses 
 
 ## Native verification
 
+Pull requests to `main` require all nine platform jobs below and **All native desktop artifacts**. The existing Go helper, conversation regression and OpenShell isolation checks are also required.
+
+| Native runner | Full Vitest and Python suites | Live Whisper | Desktop build and MCP |
+| --- | --- | --- | --- |
+| Windows x64 | `app (windows-latest)` | `whisper (windows-latest)` | `desktop (windows-latest)` |
+| Ubuntu 24.04 x64 | `app (ubuntu-24.04)` | `whisper (ubuntu-24.04)` | `desktop (ubuntu-24.04)` |
+| macOS arm64 | `app` | `whisper` | `desktop (macos-latest)` |
+
+The [app workflow](../.github/workflows/app.yml) runs the default tests and [live speech recognition](../CONTRIBUTING.md#transcript-timing-checks) in separate jobs. Test counts differ by OS. For example, Unix checks socket ownership and permissions, while Windows checks the named pipe’s access control list and server identity. Live OpenClaw model conversations are opt-in.
+
+The [desktop workflow](../.github/workflows/desktop.yml) runs `npm run build` twice and tests both development and packaged Electron with their own native helpers. The combined check requires all three uploads. These checks automate editing through the running editor. Verify native pickers and hot reload interactively.
+
 Quit other editors first. From the checkout run these commands on the native desktop. Linux CI uses `dbus-run-session -- xvfb-run -a` for the two windowed checks.
 
 ```sh
@@ -75,4 +87,4 @@ For interactive verification, use a disposable account or project. In each editi
 
 [Desktop builds](../.github/workflows/desktop.yml) runs on pull requests, pushes to main and manual dispatch. Each job uses the same source SHA and uploads its tested directory as a tar archive to preserve permissions and symlinks. Download the corresponding Actions artifact and unzip it. The archive name includes the platform, architecture and source commit. The JSON manifest also records the source run, attempt and SHA-256. Check the archive before extracting it with `tar -xzf <archive>`. Use `shasum -a 256 -c <archive>.sha256` on macOS, `sha256sum -c <archive>.sha256` on Linux or compare `Get-FileHash <archive> -Algorithm SHA256` with the recorded digest on Windows.
 
-The workflow requests 90 days of retention, subject to repository limits. Require **All native desktop artifacts** for the combined check. Future releases must match the tag's commit to a successful run and promote all three archives from that run byte for byte with their checksums and provenance. Stop if any file expired, is missing or fails verification. Publishing is disabled.
+The workflow requests 90 days of retention, subject to repository limits. Future releases must match the tag's commit to a successful run and promote all three archives from that run byte for byte with their checksums and provenance. Stop if any file expired, is missing or fails verification. Publishing is disabled.

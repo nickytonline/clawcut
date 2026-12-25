@@ -212,6 +212,36 @@ work=$(mktemp -d) &&
   rm "$work/silence.wav" "$work/silence.txt" && rmdir "$work"
 ```
 
+On Windows and Linux, the [live CI jobs](../.github/workflows/app.yml) use
+Python 3.12 for Whisper and CPU-only PyTorch. To use the same versions locally,
+install Python 3.12 alongside Clawcut’s pinned Python. Keep Whisper in its own
+environment so it does not change the editor’s media worker.
+
+In Windows PowerShell with the Python launcher, run
+
+```powershell
+py -3.12 -m venv "$HOME\.clawcut-whisper"
+$env:Path = "$HOME\.clawcut-whisper\Scripts;$env:Path"
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+python -m pip install openai-whisper==20250625
+python -c "import whisper; whisper.load_model('base', device='cpu')"
+```
+
+In a Linux shell with Python 3.12 and its venv module, run
+
+```sh
+python3.12 -m venv "$HOME/.clawcut-whisper"
+export PATH="$HOME/.clawcut-whisper/bin:$PATH"
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+python -m pip install openai-whisper==20250625
+python -c "import whisper; whisper.load_model('base', device='cpu')"
+```
+
+Start Clawcut from that shell. Repeat the PATH line in new sessions. If you
+launch a downloaded build, set [`CLAWCUT_PYTHON`](desktop.md#run-an-artifact-outside-the-checkout)
+to the absolute path of the media worker’s Python with Pillow.
+To check that the CLI is visible, run `whisper --help` before launching.
+
 If you already imported timestamped phrases, choose **Imported transcript**
 under **Caption source** to skip Whisper. Clawcut uses those timeline times
 as supplied, so check them after editing. Each phrase ends at the next

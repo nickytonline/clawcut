@@ -29,7 +29,7 @@ client session on the same device and OS account. See [manual setup](editor-mcp.
 Check `docker info`, `openshell status` and `openshell sandbox list`. Follow the
 [OpenShell guide](openclaw.md#openshell-setup) to repair the gateway or rebuild
 the images. Check `ollama list` and refresh **Agent Settings → Models → Ollama**
-if the model is missing. Editing and export remain available in development.
+if the model is missing. Editing and export work in both development and packaged builds without an agent.
 
 ## Demonstrating isolation
 
