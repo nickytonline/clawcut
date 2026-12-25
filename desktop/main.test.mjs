@@ -2552,7 +2552,7 @@ it("creates and opens a new or empty destination by path without native dialogs"
   const request = shell.request.bind(null, shell.event);
   try {
     const first = path.join(root, "Original");
-    const target = path.join(root, "New demo");
+    const target = path.join(root, process.platform === "win32" ? "New demo" : "New demo\\");
     const blank = path.join(root, "Blank");
     const link = path.join(root, "Link");
     await fs.mkdir(first);
@@ -2585,7 +2585,7 @@ it("creates and opens a new or empty destination by path without native dialogs"
     await request("dirty", { id, value: false });
     const next = await create(target);
     expect(next.id).not.toBe(id);
-    expect(next.project).toMatchObject({ name: "New demo", assets: [], clips: [] });
+    expect(next.project).toMatchObject({ name: path.basename(target), assets: [], clips: [] });
     expect(JSON.parse(await fs.readFile(path.join(target, "project.json"), "utf8"))).toEqual(
       next.project,
     );

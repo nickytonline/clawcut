@@ -48,8 +48,9 @@ it("quotes PowerShell literals and preserves JSON paths on Windows", () => {
     String.raw`codex mcp add clawcut -- 'C:\Démo $photos\Pat''s PC\clawcut-mcp.exe'`,
   );
   expect(JSON.parse(instructions("Cursor", file).snippet).mcpServers.clawcut.command).toBe(file);
-  const json = instructions("VS Code", file)
-    .snippet.slice("code --add-mcp '".length, -1)
-    .replaceAll("''", "'");
-  expect(JSON.parse(json).command).toBe(file);
+  const vscode = instructions("VS Code", file);
+  expect(vscode.label).toBe("configuration");
+  expect(JSON.parse(vscode.snippet)).toEqual({
+    servers: { clawcut: { type: "stdio", command: file, args: [] } },
+  });
 });

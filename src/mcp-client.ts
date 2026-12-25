@@ -82,6 +82,14 @@ export function instructions(name: Agent[0], adapter: string) {
     case "OpenCode":
       return cli("opencode mcp add clawcut -- " + launch);
     case "VS Code":
+      if (windows) {
+        return {
+          label: "configuration",
+          step: "In VS Code, run MCP: Open User Configuration. Merge the clawcut entry into servers in mcp.json.",
+          snippet: JSON.stringify({ servers: { clawcut: { type: "stdio", ...server } } }, null, 2),
+          next: "Save the file, run MCP: List Servers and start clawcut.",
+        };
+      }
       return cli(
         "code --add-mcp " +
           quote(JSON.stringify({ name: "clawcut", type: "stdio", ...server }), windows),

@@ -1401,7 +1401,9 @@ async function request(event, action, data) {
     case "createProjectPath": {
       const create = action === "createProjectPath";
       checkSwitch(s);
-      const folder = projectPath.parse(data.path).replace(/[\\/]$/, "");
+      const folder = projectPath
+        .parse(data.path)
+        .replace(process.platform === "win32" ? /[\\/]$/ : /\/$/, "");
       const destination = localDestination(folder, app.getPath("home"));
       return loadProject(destination, create, s, z.uuid().optional().parse(data.request));
     }

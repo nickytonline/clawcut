@@ -85,4 +85,12 @@ it("keeps Windows destinations local and preserves Unicode and spaces", async ()
     expect(() => resolve(input)).toThrow();
   }
   expect(() => localDestination(file, "/home", path.posix)).toThrow();
+  for (const literal of [
+    String.raw`/tmp/demo\..\take/project`,
+    String.raw`/tmp/a\\b`,
+    "/tmp/Demo\\",
+  ]) {
+    expect(localDestination(projectPath.parse(literal), "/home", path.posix)).toBe(literal);
+  }
+  expect(() => resolve(String.raw`~/demo\..\take`)).toThrow();
 });

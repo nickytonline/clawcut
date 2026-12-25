@@ -26,6 +26,8 @@ cd clawcut
 mise trust
 ```
 
+If Windows blocks scripts, review [setup.ps1](setup.ps1) and follow the [PowerShell execution policy guidance](docs/troubleshooting.md#powershell-blocks-setup).
+
 Run `.\setup.ps1 -Dev` in [PowerShell](setup.ps1) or `./setup --dev` in a [macOS or Linux shell](setup). Setup installs the pinned runtimes, prepares a Python virtual environment with Pillow, runs `npm ci`, downloads Electron and opens the editor. Use `-InstallOnly` or `--install-only` to stop before launch. Quit Electron to stop the development server.
 
 Timeline editing, preview, export and local MCP work without Docker, OpenShell or an AI model.

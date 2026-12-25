@@ -9,6 +9,14 @@ the file before running `mise trust`. Check `ffprobe -version` and look for
 Rerun `.\setup.ps1 -Dev` in PowerShell or `./setup --dev` on macOS or Linux to prepare Pillow and Electron. This replaces
 `node_modules` and launches the app.
 
+## PowerShell blocks setup
+
+Review [setup.ps1](../setup.ps1) before running it. Check `Get-ExecutionPolicy -List`.
+If local policy allows, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`
+in the same PowerShell session and retry `.\setup.ps1 -Dev`. This setting ends when
+the session closes. [Group Policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+takes precedence. On managed devices, follow your administrator’s policy.
+
 ## MCP cannot connect
 
 Quit other copies of Clawcut and open a saved project. Check the server

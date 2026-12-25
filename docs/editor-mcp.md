@@ -32,7 +32,7 @@ The setup dialog quotes PowerShell literals with single quotes and doubles embed
 | [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `gemini mcp add --scope user clawcut "$ADAPTER"` |
 | [OpenCode](https://opencode.ai/docs/mcp-servers) | `opencode mcp add clawcut -- "$ADAPTER"` |
 
-In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers), use the generated `code --add-mcp` command. Start Clawcut's server from **MCP: List Servers** in the Command Palette.
+In [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) on Windows, run **MCP: Open User Configuration** and merge the generated `clawcut` entry into `servers` in `mcp.json`. On Linux and macOS, use the generated `code --add-mcp` command. Start Clawcut's server from **MCP: List Servers** in the Command Palette.
 
 For JSON clients, merge the `clawcut` entry below into your existing `mcpServers`. Use the absolute path to the executable on your computer.
 
