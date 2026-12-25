@@ -31,6 +31,11 @@ Check `docker info`, `openshell status` and `openshell sandbox list`. Follow the
 the images. Check `ollama list` and refresh **Agent Settings → Models → Ollama**
 if the model is missing. Editing and export work in both development and packaged builds without an agent.
 
+## Mac slows down while the agent is working
+
+Check loaded models with `ollama ps`. A smaller context window can free several
+gigabytes. See [Reduce Ollama memory](openclaw.md#reduce-ollama-memory).
+
 ## Demonstrating isolation
 
 To verify the agent’s media tools and network policy, use a test project
