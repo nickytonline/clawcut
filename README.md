@@ -8,7 +8,7 @@ in the editor, or connect your own agent over MCP.
 
 [![Clawcut showing the “Made in Clawcut” title card above a multitrack timeline, with project assets on the left and the Agent panel on the right](docs/images/clawcut-editor.webp)](FEATURES.md)
 
-Clawcut started as a hackathon project. The Electron app has only been tested on macOS so far.
+Clawcut started as a hackathon project. The Electron app targets Windows, Linux and macOS. So far, the desktop app has been tested only on macOS.
 
 ## Set up on macOS
 

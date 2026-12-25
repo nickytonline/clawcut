@@ -31,6 +31,10 @@ A typical job is to import recorded takes and a voice track, assemble the key st
 
 V1 focuses on helping a person assemble and revise a work demo video with agentic workflows. The first release should make the existing editing process faster and easier to review, while keeping the agent's actions understandable and under the person's control. It does not need to turn every useful agent action into a permanent editor feature.
 
+### Desktop platforms
+
+Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow should work across all three. The current desktop setup and validation are macOS-only. Track platform-specific capabilities, including the local MCP adapter, separately until verified on each OS. A standalone browser edition is outside V1. Keep the browser sample for renderer development.
+
 ### Goals
 
 - Assemble narrated demo videos from reusable clips, voiceover, cards, and branding.
@@ -144,6 +148,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 #### Background transcription
 
+- Prioritize responsive editing and fast local transcription across desktop platforms. Evaluate hardware acceleration by measuring startup time, sustained throughput, playback impact and word timing accuracy. Preserve local CPU operation when acceleration is unavailable. Keep backend selection independent of the renderer.
 - Run the installed local Whisper CLI and cached multilingual base model in the background for saved desktop projects. Prefer audible Voice, Clip audio and embedded video before unused source ranges. Skip assets used only on Music. Yield to playback, scrubbing, media preparation and export. Support pause, resume and retry without requiring an agent.
 - Cache timed words in the host application’s SQLite database behind the broker. Key two-minute windows by source content, frame count, stream and engine version. Keep completed windows across restarts and remap speech through the live render plan after edits. Transcript progress must never dirty a cut, add undo steps or invalidate an edit revision.
 - Open searchable timeline and source dialogue from **Transcript** in Assets and **Background transcript** in the project menu. Offer **Import transcript** inside that view and open the importer directly when the view is unavailable. Report coverage separately from silence. Allow local Ollama transcript reads by default. Keep remote model providers and local MCP clients blocked by default. Preserve saved choices. Give each its own device default and per-project choice of inherit, allow or block. Apply changes immediately, store overrides on this device only and show effective access in the transcript. Disclose remote transcript sharing before sending a message. Share only requested phrases and timings with an authorized provider. Exclude transcript-derived replies from automatic chat context. Scope reads to current project assets and send status notifications without text.

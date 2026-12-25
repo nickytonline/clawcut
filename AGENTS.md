@@ -6,10 +6,14 @@ Clawcut is a video editor for narrated work demos, with agentic workflows as a f
 
 Run commands at the repository root. Check `git status --short --branch` first.
 Keep existing work intact and stage only the files or hunks for your task.
-The desktop app has been tested on macOS only.
+
+Clawcut targets Electron on Windows, Linux and macOS. Design changes for all
+three platforms. The desktop app has been tested on macOS only. The setup
+commands below describe the macOS development environment. A browser-only
+edition is a future possibility. Keep current work focused on Electron.
 
 - **Existing checkout.** Check `mise current`, `ffprobe -version` and `.venv/bin/python3 -c 'import PIL'`. Use `mise exec -- npm run dev` when dependencies are ready.
-- **First desktop run.** Install mise and FFmpeg (`brew install mise ffmpeg`). Review [mise.toml](mise.toml) and use `mise trust` if prompted. Run `./setup --dev`. It installs the pinned runtimes, prepares the Python environment, replaces `node_modules` with `npm ci` and launches Electron. Skip the OpenShell prompt for editor-only work. Quit Electron to stop the server.
+- **First desktop run on macOS.** Install mise and FFmpeg (`brew install mise ffmpeg`). Review [mise.toml](mise.toml) and use `mise trust` if prompted. Run `./setup --dev`. It installs the pinned runtimes, prepares the Python environment, replaces `node_modules` with `npm ci` and launches Electron. Skip the OpenShell prompt for editor-only work. Quit Electron to stop the server.
 - **Headless checks.** For a fresh checkout without a GUI, follow the [app workflow](.github/workflows/app.yml). With mise and FFmpeg installed, run the following once.
 
 ```sh
@@ -36,6 +40,7 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 
 ## Verify the change
 
+- Test shared behavior across platforms where possible and say which operating systems and architectures you actually ran. Distinguish cross-compilation, isolated worker tests and full Electron tests.
 - Run the smallest relevant test first. For focused renderer or desktop tests, run `mise exec -- npm run build:desktop` once, then `mise exec -- node_modules/.bin/vp test run <test-file>`. Rebuild after changing shared model sources or the Go adapter.
 - For code changes, run `mise exec -- npm run check` and `mise exec -- npm test`. The default suite includes Vitest and Python tests using synthetic media. It needs neither Docker nor a model.
 - For agent behavior, use `mise exec -- npm run test:conversation`. For live sandbox or provider tests, see [integration checks](CONTRIBUTING.md#openshell-integration-tests). Report any checks you could not run.
@@ -90,6 +95,8 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 - Keep voice and music on independent audio tracks. V1 includes keeping, muting or extracting embedded audio. Extracted audio belongs on a separate Clip audio track, linked to its video by default until the person unlinks it.
 - Use Vite+ tooling, including Vitest, Oxlint, and Oxfmt.
 - Use Zod to validate project data, API boundaries and agent tool input at runtime.
+- Keep shared editor logic independent of the host OS. Isolate platform differences in the desktop process and build tooling. Resolve native helpers by OS and architecture, use platform-aware paths and pass arguments without shell interpolation. Preserve existing platform-specific limits such as the macOS MCP adapter until an equivalent implementation is verified elsewhere.
+- For performance-sensitive media work, measure cold start, sustained throughput and playback impact on representative hardware. Detect usable accelerators at runtime and keep a local CPU path available.
 - Clawcut is an Electron app with a native menu for creating, opening, and saving project folders. Keep privileged APIs in the main process and expose narrow, validated operations through the sandboxed preload.
 - A saved project folder defines the agent's filesystem scope. Launch OpenClaw only after its folder is chosen. Use NVIDIA OpenShell to enforce that boundary for the agent and its child processes. Keep host project access behind the Clawcut broker. Do not add an alternative sandbox or an unsandboxed fallback.
 - The sandbox policy should allow the configured local Ollama endpoint by default. Allow remote model endpoints only when the person opts into a frontier provider.
