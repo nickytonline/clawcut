@@ -9,7 +9,7 @@ import { McpTools } from "./McpTools";
 import { agents, instructions, mcpTools } from "./mcp-client";
 import type { Agent } from "./mcp-client";
 
-const absolutePath = z.string().startsWith("/");
+const absolutePath = z.string().regex(/^(?:\/|[A-Za-z]:[\\/])/u);
 const setup = z.strictObject({
   adapter: absolutePath.nullable(),
   mode: z.enum(["development", "production", "packaged", "unsupported"]),
@@ -24,7 +24,7 @@ function Snippet({ label, text }: { label: string; text: string }) {
       await navigator.clipboard.writeText(text);
       setStatus("Copied");
     } catch {
-      setStatus("Select the text and press ⌘C to copy.");
+      setStatus("Select the text and press Ctrl+C or ⌘C to copy.");
     }
   }
   return (
@@ -81,8 +81,8 @@ function Steps({ agent, adapter, back }: { agent: Agent; adapter: string; back: 
       </div>
       {name === "OpenClaw" && (
         <p>
-          These steps are for a separate OpenClaw gateway on this Mac. Clawcut’s built-in Agent is
-          already configured.
+          These steps are for a separate OpenClaw gateway on this device. Clawcut’s built-in Agent
+          is already configured.
         </p>
       )}
       {name === "VS Code" && (
@@ -103,7 +103,7 @@ function Steps({ agent, adapter, back }: { agent: Agent; adapter: string; back: 
       <details className="mt-5 text-[12px] text-(--dim)">
         <summary className="cursor-pointer font-medium">Trouble connecting?</summary>
         <p>
-          Use the same macOS account for both apps. Quit other copies of Clawcut, open a saved
+          Use the same user account for both apps. Quit other copies of Clawcut, open a saved
           project, then reconnect your client. If you moved Clawcut, update the executable path in
           your client.
         </p>
@@ -114,7 +114,7 @@ function Steps({ agent, adapter, back }: { agent: Agent; adapter: string; back: 
 
 function setupProblem(info: z.infer<typeof setup>) {
   if (info.mode === "unsupported") {
-    return "Local MCP is available on macOS only.";
+    return "Local MCP requires Windows, Linux or macOS.";
   }
   if (!info.adapter) {
     return {
@@ -197,7 +197,7 @@ export function McpSetup({
                   {
                     development: "Choose an agent to connect to this development build.",
                     production: "Choose an agent to connect to this local production build.",
-                    packaged: "Choose an agent to use with the open project on this Mac.",
+                    packaged: "Choose an agent to use with the open project on this device.",
                     unsupported: "",
                   }[info.mode]
                 }

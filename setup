@@ -7,12 +7,12 @@ fail() {
   exit 1
 }
 
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--no-launch" ] && [ "$1" != "--dev" ]; }; then
-  fail "Usage: ./setup [--no-launch | --dev]"
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--no-launch" ] && [ "$1" != "--dev" ] && [ "$1" != "--install-only" ]; }; then
+  fail "Usage: ./setup [--no-launch | --dev | --install-only]"
 fi
 
 for tool in mise ffmpeg ffprobe; do
-  command -v "$tool" >/dev/null || fail "Missing $tool on PATH. On macOS run 'brew install mise ffmpeg', then rerun ./setup."
+  command -v "$tool" >/dev/null || fail "Missing $tool on PATH. Install mise and FFmpeg (Ubuntu: sudo apt install ffmpeg). On macOS run 'brew install mise ffmpeg', then rerun ./setup."
 done
 ffprobe -version >/dev/null || fail "Check your FFmpeg installation. ffprobe failed to start."
 encoders=$(ffmpeg -hide_banner -encoders) || fail "Could not list FFmpeg encoders."
@@ -23,10 +23,7 @@ done
 
 # Pin the subprocesses even if another runtime manager shadows mise.
 printf '%s\n' 'Checking the toolchain from mise.toml…'
-tools="node python"
-if [ "$(uname -s)" = Darwin ]; then
-  tools="$tools go"
-fi
+tools="node python go"
 for tool in $tools; do
   if ! mise which "$tool" >/dev/null 2>&1; then
     mise install "$tool" || fail "Could not install $tool with mise. Check the error above and rerun ./setup."
@@ -34,10 +31,8 @@ for tool in $tools; do
 done
 node_path=$(mise which node)
 python_path=$(mise which python)
-if [ "$(uname -s)" = Darwin ]; then
-  go_path=$(mise which go)
-  PATH="${go_path%/*}:$PATH"
-fi
+go_path=$(mise which go)
+PATH="${go_path%/*}:$PATH"
 export PATH="${node_path%/*}:${python_path%/*}:$PATH"
 node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number);
   process.exit(major === 26 && (minor > 15 || (minor === 15 && patch >= 1)) ? 0 : 1)' ||
@@ -63,11 +58,14 @@ fi
 printf '%s\n' 'Installing editor dependencies…'
 npm ci --include=dev || fail "npm ci failed. Check the error above and rerun ./setup."
 node_modules/.bin/install-electron || fail "Electron download failed. Check your connection and rerun ./setup."
+if [ "${1:-}" = "--install-only" ]; then
+  exit 0
+fi
 if [ "${1:-}" = "--dev" ]; then
   exec npm run dev
 fi
 npm run build
 if [ "$#" -eq 0 ]; then
-  exec node_modules/.bin/electron .
+  exec npm start
 fi
 printf '%s\n' 'Clawcut is ready. Launch with mise exec -- npm start.'

@@ -35,10 +35,7 @@ const server = await createServer({
           return;
         }
         const name = path.relative(process.cwd(), file).split(path.sep).join("/");
-        if (
-          process.platform === "darwin" &&
-          /^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)
-        ) {
+        if (/^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)) {
           clearTimeout(mcpTimer);
           mcpTimer = setTimeout(() => {
             if (rebuild("build:mcp")) {
@@ -84,10 +81,15 @@ try {
     process.once(signal, () => child?.kill(signal));
   }
   while (true) {
-    child = spawn(electron, ["."], {
-      env: { ...process.env, CLAWCUT_DEV_PORT: String(port), CLAWCUT_DEVTOOLS: "1" },
-      stdio: ["inherit", "inherit", "inherit", "ipc"],
-    });
+    child = spawn(
+      electron,
+      [".", ...process.argv.slice(2).filter((arg) => arg.startsWith("--user-data-dir="))],
+      {
+        env: { ...process.env, CLAWCUT_DEV_PORT: String(port), CLAWCUT_DEVTOOLS: "1" },
+        stdio: ["inherit", "inherit", "inherit", "ipc"],
+      },
+    );
+    server.config.logger.info("Electron PID " + child.pid);
     const [code, signal] = await once(child, "exit");
     if (code === 75) {
       server.config.logger.info("Restarting Electron…");

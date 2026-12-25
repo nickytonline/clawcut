@@ -39,3 +39,17 @@ it.each([
     },
   });
 });
+
+it("quotes PowerShell literals and preserves JSON paths on Windows", () => {
+  const file = String.raw`C:\Démo $photos\Pat's PC\clawcut-mcp.exe`;
+  const codex = instructions("Codex", file);
+  expect(codex.step).toContain("PowerShell");
+  expect(codex.snippet).toBe(
+    String.raw`codex mcp add clawcut -- 'C:\Démo $photos\Pat''s PC\clawcut-mcp.exe'`,
+  );
+  expect(JSON.parse(instructions("Cursor", file).snippet).mcpServers.clawcut.command).toBe(file);
+  const json = instructions("VS Code", file)
+    .snippet.slice("code --add-mcp '".length, -1)
+    .replaceAll("''", "'");
+  expect(JSON.parse(json).command).toBe(file);
+});

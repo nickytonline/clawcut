@@ -1,9 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { parseEnv, promisify } from "node:util";
+import { parseEnv } from "node:util";
 
-const run = promisify(execFile);
 export const mediaImage = "clawcut-media:3";
 export const agentImage = "clawcut-agent:2026.12.14-readyz";
 
@@ -25,15 +23,24 @@ export async function findOpenShell(appDir = application, env = process.env) {
     }
     configured = parseEnv(local)[key]?.trim();
   }
-  let candidate = configured && path.resolve(appDir, configured);
+  const candidate = configured && path.resolve(appDir, configured);
   if (!candidate) {
-    const command = await run("/usr/bin/which", ["openshell"], {
-      env: { PATH: env.PATH ?? "" },
-    }).catch(() => null);
-    candidate = command?.stdout.trim();
-    if (!candidate) {
-      return;
+    const name = process.platform === "win32" ? "openshell.exe" : "openshell";
+    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+      if (!path.isAbsolute(dir)) {
+        continue;
+      }
+      try {
+        const cli = await fs.realpath(path.join(dir, name));
+        await fs.access(cli, fs.constants.X_OK);
+        if ((await fs.stat(cli)).isFile()) {
+          return cli;
+        }
+      } catch {
+        // Continue searching absolute PATH entries.
+      }
     }
+    return;
   }
   try {
     const cli = await fs.realpath(candidate);
@@ -56,7 +63,8 @@ export async function resolveOpenShell(root, appDir = application, env = process
       "Start Docker, run npm run setup:openclaw in the Clawcut repository, then reopen the project. For a custom installation, set CLAWCUT_OPENSHELL in .env.local.",
     );
   }
-  if (cli.startsWith(root + "/")) {
+  const relative = path.relative(root, cli);
+  if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) {
     throw Error("Install OpenShell outside the project folder.");
   }
   return cli;

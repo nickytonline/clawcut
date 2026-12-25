@@ -15,78 +15,81 @@ import { testClient, nodeClient, nativeAdapter } from "../tests/mcp-client.mjs";
 
 const dispatch = () => ({});
 
-it("restricts socket access and refuses to replace an active endpoint or unrelated file", async () => {
-  const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
-  let stop;
-  try {
-    stop = await listenEditor(dispatch, home);
-    const file = await socketPath(home);
-    const directory = path.dirname(file);
-    for (const [entry, mode] of [
-      [file, 0o600],
-      [directory, 0o700],
-    ]) {
-      const stat = await fs.lstat(entry);
-      expect(stat.mode & 0o777).toBe(mode);
-      expect(stat.uid).toBe(process.getuid());
-    }
-    await expect(listenEditor(dispatch, home)).rejects.toThrow("Another Clawcut");
-    (await connectSocket(file)).destroy();
-    if (process.platform === "darwin") {
-      for (const [entry, unsafeMode, safeMode] of [
-        [file, 0o666, 0o600],
-        [directory, 0o755, 0o700],
+it.skipIf(process.platform === "win32")(
+  "restricts socket access and refuses to replace an active endpoint or unrelated file",
+  async () => {
+    const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
+    let stop;
+    try {
+      stop = await listenEditor(dispatch, home);
+      const file = await socketPath(home);
+      const directory = path.dirname(file);
+      for (const [entry, mode] of [
+        [file, 0o600],
+        [directory, 0o700],
       ]) {
-        await fs.chmod(entry, unsafeMode);
-        try {
-          const rejected = spawnSync(nativeAdapter, [], {
-            env: { HOME: home },
-            timeout: 2000,
-            encoding: "utf8",
-          });
-          expect(rejected.status).toBe(1);
-          expect(rejected.stdout).toBe("");
-          expect(rejected.stderr).toContain("private editor socket");
-        } finally {
-          await fs.chmod(entry, safeMode);
+        const stat = await fs.lstat(entry);
+        expect(stat.mode & 0o777).toBe(mode);
+        expect(stat.uid).toBe(process.getuid());
+      }
+      await expect(listenEditor(dispatch, home)).rejects.toThrow("Another Clawcut");
+      (await connectSocket(file)).destroy();
+      {
+        for (const [entry, unsafeMode, safeMode] of [
+          [file, 0o666, 0o600],
+          [directory, 0o755, 0o700],
+        ]) {
+          await fs.chmod(entry, unsafeMode);
+          try {
+            const rejected = spawnSync(nativeAdapter, [], {
+              env: { HOME: home },
+              timeout: 2000,
+              encoding: "utf8",
+            });
+            expect(rejected.status).toBe(1);
+            expect(rejected.stdout).toBe("");
+            expect(rejected.stderr).toContain("private editor socket");
+          } finally {
+            await fs.chmod(entry, safeMode);
+          }
         }
       }
-    }
-    if (process.getuid() !== 0) {
-      // Exercise the kernel denial when directory traversal isn't granted.
-      await fs.chmod(directory, 0o600);
-      try {
-        await expect(connectSocket(file)).rejects.toMatchObject({ code: "EACCES" });
-      } finally {
-        await fs.chmod(directory, 0o700);
+      if (process.getuid() !== 0) {
+        // Exercise the kernel denial when directory traversal isn't granted.
+        await fs.chmod(directory, 0o600);
+        try {
+          await expect(connectSocket(file)).rejects.toMatchObject({ code: "EACCES" });
+        } finally {
+          await fs.chmod(directory, 0o700);
+        }
       }
+      stop();
+      await expect(connectSocket(file)).rejects.toMatchObject({ code: "ENOENT" });
+      const closed = spawnSync(testClient.command, testClient.args, {
+        env: { HOME: home },
+        encoding: "utf8",
+      });
+      expect(closed.status).toBe(1);
+      expect(closed.stdout).toBe("");
+      expect(closed.stderr).toContain("Open Clawcut");
+      await fs.writeFile(file, "keep");
+      await expect(listenEditor(dispatch, home)).rejects.toThrow("Unsafe");
+      expect(await fs.readFile(file, "utf8")).toBe("keep");
+      await fs.chmod(directory, 0o755);
+      await expect(socketPath(home)).rejects.toThrow("owner-only");
+      await fs.rename(directory, directory + "-moved");
+      await fs.symlink(directory + "-moved", directory);
+      await expect(socketPath(home)).rejects.toThrow("owner-only");
+    } finally {
+      stop?.();
+      await fs.rm(home, { recursive: true, force: true });
     }
-    stop();
-    await expect(connectSocket(file)).rejects.toMatchObject({ code: "ENOENT" });
-    const closed = spawnSync(testClient.command, testClient.args, {
-      env: { HOME: home },
-      encoding: "utf8",
-    });
-    expect(closed.status).toBe(1);
-    expect(closed.stdout).toBe("");
-    expect(closed.stderr).toContain("Open Clawcut");
-    await fs.writeFile(file, "keep");
-    await expect(listenEditor(dispatch, home)).rejects.toThrow("Unsafe");
-    expect(await fs.readFile(file, "utf8")).toBe("keep");
-    await fs.chmod(directory, 0o755);
-    await expect(socketPath(home)).rejects.toThrow("owner-only");
-    await fs.rename(directory, directory + "-moved");
-    await fs.symlink(directory + "-moved", directory);
-    await expect(socketPath(home)).rejects.toThrow("owner-only");
-  } finally {
-    stop?.();
-    await fs.rm(home, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 it.each([
-  ...(process.platform === "darwin" ? [{ name: "Go", ...testClient }] : []),
-  { name: "legacy Node", ...nodeClient },
+  { name: "Go", ...testClient },
+  ...(process.platform === "win32" ? [] : [{ name: "legacy Node", ...nodeClient }]),
 ])(
   "discovers tools through the $name adapter and exits when the editor closes",
   async ({ command, args }) => {

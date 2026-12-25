@@ -66,7 +66,8 @@ import {
 import { imageData, imageLimit } from "./image-import.mjs";
 import { preparedImage, preparedMedia } from "./editor-uploads.mjs";
 import { webCalls, webTools, WebError } from "./web.mjs";
-import { connectSocket, socketPath } from "./mcp-socket.mjs";
+import { adapterTarget } from "./mcp-adapter.mjs";
+import { connectSocket, socketPath, listenWindows } from "./mcp-socket.mjs";
 
 const revision = z.uuid();
 const videoSetup =
@@ -728,7 +729,7 @@ class EditorTransport extends StdioServerTransport {
 
 const destinationForm = {
   mode: "form",
-  message: "Where should Clawcut save the exported video on this Mac?",
+  message: "Where should Clawcut save the exported video on this computer?",
   requestedSchema: {
     type: "object",
     properties: {
@@ -968,7 +969,26 @@ function serve(socket, dispatch, list, updates) {
   void server.connect(transport).catch(() => socket.destroy());
 }
 
-export async function listenEditor(dispatch, home, list = async () => [], updates) {
+export async function listenEditor(dispatch, home, list = async () => [], updates, options = {}) {
+  const clients = new Set();
+  const accept = (socket) => {
+    clients.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => clients.delete(socket));
+    serve(socket, dispatch, list, updates);
+  };
+  const disconnect = () => {
+    for (const client of clients) {
+      client.destroy();
+    }
+  };
+  if (process.platform === "win32") {
+    const { adapter } = adapterTarget({ development: true, ...options });
+    return listenWindows(adapter, accept, () => {
+      disconnect();
+      options.stopped?.();
+    });
+  }
   const file = await socketPath(home, true);
   // Never unlink a live editor's socket or replace an unrelated file.
   let old;
@@ -997,13 +1017,7 @@ export async function listenEditor(dispatch, home, list = async () => [], update
     }
     await fs.unlink(file);
   }
-  const clients = new Set();
-  const listener = createServer((socket) => {
-    clients.add(socket);
-    socket.on("error", () => socket.destroy());
-    socket.once("close", () => clients.delete(socket));
-    serve(socket, dispatch, list, updates);
-  });
+  const listener = createServer(accept);
   listener.maxConnections = 4;
   listener.listen(file);
   await once(listener, "listening");
@@ -1011,9 +1025,7 @@ export async function listenEditor(dispatch, home, list = async () => [], update
     if (!listener.listening) {
       return;
     }
-    for (const client of clients) {
-      client.destroy();
-    }
+    disconnect();
     listener.close();
   };
   try {

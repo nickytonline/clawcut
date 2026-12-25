@@ -12,20 +12,21 @@
   },
   "scripts": {
     "prepare": "vp config --no-agent",
-    "predev": "node desktop/install-openclaw.mjs --dev",
-    "prebuild": "node desktop/install-openclaw.mjs --build",
+    "predev": "node desktop/prerequisites.mjs",
+    "prebuild": "node desktop/prerequisites.mjs",
     "setup:chatgpt": "node desktop/install-openclaw.mjs --chatgpt-only",
     "setup:openclaw": "node desktop/install-openclaw.mjs",
     "dev": "npm run build:desktop && node desktop/dev.mjs",
     "dev:web": "vp dev",
-    "start": "npm run build && electron .",
-    "build": "npm run build:model && npm run build:mcp -- --production && vp build",
+    "start": "node desktop/prerequisites.mjs --runtime && node desktop/start.mjs",
+    "build": "npm run build:model && npm run build:mcp -- --production && vp build && node desktop/package.mjs",
     "build:desktop": "npm run build:model && npm run build:mcp",
     "build:mcp": "node desktop/build-mcp.mjs",
     "check": "tsc --noEmit && npm run lint && vp fmt --check src desktop",
     "doctor": "react-doctor --yes --no-telemetry --no-supply-chain --blocking none",
     "doctor:ci": "react-doctor --yes --no-telemetry --no-supply-chain --blocking warning --verbose",
     "test": "npm run build:desktop && vp test run && node desktop/python.mjs -m unittest discover -s tests -v",
+    "test:desktop": "node tests/desktop-smoke.mjs",
     "test:tla": "tla src/agent-review.tla.ts -noTE",
     "format": "vp fmt src desktop",
     "lint": "vp lint -c vite.lint.config.ts src desktop",
@@ -37,11 +38,6 @@
     "test:animation": "npm run build:model && node --test tests/animation.integration.mjs",
     "test:editor-mcp": "npm run build:desktop && CLAWCUT_LIVE_EDITOR_MCP=1 vp test run desktop/editor-mcp.test.jsx",
     "test:openshell": "npm run build:model && node --test tests/openshell.integration.mjs"
-  },
-  "reactDoctor": {
-    "ignore": {
-      "files": [".venv/**", ".clawcut/runtime/**", "out/**", "dist/**", "release/**"]
-    }
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
@@ -64,6 +60,7 @@
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.3.0",
+    "@electron/packager": "20.3.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.6.12",
     "@types/react": "^19.2.0",
@@ -79,5 +76,16 @@
   },
   "engines": {
     "node": "^26.15.1"
+  },
+  "reactDoctor": {
+    "ignore": {
+      "files": [
+        ".venv/**",
+        ".clawcut/runtime/**",
+        "out/**",
+        "dist/**",
+        "release/**"
+      ]
+    }
   }
 }

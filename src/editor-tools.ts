@@ -59,8 +59,11 @@ export const clearAnnotations = z.strictObject({
 export const projectPath = z
   .string()
   .max(4096)
-  .regex(/^~?\/[^/\p{Cc}\p{Cf}]+(?:\/[^/\p{Cc}\p{Cf}]+)*\/?$/u)
-  .refine((value) => !value.split("/").some((part) => part === "." || part === ".."));
+  .regex(/^(?:~?\/|[A-Za-z]:[\\/])[^/\\\p{Cc}\p{Cf}]+(?:[\\/][^/\\\p{Cc}\p{Cf}]+)*[\\/]?$/u)
+  .refine((value) => !value.split(/[\\/]/).some((part) => part === "." || part === ".."))
+  .refine(
+    (value) => !/^[A-Za-z]:/.test(value) || !/[:*?"<>|]|[. ](?:[\\/]|$)/.test(value.slice(2)),
+  );
 
 // Only the local editor MCP can request a host destination.
 export const videoExport = z.strictObject({
@@ -70,7 +73,7 @@ export const videoExport = z.strictObject({
     .extend({
       path: projectPath
         .optional()
-        .describe("Existing folder or full MP4 path on this Mac. Omit to prompt."),
+        .describe("Existing folder or full MP4 path on this device. Omit to prompt."),
       rememberResolution: z
         .boolean()
         .optional()

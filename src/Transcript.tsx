@@ -195,7 +195,7 @@ export function Transcript({
         </label>
       )}
       <p className="text-[var(--dim)]">
-        Whisper caches timed speech on this Mac. Music tracks are skipped.
+        Whisper caches timed speech on this device. Music tracks are skipped.
       </p>
       <TranscriptAccess id={id} current={s} />
       <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">

@@ -2,7 +2,10 @@ import { spawnSync } from "node:child_process";
 import { adapterTarget } from "./mcp-adapter.mjs";
 
 const { adapter } = adapterTarget({ development: !process.argv.includes("--production") });
-if (adapter) {
+if (!adapter || !["x64", "arm64"].includes(process.arch)) {
+  throw Error("Use x64 or arm64 Node on Windows, Linux or macOS.");
+}
+{
   const result = spawnSync(
     "go",
     ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", adapter, "."],
@@ -11,7 +14,7 @@ if (adapter) {
       env: {
         ...process.env,
         CGO_ENABLED: "0",
-        GOOS: "darwin",
+        GOOS: process.platform === "win32" ? "windows" : process.platform,
         GOARCH: process.arch === "x64" ? "amd64" : process.arch,
       },
       stdio: "inherit",

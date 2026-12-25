@@ -548,13 +548,23 @@ function worker(s, job, signal) {
     signal?.throwIfAborted();
     const child = spawn(python, ["-B", path.join(base, "backend/media.py"), s.root], {
       cwd: base,
-      detached: !!signal,
+      detached: !!signal && process.platform !== "win32",
+      windowsHide: true,
     });
     // The analysis worker and FFmpeg share a private process group on macOS.
     const cancel = () => {
       if (child.pid && child.exitCode === null) {
         try {
-          process.kill(-child.pid, "SIGTERM");
+          if (process.platform === "win32") {
+            const killer = spawn(
+              path.join(process.env.SystemRoot, "System32", "taskkill.exe"),
+              ["/PID", String(child.pid), "/T", "/F"],
+              { windowsHide: true, stdio: "ignore" },
+            );
+            killer.on("error", () => child.kill());
+          } else {
+            process.kill(-child.pid, "SIGTERM");
+          }
         } catch {
           /* Already exited. */
         }
@@ -1380,7 +1390,7 @@ async function request(event, action, data) {
     case "createProjectPath": {
       const create = action === "createProjectPath";
       checkSwitch(s);
-      const folder = projectPath.parse(data.path).replace(/\/$/, "");
+      const folder = projectPath.parse(data.path).replace(/[\\/]$/, "");
       const destination = folder.startsWith("~/")
         ? path.join(app.getPath("home"), folder.slice(2))
         : folder;
@@ -2576,12 +2586,19 @@ app
       minWidth: 1050,
       minHeight: 700,
     });
-    if (process.platform === "darwin" && process.versions.electron) {
+    if (process.versions.electron) {
       void listenEditor(
         bridge.call,
         undefined,
         skillCatalog(() => session, app.getPath("userData")),
         updates,
+        {
+          packaged: app.isPackaged,
+          development,
+          stopped: () => {
+            stopMcp = undefined;
+          },
+        },
       )
         .then((close) => {
           if (win.isDestroyed()) {
