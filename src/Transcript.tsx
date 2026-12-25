@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { time } from "./model";
 import { TranscriptAccess } from "./TranscriptAccess";
@@ -60,7 +60,8 @@ export function useTranscript(
   const queryKey = ["speech", id];
   const { data } = useQuery<TranscriptStatus>({
     queryKey,
-    enabled: false,
+    // Electron pushes status through onTranscript. There is no fetch operation.
+    queryFn: skipToken,
     gcTime: 0,
   });
   const { mutate, isPending, isError } = useMutation({
