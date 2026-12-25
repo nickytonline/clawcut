@@ -603,14 +603,18 @@ def process(root, job):
             audio = Path(tmp) / "video.wav"
             ff(*safe, "-ss", start / 30, "-i", path, "-map", "0:a:0", "-vn",
                "-t", (at + length + 30 - start) / 30, "-af", aligned_audio(16000),
-               "-ac", 1, "-ar", 16000, audio)
-            # Very short or absent audio at the tail is also completed coverage.
+               "-ac", 1, "-ar", 16000, "-c:a", "pcm_s16le", audio)
             with wave.open(str(audio)) as wav:
-                if not wav.getnframes():
+                duration_ms = wav.getnframes() * 1000 // wav.getframerate()
+                # Only skip exact digital silence, including both overlap regions.
+                while block := wav.readframes(65536):
+                    if block.count(0) != len(block):
+                        break
+                else:
                     return []
             return list(captions.timed_words(captions.recognize(audio, engine),
                                              round(start * 1000 / 30), at * 1000 / 30,
-                                             (at + length) * 1000 / 30))
+                                             (at + length) * 1000 / 30, duration_ms=duration_ms))
     if job["op"] == "check-resolution":
         return upscaled_sources(root, job["plan"])
     if job["op"] == "proxy":
