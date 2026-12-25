@@ -1,4 +1,4 @@
-import { assign, createActor, fromPromise, setup } from "xstate";
+import { assign, createActor, fromPromise, not, setup } from "xstate";
 import { blockedTranscriptAccess } from "../out/device-settings.js";
 import { compile } from "../out/model.js";
 import { chunkFrames, contentKey, fingerprint, timedWords } from "./transcript-engine.mjs";
@@ -59,7 +59,12 @@ async function processJob({ input, signal }) {
   } = input;
   const file = await resolve(asset.path);
   const stamp = await fingerprint(file);
-  if (!entry || stamp !== entry.stamp) {
+  // A retained recognizer may already be suspended. Let the scheduler start
+  // a separate, cancellable lookup instead of hashing inside that job.
+  if (entry && stamp !== entry.stamp) {
+    return { replaced: true };
+  }
+  if (!entry) {
     const key = await contentKey(file, asset, engine.version, signal);
     const rows = await store.load(key);
     const chunks = new Map(rows.map(([frame, words]) => [frame, timedWords.parse(words)]));
@@ -144,6 +149,16 @@ const publish = assign(({ context, event }) => ({
   version: context.version + 1,
 }));
 const settled = assign({ interrupted: false });
+const invalidateSource = assign(({ context }) => {
+  const cache = new Map(context.cache);
+  const pending = new Map(context.pending);
+  cache.delete(context.job.asset.id);
+  pending.delete(context.job.asset.id);
+  return { cache, pending, version: context.version + 1, interrupted: context.busy };
+});
+
+// Only a recognizer can be held. Lookups hash in this process, so they cancel.
+const canHold = ({ job, engine }) => !!job.entry && !!engine.suspension;
 
 export const transcriptionMachine = setup({
   actors: { process: fromPromise(processJob), verify: fromPromise(verifySources) },
@@ -158,6 +173,7 @@ export const transcriptionMachine = setup({
     },
     missing: ({ context: c }) => !!nextJob(c),
     unavailable: ({ context: c }) => c.unavailable,
+    busy: ({ context: c }) => c.busy,
   },
 }).createMachine({
   id: "transcription",
@@ -229,11 +245,23 @@ export const transcriptionMachine = setup({
       entry: assign({ job: ({ context }) => nextJob(context) }),
       // The settled action clears this when a job finishes or fails on its own.
       exit: assign({ interrupted: true }),
+      // Playback, scrubbing and file work hold the recognizer in place, so short
+      // interruptions cannot keep discarding a window. Pause, export, a removed
+      // source and closing the project still leave this state and cancel it.
+      initial: "active",
+      states: {
+        active: { always: { guard: "busy", target: "suspended" } },
+        suspended: {
+          entry: ({ context }) => context.engine.suspension.suspend(),
+          exit: ({ context }) => context.engine.suspension.resume(),
+          always: { guard: not("busy"), target: "active" },
+        },
+      },
       on: {
         SYNC: [
           {
             guard: ({ context: c, event: e }) =>
-              !e.busy &&
+              (!e.busy || canHold(c)) &&
               sources(e.project, compile(e.project)).some(
                 (a) =>
                   a.id === c.job.asset.id &&
@@ -249,6 +277,11 @@ export const transcriptionMachine = setup({
         src: "process",
         input: ({ context }) => context,
         onDone: [
+          {
+            guard: ({ event }) => event.output?.replaced,
+            target: "schedule",
+            actions: invalidateSource,
+          },
           {
             guard: ({ event }) => event.output === null,
             target: "schedule",
@@ -266,10 +299,16 @@ export function startTranscription(input, notify) {
   const actor = createActor(transcriptionMachine, { input });
   const snapshot = () => actor.getSnapshot();
   function status() {
-    const { context: c, value } = snapshot();
+    const current = snapshot();
+    const { context: c, value } = current;
+    let status = value;
+    if (current.matches({ running: "suspended" })) {
+      status = "paused";
+    } else if (current.matches("running")) {
+      status = c.job.entry ? "running" : "checking";
+    }
     return {
-      // A lookup reads saved words. Only a job with an entry runs Whisper.
-      status: value === "running" && !c.job.entry ? "checking" : value,
+      status,
       revision: c.revision,
       version: c.version,
       paused: c.paused,

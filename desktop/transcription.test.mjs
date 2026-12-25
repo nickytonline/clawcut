@@ -1,4 +1,4 @@
-import { it, expect, vi } from "vite-plus/test";
+import { it, expect, onTestFinished, vi } from "vite-plus/test";
 import { createActor, SimulatedClock, waitFor } from "xstate";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -119,7 +119,7 @@ it("defers saved words while busy and waits for idle time after an interrupted l
   expect(actor.getSnapshot().value).toBe("paused");
   expect(load).not.toHaveBeenCalled();
   actor.send({ type: "EXPORT", active: false });
-  expect(actor.getSnapshot().value).toBe("running");
+  expect(actor.getSnapshot().matches("running")).toBe(true);
   await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
 
   // Repeated playback must not restart the hash each time it stops.
@@ -213,7 +213,7 @@ it("discards an interrupted cache check and recovers from a missing recording", 
   expect(context.cache.get("a").chunks.get(0)).toEqual(words);
 });
 
-it("retains a running job across a trim but cancels for playback and ignores late results", async (t) => {
+it("retains a running job across a trim but cancels for playback without suspension and ignores late results", async (t) => {
   const { actor, engine, tick } = await fixture(t);
   const pending = Promise.withResolvers();
   engine.transcribe.mockReturnValueOnce(pending.promise);
@@ -225,7 +225,7 @@ it("retains a running job across a trim but cancels for playback and ignores lat
     project: { ...project, clips: [project.clips[0], { ...voice, offset: 30, frames: 90 }] },
   };
   actor.send(edit);
-  expect(actor.getSnapshot().value).toBe("running");
+  expect(actor.getSnapshot().value).toEqual({ running: "active" });
   actor.send({ ...edit, busy: true });
   expect(engine.transcribe.mock.calls[0][2].aborted).toBe(true);
   pending.resolve([]);
@@ -237,6 +237,103 @@ it("retains a running job across a trim but cancels for playback and ignores lat
     { words: [{ start: 0.5, end: 0.9, word: " second" }] },
   ]);
 });
+it("holds a window through repeated playback and publishes it once", async (t) => {
+  const { actor, engine, tick } = await fixture(t);
+  engine.suspension = { suspend: vi.fn(), resume: vi.fn() };
+  const pending = Promise.withResolvers();
+  engine.transcribe.mockReturnValueOnce(pending.promise);
+  tick();
+  await vi.waitFor(() => expect(engine.transcribe).toHaveBeenCalledOnce());
+  for (let i = 1; i <= 3; i++) {
+    actor.send({ ...sync, busy: true });
+    actor.send({ ...sync, busy: true });
+    expect(actor.getSnapshot().value).toEqual({ running: "suspended" });
+    expect(engine.suspension.suspend).toHaveBeenCalledTimes(i);
+    actor.send(sync);
+    expect(actor.getSnapshot().value).toEqual({ running: "active" });
+    expect(engine.suspension.resume).toHaveBeenCalledTimes(i);
+  }
+  // The recognizer can finish just before the signal reaches it.
+  actor.send({ ...sync, busy: true });
+  pending.resolve(words);
+  const { context } = await wait(actor, "paused");
+  expect(engine.transcribe.mock.calls[0][2].aborted).toBe(false);
+  expect(context.cache.get("a").chunks.get(0)).toEqual(words);
+  actor.send(sync);
+  expect(actor.getSnapshot().value).toBe("complete");
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["Pause", { type: "PAUSE" }, "paused"],
+  ["export", { type: "EXPORT", active: true }, "paused"],
+  [
+    "a removed source",
+    { ...sync, busy: true, revision: "gone", project: { assets: [], clips: [] } },
+    "idle",
+  ],
+  ["closing the project", undefined, undefined],
+])("cancels a held window for %s and drops its late result", async (_, event, state) => {
+  const { actor, engine, tick } = await fixture({ onTestFinished });
+  engine.suspension = { suspend: vi.fn(), resume: vi.fn() };
+  const pending = Promise.withResolvers();
+  engine.transcribe.mockReturnValueOnce(pending.promise);
+  tick();
+  await vi.waitFor(() => expect(engine.transcribe).toHaveBeenCalledOnce());
+  actor.send({ ...sync, busy: true });
+  if (event) {
+    actor.send(event);
+    expect(actor.getSnapshot().value).toBe(state);
+    expect(engine.suspension.resume).toHaveBeenCalledOnce();
+  } else {
+    actor.stop();
+  }
+  expect(engine.transcribe.mock.calls[0][2].aborted).toBe(true);
+  const { version } = actor.getSnapshot().context;
+  pending.resolve(words);
+  await pending.promise;
+  expect(actor.getSnapshot().context.version).toBe(version);
+});
+
+it("defers a replacement lookup when playback starts during fingerprinting", async (t) => {
+  const { actor, engine, file, store, tick } = await fixture(t);
+  engine.suspension = { suspend: vi.fn(), resume: vi.fn() };
+  const load = vi.spyOn(store, "load");
+  await fs.writeFile(file, "different recording");
+  tick();
+  actor.send({ ...sync, busy: true });
+  await wait(actor, "paused");
+  expect(load).not.toHaveBeenCalled();
+  expect(actor.getSnapshot().context.cache.has(asset.id)).toBe(false);
+  expect(engine.transcribe).not.toHaveBeenCalled();
+  actor.send(sync);
+  expect(actor.getSnapshot().matches("queued")).toBe(true);
+  tick();
+  await wait(actor, "queued");
+  expect(load).toHaveBeenCalledOnce();
+  tick();
+  await wait(actor, "complete");
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+});
+
+it("cancels a cache lookup for playback because hashing cannot be held", async (t) => {
+  const { store, engine } = await fixture(t);
+  engine.suspension = { suspend: vi.fn(), resume: vi.fn() };
+  const file = Promise.withResolvers();
+  const clock = new SimulatedClock();
+  const lookup = createActor(transcriptionMachine, {
+    clock,
+    input: { store, resolve: () => file.promise, engine },
+  }).start();
+  t.onTestFinished(() => lookup.stop());
+  lookup.send(sync);
+  clock.increment(1201);
+  expect(lookup.getSnapshot().value).toEqual({ running: "active" });
+  lookup.send({ ...sync, busy: true });
+  expect(lookup.getSnapshot().value).toBe("paused");
+  expect(engine.suspension.suspend).not.toHaveBeenCalled();
+});
+
 it("pauses, handles missing Whisper and retries a failed job without labeling it silent", async (t) => {
   const { actor, engine, tick } = await fixture(t);
   actor.send({ type: "PAUSE" });

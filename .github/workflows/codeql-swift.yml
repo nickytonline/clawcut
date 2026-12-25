@@ -1,9 +1,9 @@
 name: CodeQL Swift
 
-# The only Swift source is the camera helper. Skip its macOS build when it is unchanged.
+# GitHub compares every CodeQL configuration on main with each pull request.
+# Skipping Swift on a PR prevents it from reporting newly introduced alerts.
 on:
   pull_request:
-    paths: ["**/*.swift", ".github/workflows/codeql-swift.yml"]
   push:
     branches: [main]
     paths: ["**/*.swift", ".github/workflows/codeql-swift.yml"]

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
+import { canSuspend, suspension } from "./worker-group.mjs";
 
 export const chunkFrames = 30 * 120;
 const word = z
@@ -16,8 +17,11 @@ export const timedWords = z.array(word).max(10_000);
 // The scheduler only knows about source frames and timed words. This adapter
 // uses the same installed CLI and cached checkpoint as finished-mix exports.
 export function whisperEngine(session, worker) {
+  const group = canSuspend ? suspension() : undefined;
   return {
     version: "whisper-base-a0-v1",
+    // Without this the scheduler cancels the window and starts it over later.
+    suspension: group,
     async transcribe(asset, at, signal) {
       const result = await worker(
         session,
@@ -28,6 +32,7 @@ export function whisperEngine(session, worker) {
           frames: Math.min(chunkFrames, asset.frames - at),
         },
         signal,
+        group,
       );
       if (result?.unavailable === true) {
         return null;

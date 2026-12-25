@@ -6,6 +6,7 @@ import {
   findTimelineSpeech,
 } from "./transcript-access.mjs";
 import { startTranscription } from "./transcription.mjs";
+import { cancelGroup } from "./worker-group.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
 import { transcriptUpdates } from "./transcript-updates.mjs";
@@ -550,31 +551,25 @@ async function openStarter() {
   });
   return { id: session.id, project };
 }
-function worker(s, job, signal) {
+function worker(s, job, signal, group) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const child = spawn(python, ["-B", path.join(base, "backend/media.py"), s.root], {
+    const args = ["-B", path.join(base, "backend/media.py"), s.root];
+    if (group) {
+      args.push("--controlled");
+    }
+    const child = spawn(python, args, {
       cwd: base,
+      stdio: group ? ["pipe", "pipe", "pipe", "pipe"] : "pipe",
       detached: !!signal && process.platform !== "win32",
       windowsHide: true,
     });
-    // The analysis worker and FFmpeg share a private process group on macOS.
+    group?.add(child);
     const cancel = () => {
-      if (child.pid && child.exitCode === null) {
-        try {
-          if (process.platform === "win32") {
-            const killer = spawn(
-              path.join(process.env.SystemRoot, "System32", "taskkill.exe"),
-              ["/PID", String(child.pid), "/T", "/F"],
-              { windowsHide: true, stdio: "ignore" },
-            );
-            killer.on("error", () => child.kill());
-          } else {
-            process.kill(-child.pid, "SIGTERM");
-          }
-        } catch {
-          /* Already exited. */
-        }
+      if (group) {
+        group.delete(child);
+      } else {
+        cancelGroup(child);
       }
     };
     signal?.addEventListener("abort", cancel, { once: true });
@@ -586,6 +581,7 @@ function worker(s, job, signal) {
     child.stdin.on("error", reject);
     child.on("close", (code) => {
       signal?.removeEventListener("abort", cancel);
+      group?.delete(child);
       if (code !== 0) {
         return reject(Error(err || "Media worker stopped"));
       }

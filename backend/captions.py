@@ -39,16 +39,19 @@ def local_engine():
     return (cli, model.absolute()) if cli and model.is_file() else None
 
 
-def recognize(video, engine):
+def recognize(video, engine, *, control=None):
     cli, model = engine
     # Whisper's intermediate JSON includes words and tokens. Never publish it.
     with tempfile.TemporaryDirectory(dir=video.parent) as tmp:
         try:
-            subprocess.run([cli, str(video), "--model", str(model), "--output_format", "json",
-                            "--output_dir", tmp, "--verbose", "False", "--fp16", "False",
-                            "--word_timestamps", "True"],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, check=True, timeout=7200)
+            args = [cli, str(video), "--model", str(model), "--output_format", "json",
+                    "--output_dir", tmp, "--verbose", "False", "--fp16", "False",
+                    "--word_timestamps", "True"]
+            if control is None:
+                subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, check=True, timeout=7200)
+            else:
+                control(args)
             result = json.loads((Path(tmp) / "video.json").read_text(encoding="utf-8"))
             return result["segments"]
         except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, OverflowError) as exc:
