@@ -95,7 +95,19 @@ async function until(read, limit = 60000) {
   throw Error("Timed out waiting for " + read);
 }
 async function call(name, args = {}) {
-  const result = await client.callTool({ name, arguments: args });
+  const request = { name, arguments: args };
+  let result = await client.callTool(request);
+  // A state read immediately after placing media can miss the five-second
+  // deadline on a hosted runner. Request one fresh snapshot, never replay an edit.
+  if (
+    name === "get_editor_state" &&
+    Object.keys(args).length === 0 &&
+    result.isError &&
+    result.content[0].text === "The editor request expired."
+  ) {
+    console.log("Editor state read expired. Requesting a fresh snapshot.");
+    result = await client.callTool(request);
+  }
   assert.ok(!result.isError, name + " " + result.content[0].text);
   return JSON.parse(result.content[0].text);
 }

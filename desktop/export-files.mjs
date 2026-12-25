@@ -68,6 +68,7 @@ export async function saveExportFile(source, { target, previous }) {
       current.dev !== previous.dev ||
       current.ino !== previous.ino ||
       current.ctimeNs !== previous.ctimeNs ||
+      current.mtimeNs !== previous.mtimeNs ||
       current.size !== previous.size
     ) {
       throw Error("The destination changed during export.");

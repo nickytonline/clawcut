@@ -41,6 +41,9 @@ it("protects new and changed destinations while rendering and cleans up failed r
     await expect(saveExportFile(source, fresh)).rejects.toMatchObject({ code: "EEXIST" });
     expect(await fs.readFile(video, "utf8")).toBe("created during render");
 
+    // Model an existing export. Two same-size writes in one filesystem clock
+    // tick can share both timestamps on Windows.
+    await fs.utimes(video, 1, 1);
     // The native dialog didn't confirm the auto-appended .mp4 path.
     const [existing] = await exportDestinations(dir, picked, []);
     expect(existing.confirm).toBe(true);

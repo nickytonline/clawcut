@@ -56,7 +56,7 @@ it("keeps full, separate archives when views roll over or clear and omits privat
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `$acl = Get-Acl -LiteralPath $env:LOG_FILE
+          `$acl = [System.IO.File]::GetAccessControl($env:LOG_FILE)
            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
            $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
              Where-Object { $_.AccessControlType -eq 'Allow' } |

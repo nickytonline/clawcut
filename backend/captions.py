@@ -149,4 +149,4 @@ def write_files(video, job, engine):
     if not cues:
         raise CaptionError("No speech detected." if engine else "No transcript phrases within the video.")
     for fmt in job["options"]["formats"]:
-        video.with_suffix("." + fmt).write_text(serialize(cues, fmt), encoding="utf-8")
+        video.with_suffix("." + fmt).write_text(serialize(cues, fmt), encoding="utf-8", newline="\n")
