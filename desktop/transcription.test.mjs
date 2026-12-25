@@ -9,7 +9,7 @@ import {
   permissions,
   findTimelineSpeech,
 } from "./transcript-access.mjs";
-import { transcriptionMachine } from "./transcription.mjs";
+import { startTranscription, transcriptionMachine } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { readSpeech, exportSpeech, progress, locateSpeech } from "./transcript-view.mjs";
 import { compile, transcriptSearch } from "../out/model.js";
@@ -72,6 +72,104 @@ it("restores committed SQLite chunks after edits and reuses identical content", 
   expect(engine.transcribe).toHaveBeenCalledOnce();
   expect(context.cache.get("a").chunks.get(0)).toEqual(words);
 });
+it("restores every saved recording without idle time but still waits before Whisper", async (t) => {
+  const { actor, engine, store, tick } = await fixture(t);
+  tick();
+  await wait(actor, "complete");
+  actor.send({ ...sync, revision: "closed", project: { assets: [], clips: [] } });
+  const saved = [asset, { ...asset, id: "b", path: "media/b.wav" }];
+  // The key includes the frame count, so this recording has no saved words.
+  const fresh = { ...asset, id: "c", path: "media/c.wav", frames: 90 };
+  const load = vi.spyOn(store, "load");
+  actor.send({
+    ...sync,
+    revision: "reopened",
+    project: { ...project, assets: [...saved, fresh] },
+  });
+  // The simulated clock never moves here.
+  const { context } = await wait(actor, "queued");
+  expect(load).toHaveBeenCalledTimes(3);
+  for (const { id } of saved) {
+    expect(context.cache.get(id).chunks.get(0)).toEqual(words);
+  }
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+  tick();
+  await wait(actor, "complete");
+  expect(engine.transcribe).toHaveBeenCalledTimes(2);
+});
+
+it("defers saved words while busy and waits for idle time after an interrupted lookup", async (t) => {
+  const { actor, engine, store, tick } = await fixture(t);
+  tick();
+  await wait(actor, "complete");
+  actor.send({ ...sync, revision: "closed", project: { assets: [], clips: [] } });
+  const late = Promise.withResolvers();
+  const load = vi.spyOn(store, "load").mockReturnValueOnce(late.promise);
+  const reopened = { ...sync, revision: "reopened" };
+  for (const [block, release] of [
+    [{ ...reopened, busy: true }, { type: "PAUSE" }],
+    [{ type: "EXPORT", active: true }, { type: "RESUME" }],
+  ]) {
+    actor.send(block);
+    expect(actor.getSnapshot().value).toBe("paused");
+    actor.send(release);
+    expect(actor.getSnapshot().value).toBe("paused");
+  }
+  actor.send({ ...reopened, busy: false });
+  expect(actor.getSnapshot().value).toBe("paused");
+  expect(load).not.toHaveBeenCalled();
+  actor.send({ type: "EXPORT", active: false });
+  expect(actor.getSnapshot().value).toBe("running");
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+
+  // Repeated playback must not restart the hash each time it stops.
+  for (let i = 0; i < 3; i++) {
+    actor.send({ ...reopened, busy: true });
+    expect(actor.getSnapshot().value).toBe("paused");
+    actor.send({ ...reopened, busy: false });
+    expect(actor.getSnapshot().value).toBe("queued");
+  }
+  late.resolve([[0, [{ start: 0, end: 10, text: " late" }]]]);
+  await late.promise;
+  expect(actor.getSnapshot().context.cache.size).toBe(0);
+  expect(load).toHaveBeenCalledOnce();
+  tick();
+  const { context } = await wait(actor, "complete");
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(context.cache.get("a").chunks.get(0)).toEqual(words);
+  expect(context.interrupted).toBe(false);
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+});
+
+it("reports saved-word lookups as checking, with one update per recording", async (t) => {
+  const { store, file, actor, engine, tick } = await fixture(t);
+  tick();
+  await wait(actor, "complete");
+  const updates = [];
+  const done = Promise.withResolvers();
+  const speech = startTranscription(
+    { store, engine, resolve: async () => file, access: { local: true } },
+    (status) => {
+      updates.push([status.status, status.ready]);
+      if (status.status === "complete") {
+        done.resolve();
+      }
+    },
+  );
+  t.onTestFinished(speech.stop);
+  const assets = [asset, { ...asset, id: "b" }, { ...asset, id: "c" }];
+  speech.send({ ...sync, project: { ...project, assets } });
+  await done.promise;
+  expect(updates).toEqual([
+    ["idle", 0],
+    ["checking", 0],
+    ["checking", 1],
+    ["checking", 2],
+    ["complete", 3],
+  ]);
+  expect(engine.transcribe).toHaveBeenCalledOnce();
+});
+
 it("checks cached speech after an edit and drops replaced recordings of the same length", async (t) => {
   const { actor, engine, tick, file } = await fixture(t);
   tick();
@@ -87,8 +185,6 @@ it("checks cached speech after an edit and drops replaced recordings of the same
   const { context } = await wait(actor, "queued");
   expect(progress(context.plan, context.cache).done).toBe(0);
   expect(readSpeech(context.plan, context.assets, context.cache, {}).phrases).toEqual([]);
-  tick();
-  await wait(actor, "queued");
   engine.transcribe.mockResolvedValueOnce([]);
   tick();
   const refreshed = await wait(actor, "complete");

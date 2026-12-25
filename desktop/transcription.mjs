@@ -143,11 +143,19 @@ const publish = assign(({ context, event }) => ({
   cache: new Map(context.cache).set(context.job.asset.id, event.output),
   version: context.version + 1,
 }));
+const settled = assign({ interrupted: false });
 
 export const transcriptionMachine = setup({
   actors: { process: fromPromise(processJob), verify: fromPromise(verifySources) },
   guards: {
     paused: ({ context: c }) => c.busy || c.paused || c.exporting,
+    // Looking up saved words never starts Whisper, so it can skip the idle delay.
+    // A lookup hashes the whole recording. After an interruption, wait for idle
+    // time so repeated playback or scrubbing cannot keep restarting a large read.
+    lookup: ({ context: c }) => {
+      const job = nextJob(c);
+      return !!job && !job.entry && !c.interrupted;
+    },
     missing: ({ context: c }) => !!nextJob(c),
     unavailable: ({ context: c }) => c.unavailable,
   },
@@ -167,6 +175,7 @@ export const transcriptionMachine = setup({
     exporting: false,
     access: { ...blockedTranscriptAccess, ...input.access },
     unavailable: false,
+    interrupted: false,
   }),
   on: {
     SYNC: { target: ".schedule", actions: sync },
@@ -194,6 +203,7 @@ export const transcriptionMachine = setup({
         { guard: ({ context: c }) => !c.assets.length, target: "idle" },
         { guard: ({ context: c }) => c.pending.size > 0, target: "checking" },
         { guard: "paused", target: "paused" },
+        { guard: "lookup", target: "running" },
         { guard: "missing", target: "queued" },
         { guard: "unavailable", target: "unavailable" },
         { guard: ({ context: c }) => !!c.failed.size, target: "failed" },
@@ -217,6 +227,8 @@ export const transcriptionMachine = setup({
     queued: { after: { 1200: "running" } },
     running: {
       entry: assign({ job: ({ context }) => nextJob(context) }),
+      // The settled action clears this when a job finishes or fails on its own.
+      exit: assign({ interrupted: true }),
       on: {
         SYNC: [
           {
@@ -240,11 +252,11 @@ export const transcriptionMachine = setup({
           {
             guard: ({ event }) => event.output === null,
             target: "schedule",
-            actions: assign({ unavailable: true }),
+            actions: [assign({ unavailable: true }), settled],
           },
-          { target: "schedule", actions: publish },
+          { target: "schedule", actions: [publish, settled] },
         ],
-        onError: { target: "schedule", actions: failed },
+        onError: { target: "schedule", actions: [failed, settled] },
       },
     },
   },
@@ -256,7 +268,8 @@ export function startTranscription(input, notify) {
   function status() {
     const { context: c, value } = snapshot();
     return {
-      status: value,
+      // A lookup reads saved words. Only a job with an entry runs Whisper.
+      status: value === "running" && !c.job.entry ? "checking" : value,
       revision: c.revision,
       version: c.version,
       paused: c.paused,

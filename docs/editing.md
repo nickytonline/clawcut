@@ -168,6 +168,11 @@ you resume or reopen the project. Completed two-minute windows stay cached.
 An interrupted window starts over. Use **Retry** after fixing a missing
 installation or an unreadable recording.
 
+Opening a project restores saved words without waiting for idle time.
+Clawcut reads each recording in full to match it to its saved words, so large
+files take longer. If playback or scrubbing interrupts that check, it starts
+over after the editor is idle.
+
 Timed words are stored locally in `clawcut.sqlite` under Electron’s user
 data directory. Identical recordings can reuse completed work across
 projects. Removing a recording from the project leaves its cache on this
