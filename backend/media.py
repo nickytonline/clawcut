@@ -345,8 +345,37 @@ def upscaled_sources(root, plan):
     return list(warnings.values())
 
 
-def picture(c, w, h, fps=30):
+def seek_input(path, *offsets):
+    """Start decoding near the earliest in-point instead of at the start of a long recording.
+
+    Returns input options and the skipped time in whole seconds. Whole seconds
+    keep the 30 and 60 fps sampling grids, so the same source frames are chosen.
+    """
+    seconds = min(offsets) // 30 - 1
+    if seconds < 10 or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".mkv", ".webm"}:
+        return [], 0
+    data = json.loads(run("ffprobe", "-v", "error", *safe, "-select_streams", "V:0",
+                          "-read_intervals", f"{seconds}%+#1", "-show_entries",
+                          "packet=pts_time:stream=start_time:format=start_time", "-of", "json", path))
+    # Frame zero is the first picture. Decode from the start if it isn't also time zero.
+    starts = [part.get("start_time") for part in (*data["streams"], data["format"])]
+    if len(starts) != 2 or any(value is None or float(value) != 0 for value in starts):
+        return [], 0
+    # Containers can seek by decoding order. With reordered frames, the keyframe
+    # before a long pause may only be shown after it. Require one already visible.
+    shown = [packet.get("pts_time") for packet in data.get("packets", [])]
+    if len(shown) != 1 or shown[0] is None or float(shown[0]) > seconds:
+        return [], 0
+    # An accurate seek discards the picture still on screen at the in-point when
+    # a screen recording has no new frame there. Keep everything from the
+    # preceding keyframe and let the fps filter choose the visible picture.
+    return ["-noaccurate_seek", "-ss", seconds], seconds
+
+
+def picture(c, w, h, fps=30, seek=0):
     """Keep project edits in 30 fps units, sampling original video at the output rate."""
+    c = dict(c, offset=c["offset"] - seek * 30)
+    start = ":start_time=0" if seek else ""
     step = fps // 30
     length = c["frames"]
     hold = c.get("openingHold", 0)
@@ -373,15 +402,15 @@ def picture(c, w, h, fps=30):
     end = max((c["offset"] + length) * step, first + 1)
     pad = f"tpad=start_mode=clone:start={hold*step}," if hold else ""
     length *= step
-    sample = f"fps={fps},trim=start_frame={first}:end_frame={end},setpts=PTS-STARTPTS"
+    sample = f"fps={fps}{start},trim=start_frame={first}:end_frame={end},setpts=PTS-STARTPTS"
     if hold and fps == 60:
         # Resolve the anchor exactly as the 30 fps comparison does. Only the
         # frames after that picture use the finer output sampling grid.
         anchor = c["offset"] + hold
         sample = ("split[opening][motion];"
-                  f"[opening]fps=30,trim=start_frame={anchor}:end_frame={anchor+1},"
+                  f"[opening]fps=30{start},trim=start_frame={anchor}:end_frame={anchor+1},"
                   "setpts=PTS-STARTPTS,fps=60,trim=end_frame=1[held];"
-                  f"[motion]fps=60,trim=start_frame={first+1}:end_frame={end},"
+                  f"[motion]fps=60{start},trim=start_frame={first+1}:end_frame={end},"
                   "setpts=PTS-STARTPTS[rest];"
                   "[held][rest]concat=n=2:v=1:a=0,settb=1/60,setpts=N")
     return (f"{sample},{scale},{box},setsar=1,format=yuv420p,{pad}"
@@ -401,14 +430,17 @@ def inspect_clip(root, job):
         raise ValueError("Select a visual clip up to ten seconds")
     w, h = (720, 1280) if job["portrait"] else (1280, 720)
     path = source(root, clip["path"])
-    args = list(input_options(path))
+    args, seek = list(input_options(path)), 0
     if clip["kind"] == "image":
         args += ["-loop", "1", "-framerate", "30"]
+    else:
+        options, seek = seek_input(path, clip["offset"])
+        args += options
     points = sorted({0, min(8,count-1), count//4, count//2, 3*count//4, count-1})
     if clip["kind"] == "image" and not clip["fade"]:
         points = [0]
     select = "+".join(f"eq(n\\,{i})" for i in points)
-    data = ff(*args, "-i", path, "-map", "0:V:0", "-vf", picture(clip,w,h)+",select="+select,
+    data = ff(*args, "-i", path, "-map", "0:V:0", "-vf", picture(clip, w, h, seek=seek)+",select="+select,
               "-fps_mode", "passthrough", "-frames:v", len(points), "-pix_fmt", "rgb24",
               "-f", "rawvideo", "-")
     stride = w*h*3
@@ -439,9 +471,12 @@ def compare_clip(root, job):
         page = max(page, after.get("openingHold", 0) + 10, c.get("openingHold", 0) + 10)
     count = min(c["frames"] - start, page)
     with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as tmp:
-        args = list(input_options(path))
+        args, seek = list(input_options(path)), 0
         if c["kind"] == "image":
             args += ["-loop", "1", "-framerate", "30"]
+        elif "render" not in job:
+            options, seek = seek_input(path, c["offset"], after["offset"])
+            args += options
         args += ["-i", path]
         prefix, left, right = "[0:V]split[a][b];", "[a]", "[b]"
         if "render" in job:
@@ -452,8 +487,8 @@ def compare_clip(root, job):
         elif c["path"] != after["path"]:
             raise ValueError("Comparison source changed")
         window = f",trim=start_frame={start}:end_frame={start+count},setpts=PTS-STARTPTS"
-        graph = (f"{prefix}{left}{picture(c, w, h)}{window}[before];"
-                 f"{right}{picture(after, w, h)}{window}[after];[before][after]hstack[pair]")
+        graph = (f"{prefix}{left}{picture(c, w, h, seek=seek)}{window}[before];"
+                 f"{right}{picture(after, w, h, seek=seek)}{window}[after];[before][after]hstack[pair]")
         ff(*args, "-filter_complex", graph, "-map", "[pair]",
            "-frames:v", count, "-q:v", 3, Path(tmp) / "%02d.jpg")
         frames = sorted(Path(tmp).glob("*.jpg"))
@@ -472,6 +507,7 @@ def render(root, plan, folder, preview, fps=30):
     if not total:
         raise ValueError("Add video, a card or an image first")
     inputs, graph, video, audio = [], [], [], []
+    index = 0
     for i, c in enumerate(plan["clips"]):
         length = c["frames"]
         if "card" in c:
@@ -480,18 +516,31 @@ def render(root, plan, folder, preview, fps=30):
         else:
             path = source(root, c["path"])
         still = "card" in c or c["kind"] == "image"
-        inputs.extend(input_options(path))
-        if still:
-            inputs.extend(["-loop", "1", "-framerate", fps])
-        inputs.extend(["-i", path])
+        options = input_options(path)
+        seek = 0
+        if c["track"] == "video" and not still:
+            skip, seek = seek_input(path, c["offset"])
+            if seek:
+                inputs.extend([*options, *skip, "-i", path])
+                graph.append(f"[{index}:V]{picture(c, w, h, fps, seek)}[v{i}]")
+                index += 1
+        if c["track"] == "video" and not seek:
+            graph.append(f"[{index}:V]{picture(c, w, h, fps)}[v{i}]")
         if c["track"] == "video":
-            graph.append(f"[{i}:V]{picture(c, w, h, fps)}[v{i}]")
             video.append(f"[v{i}]")
         if c.get("audio"):
             volume = 0.18 if c["track"] == "music" else 1
-            graph.append(f"[{i}:a:0]{audio_range(c['offset'], length)},asetpts=PTS-STARTPTS,"
+            graph.append(f"[{index}:a:0]{audio_range(c['offset'], length)},asetpts=PTS-STARTPTS,"
                          f"volume={volume},adelay={1600*c['start']}S:all=1[a{i}]")
             audio.append(f"[a{i}]")
+        # Audio keeps an unseeked input so its samples, resampling and padding
+        # are unchanged. Decoding audio alone is cheap even for long recordings.
+        if not seek or c.get("audio"):
+            inputs.extend(options)
+            if still:
+                inputs.extend(["-loop", "1", "-framerate", fps])
+            inputs.extend(["-i", path])
+            index += 1
     tail = total - sum(c["frames"] for c in plan["clips"] if c["track"] == "video")
     if tail > 0:
         graph.append(f"color=black:s={w}x{h}:r={fps},trim=end_frame={tail*fps//30},setsar=1,format=yuv420p[tail]")
