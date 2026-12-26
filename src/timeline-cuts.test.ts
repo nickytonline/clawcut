@@ -15,7 +15,13 @@ import {
 } from "./model";
 import type { Project } from "./model";
 import { sample } from "./sample";
-import { timelineCuts, timelineExample, restoreFootage } from "./timeline-cuts";
+import {
+  timelineCuts,
+  timelineExample,
+  restoreFootage,
+  withFootage,
+  frameInCut,
+} from "./timeline-cuts";
 import { cutProject, cutReview } from "./cut-review";
 
 function cuts(p: Project) {
@@ -206,4 +212,81 @@ it("restores through a timeline-only source while it is in use but cannot restor
   const deleted = projectSchema.parse(removeAssets(edited, new Set([id])));
   expect(deleted.clips.some((c) => c.asset === id)).toBe(false);
   expect(restoreFootage(deleted, key)).toBeUndefined();
+});
+
+it("auditions a restoration in context without editing and seeks inside the selected clip", () => {
+  const cut = cuts(edited)[0];
+  const plan = compile(edited);
+  const sample = withFootage(edited, cut);
+  expect(sample).toMatchObject({ start: 60, join: 120, end: 150, plan: { duration: 210 } });
+  const next = restoreFootage(edited, cut.key);
+  expect(next).toBeDefined();
+  expect(sample?.plan.clips).toEqual(
+    compile(next!).clips.filter((c) => c.start < 210 && c.start + c.frames > 60),
+  );
+  expect(compile(edited)).toEqual(plan);
+  expect(frameInCut(plan, cut)).toBe(119);
+  const atStart = updateClip(original, { ...first, offset: 30, frames: first.frames - 30 });
+  expect(frameInCut(compile(atStart), cuts(atStart)[0])).toBe(0);
+});
+
+it("orders removals for review without changing keys, losing marks or acting on a moving target", () => {
+  const restored: Array<string> = [];
+  const actor = createActor(
+    cutReview.provide({
+      actions: {
+        restoreFootage: ({ event }) => {
+          if (event.type === "RESTORE_FOOTAGE") {
+            restored.push(event.key);
+          }
+        },
+      },
+    }),
+    {
+      input: {
+        timeline: [
+          { key: "split", skipped: 0 },
+          { key: "small", skipped: 10 },
+          { key: "long", skipped: 90 },
+          { key: "blocked", skipped: 50, blocked: true },
+        ],
+        reviewed: new Set<string>(),
+        resume: "small",
+      },
+    },
+  ).start();
+  const state = () => actor.getSnapshot();
+  expect(state().context.index).toBe(1);
+  actor.send({ type: "ORDER" });
+  expect(state().context.timeline?.map((c) => c.key)).toEqual([
+    "long",
+    "blocked",
+    "small",
+    "split",
+  ]);
+  expect(state().context.index).toBe(0);
+  expect(state().can({ type: "MODE", mode: "Original" })).toBe(true);
+  actor.send({ type: "ALL" });
+  const restore = { type: "RESTORE_FOOTAGE", key: "long" } as const;
+  for (const event of [restore, { type: "MARK" }, { type: "MARK_NEXT" }] as const) {
+    expect(state().can(event)).toBe(false);
+    actor.send(event);
+  }
+  actor.send({ type: "STOP", ended: true, playback: state().context.playback });
+  expect(state().can(restore)).toBe(false);
+  expect(state().context.reviewed.size).toBe(0);
+  actor.send({ type: "TOGGLE" });
+  actor.send(restore);
+  actor.send({ type: "MARK_NEXT" });
+  expect(state().context.reviewed).toEqual(new Set(["long"]));
+  expect(state().context.index).toBe(1);
+  expect(state().can({ type: "MODE", mode: "Original" })).toBe(false);
+  expect(state().can({ type: "RESTORE_FOOTAGE", key: "blocked" })).toBe(false);
+  actor.send({ type: "MARK_NEXT" });
+  actor.send(restore);
+  expect(restored).toEqual(["long"]);
+  actor.send({ type: "ORDER" });
+  expect(state().context.index).toBe(1);
+  expect(state().context.reviewed).toEqual(new Set(["long", "blocked"]));
+  actor.stop();
 });

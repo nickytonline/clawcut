@@ -1,4 +1,4 @@
-import { assign, setup } from "xstate";
+import { assign, setup, or, stateIn, and } from "xstate";
 import { compile, fps, shiftedHold, uid } from "./model";
 import type { PauseReview, Project } from "./model";
 
@@ -13,11 +13,14 @@ export function decisionFor(choice?: Choice): Decision | undefined {
   }
   return !choice.included ? "Keep" : choice.shorten ? "Shorten" : "Cut";
 }
-type Join = { key: string; skipped: number };
-type ReviewInput = { count: number } | { timeline: Array<Join>; reviewed: ReadonlySet<string> };
+type Join = { key: string; skipped: number; blocked?: boolean };
+type ReviewInput =
+  | { count: number }
+  | { timeline: Array<Join>; reviewed: ReadonlySet<string>; resume?: string; longest?: boolean };
 type Context = {
   batchId: string;
-  timeline?: Array<Join>;
+  timeline?: Array<Join & { position: number }>;
+  longest: boolean;
   reviewed: ReadonlySet<string>;
   count: number;
   index: number;
@@ -31,11 +34,13 @@ type Event =
   | { type: "GO"; index: number; mode?: Mode }
   | { type: "SELECT"; index: number; included: boolean }
   | { type: "SELECT_ALL"; included: boolean }
+  | { type: "FIT"; ranges: Array<Range>; limit: number }
   | { type: "RESTORE_SELECTION" }
   | { type: "MODE"; mode: Mode }
   | { type: "DECIDE"; choice: Decision; index?: number }
   | { type: "STOP"; playback: number; ended: boolean }
-  | { type: "MARK" | "NEXT_UNREVIEWED" }
+  | { type: "MARK" | "MARK_NEXT" | "NEXT_UNREVIEWED" | "ORDER" }
+  | { type: "RESTORE_FOOTAGE"; key: string }
   | { type: "REQUEST_CLOSE" | "KEEP_REVIEWING" | "LEAVE" }
   | { type: "TOGGLE" | "ALL" | "AUTO" | "REPLAY" };
 
@@ -51,13 +56,26 @@ function nextUnreviewed({ timeline, index, reviewed }: Context) {
   return -1;
 }
 
+function orderJoins<T extends Join>(cuts: Array<T>, longest: boolean) {
+  return longest ? cuts.toSorted((a, b) => b.skipped - a.skipped) : cuts;
+}
+
+function replayable(cut?: Join) {
+  return !!cut && cut.skipped > 0 && !cut.blocked;
+}
+
 function canCompare({ timeline }: Context, index: number, mode?: Mode) {
   return (
     !timeline ||
     !mode ||
     mode === "Proposed" ||
+    (mode === "Original" && replayable(timeline[index])) ||
     (mode === "Removed only" && timeline[index]?.skipped > 0)
   );
+}
+
+function changedSelection(context: Context) {
+  return { batchId: uid(), playback: context.playback + 1, mode: "Proposed" as const };
 }
 
 // A completed example can advance, but comparing the original always waits.
@@ -69,16 +87,52 @@ export const cutReview = setup({
     context: Context;
     events: Event;
   },
+  guards: {
+    stableTarget: or([
+      ({ context }) => !context.auto,
+      stateIn({ transport: "paused" }),
+      stateIn({ transport: "finished" }),
+    ]),
+  },
   actions: {
     leave: () => {},
     saveProgress: () => {},
+    restoreFootage: () => {},
+    mark: assign({
+      reviewed: ({ context, event }) => {
+        const key = context.timeline?.[context.index].key;
+        const marked = new Set(context.reviewed);
+        if (key) {
+          if (event.type === "MARK" && marked.has(key)) {
+            marked.delete(key);
+          } else {
+            marked.add(key);
+          }
+        }
+        return marked;
+      },
+    }),
     restart: assign({ playback: ({ context }) => context.playback + 1 }),
     toggleAuto: assign({ auto: ({ context }) => !context.auto }),
   },
 }).createMachine({
   initial: "transport",
   context: ({ input }) => {
-    const timeline = "timeline" in input ? input.timeline : undefined;
+    const longest = "timeline" in input && !!input.longest;
+    const timeline =
+      "timeline" in input
+        ? orderJoins(
+            input.timeline.map(({ key, skipped, blocked }, position) => ({
+              key,
+              skipped,
+              blocked,
+              position,
+            })),
+            longest,
+          )
+        : undefined;
+    const resume =
+      "timeline" in input ? (timeline?.findIndex((c) => c.key === input.resume) ?? -1) : -1;
     const reviewed = new Set<string>();
     if ("timeline" in input) {
       for (const { key } of input.timeline) {
@@ -92,13 +146,17 @@ export const cutReview = setup({
       batchId: uid(),
       count,
       timeline,
+      longest,
       reviewed,
-      index: timeline
-        ? Math.max(
-            0,
-            timeline.findIndex((c) => !reviewed.has(c.key)),
-          )
-        : 0,
+      index:
+        resume >= 0
+          ? resume
+          : timeline
+            ? Math.max(
+                0,
+                timeline.findIndex((c) => !reviewed.has(c.key)),
+              )
+            : 0,
       choices: Array.from({ length: count }, () => undefined),
       mode: "Proposed",
       auto: false,
@@ -120,19 +178,55 @@ export const cutReview = setup({
       on: {
         REQUEST_CLOSE: { guard: ({ context }) => !context.timeline, target: "confirmingExit" },
         MARK: {
-          guard: ({ context }) => !!context.timeline?.[context.index],
+          guard: and(["stableTarget", ({ context }) => !!context.timeline?.[context.index]]),
+          actions: ["mark", "saveProgress"],
+        },
+        MARK_NEXT: {
+          guard: and(["stableTarget", ({ context }) => nextUnreviewed(context) >= 0]),
+          target: ".playing",
           actions: [
-            assign({
-              reviewed: ({ context }) => {
-                const key = context.timeline?.[context.index].key;
-                const marked = new Set(context.reviewed);
-                if (key && !marked.delete(key)) {
-                  marked.add(key);
-                }
-                return marked;
-              },
-            }),
+            "mark",
             "saveProgress",
+            assign({
+              index: ({ context }) => nextUnreviewed(context),
+              mode: "Proposed",
+              auto: false,
+            }),
+            "restart",
+          ],
+        },
+        RESTORE_FOOTAGE: {
+          guard: and([
+            "stableTarget",
+            ({ context, event }) => {
+              const cut = context.timeline?.[context.index];
+              return !!cut && cut.key === event.key && replayable(cut);
+            },
+          ]),
+          actions: "restoreFootage",
+        },
+        ORDER: {
+          guard: ({ context }) => !!context.timeline,
+          target: ".paused",
+          actions: [
+            assign(({ context }) => {
+              const longest = !context.longest;
+              const current = context.timeline?.[context.index];
+              const timeline = longest
+                ? orderJoins(context.timeline ?? [], true)
+                : (context.timeline ?? []).toSorted((a, b) => a.position - b.position);
+              const index = longest
+                ? timeline.findIndex((c) => !context.reviewed.has(c.key))
+                : timeline.findIndex((c) => c.key === current?.key);
+              return {
+                longest,
+                timeline,
+                index: Math.max(0, index),
+                mode: "Proposed" as const,
+                auto: false,
+              };
+            }),
+            "restart",
           ],
         },
         NEXT_UNREVIEWED: {
@@ -147,14 +241,45 @@ export const cutReview = setup({
           target: ".playing",
           actions: [assign({ index: 0, auto: true, mode: "Proposed" }), "restart"],
         },
+        FIT: {
+          guard: ({ context, event }) =>
+            !context.timeline &&
+            event.ranges.length === context.count &&
+            Number.isInteger(event.limit) &&
+            event.limit > 0 &&
+            event.limit < chosenRanges(event.ranges, context).length,
+          target: ".paused",
+          actions: assign(({ context, event }) => {
+            const ranked = event.ranges
+              .flatMap((range, i) => {
+                const decision = decisionFor(context.choices[i]);
+                if (decision === "Keep") {
+                  return [];
+                }
+                const { start, end } = adjusted(range, decision);
+                return [{ i, frames: end - start }];
+              })
+              .sort((a, b) => b.frames - a.frames);
+            const checked = new Set(ranked.slice(0, event.limit).map(({ i }) => i));
+            return {
+              ...changedSelection(context),
+              previous: context.choices,
+              choices: context.choices.map((c, i) => ({
+                included: checked.has(i),
+                shorten: !!c?.shorten,
+              })),
+            };
+          }),
+        },
         SELECT: {
+          target: ".paused",
           guard: ({ context, event }) =>
             !context.timeline &&
             Number.isInteger(event.index) &&
             event.index >= 0 &&
             event.index < context.count,
           actions: assign(({ context, event }) => ({
-            batchId: uid(),
+            ...changedSelection(context),
             choices: context.choices.with(event.index, {
               included: event.included,
               shorten: !!context.choices[event.index]?.shorten,
@@ -162,9 +287,10 @@ export const cutReview = setup({
           })),
         },
         SELECT_ALL: {
+          target: ".paused",
           guard: ({ context }) => !context.timeline,
           actions: assign(({ context, event }) => ({
-            batchId: uid(),
+            ...changedSelection(context),
             previous: context.previous ?? context.choices,
             choices: context.choices.map((choice) => ({
               included: event.included,
@@ -173,9 +299,10 @@ export const cutReview = setup({
           })),
         },
         RESTORE_SELECTION: {
+          target: ".paused",
           guard: ({ context }) => !!context.previous,
           actions: assign(({ context }) => ({
-            batchId: uid(),
+            ...changedSelection(context),
             choices: context.previous ?? context.choices,
             previous: undefined,
           })),
@@ -281,7 +408,7 @@ export function adjusted(range: Range, choice?: Decision): Range {
   return choice === "Shorten" ? { start: range.start + 3, end: range.end - 3 } : range;
 }
 
-export function chosenRanges(ranges: Array<Range>, { choices }: Context) {
+export function chosenRanges(ranges: Array<Range>, { choices }: Pick<Context, "choices">) {
   return ranges.flatMap((range, index) => {
     const choice = decisionFor(choices[index]);
     return choice === "Keep" ? [] : [adjusted(range, choice)];
@@ -331,15 +458,28 @@ export function cutProject(p: Project, clipId: string, ranges: Array<Range>) {
   return { ...p, clips };
 }
 
-export function cutExample(p: Project, clipId: string, range: Range, mode: Mode) {
+// Preview the same selection Apply will use. A kept pause stays in the
+// preview, and earlier cuts shift both the join and its surrounding audio.
+export function cutExample(
+  p: Project,
+  clipId: string,
+  range: Range,
+  mode: Mode,
+  included: Array<Range> = [range],
+) {
   const original = compile(p);
   const clip = original.clips.find((c) => c.id === clipId);
   if (!clip) {
     throw Error("Missing recording.");
   }
-  const plan = mode === "Proposed" ? compile(cutProject(p, clipId, [range])) : original;
-  const join = clip.start + range.start;
-  const end = mode === "Proposed" ? join : clip.start + range.end;
+  const proposed = mode === "Proposed";
+  const plan = proposed && included.length ? compile(cutProject(p, clipId, included)) : original;
+  const shift = proposed
+    ? included.reduce((total, r) => (r.end <= range.start ? total + r.end - r.start : total), 0)
+    : 0;
+  const join = clip.start + range.start - shift;
+  const removed = proposed && included.some((r) => r.start === range.start && r.end === range.end);
+  const end = removed ? join : join + range.end - range.start;
   const context = mode === "Removed only" ? 0 : 2 * fps;
   return previewWindow(plan, join, end, context);
 }

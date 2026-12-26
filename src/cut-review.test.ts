@@ -209,3 +209,47 @@ it("protects an untouched review and suspends navigation and auto-play until the
   actor.send({ type: "LEAVE" });
   expect(snapshot().status).toBe("done");
 });
+
+it("includes nearby edits and preserves kept pauses in the actual batch preview", () => {
+  const before = { start: 60, end: 90 };
+  const kept = { start: 120, end: 150 };
+  const after = { start: 162, end: 195 };
+  const selected = [before, after];
+  const sample = cutExample(p, "v", kept, "Proposed", selected);
+  expect(sample).toMatchObject({ start: 30, join: 90, end: 120, plan: { duration: 180 } });
+  const applied = compile(cutProject(p, "v", selected));
+  const sourceFrames = (plan: typeof applied) =>
+    plan.clips.map((c) => [c.track, c.offset, c.frames, c.start]);
+  expect(sourceFrames(sample.plan)).toEqual(sourceFrames(applied));
+  expect(cutExample(p, "v", after, "Proposed", selected)).toMatchObject({ join: 132, end: 132 });
+  expect(cutExample(p, "v", kept, "Original", selected)).toMatchObject({ join: 120, end: 150 });
+  expect(cutExample(p, "v", kept, "Proposed", [])).toEqual(cutExample(p, "v", kept, "Original"));
+});
+
+it("fits the longest checked cuts, invalidates playback and restores the exact selection", () => {
+  const batch = [
+    { start: 30, end: 90 },
+    { start: 105, end: 129 },
+    { start: 170, end: 190 },
+    { start: 230, end: 250 },
+  ];
+  const actor = createActor(cutReview, { input: { count: batch.length } }).start();
+  const selected = () => chosenRanges(batch, actor.getSnapshot().context);
+  actor.send({ type: "SELECT", index: 0, included: false });
+  actor.send({ type: "DECIDE", index: 1, choice: "Shorten" });
+  const previous = selected();
+  const { playback, batchId } = actor.getSnapshot().context;
+  const fit = { type: "FIT", ranges: batch, limit: 1 } as const;
+  expect(actor.getSnapshot().can({ ...fit, limit: 0 })).toBe(false);
+  actor.send(fit);
+  expect(actor.getSnapshot().context.batchId).not.toBe(batchId);
+  expect(selected()).toEqual([batch[2]]);
+  expect(actor.getSnapshot().can(fit)).toBe(false);
+  expect(actor.getSnapshot().matches({ transport: "paused" })).toBe(true);
+  actor.send({ type: "TOGGLE" });
+  actor.send({ type: "STOP", playback, ended: true });
+  expect(actor.getSnapshot().matches({ transport: "playing" })).toBe(true);
+  actor.send({ type: "RESTORE_SELECTION" });
+  expect(selected()).toEqual(previous);
+  actor.stop();
+});
