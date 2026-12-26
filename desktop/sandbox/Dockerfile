@@ -1,5 +1,5 @@
 FROM node:26.15.1-bookworm-slim
-RUN npm install --global --install-strategy=nested --no-audit --no-fund openclaw@2026.12.14 \
+RUN npm install --global --install-strategy=nested --no-audit --no-fund openclaw@2026.12.21 \
     && npm cache clean --force \
     && mkdir -p /sandbox && chown node:node /sandbox \
     && printf 'synthetic test fixture\n' > /clawcut-denied.txt \

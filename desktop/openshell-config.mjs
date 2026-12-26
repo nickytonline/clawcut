@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 
 export const mediaImage = "clawcut-media:3";
-export const agentImage = "clawcut-agent:2026.12.14-readyz";
+export const agentImage = "clawcut-agent:2026.12.21";
 
 // Only consult the application environment and its developer configuration.
 // Never discover executable code from the active video project.
