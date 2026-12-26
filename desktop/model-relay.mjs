@@ -85,7 +85,14 @@ export const modelRelay = createMachine(
       },
       completed: { type: "final" },
       invalid: { type: "final" },
-      failed: { type: "final" },
+      // A failed turn has a failure and no delta. The host reports the failure.
+      failed: {
+        type: "final",
+        entry: assign({
+          failure: ({ context }) =>
+            context.failure ?? Error("OpenClaw request failed. Check the model and provider."),
+        }),
+      },
       cancelled: { type: "final" },
     },
   },

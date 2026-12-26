@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
 import { createProjectAgent } from "./openclaw.mjs";
@@ -280,7 +282,7 @@ it("routes a ChatGPT selection through authenticated MCP and rejects invented ar
   }
 });
 
-it("surfaces a provider timeout after a generic sandbox failure and returns to ready", async () => {
+it("surfaces a provider timeout instead of the Gateway answer and returns to ready", async () => {
   const fetchLocal = globalThis.fetch;
   const { gate, run, provider } = fixture();
   const agent = createProjectAgent("/project");
@@ -289,14 +291,15 @@ it("surfaces a provider timeout after a generic sandbox failure and returns to r
   vi.stubEnv("OPENAI_API_KEY", "fake");
   provider.mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
   const token = startSandbox.mock.calls[0][1].models.providers.clawcut.apiKey;
+  let relayStatus;
   run.mockImplementationOnce(async (port) => {
     const response = await fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
       method: "POST",
       headers: { authorization: "Bearer " + token },
       body: "{}",
     });
-    expect(response.status).toBe(502);
-    throw Error("OpenClaw request failed");
+    relayStatus = response.status;
+    return JSON.parse((await response.text()).split("\n")[0].slice(6)).choices[0].delta.content;
   });
   const question = "Summarize this";
   try {
@@ -307,6 +310,8 @@ it("surfaces a provider timeout after a generic sandbox failure and returns to r
         signal: new AbortController().signal,
       }),
     ).rejects.toThrow("OpenAI did not respond within 90 seconds");
+    // A 5xx would make the Gateway retry this finished turn.
+    expect(relayStatus).toBe(200);
     expect(agent.status()).toBe("ready");
   } finally {
     await agent.close();
@@ -410,5 +415,274 @@ it("accepts bounded creative programs or clarifications while rejecting arbitrar
     await expect(send()).rejects.toThrow("valid edit proposal");
   } finally {
     await agent.close();
+  }
+});
+
+// Follows OpenClaw 2026.12.14: retry a 5xx, read 403 as a rejected key and
+// refuse later turns. Provider requests go to a fake loopback server.
+async function gatewayFixture() {
+  const fetchLocal = globalThis.fetch;
+  const { gate, run, provider, controller } = fixture();
+  const agent = createProjectAgent("/project");
+  gate.resolve();
+  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+  vi.stubEnv("OPENAI_API_KEY", "fake");
+  hasChatGPTProfile.mockResolvedValue(true);
+
+  const upstream = { respond: undefined, requests: 0 };
+  const server = createServer((req, res) => {
+    upstream.requests++;
+    req.resume();
+    upstream.respond(res);
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const closed = createServer();
+  await once(closed.listen(0, "127.0.0.1"), "listening");
+  const refused = "http://127.0.0.1:" + closed.address().port;
+  await once(closed.close(), "close");
+  const base = "http://127.0.0.1:" + server.address().port;
+  const target = () => (upstream.refuse ? refused : base);
+  provider.mockImplementation(async (url, options) =>
+    String(url).endsWith("/api/tags")
+      ? Response.json({ models: [{ name: "test" }] })
+      : fetchLocal(target(), options),
+  );
+  chatgpt.mockImplementation(async (_model, _system, _prompt, signal) => {
+    const response = await fetchLocal(target(), { signal });
+    if (!response.ok) {
+      throw Error("private");
+    }
+    return (await response.json()).choices[0].message.content;
+  });
+
+  const config = startSandbox.mock.calls[0][1];
+  const gateway = {
+    disabled: false,
+    statuses: [],
+    before: undefined,
+    after: undefined,
+    answer: undefined,
+  };
+  run.mockImplementation(async (port) => {
+    if (gateway.disabled) {
+      throw Error("OpenClaw request failed");
+    }
+    const relay = "http://127.0.0.1:" + port;
+    const rpc = async (method, params) => {
+      const response = await fetchLocal(relay + "/mcp", {
+        method: "POST",
+        headers: {
+          ...config.mcp.servers.media.headers,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      return (await response.json()).result;
+    };
+    const { tools } = await rpc("tools/list", {});
+    const complete = (path = "/v1/chat/completions", overrides) =>
+      fetchLocal(relay + path, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + config.models.providers.clawcut.apiKey },
+        body: JSON.stringify({
+          tools: tools.map(({ name }) => ({ function: { name: "media__" + name } })),
+        }),
+        ...overrides,
+      });
+    const send = async () => {
+      let response = await complete();
+      gateway.statuses.push(response.status);
+      if (response.status >= 500) {
+        response = await complete();
+        gateway.statuses.push(response.status);
+      }
+      if (response.status === 403) {
+        gateway.disabled = true;
+      }
+      if (!response.ok) {
+        throw Error("OpenClaw request failed");
+      }
+      return JSON.parse((await response.text()).split("\n")[0].slice(6)).choices[0].delta;
+    };
+    await gateway.before?.(complete);
+    let delta = await send();
+    if (delta.tool_calls) {
+      const call = delta.tool_calls[0].function;
+      await rpc("tools/call", {
+        name: call.name.slice("media__".length),
+        arguments: JSON.parse(call.arguments),
+      });
+      delta = await send();
+    }
+    await gateway.after?.(complete);
+    return gateway.answer ?? delta.content;
+  });
+  return {
+    agent,
+    upstream,
+    gateway,
+    controller,
+    ask: (remote, { planner = true, signal = new AbortController().signal } = {}) => {
+      const question = "Summarize this";
+      const options = { question, project: empty("test"), planner, signal };
+      return agent.ask(JSON.stringify({ question }), remote, "test", options);
+    },
+    close: async () => {
+      await agent.close();
+      server.closeAllConnections();
+      await once(server.close(), "close");
+    },
+  };
+}
+const message = (value) => (res) =>
+  res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] }));
+const healthy = message({ answer: "done", edits: [] });
+const status = (code) => (res) => res.writeHead(code).end("private provider detail");
+const failures = {
+  "a refused connection": undefined,
+  "a connection dropped mid-body": (res) => {
+    res.writeHead(200, { "Content-Length": 1000 });
+    res.write('{"choices":');
+    setTimeout(() => res.destroy(), 10);
+  },
+  "HTTP 401": status(401),
+  "HTTP 429": status(429),
+  "HTTP 500": status(500),
+  "a silent provider": () => {},
+};
+const routes = [
+  ["Ollama", false, "Ollama could not complete the request"],
+  ["OpenAI", true, "OpenAI could not complete the request"],
+  [
+    "ChatGPT",
+    "chatgpt",
+    "ChatGPT could not complete the request. Check your connection or sign in",
+  ],
+];
+
+it.each(
+  routes.flatMap(([name, remote, error]) =>
+    Object.keys(failures).flatMap((kind) =>
+      [false, true].map((later) => ({
+        name,
+        remote,
+        error,
+        kind,
+        later,
+        when: later ? "after a tool call" : "on the first step",
+      })),
+    ),
+  ),
+)(
+  "reports $kind from $name $when and answers the next request",
+  async ({ name, remote, error, kind, later }) => {
+    const { agent, upstream, gateway, ask, close } = await gatewayFixture();
+    const timeout = globalThis.setTimeout;
+    // Shorten only the relay deadline. The message still names the real limit.
+    vi.stubGlobal("setTimeout", (fn, ms, ...args) =>
+      timeout(fn, ms === 270_000 || ms === 90_000 ? 100 : ms, ...args),
+    );
+    try {
+      let requests = 0;
+      if (later) {
+        upstream.respond = message({ tool: "media__list_media", arguments: {} });
+        await expect(ask(remote)).resolves.toMatchObject({
+          agentCall: { tool: "media__list_media" },
+        });
+        requests++;
+      }
+      upstream.respond = failures[kind];
+      upstream.refuse = !failures[kind];
+      await expect(ask(remote)).rejects.toThrow(
+        kind === "a silent provider" ? name + " did not respond within" : error,
+      );
+      requests += upstream.refuse ? 0 : 1;
+      expect(upstream.requests).toBe(requests);
+      expect(agent.status()).toBe("ready");
+
+      upstream.refuse = false;
+      upstream.respond = healthy;
+      await expect(ask(remote)).resolves.toEqual({ answer: "done", edits: [] });
+      expect(upstream.requests).toBe(requests + 1);
+      expect(gateway.statuses.every((code) => code === 200)).toBe(true);
+    } finally {
+      await close();
+    }
+  },
+);
+
+it("handles a malformed provider body without disabling the Gateway key", async () => {
+  const { upstream, gateway, ask, close } = await gatewayFixture();
+  try {
+    upstream.respond = (res) => res.end("<html>");
+    // The planner can ask again. A turn without tools has no such step.
+    await expect(ask(false)).resolves.toEqual({ invalidDecision: true });
+    await expect(ask(true)).resolves.toEqual({ invalidDecision: true });
+    await expect(ask("chatgpt")).resolves.toEqual({ invalidDecision: true });
+    await expect(ask(true, { planner: false })).rejects.toThrow("OpenAI could not complete");
+    await expect(ask("chatgpt", { planner: false })).rejects.toThrow("ChatGPT could not complete");
+    upstream.respond = healthy;
+    await expect(ask(false)).resolves.toMatchObject({ answer: "done" });
+    expect(gateway.disabled).toBe(false);
+  } finally {
+    await close();
+  }
+});
+
+it("still refuses invalid requests around a failed turn and never replays it", async () => {
+  const { upstream, gateway, ask, close } = await gatewayFixture();
+  const refuse = async (complete) => {
+    for (const args of [
+      [undefined, { headers: {} }],
+      [undefined, { headers: { Authorization: "Bearer wrong" } }],
+      [undefined, { method: "PUT" }],
+      ["/v1/models"],
+    ]) {
+      codes.push((await complete(...args)).status);
+    }
+  };
+  const codes = [];
+  gateway.before = refuse;
+  gateway.after = async (complete) => {
+    await refuse(complete);
+    codes.push((await complete()).status);
+  };
+  try {
+    upstream.respond = status(500);
+    await expect(ask(false)).rejects.toThrow("Ollama could not complete");
+    expect(codes).toEqual(Array(9).fill(403));
+    expect(upstream.requests).toBe(1);
+  } finally {
+    await close();
+  }
+});
+
+it("never returns an edit the Gateway reports for a failed turn", async () => {
+  const { upstream, gateway, ask, close } = await gatewayFixture();
+  gateway.answer = JSON.stringify({ answer: "Remove", edits: [{ op: "remove", id: "c0" }] });
+  try {
+    upstream.respond = status(500);
+    await expect(ask(false)).rejects.toThrow("Ollama could not complete");
+  } finally {
+    await close();
+  }
+});
+
+it("closes the model response without an answer when the person cancels", async () => {
+  const { upstream, gateway, controller, ask, close } = await gatewayFixture();
+  const stop = new AbortController();
+  const received = Promise.withResolvers();
+  upstream.respond = () => received.resolve();
+  try {
+    const pending = ask(false, { signal: stop.signal });
+    await received.promise;
+    // The Gateway request has no signal, so only the relay can end it.
+    stop.abort();
+    await expect(pending).rejects.not.toThrow("could not complete");
+    expect(gateway.statuses).toEqual([]);
+    expect(controller.signal.aborted).toBe(false);
+  } finally {
+    await close();
   }
 });
