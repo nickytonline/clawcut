@@ -14,18 +14,27 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     folder: "/demo",
     globalAssetsDirectory: "/library",
     domains: [existing],
+    servers: [{ id: "bloodshot", allowed: false, films: [] }],
     approved: false,
   };
   client.setQueryData(["projectSettings", "demo"], initial);
   client.setQueryData(["skills", "demo"], []);
-  const invoke = vi.fn((action: string, data: { domains?: typeof initial.domains }) =>
-    Promise.resolve(
-      action === "skills"
-        ? []
-        : action === "projectSettings"
-          ? initial
-          : { ...initial, approved: true, domains: data.domains },
-    ),
+  const invoke = vi.fn(
+    (action: string, data: { allowed?: boolean; domains?: typeof initial.domains }) =>
+      Promise.resolve(
+        action === "skills"
+          ? []
+          : action === "projectSettings"
+            ? initial
+            : action === "setProjectServer"
+              ? {
+                  ...initial,
+                  servers: [
+                    { id: "bloodshot", allowed: data.allowed, films: data.allowed ? ["demo"] : [] },
+                  ],
+                }
+              : { ...initial, approved: true, domains: data.domains },
+      ),
   );
   vi.stubGlobal("desktop", { invoke });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -88,6 +97,25 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     expect(network).toBeDefined();
     await act(async () => network?.click());
     expect(el.querySelector<HTMLInputElement>("#allowed-domain")?.value).toBe("assets.example.org");
+    await click('[aria-label="Allow Bloodshot"]');
+    expect(invoke).toHaveBeenCalledWith("setProjectServer", {
+      id: "demo",
+      server: "bloodshot",
+      allowed: true,
+    });
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(el.textContent).toContain("Allowed · demo");
+    await click('[aria-label="Revoke Bloodshot"]');
+    expect(invoke).toHaveBeenCalledWith("setProjectServer", {
+      id: "demo",
+      server: "bloodshot",
+      allowed: false,
+    });
+    expect(input.value).toBe("assets.example.org");
     await click('button[type="submit"]');
     const boxes = el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(Array.from(boxes, (box) => box.checked)).toEqual([false, false]);
@@ -108,7 +136,7 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     });
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(el.querySelector('[role="status"]')?.textContent).toBe("Settings saved.");
-    await click('form button.soft[type="button"]');
+    await click('form footer button.soft[type="button"]');
     await click("button.primary");
     expect(invoke).toHaveBeenLastCalledWith("saveProjectSettings", { id: "demo", domains: [] });
   } finally {

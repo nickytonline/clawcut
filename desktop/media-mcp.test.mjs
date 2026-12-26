@@ -362,3 +362,31 @@ it("rejects a cancelled authorization before any work starts", async () => {
     expect(checkNetwork).not.toHaveBeenCalled();
   });
 });
+
+it.each([false, true])(
+  "enforces Bloodshot access during discovery and authorization (allowed %s)",
+  async (allowed) => {
+    const decision = { tool: "media__render_bloodshot", arguments: { film: "demo", frames: 30 } };
+    const media = mediaServer(
+      { project: sample(), question: "Render Bloodshot demo", planner: true },
+      undefined,
+      undefined,
+      allowed ? ["bloodshot"] : [],
+    );
+    await withMediaServer(media, async (call) => {
+      const names = (await call("tools/list", {})).result.tools.map((t) => t.name);
+      expect(names.includes("render_bloodshot")).toBe(allowed);
+      expect(names).toContain("get_editor_state");
+      if (!allowed) {
+        expect(() => media.authorize(decision)).toThrow("unavailable");
+        expect(
+          await call("tools/call", { name: "render_bloodshot", arguments: decision.arguments }),
+        ).toHaveProperty("error");
+        return;
+      }
+      const args = media.authorize(decision);
+      await call("tools/call", { name: "render_bloodshot", arguments: args });
+      expect(media.result).toEqual({ agentCall: decision });
+    });
+  },
+);
