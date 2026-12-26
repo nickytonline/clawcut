@@ -141,9 +141,11 @@ color, cropping, dark frames and flashes. Inspect the video before sign-off.
 
 When a preview or export has more than 50 video clips or more than 50
 clips with sound, Clawcut renders the picture in groups of up to 25 clips
-to reduce memory use. It can also combine adjacent sounds before the final
-mix. These temporary audio files take about 23 MB per minute of combined
-audio and are removed when rendering finishes.
+to reduce memory use. The final encoder takes the picture and up to 24
+audio inputs. Clawcut first combines adjacent sounds. If there are still
+too many inputs, it mixes overlapping sounds in timeline order and restores
+long gaps during the final mix. Temporary audio takes about 23 MB per
+minute of combined audio and is removed when rendering finishes.
 
 ## Playback files
 

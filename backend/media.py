@@ -558,15 +558,14 @@ def compare_clip(root, job):
 # FFmpeg starts threads for every open clip, and rechecks every filter in a
 # graph at each step. Larger edits are split so neither grows with the project.
 CLIPS_PER_PASS = 25
+# The final encoder also takes one input from the picture pipe. Keep this
+# budget independent of how small the worker batches are.
+MAX_AUDIO_INPUTS = 24
 SOUND_PASSES = min(3, os.cpu_count() or 1)
 
 
 def mix_sounds(sounds, folder):
-    """Replace runs of sounds that follow each other with uncompressed mixes.
-
-    Sounds in a run never overlap and keep their order, so adding up the mixes
-    gives exactly the same samples as adding up every sound.
-    """
+    """Prefer non-overlapping runs to preserve the original order of addition."""
     runs = []
     for sound in sounds:
         # Limit temporary silence to the duration of the following sound.
@@ -576,19 +575,41 @@ def mix_sounds(sounds, folder):
         else:
             runs.append([sound])
 
+    # Reserve one input for the picture. With lots of gaps or overlaps the
+    # runs above can be singletons. Batch by timeline position in that case.
+    if len(runs) > MAX_AUDIO_INPUTS:
+        ordered = sorted(sounds, key=lambda sound: sound["start"])
+        runs = [ordered[i:i + CLIPS_PER_PASS] for i in range(0, len(ordered), CLIPS_PER_PASS)]
+
     def mix(number, run):
         if len(run) == 1:
             return run[0]
-        start = run[0]["start"]
+        start = end = run[0]["start"]
         inputs, graph, labels = [], [], []
+        skipped = 0
+        gaps = []
         for sound in run:
-            add_sound(inputs, graph, labels, sound, start)
+            # Pack distant clips together on disk. Restore the missing time
+            # at the exact sample where the next clip begins in the final mix.
+            gap = sound["start"] - end
+            if gap > sound["end"] - sound["start"]:
+                at = 1600 * (end - start - skipped)
+                gaps.append(f"+{1600 * gap}*gte(N,{at})")
+                skipped += gap
+            add_sound(inputs, graph, labels, sound, start + skipped)
+            end = max(end, sound["end"])
         graph.append(f"{''.join(labels)}amix=inputs={len(run)}:duration=longest:normalize=0,"
                      "aformat=channel_layouts=stereo[out]")
         path = folder / f"{number}.wav"
         ff(*inputs, "-filter_complex", ";".join(graph), "-map", "[out]",
            "-c:a", "pcm_f32le", "-rf64", "auto", path)
-        return dict(start=start, end=run[-1]["end"], input=[*safe, "-i", path], filters="anull")
+        filters = "anull"
+        if gaps:
+            # All cuts are multiples of 1,600 samples. Force a packet boundary
+            # there and insert silence at timestamp jumps without stretching.
+            filters = (f"asetnsamples=n=1600:p=0,asetpts='N{''.join(gaps)}',"
+                       "aresample=48000:async=1:min_hard_comp=0")
+        return dict(start=start, end=end, input=[*safe, "-i", path], filters=filters)
 
     pool = ThreadPoolExecutor(SOUND_PASSES)
     try:
@@ -679,7 +700,7 @@ def render(root, plan, folder, preview, fps=30):
                                      "-r", fps, *raw, "pipe:1"] for sources, pictures, _ in passes])
             inputs.extend([*raw, "-video_size", f"{w}x{h}", "-framerate", fps, "-i", "pipe:0"])
             graph.append(f"[0:v]setsar=1,{colors}{':range=pc' if full else ''}[out]")
-            if len(sounds) > CLIPS_PER_PASS:
+            if len(sounds) > min(CLIPS_PER_PASS, MAX_AUDIO_INPUTS):
                 sounds = mix_sounds(sounds, Path(mixes))
         audio = []
         for sound in sounds:

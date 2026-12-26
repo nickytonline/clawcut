@@ -223,6 +223,17 @@ class MediaTest(TestCase):
             self.render_plan(dict(width=320, height=180, duration=60, clips=clips), 25)
         self.assertLessEqual(max(opened), 25)
 
+    def test_sparse_and_overlapping_sounds_match_the_single_pass_export(self):
+        ff("-f", "lavfi", "-i", "sine=f=725:r=44100:d=1", self.root/"media/tone.wav")
+        # An overlap straddles the 25th input. The gaps must survive the premix,
+        # including when the clips arrive in reverse timeline order.
+        clips = [dict(track="clipAudio", kind="audio", path="media/tone.wav", audio=True,
+                      offset=i % 12, start=10 * (i // 2) + i % 2, frames=3, layout="fit", fade=False)
+                 for i in range(51)]
+        plan = dict(width=160, height=90, duration=253, clips=clips[::-1])
+        self.assertTrue(self.render_plan(plan, 100) == self.render_plan(plan, 25),
+                        "Batching changed the timing or mix of the exported audio")
+
     def test_distant_sounds_do_not_write_hours_of_temporary_silence(self):
         from backend.media import mix_sounds
         sounds = [dict(start=i * 108000, end=i * 108000 + 30) for i in range(3)]
