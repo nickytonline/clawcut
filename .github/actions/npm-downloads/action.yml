@@ -1,0 +1,22 @@
+name: Reuse npm downloads
+description: Share npm's content cache across clean installs on the same platform.
+inputs:
+  populate:
+    description: Populate the cache from one app job per OS on pushes to main.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "NPM_CONFIG_CACHE=$RUNNER_TEMP/clawcut-npm" >> "$GITHUB_ENV"
+    # Only cache downloads. Each job still runs npm ci with its own lifecycle settings.
+    - if: inputs.populate == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/clawcut-npm/_cacache
+        key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+    - if: inputs.populate != 'true' || github.event_name != 'push' || github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/clawcut-npm/_cacache
+        key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
