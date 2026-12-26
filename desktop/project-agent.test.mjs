@@ -89,7 +89,12 @@ it("warms once before a question, shares startup and reuses the gateway across t
   const agent = createProjectAgent("/project");
   expect(agent.status()).toBe("starting");
   await vi.waitFor(() => expect(startSandbox).toHaveBeenCalledOnce());
+  const config = startSandbox.mock.calls[0][1];
+  // OpenClaw migrates even a disabled legacy heartbeat on every fresh sandbox.
+  expect(config.agents.defaults).not.toHaveProperty("heartbeat");
+  expect(config.cron.enabled).toBe(false);
   const first = ask(agent);
+  expect(run).not.toHaveBeenCalled();
   expect(provider).not.toHaveBeenCalled();
   gate.resolve();
   expect(await first).toMatchObject({ answer: "answer" });
@@ -101,6 +106,19 @@ it("warms once before a question, shares startup and reuses the gateway across t
   await agent.close();
   expect(close).toHaveBeenCalledOnce();
   await expect(ask(agent)).rejects.toThrow("closed");
+});
+it("keeps the agent unavailable if a live gateway answers without discovering tools", async () => {
+  const { gate, run, provider, close } = fixture();
+  const agent = createProjectAgent("/project");
+  await vi.waitFor(() => expect(startSandbox).toHaveBeenCalledOnce());
+  run.mockReset().mockResolvedValue(JSON.stringify({ answer: "ready", edits: [] }));
+  const first = ask(agent);
+  gate.resolve();
+  await expect(first).rejects.toThrow("MCP discovery failed");
+  expect(agent.status()).toBe("unavailable");
+  expect(provider).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+  await agent.close();
 });
 it("withdraws a queued question without aborting startup or calling a provider", async () => {
   const { gate, provider } = fixture();
