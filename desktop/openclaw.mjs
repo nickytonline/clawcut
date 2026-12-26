@@ -367,7 +367,10 @@ function relay(request, remote, token, localModel, broker, signal, log) {
         !media.discovered ||
         !allowedTools.every((name) => request.tools?.some((t) => t.function?.name === name))
       ) {
-        throw Error("Missing Clawcut MCP tool");
+        throw Object.assign(
+          Error("The agent could not connect to Clawcut's editing tools. Try again."),
+          { toolsMissing: true },
+        );
       }
     } else {
       req.resume();
@@ -786,12 +789,14 @@ export function createProjectAgent(root, log, domains = []) {
   }
 
   function start() {
-    if (runtime) {
-      send("retry");
-      cleanup = Promise.all([cleanup, runtime.sandbox?.close()]).then(() => {});
-    }
+    const previous = runtime;
     const current = { token: randomUUID(), mediaToken: randomUUID(), log };
+    // Replace the runtime first. Closing a live sandbox reports a failure for it.
     runtime = current;
+    if (previous) {
+      send("retry");
+      cleanup = Promise.all([cleanup, previous.sandbox?.close()]).then(() => {});
+    }
     current.ready = warm(current).catch(
       /** @param {unknown} error */ (error) => {
         current.error = error;
@@ -803,7 +808,7 @@ export function createProjectAgent(root, log, domains = []) {
     );
   }
   start();
-  return {
+  const agent = {
     status,
     setSkills(items) {
       skills = items;
@@ -822,7 +827,7 @@ export function createProjectAgent(root, log, domains = []) {
       }
       return runtime.sandbox.web(events, url, asset, signal);
     },
-    async ask(prompt, remote, localModel, options) {
+    async ask(prompt, remote, localModel, options, retried = false) {
       const { signal } = options;
       signal.throwIfAborted();
       if (status() === "closed") {
@@ -877,6 +882,13 @@ export function createProjectAgent(root, log, domains = []) {
           events,
         );
         return await turn(current, media, signal, request, remote, localModel, events);
+      } catch (error) {
+        if (!error.toolsMissing || retried || signal.aborted || current !== runtime) {
+          throw error;
+        }
+        // This Gateway can refuse a failed MCP server for 30 seconds or more.
+        // No prompt has left the host, so ask once more through a fresh one.
+        send("failed");
       } finally {
         if (current === runtime && status() === "thinking") {
           send("done");
@@ -886,10 +898,12 @@ export function createProjectAgent(root, log, domains = []) {
           start();
         }
       }
+      return agent.ask(prompt, remote, localModel, options, true);
     },
     async close() {
       send("close");
       await Promise.all([cleanup, runtime.sandbox?.close()]);
     },
   };
+  return agent;
 }

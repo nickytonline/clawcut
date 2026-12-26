@@ -37,7 +37,16 @@ export const modelRelay = createMachine(
               }),
             },
           ],
-          onError: [invalidResponse, "failed"],
+          onError: [
+            invalidResponse,
+            {
+              // No prompt has left the host, so the caller can safely start again.
+              guard: ({ event }) => event.error?.toolsMissing === true,
+              target: "failed",
+              actions: assign({ failure: ({ event }) => event.error }),
+            },
+            "failed",
+          ],
         },
       },
       requesting: {

@@ -473,7 +473,6 @@ async function gatewayFixture() {
     return (await response.json()).choices[0].message.content;
   });
 
-  const config = startSandbox.mock.calls[0][1];
   const gateway = {
     disabled: false,
     statuses: [],
@@ -485,6 +484,7 @@ async function gatewayFixture() {
     if (gateway.disabled) {
       throw Error("OpenClaw request failed");
     }
+    const config = startSandbox.mock.lastCall[1];
     const relay = "http://127.0.0.1:" + port;
     const rpc = async (method, params) => {
       const response = await fetchLocal(relay + "/mcp", {
@@ -624,6 +624,51 @@ it.each(
       await expect(ask(remote)).resolves.toEqual({ answer: "done", edits: [] });
       expect(upstream.requests).toBe(requests + 1);
       expect(gateway.statuses.every((code) => code === 200)).toBe(true);
+    } finally {
+      await close();
+    }
+  },
+);
+
+// Closing the replaced sandbox must not mark the new one as failed.
+const replaceSandbox = () => {
+  const { run } = startSandbox.mock.results.at(-1).value;
+  const controller = new AbortController();
+  startSandbox.mockImplementationOnce(() => ({
+    run,
+    ready: Promise.resolve(),
+    signal: controller.signal,
+    setSkills: vi.fn(),
+    close: vi.fn(async () => controller.abort()),
+  }));
+};
+// The Gateway leaves out a server's tools while it cannot reach it.
+const withoutTools = (complete) =>
+  complete("/v1/chat/completions", { body: JSON.stringify({ tools: [] }) }).then(() => {
+    throw Error("OpenClaw request failed");
+  });
+it.each(routes)(
+  "reconnects missing editing tools once before %s gets a prompt",
+  async (_n, remote) => {
+    const { upstream, gateway, ask, close } = await gatewayFixture();
+    try {
+      upstream.respond = healthy;
+      gateway.before = async (complete) => {
+        gateway.before = undefined;
+        await withoutTools(complete);
+      };
+      replaceSandbox();
+      const starts = startSandbox.mock.calls.length;
+      await expect(ask(remote)).resolves.toEqual({ answer: "done", edits: [] });
+      expect(startSandbox).toHaveBeenCalledTimes(starts + 1);
+      expect(upstream.requests).toBe(1);
+
+      // A second failure is reported. It never restarts in a loop.
+      gateway.before = withoutTools;
+      replaceSandbox();
+      await expect(ask(remote)).rejects.toThrow("could not connect to Clawcut's editing tools");
+      expect(startSandbox).toHaveBeenCalledTimes(starts + 2);
+      expect(upstream.requests).toBe(1);
     } finally {
       await close();
     }
