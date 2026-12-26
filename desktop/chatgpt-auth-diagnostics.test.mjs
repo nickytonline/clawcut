@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vite-plus/test";
+import { profileLauncher } from "./subscriptions.mjs";
 
 it.runIf(process.platform === "darwin").each(["chatgpt", "copilot"])(
   "pins %s sign-in and its children to the mise Node even when another node is first",
@@ -40,6 +41,40 @@ it.runIf(process.platform === "darwin").each(["chatgpt", "copilot"])(
       expect(result.stdout.trim()).toBe(
         `${process.execPath} ${key === "chatgpt" ? "debug" : "info"} --${key}-only\n${process.execPath}`,
       );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+it.runIf(process.platform === "darwin")(
+  "keeps Copilot device setup in the editor home when Terminal opens a fresh login shell",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cc login ' & "));
+    const home = path.join(directory, "isolated $HOME");
+    const desktop = path.join(directory, "desktop");
+    try {
+      await mkdir(home);
+      await mkdir(desktop);
+      for (const file of ["connect-copilot.command", "connect-subscription.command"]) {
+        await copyFile(new URL("./" + file, import.meta.url), path.join(desktop, file));
+      }
+      await writeFile(
+        path.join(desktop, "install-openclaw.mjs"),
+        'import { homedir } from "node:os"; console.log(homedir(), process.argv[2]);',
+      );
+      await writeFile(path.join(directory, ".zlogin"), 'export PATH="$HOME:/usr/bin:/bin"\n');
+      await writeFile(path.join(directory, "mise"), '#!/bin/sh\necho "$PINNED_NODE"\n', {
+        mode: 0o755,
+      });
+      const launcher = await profileLauncher(path.join(desktop, "connect-copilot.command"), home);
+      const result = spawnSync(launcher, [], {
+        env: { HOME: directory, ZDOTDIR: directory, PINNED_NODE: process.execPath },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe((await realpath(home)) + " --copilot-only");
+      await expect(readFile(launcher)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

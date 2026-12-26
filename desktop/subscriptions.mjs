@@ -12,6 +12,23 @@ import { z } from "zod";
 export const version = "2026.12.14";
 export const runtime = path.resolve(import.meta.dirname, "../.clawcut/runtime/npm-" + version);
 export const cli = path.join(runtime, "node_modules/openclaw/openclaw.mjs");
+
+// Launch Services starts a fresh login shell. Give an isolated development
+// instance a private launcher so Terminal can find the same provider home.
+// Keep paths out of shell source, including spaces and metacharacters.
+export async function profileLauncher(script, userHome = homedir()) {
+  const dir = await fs.mkdtemp(path.join(userHome, ".clawcut-login-"));
+  const launcher = path.join(dir, path.basename(script));
+  try {
+    await fs.writeFile(path.join(dir, "target"), script, { mode: 0o600 });
+    await fs.copyFile(new URL("./connect-profile.command", import.meta.url), launcher);
+    return launcher;
+  } catch (error) {
+    await fs.rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export const subscriptions = {
   chatgpt: createSubscription({
     key: "chatgpt",

@@ -12,12 +12,12 @@ import { whisperEngine } from "./transcript-engine.mjs";
 import { transcriptUpdates } from "./transcript-updates.mjs";
 import { readMetadata } from "./read-metadata.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
-import { subscriptions } from "./subscriptions.mjs";
+import { profileLauncher, subscriptions } from "./subscriptions.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { localExtraction, audioProposal } from "../out/audio.js";
 import { extractAudio, audioStreams } from "./extract-audio.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
@@ -1574,6 +1574,7 @@ async function request(event, action, data) {
     case "connectChatGPT": {
       const plan = action === "connectCopilot" ? subscriptions.copilot : subscriptions.chatgpt;
       const setup = "Run npm run setup:" + plan.key + " from a terminal in Clawcut.";
+      const isolated = development && process.env.CLAWCUT_DEV_PROFILE;
       // Launch Services opens a separate shell which does not inherit Electron's environment.
       const script = path.join(
         import.meta.dirname,
@@ -1586,7 +1587,8 @@ async function request(event, action, data) {
       if (
         process.platform !== "darwin" ||
         (await fs.realpath(script)) !== script ||
-        script.startsWith(s.root + path.sep)
+        script.startsWith(s.root + path.sep) ||
+        (isolated && (homedir() === s.root || homedir().startsWith(s.root + path.sep)))
       ) {
         throw Error(setup);
       }
@@ -1605,9 +1607,13 @@ async function request(event, action, data) {
       if (consent.response !== 1 || session !== s) {
         return null;
       }
+      const launcher = isolated ? await profileLauncher(script) : script;
       plan.forgetProfile();
       const since = Date.now();
-      if (await shell.openPath(script)) {
+      if (await shell.openPath(launcher)) {
+        if (isolated) {
+          await fs.rm(path.dirname(launcher), { recursive: true, force: true });
+        }
         throw Error(setup);
       }
       return since;
