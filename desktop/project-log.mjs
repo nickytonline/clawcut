@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import pino from "pino";
+import { createActor, waitFor } from "xstate";
+import { denialWait, endedProcess, guestPid, reportPid } from "./denial-wait.mjs";
 import { imageData, downloadResult, downloadScript, imageLimit } from "./image-import.mjs";
 import { domainName } from "../out/domains.js";
 
@@ -179,6 +181,10 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
   lines.on("line", (line) => {
     const decision = stream.append(line);
     if (!decision) {
+      const pid = pending && endedProcess(line, pending.started);
+      if (pid) {
+        pending.wait.send({ type: "LOGGED_END", pid });
+      }
       return;
     }
     if (matchesDomainCheck(line, decision, named)) {
@@ -194,7 +200,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         "warn",
       );
       if (pending?.target === named.domain) {
-        pending.resolve(true);
+        pending.wait.send({ type: "DENIED" });
       }
       return;
     }
@@ -207,7 +213,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       "warn",
     );
     if (check && pending?.target === decision.target) {
-      pending.resolve(true);
+      pending.wait.send({ type: "DENIED" });
     }
   });
   monitor.on("error", () => monitor.kill());
@@ -216,7 +222,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     if (!signal.aborted) {
       log.record("OpenShell", "logs.stopped", "Policy log stream unavailable", { sandbox }, "warn");
     }
-    pending?.resolve(false);
+    pending?.wait.send({ type: "STOP" });
   });
   signal.addEventListener("abort", () => monitor.kill(), { once: true });
   return async (events = log, requested, url, web) => {
@@ -229,13 +235,14 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     const target =
       domain ?? "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
     const fields = domain ? { sandbox } : { sandbox, target };
+    const started = Date.now();
     if (domain) {
-      named = { events, domain, web: !!web, image: !!url, started: Date.now() };
+      named = { events, domain, web: !!web, image: !!url, started };
     }
-    pending = { target, ...Promise.withResolvers() };
     const timeout = url ? 16_000 : 8000;
-    const timer = setTimeout(() => pending?.resolve(false), timeout);
-    const cancel = () => pending?.resolve(false);
+    const wait = createActor(denialWait, { input: { timeout } }).start();
+    pending = { target, started, wait };
+    const cancel = () => wait.send({ type: "STOP" });
     operation.addEventListener("abort", cancel, { once: true });
     try {
       events.record(
@@ -268,9 +275,10 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
           "/usr/local/bin/node",
           "-e",
           ...(url
-            ? [web ? webScript : downloadScript]
+            ? [reportPid + (web ? webScript : downloadScript)]
             : [
-                'fetch("https://"+process.argv[1]+"/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})',
+                reportPid +
+                  'fetch("https://"+process.argv[1]+"/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})',
                 target,
               ]),
         ],
@@ -286,7 +294,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
           .on("error", () => {})
           .end(web ? JSON.stringify({ href: url.href, asset: web.asset }) : url.href);
       }
-      const { stdout } = await execution;
+      const { stdout, stderr } = await execution;
       if (url && stdout.trim()) {
         const result = (web ? webResult : downloadResult).parse(JSON.parse(stdout));
         if (web) {
@@ -316,15 +324,17 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         );
         return status;
       }
-      if (await pending.promise) {
+      wait.send({ type: "EXITED", pid: guestPid(stderr) });
+      const settled = await waitFor(wait, (snapshot) => snapshot.hasTag("settled"));
+      if (settled.matches("denied")) {
         return target;
       }
     } catch {
       operation.throwIfAborted();
     } finally {
       operation.removeEventListener("abort", cancel);
-      clearTimeout(timer);
       pending = undefined;
+      wait.stop();
     }
     events.record(
       "Clawcut",
