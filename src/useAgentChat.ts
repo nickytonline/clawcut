@@ -456,7 +456,7 @@ export function useAgentChat(panel: AgentProps) {
     chat: activeChat,
     inProgress,
     proposal: proposal?.request,
-    site: session.site?.token,
+    network: session.permissionToken,
     error,
   });
   function switchChat(chat: string) {

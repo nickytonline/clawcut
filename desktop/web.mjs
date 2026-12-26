@@ -10,7 +10,7 @@ import { publicAddressRequired } from "./public-destinations.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
 import { z } from "zod";
 import { domainName, searchHost, webSources } from "../out/domains.js";
-import { projectNetwork } from "./project-network.mjs";
+import { checkedNetwork, networkGrants, NetworkError, permits } from "./network-grants.mjs";
 
 // Only errors constructed here may cross the local MCP socket.
 export class WebError extends Error {}
@@ -116,11 +116,6 @@ export function publicURL(raw, base) {
     return url;
   }
 }
-function permits(domains, host) {
-  return domains.some(
-    (rule) => rule.host === host || (rule.includeSubdomains && host.endsWith("." + rule.host)),
-  );
-}
 const audio = /\.(?:wav|m4a|mp3|aac|flac|ogg)$/i;
 const video = /\.(?:mp4|m4v|mov|webm|mkv|avi)$/i;
 function mediaKind(path) {
@@ -200,7 +195,7 @@ export function pageResult(doc, url, domains, name, site) {
     const row = {
       url: target.href,
       label: clean(item.label).slice(0, 160),
-      allowed: !!site || permits(domains, target.hostname),
+      allowed: !!site || permits(domains, target),
     };
     const kind = !search && (item.kind || mediaKind(target.pathname));
     if (kind && assets.length < 40) {
@@ -265,15 +260,8 @@ export function projectWeb(active, userData, worker, resolve, verify = verifySit
           throw new WebError("Use a public HTTPS address without credentials or a custom port.");
         }
         check();
-        const { domains, approved } = await projectNetwork(session.root, userData());
+        const domains = await checkedNetwork(session, userData());
         check();
-        if (
-          !approved ||
-          !session.network.approved ||
-          JSON.stringify(domains) !== JSON.stringify(session.network.domains)
-        ) {
-          throw new WebError("Review changed network permissions in Agent Settings → Network.");
-        }
         const site = direct?.origin === url.origin ? await resolveSite(url, resolve) : undefined;
         check();
         if (!site && !publicURL(url.href)) {
@@ -281,7 +269,11 @@ export function projectWeb(active, userData, worker, resolve, verify = verifySit
             "Request blocked. Use a public HTTPS site or a private server on your network.",
           );
         }
-        if (!site && !permits(domains, url.hostname)) {
+        // Only the built-in Agent may prompt or use temporary grants. Local
+        // MCP callers keep their existing persisted-only review boundary.
+        const grants = turn?.agent && networkGrants(session);
+        const allowed = permits(domains, url) || (grants && permits(grants.rules, url));
+        if (!allowed && !grants) {
           events.record(
             "Broker",
             "tool.denied",
@@ -295,12 +287,9 @@ export function projectWeb(active, userData, worker, resolve, verify = verifySit
               ". Allow it in Agent Settings → Network, save and retry.",
           );
         }
-        if (agent.status() !== "ready") {
+        if (!turn?.fetch && agent.status() !== "ready") {
           throw new WebError("Wait for the Agent to be ready, then try again.");
         }
-        events.record("Broker", "tool.called", "Requesting web content through OpenShell", {
-          operation: name,
-        });
         let result;
         if (site) {
           siteEndpoint(url, site);
@@ -313,9 +302,31 @@ export function projectWeb(active, userData, worker, resolve, verify = verifySit
             events,
           });
           check();
-          result = await agent.site(events, url, asset, signal, site, domains, []);
+          result = await agent.site(events, url, asset, signal, site, domains, grants.rules);
         } else {
-          result = await agent.web(events, url, asset, signal);
+          const fetch = async () => {
+            check();
+            if (!allowed) {
+              await checkedNetwork(session, userData());
+              check();
+            }
+            events.record("Broker", "tool.called", "Requesting web content through OpenShell", {
+              operation: name,
+            });
+            return turn?.fetch ? turn.fetch(url) : agent.web(events, url, asset, signal);
+          };
+          result = allowed
+            ? await fetch()
+            : await grants.request(url, turn.method ?? "GET", {
+                signal,
+                check,
+                userData: userData(),
+                fetch,
+              });
+          check();
+          if (turn?.fetch && !result?.location) {
+            return result;
+          }
         }
         check();
         if (site && (!result || result.error === "non-public")) {
@@ -368,7 +379,13 @@ export function projectWeb(active, userData, worker, resolve, verify = verifySit
           signal,
         );
         check();
-        return pageResult(doc, url, domains, name, site);
+        return pageResult(
+          doc,
+          url,
+          [...session.network.domains, ...(grants?.rules ?? [])],
+          name,
+          site,
+        );
       }
       throw new WebError("Too many redirects. Supply the final HTTPS address.");
     } catch (error) {
@@ -378,6 +395,9 @@ export function projectWeb(active, userData, worker, resolve, verify = verifySit
       }
       if (error instanceof WebError) {
         throw error;
+      }
+      if (error instanceof NetworkError) {
+        throw new WebError(error.message);
       }
       throw new WebError("Could not finish this web request. Check the Agent and try again.");
     } finally {

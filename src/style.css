@@ -1713,9 +1713,12 @@ dialog:has(.project-settings) {
 .project-settings fieldset > label {
   margin-bottom: 6px;
 }
-.project-settings #allowed-domain {
-  margin: 0;
+.project-settings .network-rule label {
+  margin-bottom: 0;
   min-width: 0;
+}
+.project-settings .network-rule button {
+  height: 38px;
 }
 .project-settings button {
   min-height: 34px;

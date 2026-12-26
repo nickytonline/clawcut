@@ -2256,6 +2256,114 @@ it("targets the clicked clip and frame, and opens the keyboard menu at the playh
   }
 });
 
+it("recovers an inline approval, resets the scope on redirects and binds choices to each prompt", async () => {
+  const { sample } = await import("./sample");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const prompts = ["images", "archive", "assets", "documents", "encoded"].map((host, index) => ({
+    token: crypto.randomUUID(),
+    url: "https://" + host + ".example.org/demo/" + (index === 4 ? "%28file%29" : "file?version=1"),
+    ...(index === 4 ? { sessionHostOnly: true } : { pathPrefix: "/demo" }),
+    method: index === 0 ? "HEAD" : "GET",
+  }));
+  let step = 0;
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "open":
+        return { id: "demo", project: sample() };
+      case "settings":
+        return preferences;
+      case "agentStatus":
+        return prompts[step]
+          ? { request: "pending", label: "Read", network: prompts[step] }
+          : "ready";
+      case "decideNetworkGrant":
+        step++;
+        return;
+      case "conversation":
+      case "reports":
+      case "skills":
+      case "models":
+        return [];
+      default:
+        return null;
+    }
+  });
+  let dispatch: (action: string) => void = vi.fn();
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (fn: typeof dispatch) => {
+      dispatch = fn;
+      return () => {};
+    },
+  });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const client = createDesktopQueryClient();
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => dispatch("open"));
+    await settle();
+    const panel = () => el.querySelector('[aria-label="Network permission"]');
+    expect(panel()?.textContent).toContain("HEAD");
+    expect(panel()?.textContent).toContain("Clawcut sends this exact query");
+    expect(panel()?.textContent).toContain("/demo/file");
+    expect(panel()?.querySelector("button.primary")?.textContent).toBe("Allow this URL once");
+    for (const [label, choice, wholeHost] of [
+      ["Allow this URL once", "once", false],
+      ["Allow for this session", "session", true],
+      ["Always allow for this project", "project", false],
+      ["Deny", "deny", false],
+    ] as const) {
+      const { token, url } = prompts[step];
+      expect(panel()?.textContent).toContain(url);
+      const checkbox = panel()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(checkbox.checked).toBe(false);
+      if (wholeHost) {
+        await act(async () => checkbox.click());
+        expect(panel()?.textContent).toContain("All paths on archive.example.org");
+      }
+      const button = Array.from(panel()!.querySelectorAll("button")).find(
+        (b) => b.textContent === label,
+      )!;
+      await act(async () => button.click());
+      expect(invoke).toHaveBeenCalledWith("decideNetworkGrant", {
+        id: "demo",
+        token,
+        choice,
+        wholeHost,
+      });
+    }
+    const buttons = Array.from(panel()!.querySelectorAll("button"));
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Deny",
+      "Allow all paths for this session",
+    ]);
+    expect(panel()?.textContent).toContain("every path on encoded.example.org");
+    await act(async () => buttons[1].click());
+    expect(invoke).toHaveBeenCalledWith("decideNetworkGrant", {
+      id: "demo",
+      token: prompts[4].token,
+      choice: "session",
+      wholeHost: true,
+    });
+    expect(panel()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    pause.mockRestore();
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("restores the chosen model, recovers a busy request and reviews an asset from the picker or drop", async () => {
   const { sample } = await import("./sample");
   const project = sample();
