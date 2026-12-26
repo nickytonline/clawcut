@@ -107,7 +107,10 @@ it("resumes at the first pending cut and returns to the timeline when advancing 
   const clock = new SimulatedClock();
   const review = createActor(cutReview, {
     clock,
-    input: { count: 4, initialIndex: 1, timeline: true },
+    input: {
+      timeline: ["first", "second", "third", "fourth"].map((key) => ({ key, skipped: 30 })),
+      reviewed: new Set(["first"]),
+    },
   }).start();
   expect(review.getSnapshot().context.index).toBe(1);
   review.send({ type: "MODE", mode: "Removed only" });
@@ -118,6 +121,50 @@ it("resumes at the first pending cut and returns to the timeline when advancing 
   review.send({ type: "MODE", mode: "Removed only" });
   review.send({ type: "GO", index: 1 });
   expect(review.getSnapshot().context.mode).toBe("Proposed");
+  review.stop();
+});
+
+it("guards timeline playback and moves between unreviewed joins without changing the cut", () => {
+  const saved: Array<Array<string>> = [];
+  const review = createActor(
+    cutReview.provide({
+      actions: { saveProgress: ({ context }) => saved.push([...context.reviewed]) },
+    }),
+    {
+      input: {
+        timeline: [
+          { key: "split", skipped: 0 },
+          { key: "trim", skipped: 60 },
+          { key: "last", skipped: 3 },
+        ],
+        reviewed: new Set(["gone", "trim"]),
+      },
+    },
+  ).start();
+  const state = () => review.getSnapshot();
+  expect(state().context.reviewed).toEqual(new Set(["trim"]));
+  for (const event of [
+    { type: "SELECT", index: 0, included: false },
+    { type: "SELECT_ALL", included: true },
+    { type: "DECIDE", choice: "Keep" },
+    { type: "MODE", mode: "Original" },
+    { type: "MODE", mode: "Removed only" },
+    { type: "REQUEST_CLOSE" },
+  ] as const) {
+    expect(state().can(event)).toBe(false);
+  }
+  review.send({ type: "NEXT_UNREVIEWED" });
+  expect(state().context.index).toBe(2);
+  review.send({ type: "MODE", mode: "Removed only" });
+  review.send({ type: "MARK" });
+  expect(saved).toEqual([["trim", "last"]]);
+  review.send({ type: "NEXT_UNREVIEWED" });
+  expect(state().context).toMatchObject({ index: 0, mode: "Proposed" });
+  expect(state().can({ type: "NEXT_UNREVIEWED" })).toBe(false);
+  review.send({ type: "MARK" });
+  expect(state().context.reviewed.size).toBe(3);
+  review.send({ type: "MARK" });
+  expect(state().context.reviewed.size).toBe(2);
   review.stop();
 });
 

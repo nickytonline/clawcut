@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
 import { Play, LocateFixed, CircleCheck } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { z } from "zod";
 import { time, fps } from "./model";
 import { timelineExample, restoreFootage } from "./timeline-cuts";
@@ -61,25 +61,30 @@ function TimelineList({
   initial,
 }: Props & { storageKey?: string; initial: Set<string> }) {
   const { cuts, preview, p, show, select } = workspace;
-  const [reviewed, setReviewed] = useState(initial);
-  const [state, send] = useMachine(cutReview, {
-    input: {
-      count: cuts.length,
-      timeline: true,
-      initialIndex: Math.max(
-        0,
-        cuts.findIndex((c) => !initial.has(c.key)),
-      ),
-    },
-  });
-  const { index, auto, mode } = state.context;
+  const [state, send] = useMachine(
+    cutReview.provide({
+      actions: {
+        saveProgress: ({ context }) => {
+          if (storageKey) {
+            try {
+              localStorage.setItem(storageKey, JSON.stringify([...context.reviewed]));
+            } catch {
+              workspace.fail(
+                "Couldn’t save review progress on this device. Your timeline is unchanged.",
+              );
+            }
+          }
+        },
+      },
+    }),
+    { input: { timeline: cuts, reviewed: initial } },
+  );
+  const { index, auto, mode, reviewed } = state.context;
   const current = cuts[index];
   const example = useMemo(
     () => timelineExample(preview.plan, current, mode === "Removed only"),
     [preview.plan, current, mode],
   );
-  const remaining = cuts.filter((c) => !reviewed.has(c.key));
-  const next = remaining.find((c) => c.at > current.at) ?? remaining[0];
   const region = useRef<HTMLDivElement>(null);
   const active = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLButtonElement>(null);
@@ -90,22 +95,6 @@ function TimelineList({
     const options = { block: "nearest", container: "nearest" } as const;
     active.current?.scrollIntoView?.(options);
   }, [index]);
-  function mark(cut: TimelineCut, checked: boolean) {
-    const changed = new Set(cuts.flatMap((c) => (reviewed.has(c.key) ? [c.key] : [])));
-    if (checked) {
-      changed.add(cut.key);
-    } else {
-      changed.delete(cut.key);
-    }
-    setReviewed(changed);
-    if (storageKey) {
-      try {
-        localStorage.setItem(storageKey, JSON.stringify([...changed]));
-      } catch {
-        workspace.fail("Couldn’t save review progress on this device. Your timeline is unchanged.");
-      }
-    }
-  }
   function jump() {
     select(current.clipId);
     preview.seek(Math.min(current.at, preview.duration - 1));
@@ -141,7 +130,7 @@ function TimelineList({
           <button
             type="button"
             className="soft mark-reviewed"
-            onClick={() => mark(current, !reviewed.has(current.key))}
+            onClick={() => send({ type: "MARK" })}
           >
             <CircleCheck />
             {reviewed.has(current.key) ? "Mark unreviewed" : "Mark reviewed"}
@@ -160,13 +149,13 @@ function TimelineList({
         <div className="cut-heading">
           <div className="row">
             <strong role="status">
-              {cuts.length - remaining.length} of {cuts.length} reviewed
+              {reviewed.size} of {cuts.length} reviewed
             </strong>
             <button
               type="button"
               className="cut-restore"
-              disabled={!next || next === current}
-              onClick={() => send({ type: "GO", index: cuts.indexOf(next) })}
+              disabled={!state.can({ type: "NEXT_UNREVIEWED" })}
+              onClick={() => send({ type: "NEXT_UNREVIEWED" })}
             >
               Next unreviewed
             </button>

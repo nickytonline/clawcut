@@ -13,9 +13,12 @@ export function decisionFor(choice?: Choice): Decision | undefined {
   }
   return !choice.included ? "Keep" : choice.shorten ? "Shorten" : "Cut";
 }
+type Join = { key: string; skipped: number };
+type ReviewInput = { count: number } | { timeline: Array<Join>; reviewed: ReadonlySet<string> };
 type Context = {
   batchId: string;
-  timeline: boolean;
+  timeline?: Array<Join>;
+  reviewed: ReadonlySet<string>;
   count: number;
   index: number;
   mode: Mode;
@@ -32,35 +35,76 @@ type Event =
   | { type: "MODE"; mode: Mode }
   | { type: "DECIDE"; choice: Decision; index?: number }
   | { type: "STOP"; playback: number; ended: boolean }
+  | { type: "MARK" | "NEXT_UNREVIEWED" }
   | { type: "REQUEST_CLOSE" | "KEEP_REVIEWING" | "LEAVE" }
   | { type: "TOGGLE" | "ALL" | "AUTO" | "REPLAY" };
+
+function nextUnreviewed({ timeline, index, reviewed }: Context) {
+  if (timeline) {
+    for (let step = 1; step < timeline.length; step++) {
+      const next = (index + step) % timeline.length;
+      if (!reviewed.has(timeline[next].key)) {
+        return next;
+      }
+    }
+  }
+  return -1;
+}
+
+function canCompare({ timeline }: Context, index: number, mode?: Mode) {
+  return (
+    !timeline ||
+    !mode ||
+    mode === "Proposed" ||
+    (mode === "Removed only" && timeline[index]?.skipped > 0)
+  );
+}
 
 // A completed example can advance, but comparing the original always waits.
 // A new playback ID discards callbacks from a previous example or comparison.
 export const cutReview = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
   types: {} as {
-    input: { count: number; initialIndex?: number; timeline?: boolean };
+    input: ReviewInput;
     context: Context;
     events: Event;
   },
   actions: {
     leave: () => {},
+    saveProgress: () => {},
     restart: assign({ playback: ({ context }) => context.playback + 1 }),
     toggleAuto: assign({ auto: ({ context }) => !context.auto }),
   },
 }).createMachine({
   initial: "transport",
-  context: ({ input }) => ({
-    batchId: uid(),
-    count: input.count,
-    timeline: !!input.timeline,
-    index: input.initialIndex ?? 0,
-    choices: Array.from({ length: input.count }, () => undefined),
-    mode: "Proposed",
-    auto: false,
-    playback: 0,
-  }),
+  context: ({ input }) => {
+    const timeline = "timeline" in input ? input.timeline : undefined;
+    const reviewed = new Set<string>();
+    if ("timeline" in input) {
+      for (const { key } of input.timeline) {
+        if (input.reviewed.has(key)) {
+          reviewed.add(key);
+        }
+      }
+    }
+    const count = "count" in input ? input.count : input.timeline.length;
+    return {
+      batchId: uid(),
+      count,
+      timeline,
+      reviewed,
+      index: timeline
+        ? Math.max(
+            0,
+            timeline.findIndex((c) => !reviewed.has(c.key)),
+          )
+        : 0,
+      choices: Array.from({ length: count }, () => undefined),
+      mode: "Proposed",
+      auto: false,
+      playback: 0,
+    };
+  },
   states: {
     confirmingExit: {
       // Invalidate any MCP approval in flight, even if the editor stays open.
@@ -74,14 +118,41 @@ export const cutReview = setup({
     transport: {
       initial: "paused",
       on: {
-        REQUEST_CLOSE: "confirmingExit",
+        REQUEST_CLOSE: { guard: ({ context }) => !context.timeline, target: "confirmingExit" },
+        MARK: {
+          guard: ({ context }) => !!context.timeline?.[context.index],
+          actions: [
+            assign({
+              reviewed: ({ context }) => {
+                const key = context.timeline?.[context.index].key;
+                const marked = new Set(context.reviewed);
+                if (key && !marked.delete(key)) {
+                  marked.add(key);
+                }
+                return marked;
+              },
+            }),
+            "saveProgress",
+          ],
+        },
+        NEXT_UNREVIEWED: {
+          guard: ({ context }) => nextUnreviewed(context) >= 0,
+          target: ".playing",
+          actions: [
+            assign({ index: ({ context }) => nextUnreviewed(context), mode: "Proposed" }),
+            "restart",
+          ],
+        },
         ALL: {
           target: ".playing",
           actions: [assign({ index: 0, auto: true, mode: "Proposed" }), "restart"],
         },
         SELECT: {
           guard: ({ context, event }) =>
-            Number.isInteger(event.index) && event.index >= 0 && event.index < context.count,
+            !context.timeline &&
+            Number.isInteger(event.index) &&
+            event.index >= 0 &&
+            event.index < context.count,
           actions: assign(({ context, event }) => ({
             batchId: uid(),
             choices: context.choices.with(event.index, {
@@ -91,6 +162,7 @@ export const cutReview = setup({
           })),
         },
         SELECT_ALL: {
+          guard: ({ context }) => !context.timeline,
           actions: assign(({ context, event }) => ({
             batchId: uid(),
             previous: context.previous ?? context.choices,
@@ -110,7 +182,10 @@ export const cutReview = setup({
         },
         GO: {
           guard: ({ context, event }) =>
-            Number.isInteger(event.index) && event.index >= 0 && event.index < context.count,
+            Number.isInteger(event.index) &&
+            event.index >= 0 &&
+            event.index < context.count &&
+            canCompare(context, event.index, event.mode),
           target: ".playing",
           actions: [
             assign(({ context, event }) => ({
@@ -124,13 +199,15 @@ export const cutReview = setup({
           ],
         },
         MODE: {
+          guard: ({ context, event }) => canCompare(context, context.index, event.mode),
           target: ".playing",
           actions: [assign({ mode: ({ event }) => event.mode }), "restart"],
         },
         DECIDE: {
           guard: ({ context, event }) =>
-            event.index === undefined ||
-            (Number.isInteger(event.index) && event.index >= 0 && event.index < context.count),
+            !context.timeline &&
+            (event.index === undefined ||
+              (Number.isInteger(event.index) && event.index >= 0 && event.index < context.count)),
           target: ".playing",
           actions: [
             assign(({ context, event }) => ({
