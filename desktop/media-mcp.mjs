@@ -189,16 +189,14 @@ async function proposeImage(options, log, signal) {
   });
   const result = await options.download(url);
   if (!result) {
-    return explain("Could not download the image. No matching OpenShell denial was recorded.");
+    return explain("Could not download the image. Check the link and try again.");
   }
   if (result.error === "non-public") {
     return explain(publicAddressRequired);
   }
   if (typeof result === "string") {
     return explain(
-      "OpenShell denied the image request to " +
-        url.hostname +
-        ". See View → OpenShell Logs for the policy decision.",
+      "Image download blocked for " + url.hostname + ". Check Agent Settings → Network.",
     );
   }
   if (result.status) {
@@ -429,10 +427,8 @@ export function mediaServer(options, token = randomUUID(), log) {
           typeof address === "number"
             ? "Reached " + domain + " over HTTPS (HTTP " + address + "). No redirects followed."
             : address
-              ? "OpenShell denied the outbound network check to " +
-                address +
-                ". See View → OpenShell Logs for the policy decision."
-              : "No matching OpenShell denial was recorded. Network access is unverified.",
+              ? "Network check blocked for " + address + ". Check Agent Settings → Network."
+              : "Network access is unverified.",
         ),
       };
     }

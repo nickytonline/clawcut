@@ -96,7 +96,7 @@ it("checks redirects, exact hosts and changed approvals and distinguishes denial
     .mockResolvedValueOnce(false);
   await expect(call(read)).rejects.toThrow("www.example.com");
   expect(guest).toHaveBeenCalledTimes(1);
-  await expect(call(read)).rejects.toThrow("OpenShell denied access to example.com");
+  await expect(call(read)).rejects.toThrow("Access to example.com is blocked.");
   await expect(call(read)).rejects.toThrow("No matching policy denial");
   await fs.writeFile(path.join(session.root, ".clawcut", "network.json"), "{}");
   await expect(call(read)).rejects.toThrow("Review changed");

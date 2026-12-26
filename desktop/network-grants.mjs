@@ -194,7 +194,7 @@ export function networkGrants(session) {
       signal.throwIfAborted();
       if (!literalPath.safeParse(url.pathname).success) {
         throw new NetworkError(
-          "OpenShell cannot grant this path safely. Use a direct link without wildcards or encoded separators, or review the host in Agent Settings → Network.",
+          "This path can’t be approved safely. Use a direct link without wildcards or encoded separators, or review the host in Agent Settings → Network.",
         );
       }
       const directory = url.pathname.slice(0, url.pathname.lastIndexOf("/")) || url.pathname;
@@ -254,7 +254,7 @@ export function networkGrants(session) {
               await session.agent.setNetwork(session.network.domains, grants);
             } catch {
               throw new NetworkError(
-                "Project permission saved. OpenShell could not apply it. Reopen the project before retrying.",
+                "Project permission saved. It could not be applied. Reopen the project before retrying.",
               );
             }
             return grants;

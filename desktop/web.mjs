@@ -246,9 +246,7 @@ export function projectWeb(active, userData, worker) {
           );
         }
         if (!turn?.fetch && agent.status() !== "ready") {
-          throw new WebError(
-            "Wait for OpenShell to be ready. Check the local gateway if the agent is unavailable.",
-          );
+          throw new WebError("Wait for the Agent to be ready, then try again.");
         }
         const fetch = async () => {
           check();
@@ -278,16 +276,12 @@ export function projectWeb(active, userData, worker) {
         }
         if (typeof result === "string") {
           throw new WebError(
-            "OpenShell denied access to " +
-              url.hostname +
-              ". Check View → OpenShell Logs and Agent Settings → Network.",
+            "Access to " + url.hostname + " is blocked. Check Agent Settings → Network.",
           );
         }
         if (!result) {
           throw new WebError(
-            "Could not reach " +
-              url.hostname +
-              " through OpenShell. No matching policy denial was recorded.",
+            "Could not reach " + url.hostname + ". No matching policy denial was recorded.",
           );
         }
         if (result.location) {
@@ -330,9 +324,7 @@ export function projectWeb(active, userData, worker) {
       if (error instanceof NetworkError) {
         throw new WebError(error.message);
       }
-      throw new WebError(
-        "OpenShell could not finish this web request. Check the project agent and retry.",
-      );
+      throw new WebError("Could not finish this web request. Check the Agent and try again.");
     } finally {
       sessionJobs(session).send({ type: "WEB_DONE" });
     }

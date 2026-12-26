@@ -53,7 +53,8 @@ export function NetworkApproval({
       </dl>
       {search && (
         <p className="mb-2 text-xs text-(--secondary)">
-          Clawcut sends this exact query. OpenShell checks the host, path and method.
+          Clawcut sends this exact query. Session and project permissions also allow other queries
+          on approved paths.
         </p>
       )}
       <fieldset disabled={decision.isPending || decision.isSuccess} className="grid min-w-0 gap-2">

@@ -236,8 +236,8 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
           <span className="font-normal text-(--dim)">(.clawcut/network.json)</span>
         </h4>
         <p className="mt-1 mb-3 text-(--secondary)">
-          OpenShell allows read-only HTTPS to approved public sites. Local and private addresses
-          stay blocked, even on redirects. Leave the path blank for the whole host.
+          The Agent can read approved public sites over HTTPS. Local and private addresses stay
+          blocked, even on redirects. Leave the path blank for the whole host.
         </p>
         {!approved && (
           <p className="mb-3 text-(--warning)" role="alert">

@@ -78,7 +78,7 @@ export function fitsNetworkPolicy(rules: Array<DomainRule>, once?: URL) {
   return bytes <= 256 * 1024;
 }
 export const networkLimit =
-  "This exceeds OpenShell’s policy size limit. Revoke session grants, remove domains or turn off Include subdomains.";
+  "These rules exceed the network policy size limit. Revoke session grants, remove domains or turn off Include subdomains.";
 export function domainsWithGrants(grants: Array<DomainRule> = []) {
   return publicDomains.refine((rules) => fitsNetworkPolicy([...rules, ...grants]), networkLimit);
 }

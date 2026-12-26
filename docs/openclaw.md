@@ -313,6 +313,11 @@ If a redirect leads outside your permissions, the Agent asks again for that dest
 - **Always allow for this project** saves the displayed scope to `.clawcut/network.json`. External MCP clients can use these project rules too.
 - **Deny** stops the request. Unanswered requests expire after two minutes.
 
+All three approval options require a public destination. For example, if a
+development server resolves to `192.168.1.50`, **Allow for this session**
+cannot grant access to it. Download the asset yourself and add it through
+**Media**. See [Check blocked addresses](#check-blocked-addresses).
+
 Open **Agent Settings → Network** to see temporary and saved permissions together.
 **Include subdomains** appears on each project rule after you choose **Add**.
 
@@ -346,7 +351,7 @@ connection, including redirects. If it blocks a non-public address, the Agent,
 Use a public link or import a local file through Media.
 
 <p align="center">
-  <img src="images/network-denied.webp" width="323" alt="Agent message explaining that OpenShell blocked a hostname that resolved to a non-public IP address">
+  <img src="images/network-denied.webp" width="323" alt="Agent message explaining that a request was blocked because the site points to a non-public IP address">
 </p>
 
 ### Check blocked addresses

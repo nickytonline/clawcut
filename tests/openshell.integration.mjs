@@ -216,7 +216,7 @@ for (const [title, domains, allowed, blocked] of [
         assert(turn.some((e) => e.event === "check.completed"));
         assert(!turn.some((e) => e.event === "policy.denied"));
       } else {
-        assert.match(result.answer, /OpenShell denied/);
+        assert.match(result.answer, /Network check blocked/);
         const decision = turn.find((e) => e.event === "policy.denied" && e.source === "OpenShell");
         assert(decision, "Missing verified denial");
         assert.equal(log.detail(decision.detailId).prompt, question);
@@ -287,7 +287,7 @@ for (const [title, domains, allowed, blocked] of [
       assert(turn.some((e) => e.event === "download.completed"));
     } else {
       assert.equal(received, undefined);
-      assert.match(result.answer, /OpenShell denied/);
+      assert.match(result.answer, /Image download blocked/);
       const denial = turn.find((e) => e.event === "policy.denied" && e.source === "OpenShell");
       assert(denial);
       assert.equal(log.detail(denial.detailId).prompt, question);

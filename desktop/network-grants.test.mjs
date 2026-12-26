@@ -143,7 +143,7 @@ it("ties a HEAD check to the root and drops a cancelled prompt without installin
 it("rejects late completion after close and never activates failed session updates", async (t) => {
   const { access, run, guest, prompt, decide, agent } = await fixture(t);
   agent.setNetwork.mockRejectedValueOnce(Error("policy failed"));
-  const failed = expect(run()).rejects.toThrow("could not finish");
+  const failed = expect(run()).rejects.toThrow("Could not finish this web request.");
   await prompt();
   await expect(decide("session")).rejects.toThrow("policy failed");
   await failed;

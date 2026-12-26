@@ -27,4 +27,4 @@ function publicV4(start, prefix) {
 export const publicDestinations = Object.freeze([...publicV4(0, 0), ...publicIPv6]);
 
 export const publicAddressRequired =
-  "OpenShell denied the request because the hostname resolved to a non-public IP address.";
+  "Request blocked. This site points to a non-public IP address.";
