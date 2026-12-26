@@ -1,6 +1,8 @@
 """Local media worker. stdin carries one validated job from the desktop process."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import datetime
+from functools import partial
 from io import BytesIO
 import json
 import math
@@ -12,6 +14,7 @@ import subprocess
 import wave
 import sys
 import tempfile
+import time
 
 if __package__:
     from . import captions
@@ -34,6 +37,36 @@ def ff(*args, control=None):
     if control is not None:
         return control(list(map(str, command)))
     return run(*command)
+
+
+def ff_fed(feeds, *args):
+    """Run ff while a series of FFmpeg commands write its standard input, one at a time."""
+    command = ["ffmpeg", "-nostdin", "-v", "error"]
+    deadline = time.monotonic() + 7200
+    with tempfile.TemporaryFile() as log:
+        encoder = subprocess.Popen([str(a) for a in (*command, "-n", *args)],
+                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
+        failed = False
+        try:
+            for feed in feeds:
+                failed = subprocess.run([str(a) for a in (*command, *feed)], stdin=subprocess.DEVNULL,
+                                        stdout=encoder.stdin, stderr=log,
+                                        timeout=deadline - time.monotonic()).returncode
+                if failed:
+                    break
+        finally:
+            # Even after a failed input, let FFmpeg release its files before
+            # retrying. Killing a Windows launcher can leave its child running.
+            encoder.stdin.close()
+            try:
+                status = encoder.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                encoder.kill()
+                encoder.wait()
+                raise
+        if failed or status:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 4000))
+            raise ValueError(log.read().decode(errors="replace")[-1000:] or "Media tool failed")
 
 
 def source(root, relative):
@@ -375,7 +408,27 @@ def seek_input(path, *offsets):
     return ["-noaccurate_seek", "-ss", seconds], seconds
 
 
-def picture(c, w, h, fps=30, seek=0):
+def full_range(root, plan):
+    """Whether one FFmpeg graph would make the whole video full range.
+
+    FFmpeg 7 and later do if any YUV picture is full range. Older versions,
+    which lack this option, convert every picture to limited range.
+    """
+    if b"color_ranges" not in run("ffmpeg", "-hide_banner", "-h", "filter=format"):
+        return False
+    for path in {c["path"] for c in plan["clips"] if c["track"] == "video" and "card" not in c}:
+        path = source(root, path)
+        streams = json.loads(run("ffprobe", "-v", "error", *input_options(path), "-select_streams", "V:0",
+                                 "-show_entries", "stream=pix_fmt,color_range", "-of", "json", path))["streams"]
+        if not streams:
+            raise ValueError(f"No video stream in {path.name}")
+        stream = streams[0]
+        if stream.get("color_range") == "pc" and re.match(r"yuv|nv|p\d", stream.get("pix_fmt", "")):
+            return True
+    return False
+
+
+def picture(c, w, h, fps=30, seek=0, full=False):
     """Keep project edits in 30 fps units, sampling original video at the output rate."""
     c = dict(c, offset=c["offset"] - seek * 30)
     start = ":start_time=0" if seek else ""
@@ -387,6 +440,8 @@ def picture(c, w, h, fps=30, seek=0):
     fill = c["layout"] == "fill"
     sw, sh = picture_bounds(c["layout"], w, h)
     scale = f"scale={sw}:{sh}:force_original_aspect_ratio={'increase' if fill else 'decrease'}:force_divisible_by=2"
+    if full:
+        scale += ":out_range=pc"
     box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
     fade = ""
     if c["fade"] and length >= 4:
@@ -500,6 +555,80 @@ def compare_clip(root, job):
         return [base64.b64encode(f.read_bytes()).decode("ascii") for f in frames]
 
 
+# FFmpeg starts threads for every open clip, and rechecks every filter in a
+# graph at each step. Larger edits are split so neither grows with the project.
+CLIPS_PER_PASS = 25
+# The final encoder also takes one input from the picture pipe. Keep this
+# budget independent of how small the worker batches are.
+MAX_AUDIO_INPUTS = 24
+SOUND_PASSES = min(3, os.cpu_count() or 1)
+
+
+def mix_sounds(sounds, folder):
+    """Prefer non-overlapping runs to preserve the original order of addition."""
+    runs = []
+    for sound in sounds:
+        # Limit temporary silence to the duration of the following sound.
+        gap = sound["start"] - runs[-1][-1]["end"] if runs else -1
+        if 0 <= gap <= sound["end"] - sound["start"] and len(runs[-1]) < CLIPS_PER_PASS:
+            runs[-1].append(sound)
+        else:
+            runs.append([sound])
+
+    # Reserve one input for the picture. With lots of gaps or overlaps the
+    # runs above can be singletons. Batch by timeline position in that case.
+    if len(runs) > MAX_AUDIO_INPUTS:
+        ordered = sorted(sounds, key=lambda sound: sound["start"])
+        runs = [ordered[i:i + CLIPS_PER_PASS] for i in range(0, len(ordered), CLIPS_PER_PASS)]
+
+    def mix(number, run):
+        if len(run) == 1:
+            return run[0]
+        start = end = run[0]["start"]
+        inputs, graph, labels = [], [], []
+        skipped = 0
+        gaps = []
+        for sound in run:
+            # Pack distant clips together on disk. Restore the missing time
+            # at the exact sample where the next clip begins in the final mix.
+            gap = sound["start"] - end
+            if gap > sound["end"] - sound["start"]:
+                at = 1600 * (end - start - skipped)
+                gaps.append(f"+{1600 * gap}*gte(N,{at})")
+                skipped += gap
+            add_sound(inputs, graph, labels, sound, start + skipped)
+            end = max(end, sound["end"])
+        graph.append(f"{''.join(labels)}amix=inputs={len(run)}:duration=longest:normalize=0,"
+                     "aformat=channel_layouts=stereo[out]")
+        path = folder / f"{number}.wav"
+        ff(*inputs, "-filter_complex", ";".join(graph), "-map", "[out]",
+           "-c:a", "pcm_f32le", "-rf64", "auto", path)
+        filters = "anull"
+        if gaps:
+            # All cuts are multiples of 1,600 samples. Force a packet boundary
+            # there and insert silence at timestamp jumps without stretching.
+            filters = (f"asetnsamples=n=1600:p=0,asetpts='N{''.join(gaps)}',"
+                       "aresample=48000:async=1:min_hard_comp=0")
+        return dict(start=start, end=end, input=[*safe, "-i", path], filters=filters)
+
+    pool = ThreadPoolExecutor(SOUND_PASSES)
+    try:
+        return list(pool.map(mix, range(len(runs)), runs))
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+def add_sound(inputs, graph, labels, sound, origin=0):
+    # A clip that decodes from its start shares one input with its picture.
+    index = sound.get("index")
+    if index is None:
+        index = inputs.count("-i")
+        inputs.extend(sound["input"])
+    label = f"[a{len(labels)}]"
+    graph.append(f"[{index}:a:0]{sound['filters']},adelay={1600*(sound['start']-origin)}S:all=1{label}")
+    labels.append(label)
+
+
 def render(root, plan, folder, preview, fps=30):
     if type(fps) is not int or fps not in (30, 60):
         raise ValueError("Invalid export frame rate")
@@ -509,8 +638,14 @@ def render(root, plan, folder, preview, fps=30):
     total = plan["duration"]
     if not total:
         raise ValueError("Add video, a card or an image first")
-    inputs, graph, video, audio = [], [], [], []
-    index = 0
+    count = max(sum(c["track"] == "video" for c in plan["clips"]),
+                sum(bool(c.get("audio")) for c in plan["clips"]))
+    # Two groups still render faster in one process on short edits.
+    split = count > 2 * CLIPS_PER_PASS
+    # Every pass must agree on the color range that one graph would have chosen.
+    full = split and full_range(root, plan)
+    inputs, graph, sounds = [], [], []
+    passes = [] if split else [(inputs, graph, [])]
     for i, c in enumerate(plan["clips"]):
         length = c["frames"]
         if "card" in c:
@@ -520,46 +655,62 @@ def render(root, plan, folder, preview, fps=30):
             path = source(root, c["path"])
         still = "card" in c or c["kind"] == "image"
         options = input_options(path)
-        seek = 0
-        if c["track"] == "video" and not still:
-            skip, seek = seek_input(path, c["offset"])
-            if seek:
-                inputs.extend([*options, *skip, "-i", path])
-                graph.append(f"[{index}:V]{picture(c, w, h, fps, seek)}[v{i}]")
-                index += 1
-        if c["track"] == "video" and not seek:
-            graph.append(f"[{index}:V]{picture(c, w, h, fps)}[v{i}]")
+        if still:
+            options = [*options, "-loop", "1", "-framerate", fps]
+        shared = None
         if c["track"] == "video":
+            skip, seek = ([], 0) if still else seek_input(path, c["offset"])
+            if split and (not passes or len(passes[-1][2]) == CLIPS_PER_PASS):
+                passes.append(([], [], []))
+            sources, pictures, video = passes[-1]
+            index = sources.count("-i")
+            sources.extend([*options, *skip, "-i", path])
+            pictures.append(f"[{index}:V]{picture(c, w, h, fps, seek, full)}[v{i}]")
             video.append(f"[v{i}]")
+            if not split and not seek:
+                shared = index
         if c.get("audio"):
             volume = 0.18 if c["track"] == "music" else 1
-            graph.append(f"[{index}:a:0]{audio_range(c['offset'], length)},asetpts=PTS-STARTPTS,"
-                         f"volume={volume},adelay={1600*c['start']}S:all=1[a{i}]")
-            audio.append(f"[a{i}]")
-        # Audio keeps an unseeked input so its samples, resampling and padding
-        # are unchanged. Decoding audio alone is cheap even for long recordings.
-        if not seek or c.get("audio"):
-            inputs.extend(options)
-            if still:
-                inputs.extend(["-loop", "1", "-framerate", fps])
-            inputs.extend(["-i", path])
-            index += 1
+            # Audio keeps an unseeked input so its samples, resampling and padding
+            # are unchanged. Decoding audio alone is cheap even for long recordings.
+            sounds.append(dict(start=c["start"], end=c["start"] + length, index=shared,
+                               input=[*options, "-i", path],
+                               filters=f"{audio_range(c['offset'], length)},asetpts=PTS-STARTPTS,volume={volume}"))
     tail = total - sum(c["frames"] for c in plan["clips"] if c["track"] == "video")
     if tail > 0:
-        graph.append(f"color=black:s={w}x{h}:r={fps},trim=end_frame={tail*fps//30},setsar=1,format=yuv420p[tail]")
+        if not passes:
+            passes.append(([], [], []))
+        _, pictures, video = passes[-1]
+        pictures.append(f"color=black:s={w}x{h}:r={fps},trim=end_frame={tail*fps//30},setsar=1,"
+                        f"{'scale=out_range=pc,' if full else ''}format=yuv420p[tail]")
         video.append("[tail]")
     # Some encoders inherit unknown primaries and transfer from the frames
     # even when the output options specify BT.709.
-    # A one-frame segment has no timestamp delta for concat to infer its duration.
-    graph.append("".join(video)+f"concat=n={len(video)}:v=1:a=0,settb=1/{fps},setpts=N,"
-                 "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709[out]")
-    graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={1600*total}[silent]")
-    graph.append("[silent]"+"".join(audio)+f"amix=inputs={len(audio)+1}:duration=first:normalize=0[sound]")
+    colors = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+    for _, pictures, video in passes:
+        # A one-frame segment has no timestamp delta for concat to infer its duration.
+        pictures.append("".join(video)+f"concat=n={len(video)}:v=1:a=0,settb=1/{fps},setpts=N,{colors}[out]")
     out = folder / "video.mp4"
-    encode(ff, [*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]"],
-           ["-r", fps, "-colorspace", "bt709", "-color_primaries", "bt709",
-            "-color_trc", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
-           out, preview, short_edge=min(w, h))
+    with tempfile.TemporaryDirectory(dir=folder) as mixes:
+        tool = ff
+        if split:
+            # One encoder reads every pass, so there are no joins in the video.
+            raw = ["-f", "rawvideo", "-pix_fmt", "yuv420p"]
+            tool = partial(ff_fed, [[*sources, "-filter_complex", ";".join(pictures), "-map", "[out]",
+                                     "-r", fps, *raw, "pipe:1"] for sources, pictures, _ in passes])
+            inputs.extend([*raw, "-video_size", f"{w}x{h}", "-framerate", fps, "-i", "pipe:0"])
+            graph.append(f"[0:v]setsar=1,{colors}{':range=pc' if full else ''}[out]")
+            if len(sounds) > min(CLIPS_PER_PASS, MAX_AUDIO_INPUTS):
+                sounds = mix_sounds(sounds, Path(mixes))
+        audio = []
+        for sound in sounds:
+            add_sound(inputs, graph, audio, sound)
+        graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={1600*total}[silent]")
+        graph.append("[silent]"+"".join(audio)+f"amix=inputs={len(audio)+1}:duration=first:normalize=0[sound]")
+        encode(tool, [*inputs, "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[sound]"],
+               ["-r", fps, "-colorspace", "bt709", "-color_primaries", "bt709",
+                "-color_trc", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+               out, preview, short_edge=min(w, h))
     return out
 
 
@@ -759,7 +910,6 @@ if __name__ == "__main__":
         control = None
         if job.get("op") == "transcribe":
             if sys.argv[2:] == ["--controlled"]:
-                from functools import partial
                 from transcription_control import run_controlled
                 control = partial(run_controlled, control=3)
             # Unwind scratch directories if the worker itself is terminated.
