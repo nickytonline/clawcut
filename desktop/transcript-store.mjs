@@ -37,6 +37,9 @@ export function transcriptStore(home) {
     });
   }
   return {
+    home,
+    recall: (stamp) => send({ stamp }),
+    remember: (stamp, digest) => send({ stamp, digest }),
     load: (key) => send({ key }),
     put: (key, at, words) => send({ key, at, words }),
     close: () => worker.terminate(),

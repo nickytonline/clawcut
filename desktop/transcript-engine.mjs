@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { stat, statfs } from "node:fs/promises";
 import { z } from "zod";
 import { canSuspend, suspension } from "./worker-group.mjs";
 
@@ -50,10 +50,43 @@ export async function fingerprint(file) {
   return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
 }
 
-export async function contentKey(file, asset, version, signal) {
+// Reuse a hash only if any later write must change the fingerprint. exFAT, FAT,
+// HFS+ and SMB round the change time, and network drives can report an old one.
+// So require a precise time, on the same kind of file system as the database.
+// A file changed moments ago could also change again within the same tick.
+async function lasting(file, stamp, home) {
+  const changed = BigInt(stamp.slice(stamp.lastIndexOf(":") + 1));
+  const age = BigInt(Date.now()) - changed / 1_000_000n;
+  if (changed % 100n === 0n || age < 2000n) {
+    return false;
+  }
+  const [source, database] = await Promise.all([statfs(file), statfs(home)]);
+  return source.type === database.type;
+}
+
+async function contentHash(file, stamp, store, signal) {
+  const reusable = await lasting(file, stamp, store.home).catch(() => false);
+  if (reusable) {
+    const saved = await store.recall(stamp).catch(() => {});
+    if (/^[0-9a-f]{64}$/.test(saved)) {
+      return saved;
+    }
+  }
   const hash = createHash("sha256");
   for await (const bytes of createReadStream(file, { signal })) {
     hash.update(bytes);
   }
-  return [version, chunkFrames, asset.frames, hash.digest("hex")].join(":");
+  const digest = hash.digest("hex");
+  // Never save a hash for a file that changed while it was being read.
+  if (reusable && stamp === (await fingerprint(file))) {
+    // Nothing waits for this. If it fails, the next open reads the file again.
+    void store.remember(stamp, digest).catch(() => {});
+  }
+  return digest;
+}
+
+// The saved hash covers only the bytes. Engine and asset details join it here.
+export async function contentKey(file, stamp, asset, { store, engine, signal }) {
+  const digest = await contentHash(file, stamp, store, signal);
+  return [engine.version, chunkFrames, asset.frames, digest].join(":");
 }

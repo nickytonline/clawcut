@@ -65,7 +65,7 @@ async function processJob({ input, signal }) {
     return { replaced: true };
   }
   if (!entry) {
-    const key = await contentKey(file, asset, engine.version, signal);
+    const key = await contentKey(file, stamp, asset, { store, engine, signal });
     const rows = await store.load(key);
     const chunks = new Map(rows.map(([frame, words]) => [frame, timedWords.parse(words)]));
     if (stamp !== (await fingerprint(await resolve(asset.path)))) {
