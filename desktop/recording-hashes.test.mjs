@@ -21,14 +21,19 @@ const engine = { version: "test", transcribe: async () => null };
 const wrong = "0".repeat(64);
 let home, file, stores, clock;
 
-// About one change time in a hundred looks rounded and would be hashed again.
+// A precise clock can land on a 100 ns boundary by chance. A coarse
+// clock (including NTFS) always does, so keep the real fallback there.
 async function precise(target) {
-  let ctimeNs;
-  do {
-    const { atime, mtime } = await fs.stat(target);
+  if (process.platform === "win32") {
+    return;
+  }
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { ctimeNs, atime, mtime } = await fs.stat(target, { bigint: true });
+    if (ctimeNs % 100n !== 0n) {
+      return;
+    }
     await fs.utimes(target, atime, mtime);
-    ({ ctimeNs } = await fs.stat(target, { bigint: true }));
-  } while (ctimeNs % 100n === 0n);
+  }
 }
 function open() {
   const store = transcriptStore(home);
@@ -47,7 +52,7 @@ beforeEach(async () => {
   createReadStream.mockClear();
 });
 afterEach(async () => {
-  clock.mockRestore();
+  clock?.mockRestore();
   await Promise.all(stores.map((store) => store.close()));
   await fs.rm(home, { recursive: true, force: true });
 });
