@@ -11,6 +11,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadSkills, updateSkills } from "../desktop/project-skills.mjs";
 import { createProjectAgent, resolveOpenShell } from "../desktop/openclaw.mjs";
+import { agentImage } from "../desktop/openshell-config.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { runEditorAgent } from "../desktop/agent-loop.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
@@ -236,7 +237,7 @@ for (const [title, domains, allowed, blocked] of [
 }
 
 test(
-  "OpenClaw discovers approved project and built-in skills in its workspace",
+  "OpenClaw matches the agent image tag and discovers approved project and built-in skills",
   { timeout: 360_000 },
   async (t) => {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-workspace-")));
@@ -264,7 +265,7 @@ test(
     assert.equal(agent.status(), "ready");
     const sandbox = log.entries.find((entry) => entry.event === "probe.denied").sandbox;
     const cli = await resolveOpenShell(root);
-    async function discovered() {
+    async function openclaw(...args) {
       const { stdout } = await promisify(execFile)(
         cli,
         [
@@ -286,13 +287,16 @@ test(
           "OPENCLAW_STATE_DIR=/sandbox",
           "OPENCLAW_CONFIG_PATH=/sandbox/openclaw.json",
           "/usr/local/bin/openclaw",
-          "skills",
-          "list",
-          "--json",
+          ...args,
         ],
         { timeout: 45000, signal: t.signal },
       );
-      const result = JSON.parse(stdout);
+      return stdout.trim();
+    }
+    // Local rebuilds may append a suffix to the upstream release.
+    assert.equal(await openclaw("--version", "--json"), agentImage.split(":")[1].split("-")[0]);
+    async function discovered() {
+      const result = JSON.parse(await openclaw("skills", "list", "--json"));
       assert.equal(result.workspaceDir, "/sandbox");
       return result.skills
         .filter(
