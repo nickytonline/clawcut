@@ -939,6 +939,11 @@ it("keeps focus and shortcuts working on every cut review control", async () => 
   };
 
   // Restarting the example must not replace the button that was pressed.
+  const tabStops = () =>
+    Array.from(dialog.querySelectorAll(".cut-queue li :is(input,button)")).filter(
+      (n) => n.tabIndex === 0,
+    );
+  expect(tabStops()).toHaveLength(2);
   await activate(find("Original"));
   expect(find("Original").getAttribute("aria-pressed")).toBe("true");
 
@@ -962,6 +967,11 @@ it("keeps focus and shortcuts working on every cut review control", async () => 
   expect(await press("ArrowLeft")).toBe(true);
   expect(current()).toBe("1");
   expect(document.activeElement).toBe(document.querySelector(".cut-toggle input"));
+  await press("End");
+  expect(current()).toBe("2");
+  expect(tabStops()[0]).toBe(second);
+  await press("Home");
+  expect(current()).toBe("1");
   await activate(document.querySelector(".cut-heading input"));
   await act(async () => document.querySelector(".cut-skip").click());
   expect(document.activeElement.textContent).toBe("Cancel");
@@ -1059,9 +1069,32 @@ it("distinguishes pending pause removals from applied joins and restores one as 
   await vi.waitFor(() =>
     expect(document.querySelector(".restore-footage")?.textContent).toContain("Restore 1s"),
   );
+  await click(".cut-options button:nth-child(2)");
+  expect(document.querySelector("dialog").textContent).toContain("Preview with footage restored");
+  expect((await read()).revision).toBe(applied.revision);
   await click(".cut-options button:last-child");
   expect(document.querySelector("dialog").textContent).toContain("Playing skipped source footage");
   await click(".restore-footage");
+  expect((await read()).duration).toBe(original.duration - 35);
+  await vi.waitFor(() => expect(document.querySelector(".undo-restore")).toBeTruthy());
+  expect(document.querySelector(".timeline-cut-item[aria-current]").textContent).toContain("Split");
+  await click(".undo-restore");
+  await vi.waitFor(() => expect(document.querySelector(".restore-footage")).toBeTruthy());
+  const row = document.querySelector(".timeline-cut-item");
+  row.focus();
+  await act(async () =>
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true, cancelable: true })),
+  );
+  const active = document.querySelector(".timeline-cut-item[aria-current]");
+  expect(active.parentElement.value).toBe(2);
+  expect(document.activeElement).toBe(active);
+  expect(row.textContent).toContain("Reviewed");
+  expect(document.querySelectorAll(".timeline-cut-item[tabindex='0']")).toHaveLength(1);
+  localStorage.removeItem("clawcut.reviewedCuts:/demo");
+  expect(document.querySelector(".undo-restore")).toBeNull();
+  expect((await read()).clips).toEqual(applied.clips);
+  await click(".cut-footer .primary");
+  await send("redo");
   expect((await read()).duration).toBe(original.duration - 35);
   await send("undo");
   expect((await read()).clips).toEqual(applied.clips);
@@ -1072,7 +1105,7 @@ it("confirms every exit from cut review and preserves choices when staying", asy
   const original = await read();
   pending(await call("review_cuts", { revision: original.revision, clipId: "c1" }));
   await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
-  const outer = 'dialog[aria-label="Review cuts"]';
+  const outer = 'dialog[aria-label="Review suggested pauses"]';
   const prompt = 'dialog[aria-label="Leave cut review?"]';
   const batch = (await read()).cutReview;
   await click(".cut-footer .soft");

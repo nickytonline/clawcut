@@ -304,7 +304,9 @@ export function useEditorWorkspace() {
       if (!next.clips.some((c) => c.id === selected)) {
         select(undefined);
       }
-      show("");
+      if (modal !== "timelineCuts") {
+        show("");
+      }
       fail("");
       return true;
     } catch (error_) {

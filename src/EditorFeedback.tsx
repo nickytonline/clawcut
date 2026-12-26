@@ -143,16 +143,15 @@ export function EditorFeedback(workspace: Workspace) {
       <SettingsDialogs {...props} />
       {modal === "reviewCuts" &&
         workspace.id &&
-        dialog("Review cuts", <ReviewCuts workspace={workspace} session={workspace.id} />)}
+        dialog(
+          "Review suggested pauses",
+          <ReviewCuts workspace={workspace} session={workspace.id} />,
+        )}
       {modal === "timelineCuts" &&
         workspace.id &&
         dialog(
           "Review timeline cuts",
-          <TimelineCutReview
-            key={workspace.revision}
-            workspace={workspace}
-            session={workspace.id}
-          />,
+          <TimelineCutReview key={workspace.id} workspace={workspace} session={workspace.id} />,
         )}
       <ClipDialog {...props} />
       <AnnotationDialog {...props} />

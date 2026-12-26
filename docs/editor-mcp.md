@@ -80,7 +80,7 @@ count, `batchId`, `removedFrames` and `withinLimit`. Send the current `revision`
 | Action | Other arguments | Result |
 | --- | --- | --- |
 | `inspect` | `cut` | Returns the decision, inclusion and original timeline frames with an exclusive end. |
-| `play` | `cut`, optional `mode` | Plays `Proposed` (default), `Original` or `Removed only` in the editor. |
+| `play` | `cut`, optional `mode` | Plays `Proposed` (default, labeled **After cuts** in the editor), `Original` or `Removed only`. The default preview includes all checked cuts and preserves kept pauses. |
 | `apply` | None | Prompts for the current batch or leaves it open for manual approval. |
 
 Each application requires an explicit **Apply** response or a click in Clawcut,

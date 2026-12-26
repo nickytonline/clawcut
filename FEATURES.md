@@ -44,8 +44,10 @@ project, try *“Keep the first five seconds of Overview.mp4.”*
 
 Select a video and choose **Find pauses** above the timeline, or ask the Agent to
 *“Remove pauses.”* Clawcut scans the recording locally. Jump to any suggestion
-to hear the join with up to two seconds on each side. **Original** plays the
-same moment with the pause intact. **Removed only** plays just what would go.
+to hear the join with up to two seconds on each side. **After cuts** plays
+the result of your current selection, including nearby edits and pauses you
+chose to keep. **Original** plays the unedited recording. **Removed only**
+plays just what would go. For a kept pause, that control reads **Pause only**.
 With an imported transcript, use the captions button beside the sound control.
 Transcript markers keep their original timeline positions after cuts.
 
@@ -65,7 +67,10 @@ keep and **C** to cut. **Play all from start** previews the joins in order.
 **Play next automatically** starts the next preview after the current one
 finishes. Comparing the original pauses the sequence. Playback leaves your
 choices unchanged. Tab past the master checkbox to **Skip to batch actions**
-when you want to bypass a long list.
+when you want to bypass a long list. In lists of more than ten cuts, type the
+number in **Jump to cut** and press Enter. **Home** and **End** go to the first
+and last cuts. When a batch exceeds the clip limit, you can select the longest
+checked cuts that fit. **Restore selection** reverses that choice before Apply.
 
 Check the time saved and the count on **Apply** below the list. One undo
 restores the whole batch. Linked audio follows the video. Independent audio
@@ -85,8 +90,10 @@ or choose **Go to timeline** to edit there. This works for manual edits and
 applied suggestions alike. A plain split skips no frames.
 
 When Clawcut can identify skipped frames, **Removed only** plays the source
-footage. **Restore 3.03s of footage**, for example, extends the clip and
-its linked audio by that amount as a new edit.
+footage. **With footage** previews how the moment would sound and look if you
+restored it, including the surrounding video. **Restore** extends the clip
+and its linked audio in one edit. The review stays open. **Undo restore**
+reverses that edit in place. Pause automatic playback to mark or restore a cut.
 If another video clip already uses any part of that source range, Clawcut
 leaves the join available to review and hides Restore to avoid duplicating footage.
 Independent audio stays put. Undo and Redo cover the current session. After
@@ -95,8 +102,12 @@ source ranges. It needs the source media to play the footage and can’t
 reconstruct an entire deleted clip from a missing timeline entry.
 
 **Mark reviewed** remembers your place on this device for this project folder.
-The next review starts at the first unreviewed cut. Changing the frames at a
-join makes it unreviewed again. **Done** closes the list. Review is optional.
+Choose **Mark & next** or press **M** to mark the current cut and play the
+next unreviewed one. On long lists, **Longest removals first** moves the
+largest gaps to the top. This changes only the order of the review.
+After **Go to timeline**, reopening the review at that same edit brings you
+back there. Otherwise you start at the first unreviewed cut. Changing the
+frames at a join makes it unreviewed again. **Done** closes the list. Review is optional.
 Export uses the current timeline regardless of review progress.
 
 ### Ask OpenClaw for help

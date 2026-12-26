@@ -515,9 +515,15 @@ function WorkspaceAgent({
       updatingHistory={updatingHistory}
       dismissed={(request) => record(request, "dismissed")}
       reviewTimelineCuts={
-        cuts.length && !preview.agentRequest && !preview.reviewing && !exporting
-          ? () => command("timelineCuts")
-          : undefined
+        exporting
+          ? { reason: "Wait for the export to finish before reviewing cuts." }
+          : busy
+            ? { reason: "Wait for the file operation to finish before reviewing cuts." }
+            : preview.agentRequest || preview.reviewing
+              ? { reason: "Finish the current Agent request before reviewing timeline cuts." }
+              : cuts.length
+                ? { open: () => command("timelineCuts") }
+                : undefined
       }
       reviewCuts={() => {
         // Select the scanned recording in case the selection changed since the request.

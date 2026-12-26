@@ -420,7 +420,7 @@ function ComposerTools(chat: Chat) {
               <div className="prompt-heading">Timeline</div>
               <Menu.Item
                 disabled={
-                  !chat.panel.reviewTimelineCuts ||
+                  !chat.panel.reviewTimelineCuts?.open ||
                   Boolean(text.trim()) ||
                   Boolean(chat.draft.referenceId)
                 }

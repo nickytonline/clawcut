@@ -1924,7 +1924,7 @@ dialog:has(.cut-review) {
   cursor: pointer;
 }
 .cut-heading input {
-  margin-right: 12px;
+  margin-right: 8px;
 }
 .cut-heading > div:nth-child(2) {
   font-size: 12px;
@@ -1939,6 +1939,35 @@ dialog:has(.cut-review) {
 .cut-skip:focus-visible {
   min-height: 28px;
   margin-top: 4px;
+}
+.cut-jump,
+.cut-jump label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cut-jump {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.cut-jump label {
+  flex: 1;
+  margin: 0;
+  white-space: nowrap;
+}
+.cut-jump input[type="number"] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  width: 7em;
+  height: 30px;
+  padding-inline: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.cut-jump button {
+  min-height: 30px;
 }
 .cut-queue ol {
   position: relative;
@@ -2002,7 +2031,8 @@ dialog:has(.cut-review) {
   gap: 10px;
   font-variant-numeric: tabular-nums;
 }
-.cut-footer button {
+.cut-footer .soft,
+.cut-footer .primary {
   height: 36px;
 }
 .cut-review .primary:not(:disabled) {
@@ -2021,8 +2051,8 @@ dialog:has(.cut-review) {
     height: min(35vh, 50vw);
   }
   .cut-queue {
-    height: min(65vh, 460px);
-    min-height: 320px;
+    height: min(80vh, 500px);
+    min-height: 440px;
   }
 }
 @media (max-width: 620px) {
@@ -2053,7 +2083,7 @@ dialog:has(.cut-review) {
     justify-items: center;
     grid-template-columns: 1fr 1fr;
   }
-  .cut-navigation .cut-options {
+  .cut-navigation > div {
     grid-row: 1;
     grid-column: 1 / -1;
   }

@@ -62,7 +62,7 @@ export type AgentProps = {
   review: AgentReview;
   togglePreview: () => void;
   reviewCuts?: () => void;
-  reviewTimelineCuts?: () => void;
+  reviewTimelineCuts?: { open: () => void; reason?: never } | { reason: string; open?: never };
   pausePlayback: () => void;
   save: () => void;
 };
@@ -489,12 +489,15 @@ export function useAgentChat(panel: AgentProps) {
       return;
     }
     if (intent.timelineCuts) {
-      if (panel.reviewTimelineCuts) {
+      if (panel.reviewTimelineCuts?.open) {
         setError("");
         changeDraft("");
-        panel.reviewTimelineCuts();
+        panel.reviewTimelineCuts.open();
       } else {
-        setError("No timeline cuts to review. Split or trim a video first, or ask to find pauses.");
+        setError(
+          panel.reviewTimelineCuts?.reason ??
+            "No timeline cuts to review. Split or trim a video first, or ask to find pauses.",
+        );
       }
       return;
     }
