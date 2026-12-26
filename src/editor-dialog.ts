@@ -23,10 +23,14 @@ const standard = z.enum([
 ]);
 const asset = z.enum(["renameAsset", "editCard", "moveAsset", "removeAsset"]);
 type Open =
+  | { type: "CUTS"; name: "reviewCuts"; clientClipId?: string }
   | { type: "OPEN"; name: z.infer<typeof standard> }
   | { type: "ASSET"; name: z.infer<typeof asset>; id: string };
 
 export function dialogEvent(name: string, id?: string): Open | undefined {
+  if (name === "reviewCuts") {
+    return { type: "CUTS", name, clientClipId: id };
+  }
   const target = asset.safeParse(name);
   if (target.success && id) {
     return { type: "ASSET", name: target.data, id };
@@ -45,6 +49,7 @@ export const editorDialog = setup<{ dialog?: Open }, Open | { type: "CLOSE" }>({
   },
   on: {
     CLOSE: ".closed",
+    CUTS: { target: ".standard", actions: assign({ dialog: ({ event }) => event }) },
     OPEN: { target: ".standard", actions: assign({ dialog: ({ event }) => event }) },
     ASSET: { target: ".asset", actions: assign({ dialog: ({ event }) => event }) },
   },

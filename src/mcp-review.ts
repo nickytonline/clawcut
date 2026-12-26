@@ -14,6 +14,8 @@ import {
   editorCall,
   proposeComposition,
   proposeClipEdit,
+  reviewCuts,
+  controlCutReview,
 } from "./editor-tools";
 export const packet = z.strictObject({
   request: z.uuid(),
@@ -23,6 +25,8 @@ export const packet = z.strictObject({
     editorCall,
     proposeComposition,
     proposeClipEdit,
+    reviewCuts,
+    controlCutReview,
     clearAnnotations,
     setTheme,
     videoExport
@@ -55,7 +59,14 @@ export type Review = {
   request: string;
   call: Exclude<
     z.infer<typeof packet>["call"],
-    { name: "get_editor_state" | "create_project" | "open_project" }
+    {
+      name:
+        | "get_editor_state"
+        | "create_project"
+        | "open_project"
+        | "review_cuts"
+        | "control_cut_review";
+    }
   >;
   next?: Project;
   warning?: string;

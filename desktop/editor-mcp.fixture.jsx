@@ -227,6 +227,14 @@ export async function openEditor({ withAgent = false, mount = true, elicit } = {
           return [model];
         case "agentStatus":
           return agent?.status() ?? "ready";
+        case "reviewPauses":
+          return {
+            clipId: data.selected,
+            ranges: [
+              { start: 40, end: 70 },
+              { start: 130, end: 165 },
+            ],
+          };
         case "previewComposition":
           return { token: randomUUID(), scenes: data.edit.scenes, audio: false };
         case "previewClipEdit":

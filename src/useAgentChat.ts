@@ -11,6 +11,7 @@ import {
   visualRecipe,
   videoEditIntent,
   inspectClipIntent,
+  reviewCutsIntent,
   transcriptSearch,
   context,
   animationIntent,
@@ -60,6 +61,7 @@ export type AgentProps = {
   dismissed: (request: string) => void;
   review: AgentReview;
   togglePreview: () => void;
+  reviewCuts?: () => void;
   pausePlayback: () => void;
   save: () => void;
 };
@@ -118,10 +120,16 @@ function requestRoute(
     !inspecting &&
     webIntent(question);
   const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
+  const reviewCuts = !reference && !explicit && !activeSkill && reviewCutsIntent(question);
   const localOnly =
-    !!search || !!extracting || (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
+    reviewCuts ||
+    !!search ||
+    !!extracting ||
+    (!!web && !webChoice) ||
+    inspecting ||
+    !!activeSkill?.recipe;
   const customEdit = !search && !web && videoEditIntent(question);
-  return { search, extracting, inspecting, web, webChoice, localOnly, customEdit };
+  return { reviewCuts, search, extracting, inspecting, web, webChoice, localOnly, customEdit };
 }
 
 function useRequestContext(

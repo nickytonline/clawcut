@@ -135,6 +135,7 @@ export function Editor() {
           p={shown}
           plan={plan}
           proposed={reviewing ? undefined : pending?.next}
+          canReviewCuts={!!id && !preview.agentRequest && !workspace.video.exporting}
           working={job?.phase === "running" ? job.clipId : undefined}
           selected={selected}
           select={select}
@@ -239,6 +240,8 @@ function EditorConnection({
   id,
   mcp,
   picked,
+  cutControls,
+  show,
   revision,
   modal,
   preview,
@@ -260,6 +263,11 @@ function EditorConnection({
           project={p}
           clock={clock}
           selected={picked?.id}
+          cutControls={modal === "reviewCuts" ? cutControls : undefined}
+          reviewCuts={(clipId) => {
+            stop();
+            show("reviewCuts", clipId);
+          }}
           revision={revision}
           busy={
             !!busy ||
@@ -500,6 +508,7 @@ function WorkspaceAgent({
       review={review}
       updatingHistory={updatingHistory}
       dismissed={(request) => record(request, "dismissed")}
+      reviewCuts={() => command("reviewCuts")}
       togglePreview={togglePreview}
       pausePlayback={stop}
       key={id}

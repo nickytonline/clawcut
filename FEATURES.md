@@ -40,6 +40,22 @@ keeps the original cut. The source file stays untouched.
 This precise duration request runs locally without a model. In the starter
 project, try *“Keep the first five seconds of Overview.mp4.”*
 
+### Review pauses inside a recording
+
+Select a video and choose **Review cuts** on the timeline, or ask the Agent to
+*“Remove pauses.”* Clawcut scans the recording locally. Jump to any suggestion
+to hear the join with up to two seconds on each side. **Original** plays the
+same moment with the pause intact. **Removed only** plays just what would go.
+
+If you paused to type, choose **Keep** beside that moment. The other pauses
+will be shortened to 0.2 seconds. Choose **Leave 0.4s** for a little more room.
+Use **←** and **→** to jump between suggestions, **O** to compare, **K** to
+keep and **C** to cut. **Review all** plays the joins in order.
+
+Check the count on **Apply**. Clear **Include undecided cuts** to apply only
+your explicit choices. One undo restores the whole batch. Linked audio follows
+the video. Independent audio stays at its original time.
+
 ### Ask OpenClaw for help
 
 For an edit that needs judgment, select a voiceover and ask *“Trim the dead

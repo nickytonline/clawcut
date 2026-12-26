@@ -11,6 +11,7 @@ import {
   removeClips,
   split,
 } from "./model";
+import type { CutControls } from "./editor-tools";
 import type { Project, EditorAction } from "./model";
 import { useSidebar } from "./components/ui/sidebar";
 import type { NoteSelection } from "./Library";
@@ -162,6 +163,7 @@ export function useEditorWorkspace() {
   const revision = useStore(projectStore, (state) => state.revision);
   const [id, setId] = useState<string>();
   const mcp = useMcpSetup();
+  const cutControls = useRef<CutControls | null>(null);
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<string | undefined>("c0");
@@ -341,6 +343,9 @@ export function useEditorWorkspace() {
   });
   const { openProjectWindow, handleFileCommand } = folders;
   function command(action: string, target?: string) {
+    if (modal === "reviewCuts") {
+      return;
+    }
     if (action === "scrubAudio") {
       transport({ type: "TOGGLE_AUDIO" });
       return;
@@ -431,7 +436,7 @@ export function useEditorWorkspace() {
     id,
     revision,
     p,
-    preview.playing || preview.scrubbing || !!files.busy || exporting,
+    preview.playing || preview.scrubbing || !!files.busy || exporting || modal === "reviewCuts",
   );
   return {
     speech,
@@ -459,6 +464,8 @@ export function useEditorWorkspace() {
     video,
     files,
     modal,
+    cutControls,
+    clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,
     show,
     library,
     preview,

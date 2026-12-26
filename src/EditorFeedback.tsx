@@ -22,6 +22,7 @@ import { AssetDialogs } from "./AssetDialogs";
 import { shortcuts } from "./useEditorShortcuts";
 import { displayError } from "./useEditorWorkspace";
 import type { Workspace } from "./useEditorWorkspace";
+import { ReviewCuts } from "./ReviewCuts";
 import { ClipDialog } from "./ClipDialog";
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
@@ -122,6 +123,9 @@ export function EditorFeedback(workspace: Workspace) {
 
       <ProjectDialogs {...props} />
       <SettingsDialogs {...props} />
+      {modal === "reviewCuts" &&
+        workspace.id &&
+        dialog("Review cuts", <ReviewCuts workspace={workspace} session={workspace.id} />)}
       <ClipDialog {...props} />
       <AnnotationDialog {...props} />
     </>

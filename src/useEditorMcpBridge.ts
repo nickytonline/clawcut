@@ -34,7 +34,7 @@ export function useEditorMcpBridge({ session, revision, busy, read, dispatch }: 
       respond({ ...read(), revision });
     } else if (expected !== revision) {
       respond({ error: "stale" });
-    } else if (busy) {
+    } else if (busy && call.name !== "control_cut_review") {
       respond({ error: "busy" });
     } else {
       dispatch(call, request, respond);

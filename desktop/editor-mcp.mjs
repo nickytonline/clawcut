@@ -50,6 +50,10 @@ import {
   editorCall,
   editorTools,
   proposeClipEdit,
+  reviewCuts,
+  controlCutReview,
+  cutResult,
+  cutReviewStatus,
   proposeComposition,
 } from "../out/editor-tools.js";
 import { programGuide } from "./composition.mjs";
@@ -89,6 +93,8 @@ const mediaInput = imageInput.extend({
 const localImage = z.strictObject({ name: z.literal("import_image"), arguments: imageInput });
 const localCall = z.discriminatedUnion("name", [
   editorCall,
+  reviewCuts,
+  controlCutReview,
   z.strictObject({ name: z.literal("get_transcript"), arguments: transcriptQuery }),
   z.strictObject({ name: z.literal("seek_to_speech"), arguments: speechTarget }),
   proposeClipEdit,
@@ -150,6 +156,24 @@ export function catalog(local = false) {
         description:
           "Replay a shared deterministic skill on one visual clip. Use the SKILL.md URI and resources[0].digest from skills/list or skills/get, a clipId and the current editor revision. Direct mode applies immediately, otherwise review in Clawcut. Instructions alone cannot be replayed.",
         inputSchema: z.toJSONSchema(replay.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: update,
+      },
+      {
+        name: "review_cuts",
+        description:
+          "Open Review cuts for a timeline video clip. Read the current revision first. Clawcut finds pauses locally. Returns pending_review. Read get_editor_state again for cutReview. The person controls application even with direct access.",
+        inputSchema: z.toJSONSchema(reviewCuts.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+        annotations: additive,
+      },
+      {
+        name: "control_cut_review",
+        description:
+          "Read get_editor_state for revision and cutReview.batchId before each call. Inspect or play a one-based cut in the open review. The start and exclusive end are original timeline frames. Play defaults to Proposed. Apply the exact included cuts only after the person enables one-time MCP permission in the dialog. Omit cut and mode for apply. No access mode grants this automatically.",
+        inputSchema: z.toJSONSchema(controlCutReview.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
         }),
         annotations: update,
@@ -268,6 +292,7 @@ export function catalog(local = false) {
 
 const state = z.strictObject({
   revision,
+  cutReview: cutReviewStatus.optional(),
   direct: z.boolean(),
   unsaved: z.boolean(),
   theme: setTheme.shape.arguments.shape.theme,
@@ -308,6 +333,7 @@ export function publicState(value) {
   return {
     revision: version,
     name: project.name,
+    cutReview: current.cutReview,
     direct,
     unsaved,
     theme,
@@ -632,7 +658,14 @@ export function editorBridge(active, send, inspect, web) {
             })
             .parse(response);
         }
-        if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
+        if (call.name === "control_cut_review") {
+          return cutResult.parse(response);
+        }
+        if (
+          call.name === "review_cuts" ||
+          call.name === "propose_clip_edit" ||
+          call.name === "propose_composition"
+        ) {
           return z.strictObject({ status: z.literal("pending_review") }).parse(response);
         }
         if (call.name === "allow_domain") {

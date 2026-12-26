@@ -793,7 +793,20 @@ export function validAction(p: Project, command: EditorAction) {
   }
   return true;
 }
+// Literal local commands use the same analysis as the timeline's Review cuts button.
+export const reviewCutsIntent = (text: string) =>
+  /^(?:please )?(?:review cuts|(?:review|remove|find|cut(?: out)?) (?:all |the |all the )?(?:pauses|internal pauses|silent gaps|interior pauses))(?: (?:in|from) (?:this clip|the selected clip|this video|my video|the video clip at the playhead))?[.!]?$/i.test(
+    text.trim(),
+  );
+
+export const pauseReview = z.strictObject({
+  clipId: id,
+  ranges: z.array(z.strictObject({ start: frame, end: frame })).max(43_200),
+});
+export type PauseReview = z.infer<typeof pauseReview>;
+
 export const editorReply = proposalReply.extend({
+  cuts: pauseReview.optional(),
   extraction: extraction.optional(),
   globalAsset: z
     .strictObject({

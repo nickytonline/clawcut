@@ -11,6 +11,7 @@ import {
   Link2,
   Unlink,
   Scissors,
+  ListVideo,
   Trash2,
   Magnet,
   MessageSquarePlus,
@@ -108,6 +109,7 @@ type TimelineProps = {
   plan: ReturnType<typeof compile>;
   proposed?: Project;
   working?: string;
+  canReviewCuts?: boolean;
   clock: Playhead;
   seek: (f: number) => void;
   scrub: (phase: "start" | "move" | "end", frame: number) => void;
@@ -560,6 +562,7 @@ function TimelineTrack({
 }
 
 export function Timeline({
+  canReviewCuts,
   p,
   plan,
   proposed,
@@ -665,6 +668,16 @@ export function Timeline({
           >
             <Magnet />
           </Button>
+          {canReviewCuts && (
+            <Button
+              label="Review cuts"
+              className="cut-trigger"
+              onClick={() => command("reviewCuts")}
+            >
+              <ListVideo />
+              <span>Review cuts</span>
+            </Button>
+          )}
           <Button label="Add story beat (M)" onClick={() => command("beat")}>
             <Flag />
           </Button>

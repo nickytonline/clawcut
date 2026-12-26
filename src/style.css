@@ -1788,3 +1788,141 @@ dialog:has(.card-fields) {
   padding: 3px 6px;
   cursor: pointer;
 }
+
+@container (width < 780px) {
+  .cut-trigger span {
+    display: none;
+  }
+}
+dialog:has(.cut-review) {
+  width: min(1160px, 96vw);
+  max-height: 96vh;
+}
+.cut-review:focus {
+  outline: none;
+}
+.cut-review input[type="checkbox"] {
+  accent-color: var(--focus);
+  width: 15px;
+  height: 15px;
+}
+.cut-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(240px, 25vw, 310px);
+  gap: 22px;
+}
+.cut-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  container-type: size;
+  width: 100%;
+  height: clamp(180px, min(46vh, 36vw), 435px);
+  overflow: hidden;
+  background: #080b10;
+  border-radius: 8px;
+}
+.cut-progress {
+  position: relative;
+  height: 5px;
+  background: var(--line);
+  border-radius: 4px;
+}
+.cut-mark {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  min-width: 3px;
+  background: repeating-linear-gradient(125deg, var(--change) 0 3px, var(--panel) 3px 5px);
+  border-inline: 2px solid var(--change);
+}
+.cut-options {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  background: var(--control);
+  padding: 3px;
+  gap: 3px;
+}
+.cut-options button {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.cut-options button[aria-pressed="true"] {
+  background: var(--panel);
+  box-shadow: 0 1px 4px var(--shadow);
+  outline: 1px solid var(--border);
+  font-weight: 600;
+}
+.cut-queue {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.cut-queue ol {
+  overflow-y: auto;
+  height: 0;
+  min-height: 100%;
+  scrollbar-gutter: stable;
+}
+.cut-queue li {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid transparent;
+  padding-right: 8px;
+}
+.cut-queue li[data-current="true"] {
+  border-left-color: var(--focus);
+  background: var(--selected);
+}
+.cut-queue li[data-kept="true"] :is(small, .cut-keep) {
+  color: var(--local);
+}
+.cut-queue .cut-item {
+  border-radius: 0;
+  display: grid;
+  justify-content: start;
+  grid-template-columns: 2em 1fr auto;
+  padding: 10px;
+  flex: 1;
+  text-align: left;
+  outline-offset: -2px;
+}
+.cut-item b {
+  font-family: ui-monospace, monospace;
+  display: block;
+  font-weight: 600;
+}
+.cut-item small {
+  font-size: 12px;
+  color: var(--dim);
+}
+.cut-item svg {
+  width: 14px;
+  height: 14px;
+  color: var(--dim);
+}
+.cut-keep {
+  font-size: 12px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+.cut-footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+@media (max-height: 760px) {
+  .cut-stage {
+    height: max(170px, calc(94vh - 368px));
+  }
+}

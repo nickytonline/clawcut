@@ -242,6 +242,7 @@ def edge_silence(root, job):
     levels = run("ffmpeg", "-nostdin", "-v", "error", "-xerror", *safe, "-i", path,
                  "-map", "0:a:0", "-af", filters, "-f", "null", "-")
     first, last, count = None, None, 0
+    pauses = []
     for match in re.finditer(rb"^lavfi\.astats\.Overall\.Peak_level=(\S+)", levels, re.M):
         peak = float(match[1])
         if math.isnan(peak):
@@ -249,12 +250,18 @@ def edge_silence(root, job):
         if peak >= -45:
             if first is None:
                 first = count
+            # A half-second interior pause, with 100 ms left on each side.
+            # Times are relative to the clip, with an exclusive end.
+            if job["op"] == "review-pauses" and last is not None and count - last - 1 >= 15:
+                pauses.append(dict(start=last + 4, end=count - 3))
             last = count
         count += 1
     if count != frames:
         return {"reason": "incomplete"}
     if first is None:
         return {"reason": "silent"}
+    if job["op"] == "review-pauses":
+        return {"ranges": pauses}
     return {"leading": first, "trailing": frames - last - 1}
 
 
@@ -852,7 +859,7 @@ def process(root, job, *, control=None):
         return probe(source(root, job["path"])).get("audioStreams", 0)
     if job["op"] == "extract_audio":
         return extract_audio(root, job)
-    if job["op"] == "edge-silence":
+    if job["op"] in ("edge-silence", "review-pauses"):
         return edge_silence(root, job)
     if job["op"] not in ("preview", "export"):
         raise ValueError("Unknown media operation")

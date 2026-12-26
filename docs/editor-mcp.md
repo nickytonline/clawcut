@@ -58,6 +58,30 @@ On macOS and Linux the adapter checks ownership and permissions on `~/.clawcut-m
 
 **Any process running as your OS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can create or open a project by path without a prompt, even in Review. They cannot enumerate projects, read arbitrary files or change their own review mode.
 
+## Review pauses
+
+Call `get_editor_state`, then `review_cuts` with the current `revision` and a video
+`clipId`. This opens the review in Clawcut. The response `pending_review` means
+the scan was requested. The editor displays errors and empty results locally.
+
+Read `get_editor_state` again before each control request. When the list is
+ready, `cutReview` includes the current one-based cut number, count, included
+count, `batchId` and `canApply`. Send the current `revision` and `batchId` to
+`control_cut_review` with one of these actions.
+
+| Action | Other arguments | Result |
+| --- | --- | --- |
+| `inspect` | `cut` | Returns the decision, inclusion and original timeline frames with an exclusive end. |
+| `play` | `cut`, optional `mode` | Plays `Proposed` (default), `Original` or `Removed only` in the editor. |
+| `apply` | None | Applies the included cuts in one undoable edit if the person has granted permission. |
+
+Only **Allow MCP to apply once** in the review enables `apply`, even in direct
+mode. This grants any connected local client one application of that selection.
+Changing a decision or the inclusion setting invalidates the batch ID and
+revokes the grant. Closing the review discards the selection and the grant.
+On `permission_required` leave the decision to the person. On `review_changed`
+read the current state again.
+
 ## Browse tools and hints
 
 Open **MCP → Tools** while the local server is running. Search names and descriptions, or filter by **Read only**, **Write** or **External access**. Expand a tool for its full description and the [MCP annotations](https://modelcontextprotocol.io/specification/latest/schema#toolannotations) advertised through `tools/list`.

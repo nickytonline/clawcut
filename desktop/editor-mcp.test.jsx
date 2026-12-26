@@ -77,6 +77,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
       expect(annotations.destructiveHint, name).toBe(
         ![
           "seek_to_speech",
+          "review_cuts",
           "import_image",
           "import_media",
           "import_web_asset",
@@ -96,6 +97,8 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     "propose_edits",
     "request_action",
     "propose_skill",
+    "review_cuts",
+    "control_cut_review",
     "propose_clip_edit",
     "propose_composition",
     "import_image",
@@ -837,6 +840,53 @@ it("requires a render preview for compositions even in direct mode", async () =>
   expect(document.querySelector("dialog").textContent).toContain("Replace timeline");
   await click("dialog .row button.soft");
   expect((await read()).revision).toBe(sequenceRevision);
+});
+
+it("opens cut review, protects exceptions and requires local opt-in even in direct mode", async () => {
+  const { read, call, send } = await openEditor();
+  await access("This session");
+  const original = await read();
+  pending(await call("review_cuts", { revision: original.revision, clipId: "c1" }));
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
+  const control = async (action, args = {}) => {
+    const { revision, cutReview } = await read();
+    const result = await call("control_cut_review", {
+      revision,
+      batchId: cutReview.batchId,
+      action,
+      ...args,
+    });
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    return JSON.parse(result.content[0].text);
+  };
+  expect(await control("inspect", { cut: 2 })).toMatchObject({
+    start: 490,
+    end: 525,
+    decision: "undecided",
+  });
+  expect(await control("play", { cut: 2, mode: "Original" })).toMatchObject({
+    status: "playing",
+    cut: 2,
+  });
+  expect((await read()).cutReview.current).toBe(2);
+  expect(await control("apply")).toEqual({ status: "permission_required" });
+  expect((await read()).clips).toEqual(original.clips);
+  const grant = 'dialog input[aria-label="Allow MCP to apply once"]';
+  await click(grant);
+  const allowed = await read();
+  expect(allowed.cutReview.canApply).toBe(true);
+  await click('button[aria-label="Keep footage 1"]');
+  expect((await read()).cutReview.canApply).toBe(false);
+  expect(await control("apply", { batchId: allowed.cutReview.batchId })).toEqual({
+    status: "review_changed",
+  });
+  expect(await control("apply")).toEqual({ status: "permission_required" });
+  await click(grant);
+  expect(await control("apply")).toEqual({ status: "applied" });
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).duration).toBe(original.duration - 35);
+  await send("undo");
+  expect((await read()).clips).toEqual(original.clips);
 });
 
 it("compares custom clip edits before replacing the source in direct mode", async () => {

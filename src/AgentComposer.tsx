@@ -206,6 +206,11 @@ function RequestNotice(chat: Chat) {
         <AssetReference id={id} asset={reference} remove={() => attach()} disabled={sending} />
       )}
       <WebNotice web={web} webChoice={webChoice} remote={remote} />
+      {chat.intent.reviewCuts && (
+        <p role="status" className="mb-2 text-xs text-(--secondary)">
+          Find pauses locally and review before applying. No model request.
+        </p>
+      )}
       {extracting && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
           Local audio · Review before extracting. No model request.
@@ -307,6 +312,7 @@ function ComposerTools(chat: Chat) {
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
+    { Icon: Scissors, label: "Review cuts", prompt: "Review cuts" },
     { Icon: ListVideo, label: "New video sequence", prompt: "Compose: " },
     ...(asset && asset.kind !== "audio"
       ? [
