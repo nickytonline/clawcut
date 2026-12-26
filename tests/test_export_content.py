@@ -93,6 +93,16 @@ class DelayedAudioTest(TestCase):
         audio = self.root / "media/track.wav"
         self.assert_tones(ff("-i", audio, "-ac", 1, "-f", "s16le", "-"), [0, 440, 880])
 
+    def test_review_measures_only_interior_pauses_in_clip_frames(self):
+        path = "media/pauses.wav"
+        ff("-f", "lavfi", "-i", "sine=sample_rate=48000:duration=5",
+           "-af", "asetnsamples=n=1600,volume=0:enable='between(n,60,89)+between(n,100,108)+gte(n,120)'",
+           self.root / path)
+        review = process(self.root, dict(op="review-pauses", path=path, offset=30, frames=120))
+        self.assertEqual(review, dict(ranges=[dict(start=33, end=57)]))
+        quiet = process(self.root, dict(op="review-pauses", path=path, offset=60, frames=30))
+        self.assertEqual(quiet, dict(reason="silent"))
+
     def test_analysis_counts_the_delay_as_silence(self):
         result = process(self.root, dict(op="edge-silence", path=self.source, offset=0, frames=90))
         self.assertEqual(result, dict(leading=30, trailing=0))

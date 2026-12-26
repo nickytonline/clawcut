@@ -1,6 +1,6 @@
 import { assign, assertEvent, fromPromise, setup, stateIn } from "xstate";
 import { z } from "zod";
-import { assetSchema, imagePreview } from "./model";
+import { pauseReview, assetSchema, imagePreview } from "./model";
 import type { Project, ExportOptions } from "./model";
 import { compositionPreview } from "./composition";
 import type { CompositionPreview } from "./composition";
@@ -14,6 +14,8 @@ import {
   editorCall,
   proposeComposition,
   proposeClipEdit,
+  reviewCuts,
+  controlCutReview,
 } from "./editor-tools";
 export const packet = z.strictObject({
   request: z.uuid(),
@@ -23,6 +25,13 @@ export const packet = z.strictObject({
     editorCall,
     proposeComposition,
     proposeClipEdit,
+    // Only the desktop can attach a previously scanned batch and a form result.
+    reviewCuts.extend({
+      prepared: z
+        .strictObject({ cuts: pauseReview, choice: z.enum(["review", "apply"]) })
+        .optional(),
+    }),
+    controlCutReview,
     clearAnnotations,
     setTheme,
     videoExport
@@ -55,7 +64,14 @@ export type Review = {
   request: string;
   call: Exclude<
     z.infer<typeof packet>["call"],
-    { name: "get_editor_state" | "create_project" | "open_project" }
+    {
+      name:
+        | "get_editor_state"
+        | "create_project"
+        | "open_project"
+        | "review_cuts"
+        | "control_cut_review";
+    }
   >;
   next?: Project;
   warning?: string;

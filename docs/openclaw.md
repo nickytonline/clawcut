@@ -20,6 +20,12 @@ needs no external MCP client. For an agent running in another app, see
   and [offline media image](../desktop/media-sandbox/Dockerfile). Use the same
   Docker engine as the gateway. No host OpenClaw installation is needed.
 
+Clawcut builds a [custom sandbox image](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/sandboxes/overview#sandbox-images)
+with a pinned OpenClaw release, the bridge to the editor, built-in skills and
+a file for the [isolation check](#what-the-agent-can-access). This lets the
+agent work without mounting your project folder. After an image update, run
+`npm run setup:openclaw` again and restart Clawcut.
+
 Check `docker info`, `openshell status` and `openshell sandbox list` if setup
 fails. Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
 `.env.local` for a custom CLI. The gateway defaults to `https://localhost:17670`.
@@ -105,6 +111,10 @@ if the last edit was on a different clip. Check **Timeline context** to see
 the selected filename and track. The analysis checks both ends and preserves
 pauses in the middle. In the demo, select the voiceover because the Overview
 video has no embedded audio.
+
+Use “Find pauses” to propose cuts from a local scan, or “Review cuts” to
+replay splits and trims already on the timeline. Both work without a model.
+See [Review cuts already on the timeline](../FEATURES.md#review-cuts-already-on-the-timeline).
 
 ## Working in the Agent panel
 
