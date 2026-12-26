@@ -9,7 +9,7 @@ import type {
 } from "./device-settings";
 import type { profileStatus, setupStatus, Subscription } from "./subscription-sign-in";
 import type { CompositionPreview } from "./composition";
-import type { DomainRule } from "./domains";
+import type { DomainRule, networkPrompt, networkDecision, networkRevocation } from "./domains";
 import type { proposeClipEdit, proposeComposition } from "./editor-tools";
 import type { nativeSnapshot, privateText, snapshot } from "./log-contract";
 import type {
@@ -40,6 +40,7 @@ type ProjectSettings = {
   folder: string;
   globalAssetsDirectory: string;
   domains: Array<DomainRule>;
+  sessionGrants?: Array<DomainRule>;
   approved: boolean;
 };
 export type SkillChange =
@@ -104,6 +105,8 @@ export type DesktopCommands = {
   reload: Command<Session, Project>;
   projectSettings: Command<Session, ProjectSettings>;
   saveProjectSettings: Command<Session & { domains: Array<DomainRule> }, ProjectSettings>;
+  revokeNetworkGrant: Command<z.infer<typeof networkRevocation>, ProjectSettings>;
+  decideNetworkGrant: Command<z.infer<typeof networkDecision>, void>;
   allowDomain: Command<Session & { rule: DomainRule }, "applied" | "already_allowed">;
   mediaNameSharing: Command<Session, boolean>;
   setMediaNameSharing: Command<Session & { enabled: boolean }, boolean>;
@@ -142,7 +145,7 @@ export type DesktopCommands = {
     | "thinking"
     | "unavailable"
     | "restarting"
-    | { request: string; label: string }
+    | { request: string; label: string; network?: z.infer<typeof networkPrompt> }
   >;
   models: Command<Session, Array<string>>;
   subscriptionProfile: Command<

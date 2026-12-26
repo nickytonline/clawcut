@@ -15,6 +15,7 @@ import { agentImage } from "../desktop/openshell-config.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { runEditorAgent } from "../desktop/agent-loop.mjs";
 import { projectWeb } from "../desktop/web.mjs";
+import { networkGrants } from "../desktop/network-grants.mjs";
 import { saveNetwork } from "../desktop/project-network.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
@@ -167,7 +168,7 @@ for (const [title, domains, allowed, blocked] of [
   ],
 ]) {
   test(title, { timeout: 360_000 }, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), "clawcut-integration-"));
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-integration-")));
     t.after(() => rm(root, { recursive: true, force: true }));
     let decision;
     const model = "integration:local";
@@ -189,7 +190,7 @@ for (const [title, domains, allowed, blocked] of [
       await agent.close();
       assert(!log.entries.some((e) => e.event === "cleanup.failed"), "Sandbox cleanup failed");
     });
-    async function ask(question, tool, args, stageImage) {
+    async function ask(question, tool, args, stageImage, networkRequest) {
       decision = { tool, arguments: args };
       const events = log.request();
       events.record("Clawcut", "request.started", "Received", {}, "info", { prompt: question });
@@ -200,6 +201,7 @@ for (const [title, domains, allowed, blocked] of [
         signal: t.signal,
         log: events,
         stageImage,
+        networkRequest,
       });
       const turn = log.entries.filter((e) => e.requestId === requestId);
       assert(turn.some((e) => e.event === "tool.called" && e.operation === tool));
@@ -298,6 +300,55 @@ for (const [title, domains, allowed, blocked] of [
     );
     assert.equal(await agent.check(), true);
     assert(log.entries.some((e) => e.event === "policy.denied" && e.target?.endsWith(".invalid")));
+    if (title === "default deny") {
+      // Exercise approval after a real OpenClaw tool turn. The original
+      // image request was refused above. Only this single retry may fetch.
+      await mkdir(path.join(root, ".clawcut"), { recursive: true });
+      const user = path.join(root, "user");
+      const session = { root, agent, log, network: await saveNetwork(root, user, []) };
+      const grants = networkGrants(session);
+      t.after(() => grants.close());
+      const web = projectWeb(
+        () => session,
+        () => user,
+      );
+      const networkRequest = (url, method, fetch) =>
+        web(
+          session,
+          { name: "import_web_asset", arguments: { url: url.href } },
+          t.signal,
+          log.request(),
+          { agent: true, method, fetch },
+        );
+      const retry = ask(
+        question,
+        imageToolName,
+        {},
+        (url, data) => {
+          assert.equal(url.href, href);
+          received = Buffer.from(data, "base64");
+          return true;
+        },
+        networkRequest,
+      );
+      while (!grants.prompt) {
+        const early = await Promise.race([retry, delay(100, undefined, { signal: t.signal })]);
+        assert.equal(early, undefined, "Image request completed without review");
+      }
+      assert.equal(grants.prompt.url, href);
+      assert.equal(grants.prompt.method, "GET");
+      assert.equal(received, undefined);
+      await grants.decide({
+        id: "integration",
+        token: grants.prompt.token,
+        choice: "once",
+        wholeHost: false,
+      });
+      const approved = await retry;
+      assert.match(approved.result.answer, /ready for review/);
+      assert.equal(received.subarray(1, 4).toString(), "PNG");
+      assert.equal(await agent.web(log.request(), new URL(href), true, t.signal), imageHost);
+    }
   });
 }
 
@@ -383,5 +434,67 @@ test(
     );
     agent.setSkills(await loadSkills(root, data));
     assert.deepEqual(await discovered(), builtins);
+  },
+);
+
+test(
+  "one-shot grants allow one exact GET, deny a sibling and restore NET:REFUSE",
+  { timeout: 360_000 },
+  async (t) => {
+    const root = await mkdtemp(path.join(tmpdir(), "clawcut-once-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const log = projectLog(randomUUID());
+    const agent = createProjectAgent(root, log);
+    t.after(() => agent.close());
+    while (agent.status() === "starting") {
+      await delay(100, undefined, { signal: t.signal });
+    }
+    assert.equal(agent.status(), "ready");
+    const sandbox = log.openShell().sandbox;
+    const target = new URL("https://example.com/");
+    const request = (url) => agent.web(log.request(), url, false, t.signal);
+    const once = { url: target.href, method: "GET", token: randomUUID() };
+    await agent.withOnce([], [], once, async () => {
+      const sibling = await request(new URL("/other", target));
+      assert.equal(sibling?.status, 403, "Expected a path-specific OpenShell refusal");
+      const exact = await request(target);
+      assert(exact.data, "Expected the permitted HTTPS response");
+    });
+    assert.equal(await request(target), target.hostname);
+    assert.equal(log.openShell().sandbox, sandbox);
+    // A live policy update can roll the earlier HTTP denial out of the
+    // 200-line raw log. Check the structured decision for this sandbox.
+    assert(
+      log.entries.some(
+        (entry) =>
+          entry.sandbox === sandbox &&
+          entry.event === "policy.denied" &&
+          entry.operation === "HTTP:GET",
+      ),
+    );
+    assert(
+      log
+        .openShell()
+        .lines.some(
+          ({ line, denied }) =>
+            denied && line.includes("NET:REFUSE") && line.includes(target.hostname),
+        ),
+    );
+
+    const scoped = [{ ...exact, includeSubdomains: true, pathPrefix: "/existing" }];
+    const subdomain = new URL("https://www.example.com/");
+    const session = [
+      { host: subdomain.hostname, includeSubdomains: false, pathPrefix: "/session" },
+    ];
+    await agent.setNetwork(scoped, session);
+    await agent.withOnce(scoped, session, { ...once, url: subdomain.href }, async () => {
+      assert((await request(subdomain)).data);
+      assert.equal((await request(new URL("/other", subdomain))).status, 403);
+    });
+    assert.equal((await request(subdomain)).status, 403);
+    for (const path of ["/existing/file", "/session/file"]) {
+      assert.equal((await request(new URL(path, subdomain))).status, 404);
+    }
+    assert.equal(log.openShell().sandbox, sandbox);
   },
 );

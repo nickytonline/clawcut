@@ -275,7 +275,7 @@ function RequestDetails({
         <p className="my-3 break-words">
           Allow the project agent to read HTTPS content from <strong>{call.arguments.host}</strong>
           {call.arguments.includeSubdomains ? " and all its subdomains" : " only"}? This permission
-          persists until removed in Project Settings. Changing it restarts the agent.
+          persists until removed in Project Settings.
         </p>
       );
     case "export_video":

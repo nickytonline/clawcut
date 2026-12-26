@@ -19,10 +19,18 @@ type ChatContent = {
   chat: string | undefined;
   inProgress: boolean;
   proposal: string | undefined;
+  network?: string;
   error: string;
 };
 
-export function useChatScroll({ history, chat, inProgress, proposal, error }: ChatContent) {
+export function useChatScroll({
+  history,
+  chat,
+  inProgress,
+  proposal,
+  network,
+  error,
+}: ChatContent) {
   const list = useRef<HTMLDivElement>(null);
   const [state, send] = useMachine(chatScroll);
   const readingHistory = state.matches("reading");
@@ -41,7 +49,7 @@ export function useChatScroll({ history, chat, inProgress, proposal, error }: Ch
     if (list.current && !readingHistory) {
       list.current.scrollTop = list.current.scrollHeight;
     }
-  }, [history, chat, inProgress, proposal, error, readingHistory]);
+  }, [history, chat, inProgress, proposal, network, error, readingHistory]);
 
   // Docking, resizing and a growing draft all change the available reading space.
   const resize = useEffectEvent((view: HTMLDivElement) => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClientProvider } from "@tanstack/react-query";
+import { defaultScheduler, notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { createDesktopQueryClient } from "./desktop-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -123,6 +123,84 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
   } finally {
     delete document.documentElement.dataset.theme;
     localStorage.removeItem("clawcut.appearance");
+    await act(async () => root.unmount());
+    client.clear();
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("edits path prefixes without persisting temporary grants or losing drafts on revoke", async () => {
+  notifyManager.setScheduler(queueMicrotask);
+  const client = createDesktopQueryClient();
+  client.setQueryDefaults([], { staleTime: Infinity });
+  const rule = { host: "cdn.example.org", includeSubdomains: false };
+  const sessionGrants = [rule, { ...rule, host: "images.example.org", pathPrefix: "/icons" }];
+  const initial = {
+    folder: "/demo",
+    globalAssetsDirectory: "/library",
+    approved: true,
+    domains: [],
+    sessionGrants,
+  };
+  client.setQueryData(["projectSettings", "demo"], initial);
+  client.setQueryData(["skills", "demo"], []);
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce({ ...initial, sessionGrants: [rule] })
+    .mockResolvedValueOnce({ ...initial, sessionGrants: [] })
+    .mockResolvedValueOnce({
+      ...initial,
+      sessionGrants: [],
+      domains: [{ ...rule, pathPrefix: "/new" }],
+    });
+  vi.stubGlobal("desktop", { invoke });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const fill = (selector: string, value: string) =>
+    act(async () => {
+      const field = el.querySelector<HTMLInputElement>(selector)!;
+      field.setRangeText(value, 0, field.value.length);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const click = (label: string) =>
+    act(async () => {
+      Array.from(el.querySelectorAll("button"))
+        .find((b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === label)!
+        .click();
+    });
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <ProjectSettings id="demo" />
+        </QueryClientProvider>,
+      ),
+    );
+    await fill("#allowed-domain", rule.host);
+    await fill('input[placeholder="/images"]', "/icons/*");
+    expect(el.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("literal path");
+    await fill('input[placeholder="/images"]', "/icons/");
+    await click("Add");
+    const prefix = '[aria-label="Path prefix for cdn.example.org"]';
+    expect(el.querySelector<HTMLInputElement>(prefix)?.value).toBe("/icons");
+    await fill(prefix, "/new");
+    await click("Revoke images.example.org/icons");
+    expect(el.textContent).not.toContain("images.example.org");
+    await click("Clear session grants");
+    expect(el.textContent).toContain("No temporary access");
+    expect(el.querySelector<HTMLInputElement>(prefix)?.value).toBe("/new");
+    await click("Save");
+    expect(invoke.mock.calls).toEqual([
+      ["revokeNetworkGrant", { id: "demo", rule: sessionGrants[1] }],
+      ["revokeNetworkGrant", { id: "demo" }],
+      ["saveProjectSettings", { id: "demo", domains: [{ ...rule, pathPrefix: "/new" }] }],
+    ]);
+  } finally {
+    notifyManager.setScheduler(defaultScheduler);
     await act(async () => root.unmount());
     client.clear();
     el.remove();

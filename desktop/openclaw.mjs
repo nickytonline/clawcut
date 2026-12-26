@@ -744,7 +744,7 @@ const lifecycle = createMachine({
   },
 });
 
-export function createProjectAgent(root, log, domains = []) {
+export function createProjectAgent(root, log, domains = [], sessionGrants = () => []) {
   const actor = createActor(lifecycle).start();
   const status = () => actor.getSnapshot().value;
   const send = (type) => {
@@ -764,7 +764,14 @@ export function createProjectAgent(root, log, domains = []) {
       return;
     }
     const media = mediaServer(undefined, current.mediaToken, log);
-    const sandbox = startSandbox(cli, configuration(current.token, media), guestPort, log, domains);
+    const sandbox = startSandbox(
+      cli,
+      configuration(current.token, media),
+      guestPort,
+      log,
+      domains,
+      sessionGrants(),
+    );
     current.sandbox = sandbox;
     sandbox.setSkills(skills);
     sandbox.signal.addEventListener(
@@ -809,6 +816,22 @@ export function createProjectAgent(root, log, domains = []) {
   start();
   return {
     status,
+    async setNetwork(project, grants) {
+      // A saved project list is already committed. A failed reload retires
+      // the sandbox and the next startup must not resurrect revoked paths.
+      domains = project;
+      const current = runtime;
+      if (status() !== "ready" && status() !== "thinking") {
+        throw Error("Wait for the project OpenShell sandbox to be ready.");
+      }
+      await current.sandbox.setNetwork(project, grants);
+      if (runtime !== current || current.sandbox.signal.aborted) {
+        throw Error("The project sandbox changed.");
+      }
+    },
+    withOnce(project, grants, once, request) {
+      return runtime.sandbox.withOnce(project, grants, once, request);
+    },
     setSkills(items) {
       skills = items;
       runtime?.sandbox?.setSkills(items);
@@ -880,13 +903,25 @@ export function createProjectAgent(root, log, domains = []) {
                   ...options,
                   remote,
                   context: input,
-                  checkNetwork: (domain) => current.sandbox.check(events, domain),
-                  download: (url) => current.sandbox.download(events, url),
+                  checkNetwork: (domain) =>
+                    domain && options.networkRequest
+                      ? options.networkRequest(new URL("https://" + domain), "HEAD", () =>
+                          current.sandbox.check(events, domain),
+                        )
+                      : current.sandbox.check(events, domain),
+                  download: (url) =>
+                    options.networkRequest
+                      ? options.networkRequest(url, "GET", (target) =>
+                          current.sandbox.web(events, target, true, signal),
+                        )
+                      : current.sandbox.download(events, url),
                 },
           current.mediaToken,
           events,
         );
-        return await turn(current, media, signal, request, remote, localModel, events);
+        const result = await turn(current, media, signal, request, remote, localModel, events);
+        signal.throwIfAborted();
+        return media.afterTurn ? await media.afterTurn() : result;
       } finally {
         if (current === runtime && status() === "thinking") {
           send("done");

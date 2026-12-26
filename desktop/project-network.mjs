@@ -2,7 +2,7 @@ import { projectIdentity, replace } from "./project-files.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { allowedDomains, storedDomains } from "../out/domains.js";
+import { allowedDomains, domainsWithGrants, storedDomains } from "../out/domains.js";
 
 const schema = z.strictObject({ allowedDomains: storedDomains });
 
@@ -40,10 +40,13 @@ export async function projectNetwork(root, userData) {
   }
 }
 
-export async function saveNetwork(root, userData, input) {
-  const domains = allowedDomains.parse(input);
+export async function saveNetwork(root, userData, input, grants) {
+  const domains = domainsWithGrants(grants).parse(input);
   const { settings, approval } = await locations(root, userData);
   const content = JSON.stringify({ allowedDomains: domains }, null, 2) + "\n";
+  if (Buffer.byteLength(content) > 32_768) {
+    throw Error("Project network settings exceed 32 KiB.");
+  }
   await fs.mkdir(path.dirname(approval), { recursive: true, mode: 0o700 });
   await replace(approval, content);
   await replace(settings, content);

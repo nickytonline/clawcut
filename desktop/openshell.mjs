@@ -8,7 +8,14 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { projectSkills } from "../out/skills.js";
-import { allowedDomains } from "../out/domains.js";
+import {
+  allowedDomains,
+  domainName,
+  fitsNetworkPolicy,
+  networkLimit,
+  literalPath,
+  networkPrompt,
+} from "../out/domains.js";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -17,28 +24,54 @@ import { sandboxLifecycle } from "./sandbox-lifecycle.mjs";
 
 const run = promisify(execFile);
 const policy = path.join(import.meta.dirname, "sandbox", "policy.yaml");
-// Only the packaged filesystem policy and validated hostnames enter the
-// generated policy. Never load policy text or executable paths from a project.
-export async function sandboxPolicy(domains) {
-  const hosts = allowedDomains
-    .parse(domains)
-    .flatMap(({ host, includeSubdomains }) => (includeSubdomains ? [host, "**." + host] : [host]));
-  const base = await fs.readFile(policy, "utf8");
-  if (!hosts.length) {
-    return base;
-  }
-  const endpoints = hosts.map((host) => ({
+// OpenShell's read-only preset includes OPTIONS. Enumerate only the methods
+// Clawcut uses. Group same-host paths so no endpoint masks another.
+function networkRule(hosts) {
+  const endpoints = Array.from(hosts, ([host, rules]) => ({
     host,
     port: 443,
     allowed_ips: publicDestinations,
     protocol: "rest",
     enforcement: "enforce",
-    access: "read-only",
+    rules,
   }));
-  const rules = { project_assets: { endpoints, binaries: [{ path: "/usr/local/bin/node" }] } };
+  return { endpoints, binaries: [{ path: "/usr/local/bin/node" }] };
+}
+
+// Only Clawcut constructs globs. Keep query strings out of policy files and
+// command arguments. The broker passes the approved URL directly to one GET.
+export async function sandboxPolicy(domains, temporary = [], once) {
+  const hosts = new Map();
+  const entries = [...allowedDomains.parse(domains), ...allowedDomains.parse(temporary)];
+  if (!fitsNetworkPolicy(entries, once && new URL(once.url))) {
+    throw Error(networkLimit);
+  }
+  for (const { host, includeSubdomains, pathPrefix } of entries) {
+    const paths = pathPrefix ? [pathPrefix, pathPrefix + "/**"] : ["/**"];
+    for (const name of includeSubdomains ? [host, "**." + host] : [host]) {
+      const rules = hosts.get(name) ?? [];
+      for (const path of paths) {
+        for (const method of ["GET", "HEAD"]) {
+          rules.push({ allow: { method, path } });
+        }
+      }
+      hosts.set(name, rules);
+    }
+  }
+  const base = await fs.readFile(policy, "utf8");
+  if (!hosts.size && !once) {
+    return base;
+  }
+  const rules = hosts.size ? { project_assets: networkRule(hosts) } : {};
+  if (once) {
+    const { method, url } = networkPrompt.parse(once);
+    const { hostname, pathname } = new URL(url);
+    const allow = { method, path: literalPath.parse(pathname) };
+    rules.one_shot = networkRule([[domainName.parse(hostname), [{ allow }]]]);
+  }
   const result = base.replace(
     /^network_policies: \{\}$/m,
-    "network_policies: " + JSON.stringify(rules),
+    () => "network_policies: " + JSON.stringify(rules),
   );
   if (result === base) {
     throw Error("Missing network policy template");
@@ -115,7 +148,7 @@ async function forward(message, port, signal) {
 
 // The bridge has one active turn. A late packet must never reach a later
 // turn's listener, even when the OS reuses the same host port.
-export function startSandbox(cli, config, port, log, domains = []) {
+export function startSandbox(cli, config, port, log, domains = [], temporary = []) {
   const endpoint = openShellEndpoint();
   const name = "clawcut-" + randomUUID().replaceAll("-", "").slice(0, 11);
   const args = ["--gateway-endpoint", endpoint, "sandbox"];
@@ -152,29 +185,31 @@ export function startSandbox(cli, config, port, log, domains = []) {
   }
 
   function create() {
-    creation = sandboxPolicy(domains).then(async (text) => {
+    creation = sandboxPolicy(domains, temporary).then(async (text) => {
       await withPolicyFile(text, createWithPolicy);
       return text;
     });
-    return creation.then(async (text) => {
-      const { stdout } = await run(
-        cli,
-        ["--gateway-endpoint", endpoint, "policy", "get", name, "--full", "-o", "json"],
-        { ...options, timeout: 15_000, signal },
+    return creation.then(verifyPolicy);
+  }
+
+  async function verifyPolicy(text) {
+    const { stdout } = await run(
+      cli,
+      ["--gateway-endpoint", endpoint, "policy", "get", name, "--full", "-o", "json"],
+      { ...options, timeout: 15_000, signal },
+    );
+    try {
+      verifyNetworkPolicy(stdout, text);
+    } catch (error) {
+      log?.record(
+        "OpenShell",
+        "network.policy",
+        "Could not verify public-only network access. Check the gateway policy.",
+        { sandbox: name },
+        "error",
       );
-      try {
-        verifyNetworkPolicy(stdout, text);
-      } catch (error) {
-        log?.record(
-          "OpenShell",
-          "network.policy",
-          "Could not verify public-only network access. Check the gateway policy.",
-          { sandbox: name },
-          "error",
-        );
-        throw error;
-      }
-    });
+      throw error;
+    }
   }
 
   async function cleanup() {
@@ -278,6 +313,51 @@ export function startSandbox(cli, config, port, log, domains = []) {
     input: { config, port, controller, ready, recordProbe },
   }).start();
   const closed = toPromise(actor);
+  // Do not interrupt a submitted policy change on request cancellation. A
+  // timed-out CLI may already have changed the gateway. Retire that sandbox
+  // before returning if an update or a revocation cannot be confirmed.
+  async function changePolicy(update) {
+    try {
+      signal.throwIfAborted();
+      await update((command, ...flags) =>
+        run(
+          cli,
+          [
+            "--gateway-endpoint",
+            endpoint,
+            "policy",
+            command,
+            name,
+            ...flags,
+            "--wait",
+            "--timeout",
+            "20",
+          ],
+          { ...options, timeout: 25_000, signal },
+        ),
+      );
+    } catch {
+      log?.record(
+        "OpenShell",
+        "network.policy",
+        "Policy update failed. Closing the sandbox.",
+        { sandbox: name },
+        "error",
+      );
+      actor.send({ type: "CLOSE" });
+      await closed;
+      throw Error("OpenShell could not confirm network permissions. The sandbox was closed.");
+    }
+  }
+  async function setNetwork(project, grants, once) {
+    // An incremental --add-endpoint requires an access preset. Replace the
+    // complete live policy atomically so a scoped host never opens globally.
+    const text = await sandboxPolicy(project, grants, once);
+    await changePolicy(async (apply) => {
+      await withPolicyFile(text, (file) => apply("set", "--policy", file));
+      await verifyPolicy(text);
+    });
+  }
   function monitor(...args) {
     signal.throwIfAborted();
     if (!check) {
@@ -288,6 +368,20 @@ export function startSandbox(cli, config, port, log, domains = []) {
   return {
     signal,
     ready: ready.promise,
+    setNetwork,
+    async withOnce(project, grants, once, request) {
+      await setNetwork(project, grants, once);
+      try {
+        return await request();
+      } finally {
+        if (!signal.aborted) {
+          await changePolicy(async (apply) => {
+            await apply("update", "--remove-rule", "one_shot");
+            await verifyPolicy(await sandboxPolicy(project, grants));
+          });
+        }
+      }
+    },
     setSkills(items) {
       // Send only the approved Markdown over the isolated bridge, never file
       // paths, scripts, untrusted YAML metadata or a project directory mount.

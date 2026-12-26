@@ -301,26 +301,40 @@ authorize an edit, grant network access or change the agent's tools.
 ## Network
 
 External access starts blocked. Importing media through the editor still works.
-**Clear list** and **Save** stay visible as you scroll.
+When the Agent needs permission, it shows the exact URL, host, path and method.
+If a redirect leads outside your permissions, the Agent asks again for that destination.
 
-1. Enter a hostname such as `example.com` and choose **Add**. Leave
-   **Include subdomains** off to allow just that hostname.
+<p align="center">
+  <img src="images/network-approval.webp" width="312" alt="Inline GET request for one image on example.com with options to allow it once, approve a path for the session or project, or deny it">
+</p>
+
+- **Allow this URL once** sends just the reviewed request. Clawcut checks the query and limits use to one fetch. OpenShell enforces the host, method and path during the fetch. It removes this rule even if the request fails or you stop it.
+- **Allow for this session** grants the displayed path and its descendants, or the entire host if you select it. This expires on project close or switch. Under **Active session grants (temporary)** choose **Revoke** or **Clear session grants**.
+- **Always allow for this project** saves the displayed scope to `.clawcut/network.json`. External MCP clients can use these project rules too.
+- **Deny** stops the request. Unanswered requests expire after two minutes.
+
+Open **Agent Settings → Network** to see temporary and saved permissions together.
+**Include subdomains** appears on each project rule after you choose **Add**.
+
+<p align="center">
+  <img src="images/network.webp" width="600" alt="Network settings with a temporary grant for www.example.com/images and a saved rule for example.com/demo">
+</p>
+
+1. Enter a hostname such as `example.com`. Add an optional **Path prefix** like `/images` to cover that path and its descendants. Leave the field blank for every path. Choose **Add**. Leave **Include subdomains** off to allow just that hostname.
 2. Turn it on to include `www.example.com` and deeper names such as
    `images.assets.example.com`. Clawcut sends both `example.com` and
    `**.example.com` to [OpenShell](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/policies/schema).
    Enter a specific hostname if you only trust one subdomain.
-3. Choose **Save**. To revoke all external access, choose **Clear list**
-   and save again.
+3. Choose **Save**. To revoke all external access, clear session grants, choose **Clear list** and save again.
 
-With Ollama selected, try “Check network access to example.com” and
-“Check network access to example.org” with only `example.com` allowed.
-Look for an HTTP status in the first reply and a matching `DENIED` line
-in **View → OpenShell Logs** for the second. Try `www.example.com` before
-and after enabling subdomains to see the effect of the checkbox.
+With Ollama selected and only `example.com` allowed, leave its path blank and try
+“Check network access to example.com” and “Check network access to example.org”.
+Look for an HTTP status in the first reply and an approval prompt for the second. Try `www.example.com` before and after enabling subdomains to see the effect of the checkbox.
 
 The policy grants sandbox Node read-only HTTPS on port 443. The diagnostic
-checks the site root with `HEAD`. It skips URL paths, queries and redirects
-and does not import media. Settings travel in `.clawcut/network.json`.
+checks the site root with `HEAD`. A grant for `/images` alone does not cover
+this check. To test a specific path, ask the Agent to read the full URL instead.
+Use a whole-host grant only when you trust every path. Settings travel in `.clawcut/network.json`.
 Opening a copied project or a changed list requires local review and approval
 before the agent can use it. See [how project permissions work](agent-lifecycle.md#project-network-permissions).
 
@@ -352,7 +366,7 @@ Everything outside those IPv6 ranges stays blocked.
 
 ## Read a website or search from the Agent
 
-Start with **Agent Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with Ollama, ChatGPT or GitHub Copilot.
+Wait for **Ready**. Try these prompts with Ollama, ChatGPT or GitHub Copilot and review any network approval prompts.
 
 - “Read https://example.com/”
 - “Find images on example.com”
@@ -379,7 +393,7 @@ In preview mode, choose **Append to timeline** to keep the current cut. **Replac
 ## Import an image with the agent
 
 Paste one direct HTTPS link into the current message. The same workflow supports short video and audio files.
-For example, try this with `raw.githubusercontent.com` in **Project Settings**.
+Try this request and choose **Allow this URL once** when prompted.
 
 > Add this image https://raw.githubusercontent.com/github/explore/main/topics/nodejs/nodejs.png to our assets
 
@@ -388,7 +402,7 @@ Review the preview and choose **Add to assets** to copy the image into
 addition and save the project when ready. The import accepts still PNG,
 JPEG and WebP images up to 8 MiB and 16 megapixels. The local media worker validates the downloaded bytes.
 
-Remove the domain, save and try again. Clawcut names the missing host before starting a download. With access enabled, the request runs inside the current OpenShell sandbox. Each redirect and asset host must have project permission. A verified sandbox denial appears as `policy.denied` in **View → Project Logs**. Clawcut never retries on the host.
+With access enabled, the request runs inside the current OpenShell sandbox. The Agent asks separately about each redirect target outside the granted scope. A verified sandbox denial appears as `policy.denied` in **View → Project Logs**. Clawcut never retries on the host.
 
 ## Optional ChatGPT plan
 

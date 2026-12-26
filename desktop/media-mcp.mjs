@@ -459,8 +459,19 @@ export function mediaServer(options, token = randomUUID(), log) {
     }
     return { reply: await runTrim(options, args) };
   }
+  // A human review can outlast the MCP transport deadline. Acknowledge the
+  // authorized tool first, then run it locally after releasing the Gateway.
+  async function dispatch(decision, signal) {
+    if (options?.networkRequest && [imageToolName, networkToolName].includes(decision.tool)) {
+      return {
+        reply: { status: "accepted" },
+        afterTurn: async () => (await execute(decision, options.signal)).reply,
+      };
+    }
+    return execute(decision, signal);
+  }
   const actor = createActor(mediaAuthorization, {
-    input: { enabled: !!options, signal: options?.signal, execute },
+    input: { enabled: !!options, signal: options?.signal, execute: dispatch },
   }).start();
   return {
     planner: options?.planner === true,
@@ -476,6 +487,9 @@ export function mediaServer(options, token = randomUUID(), log) {
     }),
     get result() {
       return actor.getSnapshot().output?.reply;
+    },
+    get afterTurn() {
+      return actor.getSnapshot().output?.afterTurn;
     },
     get discovered() {
       return !actor.getSnapshot().hasTag("undiscovered");

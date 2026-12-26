@@ -67,7 +67,8 @@ import { previewResponse, playbackMedia } from "./preview.mjs";
 import { loadSkills, updateSkills } from "./project-skills.mjs";
 import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
-import { domainRule, webIntent } from "../out/domains.js";
+import { domainRule, networkRevocation, webIntent } from "../out/domains.js";
+import { networkGrants } from "./network-grants.mjs";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
@@ -235,6 +236,7 @@ function retire(next, request) {
   bridge.retire(previous, next, request);
   previous.log.record("Clawcut", "project.closed", "Project closed");
   const exported = sessionJobs(previous).close();
+  networkGrants(previous).close();
   previous.scrubAudio?.abort();
   previous.playback.close();
   previous.globalPlayback?.close();
@@ -253,8 +255,37 @@ function startAgent(s) {
         ? "Applying read-only HTTPS access to " + domains.length + " project domain(s)"
         : "External network access blocked by default",
   );
-  s.agent = createProjectAgent(s.root, s.log, approved ? domains : []);
+  s.agent = createProjectAgent(
+    s.root,
+    s.log,
+    approved ? domains : [],
+    () => networkGrants(s).rules,
+  );
   s.agent.setSkills(s.skills);
+}
+
+async function applyNetwork(s, grants) {
+  if (s.agent.status() === "ready") {
+    try {
+      await s.agent.setNetwork(s.network.approved ? s.network.domains : [], grants);
+      s.log.record("Clawcut", "network.policy", "Updated live OpenShell network permissions");
+      return;
+    } catch {
+      // The saved list or reduced session scope already took effect in the
+      // broker. Retire the old sandbox before starting with those rules.
+      s.log.record(
+        "Clawcut",
+        "network.policy",
+        "Restarting OpenShell with the updated permissions",
+      );
+    }
+  }
+  // No ready gateway to patch. Supersede a pending startup with the new list.
+  await s.agent.close();
+  if (s !== session) {
+    throw Error("Project changed.");
+  }
+  startAgent(s);
 }
 
 function syncSkills(s, items) {
@@ -613,11 +644,13 @@ function worker(s, job, signal, group) {
   });
 }
 async function agentSettings(s) {
+  const sessionGrants = networkGrants(s).rules;
   return {
     folder: s.root,
     globalAssetsDirectory:
       (await readSettings()).globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
     ...s.network,
+    ...(sessionGrants.length ? { sessionGrants } : null),
   };
 }
 
@@ -788,7 +821,7 @@ async function webTurn(
   sessionJobs(s).send({ type: "LABEL", label: "OpenShell web request" });
   s.pendingImage = undefined;
   s.pendingAnimation = undefined;
-  const result = await web(s, call, signal, log);
+  const result = await web(s, call, signal, log, { agent: true });
   current();
   let upload, answer;
   let label = "OpenShell";
@@ -1668,12 +1701,20 @@ async function request(event, action, data) {
     }
     case "projectSettings":
       return agentSettings(s);
+    case "decideNetworkGrant":
+      return networkGrants(s).decide(data);
+    case "revokeNetworkGrant":
     case "allowDomain":
     case "saveProjectSettings": {
       if (!sessionJobs(s).begin("RESTART")) {
         throw Error("Wait for the current agent request to finish.");
       }
       try {
+        if (action === "revokeNetworkGrant") {
+          const { rule } = networkRevocation.parse(data);
+          await networkGrants(s).revoke(rule, (rules) => applyNetwork(s, rules));
+          return await agentSettings(s);
+        }
         const userData = app.getPath("userData");
         let domains = data.domains;
         if (action === "allowDomain") {
@@ -1687,33 +1728,29 @@ async function request(event, action, data) {
           ) {
             throw Error("Review changed network permissions in Project Settings.");
           }
-          const covered = current.domains.some((entry) =>
-            entry.host === rule.host
-              ? entry.includeSubdomains || !rule.includeSubdomains
-              : entry.includeSubdomains && rule.host.endsWith("." + entry.host),
+          const covered = current.domains.some(
+            (entry) =>
+              !entry.pathPrefix &&
+              (entry.host === rule.host
+                ? entry.includeSubdomains || !rule.includeSubdomains
+                : entry.includeSubdomains && rule.host.endsWith("." + entry.host)),
           );
           if (covered) {
             return "already_allowed";
           }
-          domains = [...current.domains.filter((entry) => entry.host !== rule.host), rule];
+          domains = [
+            ...current.domains.filter((entry) => entry.host !== rule.host || entry.pathPrefix),
+            rule,
+          ];
         }
-        const network = await saveNetwork(s.root, userData, domains);
+        const network = await saveNetwork(s.root, userData, domains, networkGrants(s).rules);
         if (s !== session) {
           throw Error("Project changed.");
         }
         s.pendingImage = undefined;
         s.pendingAnimation = undefined;
         s.network = network;
-        s.log.record(
-          "Clawcut",
-          "agent.restarting",
-          "Restarting the project sandbox with saved network permissions",
-        );
-        await s.agent.close();
-        if (s !== session) {
-          throw Error("Project changed.");
-        }
-        startAgent(s);
+        await applyNetwork(s, networkGrants(s).rules);
         return action === "allowDomain" ? "applied" : await agentSettings(s);
       } finally {
         sessionJobs(s).send({ type: "RESTARTED" });
@@ -1722,7 +1759,7 @@ async function request(event, action, data) {
     case "agentStatus": {
       const { asking, restarting } = sessionJobs(s);
       if (asking) {
-        return { request: asking.request, label: asking.label };
+        return { request: asking.request, label: asking.label, network: networkGrants(s).prompt };
       }
       return restarting ? "restarting" : s.agent.status();
     }
@@ -2226,6 +2263,14 @@ async function request(event, action, data) {
       const options = {
         log,
         webDeclined: webCall?.name === "choose_web_tool" && !research,
+        networkRequest: (url, method, fetch) =>
+          web(
+            s,
+            { name: "import_web_asset", arguments: { url: url.href } },
+            controller.signal,
+            log,
+            { agent: true, method, fetch },
+          ),
         project: p,
         editorRevision: z.uuid().optional().parse(data.revision),
         question,

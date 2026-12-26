@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { sessionId } from "./desktop-ipc";
+import { networkPrompt } from "./domains";
 import type { DesktopCommands } from "./desktop-ipc";
 import type { AgentReview } from "./agent-review";
 import { sequenceIntent } from "./composition";
@@ -90,7 +91,11 @@ export function useAgentSession({
       z
         .union([
           z.enum(["starting", "ready", "thinking", "unavailable", "restarting"]),
-          z.object({ request: mediaJob.shape.request, label: z.string().max(180) }),
+          z.object({
+            request: mediaJob.shape.request,
+            label: z.string().max(180),
+            network: networkPrompt.optional(),
+          }),
         ])
         .parse(await window.desktop.invoke("agentStatus", { id: sessionId(id) })),
   });
@@ -206,6 +211,7 @@ export function useAgentSession({
   return {
     status,
     activeRequest,
+    network: !stopping && activeRequest?.request === requestId ? activeRequest?.network : undefined,
     prior,
     loading: agent.isPending || prior.isPending,
     ask: task.mutate,

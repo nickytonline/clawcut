@@ -27,7 +27,7 @@ it("only grants the requested exact and recursive HTTPS hosts to sandbox Node", 
         allowed_ips: publicDestinations,
         protocol: "rest",
         enforcement: "enforce",
-        access: "read-only",
+        rules: ["GET", "HEAD"].map((method) => ({ allow: { method, path: "/**" } })),
       })),
     },
   });
@@ -150,14 +150,22 @@ it("rejects literal IPs and local-only names even in exact-host rules", () => {
 it("keeps the largest supported lists within the OpenShell policy size budget", async () => {
   const domains = Array.from({ length: 64 }, (_, i) => ({
     host: [String(i).padStart(63, "a"), "b".repeat(63), "c".repeat(63), "d".repeat(61)].join("."),
-    includeSubdomains: i < 47,
+    includeSubdomains: i < 45,
   }));
   // Protobuf encodes each short string with a one-byte tag and one-byte length.
   expect(publicDestinations.reduce((size, cidr) => size + cidr.length + 2, 0)).toBeLessThanOrEqual(
     2077,
   );
   await expect(sandboxPolicy(domains)).resolves.toContain("allowed_ips");
-  domains[47].includeSubdomains = true;
+  await expect(sandboxPolicy(domains, [exact])).rejects.toThrow("policy size");
+  await expect(
+    sandboxPolicy(domains, [], {
+      token: crypto.randomUUID(),
+      method: "GET",
+      url: "https://example.com/",
+    }),
+  ).rejects.toThrow("policy size");
+  domains[45].includeSubdomains = true;
   await expect(sandboxPolicy(domains)).rejects.toThrow("policy size");
 });
 
@@ -230,4 +238,59 @@ it("keeps approvals scoped to a project folder and fails closed on copied or cha
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+it("groups multiple prefixes under one host and keeps one-shot paths literal", async () => {
+  const project = [
+    { ...exact, pathPrefix: "/owner/" },
+    { ...exact, pathPrefix: "/other" },
+  ];
+  const temporary = [{ ...recursive, pathPrefix: "/assets" }];
+  const once = {
+    token: crypto.randomUUID(),
+    method: "GET",
+    url: "https://example.com/My%20Photo$&.png?token=private",
+  };
+  const text = await sandboxPolicy(project, temporary, once);
+  expect(text).not.toContain("private");
+  const { project_assets, one_shot } = JSON.parse(text.split("network_policies: ")[1]);
+  expect(project_assets.endpoints.map((e) => e.host)).toEqual([
+    "example.com",
+    "assets.example.org",
+    "**.assets.example.org",
+  ]);
+  expect(project_assets.endpoints[0].rules).toEqual(
+    ["/owner", "/owner/**", "/other", "/other/**"].flatMap((path) =>
+      ["GET", "HEAD"].map((method) => ({ allow: { method, path } })),
+    ),
+  );
+  expect(one_shot.endpoints).toMatchObject([
+    {
+      host: exact.host,
+      rules: [{ allow: { method: "GET", path: "/My%20Photo$&.png" } }],
+    },
+  ]);
+  for (const pathPrefix of [
+    "",
+    "/",
+    "owner",
+    "/owner/**",
+    "/?",
+    "/a//b",
+    "/a/../b",
+    "/a;x/b",
+    "/a/%2E%2E/b",
+    "/a%2Fb",
+    "/a%2A",
+    "/a%252F",
+    "/a[0]",
+    "/a{b,c}",
+    "/a#b",
+  ]) {
+    expect(allowedDomains.safeParse([{ ...exact, pathPrefix }]).success, pathPrefix).toBe(false);
+  }
+  expect(allowedDomains.safeParse([...project, { ...exact, pathPrefix: "/owner" }]).success).toBe(
+    false,
+  );
+  await expect(sandboxPolicy([], [], { ...once, url: "https://example.com/*" })).rejects.toThrow();
 });

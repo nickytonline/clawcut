@@ -24,32 +24,85 @@ export const domainRule = z
     (rule) => !rule.includeSubdomains || !!getDomain(rule.host, { allowPrivateDomains: true }),
     "Choose a specific domain before including subdomains.",
   );
-export type DomainRule = z.infer<typeof domainRule>;
-export const storedDomains = domainRule.safeExtend({ host: storedName }).array().max(64);
-const publicDomains = domainRule
+// OpenShell's REST paths are globs over canonical path segments. Keep all
+// wildcards out of user input. Only Clawcut can add a final recursive segment.
+export const literalPath = z
+  .string()
+  .max(2048)
+  .regex(
+    /^\/(?:[A-Za-z0-9._~!$&'()+,:=@-]|\/|%20|%[89A-F][A-F0-9])*$/,
+    "Use a literal path like /images without wildcards, a query or a fragment.",
+  )
+  .refine(
+    (path) => !/\/\/|\/\.{1,2}(?:\/|$)/.test(path),
+    "Use a path without empty, . or .. segments.",
+  );
+export const pathPrefix = literalPath
+  .max(256)
+  .min(2, "Leave the prefix blank for the whole host.")
+  .transform((path) => path.replace(/\/$/, ""));
+// Keep the external MCP allow_domain contract host-only.
+const projectRule = domainRule.safeExtend({ pathPrefix: pathPrefix.optional() });
+export type DomainRule = z.infer<typeof projectRule>;
+export const storedDomains = projectRule.safeExtend({ host: storedName }).array().max(64);
+const publicDomains = projectRule
   .array()
   .max(64, "Use up to 64 domains.")
   .refine(
-    (rules) => new Set(rules.map((rule) => rule.host)).size === rules.length,
+    (rules) =>
+      new Set(rules.map((rule) => rule.host + (rule.pathPrefix ?? ""))).size === rules.length,
     "That domain is already listed.",
   );
 
 // OpenShell 0.1.12 caps a serialized sandbox policy at 256 KiB. Reserve
 // 512 bytes for the template and rule, then 2,100 per endpoint (2,077 for
 // the public CIDRs and up to 23 for protobuf framing and HTTPS options).
-// Hostnames are ASCII. Keep older, larger lists editable with access off.
-function fitsNetworkPolicy(rules: Array<DomainRule>) {
+// Group shared hosts as in sandboxPolicy. Each GET/HEAD rule adds the
+// ASCII path and up to 17 bytes of protobuf framing and method text.
+export function fitsNetworkPolicy(rules: Array<DomainRule>, once?: URL) {
   let bytes = 512;
-  for (const { host, includeSubdomains } of rules) {
-    const exact = 2100 + host.length;
-    bytes += exact + (includeSubdomains ? exact + 3 : 0);
+  const hosts = new Set<string>();
+  for (const { host, includeSubdomains, pathPrefix } of rules) {
+    const access = pathPrefix ? 4 * (17 + pathPrefix.length) + 6 : 2 * (17 + 3);
+    for (const name of includeSubdomains ? [host, "**." + host] : [host]) {
+      if (!hosts.has(name)) {
+        hosts.add(name);
+        bytes += 2100 + name.length;
+      }
+      bytes += access;
+    }
+  }
+  if (once) {
+    bytes += 2117 + once.hostname.length + once.pathname.length;
   }
   return bytes <= 256 * 1024;
 }
-export const allowedDomains = publicDomains.refine(
-  fitsNetworkPolicy,
-  "This list exceeds OpenShell’s policy size limit. Remove domains or turn off Include subdomains.",
-);
+export const networkLimit =
+  "This exceeds OpenShell’s policy size limit. Revoke session grants, remove domains or turn off Include subdomains.";
+export function domainsWithGrants(grants: Array<DomainRule> = []) {
+  return publicDomains.refine((rules) => fitsNetworkPolicy([...rules, ...grants]), networkLimit);
+}
+export const allowedDomains = domainsWithGrants();
+export const sessionGrants = allowedDomains;
+export const networkPrompt = z.strictObject({
+  token: z.uuid(),
+  url: z
+    .string()
+    .max(2048)
+    .url({ protocol: /^https$/ }),
+  method: z.enum(["GET", "HEAD"]),
+  pathPrefix: pathPrefix.optional(),
+});
+export const networkDecision = z.strictObject({
+  id: z.string().min(1),
+  token: networkPrompt.shape.token,
+  choice: z.enum(["once", "session", "project", "deny"]),
+  wholeHost: z.boolean(),
+});
+export const networkRevocation = z.strictObject({
+  id: z.string().min(1),
+  rule: projectRule.optional(),
+});
 
 // The desktop repeats this classification on the current user message. No URL
 // in a note, skill, provider response or prior turn authorizes a request.

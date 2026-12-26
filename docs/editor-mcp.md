@@ -349,7 +349,7 @@ Only one upload can await review. Temporary decoding files are removed before re
 
 ### Network permissions
 
-**Network access** persists separately from timeline edits. For example, send `{"revision":"<current revision>","host":"example.org","includeSubdomains":true}` to `allow_domain`. An exact rule can be expanded. Repeating a covered grant returns `already_allowed` and never narrows it. An applied change restarts the sandbox. Wait for **Ready** before making a request. Remove or narrow rules in **Agent Settings → Network**. If a shared policy lacks local approval or the file changed outside the editor, review it there before adding a domain. The local tool accepts no URLs, wildcards, ports or paths.
+**Network access** persists separately from timeline edits. For example, send `{"revision":"<current revision>","host":"example.org","includeSubdomains":true}` to `allow_domain`. An exact rule can be expanded. Repeating a covered grant returns `already_allowed` and never narrows it. The broker applies changes to the live sandbox. Local MCP requests use saved project rules only. One-shot and session grants are exclusive to the built-in Agent. Remove or narrow rules in **Agent Settings → Network**. If a shared policy lacks local approval or the file changed outside the editor, review it there before adding a domain. The local tool accepts no URLs, wildcards, ports or paths.
 
 ### Web requests
 

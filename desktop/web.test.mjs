@@ -202,3 +202,19 @@ it("keeps untrusted page data out of instructions and selects a read-only brief 
     expect(messages[1].content).toBe(prompt);
   }
 });
+
+it("uses segment-aware prefixes for reads, links and subdomains", async (t) => {
+  const { call, guest } = await setup(t, [
+    { ...exact, includeSubdomains: true, pathPrefix: "/owner/" },
+  ]);
+  guest.mockResolvedValue(page('<a href="/owner/sub/a">within</a><a href="/owners/b">outside</a>'));
+  const data = await call(webIntent("Read https://cdn.example.com/owner"));
+  expect(data.links.map((link) => link.allowed)).toEqual([true, false]);
+  await expect(call(webIntent("Read https://example.com/owners"))).rejects.toThrow(
+    "Agent Settings",
+  );
+  await expect(call(webIntent("Read https://example.com/owner/../outside"))).rejects.toThrow(
+    "Agent Settings",
+  );
+  expect(guest).toHaveBeenCalledOnce();
+});

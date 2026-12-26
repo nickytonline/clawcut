@@ -27,6 +27,8 @@ const shell = vi.hoisted(() => ({
   start: vi.fn(() => ({
     status: () => "ready",
     setSkills: vi.fn(),
+    setNetwork: vi.fn(async () => {}),
+    withOnce: vi.fn((_project, _session, _once, fetch) => fetch()),
     ask: shell.ask,
     web: shell.web,
     close: vi.fn(async () => {}),
@@ -126,6 +128,15 @@ vi.mock("electron", () => ({
   },
 }));
 
+async function pendingNetwork(id) {
+  let network;
+  await vi.waitFor(async () => {
+    network = (await shell.request(shell.event, "agentStatus", { id })).network;
+    expect(network).toBeDefined();
+  });
+  return network;
+}
+
 it("creates a folder, imports media, saves, previews and detects conflicting external edits", async () => {
   vi.stubEnv("CLAWCUT_DEV_PORT", "5173");
   await import("./main.mjs");
@@ -165,7 +176,12 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
       .mockResolvedValueOnce({ filePaths: [folder] });
     const { id, project: initial } = await request("new");
     expect(initial.name).toBe("Demo");
-    expect(shell.start).toHaveBeenCalledWith(await fs.realpath(folder), expect.anything(), []);
+    expect(shell.start).toHaveBeenCalledWith(
+      await fs.realpath(folder),
+      expect.anything(),
+      [],
+      expect.any(Function),
+    );
     const agent = shell.start.mock.results.at(-1).value;
     expect(await request("agentStatus", { id })).toBe("ready");
     const assets = await request("import", { id });
@@ -246,8 +262,8 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     expect(previous.close).not.toHaveBeenCalled();
     const saved = await request("saveProjectSettings", { ...active, domains });
     expect(saved).toEqual({ ...settings, domains });
-    expect(previous.close).toHaveBeenCalledOnce();
-    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), domains);
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(previous.setNetwork).toHaveBeenLastCalledWith(domains, []);
     expect(await request("projectSettings", active)).toEqual(saved);
     const allow = (host, includeSubdomains = false) =>
       request("allowDomain", { ...active, rule: { host, includeSubdomains } });
@@ -258,18 +274,28 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     expect(await allow("example.org")).toBe("applied");
     expect(await allow("example.org", true)).toBe("applied");
     expect(await allow("example.org")).toBe("already_allowed");
-    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), [
-      ...domains,
-      { host: "example.org", includeSubdomains: true },
-    ]);
+    expect(previous.setNetwork).toHaveBeenLastCalledWith(
+      [...domains, { host: "example.org", includeSubdomains: true }],
+      [],
+    );
     await fs.writeFile(
       path.join(folder, ".clawcut/network.json"),
       JSON.stringify({ allowedDomains: domains }),
     );
     await expect(allow("other.example.org")).rejects.toThrow("Review changed");
-    expect(shell.start).toHaveBeenCalledTimes(starts + 2);
+    expect(shell.start).toHaveBeenCalledTimes(starts);
+    previous.setNetwork.mockRejectedValueOnce(Error("Live policy update failed"));
     await request("saveProjectSettings", { ...active, domains: [] });
-    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), []);
+    expect(previous.setNetwork).toHaveBeenLastCalledWith([], []);
+    expect(previous.close).toHaveBeenCalledOnce();
+    expect(shell.start.mock.calls.at(-1)[2]).toEqual([]);
+    const restarted = shell.start.mock.results.at(-1).value;
+    restarted.setNetwork.mockRejectedValueOnce(Error("Live policy update failed"));
+    expect(await allow("example.org")).toBe("applied");
+    expect(restarted.close).toHaveBeenCalledOnce();
+    expect(shell.start.mock.calls.at(-1)[2]).toEqual([
+      { host: "example.org", includeSubdomains: false },
+    ]);
     await request("showOpenShellLogs", active);
     const stream = shell.start.mock.calls.at(-1)[1].startStream("sandbox");
     stream.append("private path");
@@ -751,7 +777,15 @@ it("keeps downloaded images in memory until a single approval in the original pr
         ),
       });
     };
-    await expect(ask("denied")).rejects.toThrow("www.example.com");
+    const denied = expect(ask("denied")).rejects.toThrow("Network access denied");
+    const prompt = await pendingNetwork(id);
+    expect(prompt).toMatchObject({ method: "GET", url: url.href, pathPrefix: "/Photo.jpg" });
+    const decision = { id, token: prompt.token, choice: "deny", wholeHost: false };
+    await shell.request(shell.event, "decideNetworkGrant", decision);
+    await denied;
+    await expect(shell.request(shell.event, "decideNetworkGrant", decision)).rejects.toThrow(
+      "expired",
+    );
     expect(shell.web).not.toHaveBeenCalled();
     await shell.request(shell.event, "saveProjectSettings", {
       id,
@@ -1184,7 +1218,12 @@ it("resumes the last successful project and falls back to the demo while it is u
     const resumed = await request("bootstrap");
     expect(resumed.id).not.toBe(opened.id);
     expect(resumed.project.name).toBe("Second");
-    expect(shell.start).toHaveBeenLastCalledWith(await fs.realpath(second), expect.anything(), []);
+    expect(shell.start).toHaveBeenLastCalledWith(
+      await fs.realpath(second),
+      expect.anything(),
+      [],
+      expect.any(Function),
+    );
 
     await fs.rename(second, second + "-offline");
     expect((await request("bootstrap")).project.name).toBe("Clawcut demo");
@@ -2498,9 +2537,10 @@ it("denies unapproved web access locally and sends only reviewed web text on Cha
       .mockResolvedValueOnce({ webTool: "fetch_webpage" })
       .mockResolvedValueOnce({ webTool: "fetch_webpage" })
       .mockResolvedValueOnce({ webTool: "fetch_webpage" });
-    await expect(ask()).rejects.toThrow(
-      "Project network access is off for example.com. Allow it in Agent Settings → Network, save and retry.",
-    );
+    const denied = expect(ask()).rejects.toThrow("Network access denied");
+    const { token } = await pendingNetwork(id);
+    await request("decideNetworkGrant", { token, choice: "deny", wholeHost: false });
+    await denied;
     expect(shell.web).not.toHaveBeenCalled();
     expect(shell.ask).toHaveBeenCalledTimes(1);
     await request("saveProjectSettings", {
