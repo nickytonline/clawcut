@@ -56,7 +56,7 @@ it("runs only stateless inference with the confirmed prompt on stdin and no API 
   const stdin = { on: vi.fn(), end: vi.fn() };
   execFile.mockImplementationOnce((node, args, options, done) => {
     done(null, JSON.stringify(reply));
-    return { stdin };
+    return { stdin, once: vi.fn() };
   });
   const signal = new AbortController().signal;
   expect(await chatgpt(selected, "instructions", "private text", signal)).toBe(
@@ -119,7 +119,7 @@ describe("ChatGPT profile verification", () => {
   function respond(data = valid) {
     execFile.mockImplementationOnce((node, args, options, done) => {
       done(null, JSON.stringify(data));
-      return { stdin };
+      return { stdin, once: vi.fn() };
     });
   }
   afterEach(() => {
@@ -166,7 +166,7 @@ describe("ChatGPT profile verification", () => {
     let finish;
     execFile.mockImplementationOnce((node, args, options, done) => {
       finish = () => done(null, JSON.stringify(valid));
-      return { stdin };
+      return { stdin, once: vi.fn() };
     });
     warmChatGPTProfile();
     await vi.waitFor(() => expect(finish).toBeDefined());
@@ -184,7 +184,7 @@ describe("ChatGPT profile verification", () => {
     execFile.mockImplementationOnce((node, args, options, done) => {
       stat.ctimeNs++;
       done(null, JSON.stringify(valid));
-      return { stdin };
+      return { stdin, once: vi.fn() };
     });
     respond({ profiles: [] });
     await expect(hasChatGPTProfile()).resolves.toBe(false);
@@ -212,7 +212,7 @@ describe("ChatGPT profile verification", () => {
       await expect(hasChatGPTProfile()).resolves.toBe(true);
       execFile.mockImplementationOnce((node, args, options, done) => {
         done(Error("session expired"));
-        return { stdin };
+        return { stdin, once: vi.fn() };
       });
       await expect(chatgpt(selected, "instructions", "question")).rejects.toThrow("sign in again");
       expect(execFile.mock.lastCall[2].env).not.toHaveProperty("OPENAI_API_KEY");

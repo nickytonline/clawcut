@@ -6,15 +6,17 @@ type Services = {
   launch: () => Promise<number | null>;
   check: (since: number) => Promise<z.infer<typeof setupStatus>>;
   refreshModels: () => void;
+  signOut: () => Promise<boolean>;
 };
 type Context = Services & { since: number };
-type Event = { type: "CONNECT" | "STOP_WAITING" | "REFRESH" };
+type Event = { type: "CONNECT" | "STOP_WAITING" | "REFRESH" | "SIGN_OUT" };
 
 export const chatGPTSignIn = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
   types: {} as { context: Context; input: Services; events: Event },
   actors: {
     launch: fromPromise(({ input }: { input: Services }) => input.launch()),
+    signOut: fromPromise(({ input }: { input: Services }) => input.signOut()),
     check: fromPromise(({ input }: { input: Context }) => input.check(input.since)),
   },
   delays: { timeout: 10 * 60_000, poll: 1500 },
@@ -28,6 +30,7 @@ export const chatGPTSignIn = setup({
       initial: "idle",
       on: {
         CONNECT: "opening",
+        SIGN_OUT: "signingOut",
         REFRESH: { target: ".idle", actions: "refreshModels" },
       },
       states: {
@@ -37,6 +40,20 @@ export const chatGPTSignIn = setup({
         certificate: {},
         failed: {},
         timedOut: {},
+        signedOut: {},
+        signOutFailed: {},
+      },
+    },
+    signingOut: {
+      exit: "refreshModels",
+      invoke: {
+        src: "signOut",
+        input: ({ context }) => context,
+        onDone: [
+          { guard: ({ event }) => event.output, target: "available.signedOut" },
+          { target: "available" },
+        ],
+        onError: "available.signOutFailed",
       },
     },
     opening: {

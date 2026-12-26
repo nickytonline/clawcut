@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useMachine } from "@xstate/react";
 import { chatGPTSignIn, setupStatus } from "./chatgpt-sign-in";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, ExternalLink, RefreshCw } from "lucide-react";
+import { ArrowRight, Check, ExternalLink, LogOut, RefreshCw } from "lucide-react";
 import { z } from "zod";
 import { modelName } from "./model";
 
@@ -158,6 +158,10 @@ function useChatGPTSignIn(id: string) {
         .nullable()
         .parse(await window.desktop.invoke("connectChatGPT", { id })),
   });
+  const { mutateAsync: signOut } = useLocalCommand({
+    mutationFn: async () =>
+      z.boolean().parse(await window.desktop.invoke("signOutChatGPT", { id })),
+  });
   const [state, send] = useMachine(chatGPTSignIn, {
     input: {
       launch: () => launch(),
@@ -170,6 +174,7 @@ function useChatGPTSignIn(id: string) {
             setupStatus.parse(await window.desktop.invoke("chatgptSetupStatus", { id, since })),
         }),
       refreshModels: () => void models.refetch(),
+      signOut: () => signOut(),
     },
   });
   return { models, state, send };
@@ -187,6 +192,15 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
       return {
         status:
           "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically.",
+      };
+    }
+    if (state.matches("signingOut")) {
+      return { status: "Signing out of ChatGPT…" };
+    }
+    if (state.matches({ available: "signOutFailed" })) {
+      return {
+        error:
+          "Couldn’t finish signing out. Your sign-in may still be on this computer. Try again.",
       };
     }
     if (state.matches({ available: "launchFailed" })) {
@@ -219,6 +233,12 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
     }
     if (models.isFetching && !available.length) {
       return { status: "Loading ChatGPT models…" };
+    }
+    if (state.matches({ available: "signedOut" }) && !available.length) {
+      return {
+        status:
+          "Signed out. The sign-in was removed from this computer. Clawcut’s access may still be listed in your ChatGPT security settings under connected apps.",
+      };
     }
     if (!available.length) {
       return { status: "Signing in won’t change your selected model." };
@@ -257,6 +277,25 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
             onClick={() => send({ type: "REFRESH" })}
           >
             <RefreshCw /> Refresh models
+          </button>
+        )}
+        {(available.length > 0 || state.matches({ available: "signOutFailed" })) && (
+          <button
+            type="button"
+            className="soft"
+            disabled={!state.can({ type: "SIGN_OUT" })}
+            onClick={() => send({ type: "SIGN_OUT" })}
+          >
+            <LogOut /> Sign out
+          </button>
+        )}
+        {(available.length > 0 || state.matches({ available: "signedOut" })) && (
+          <button
+            type="button"
+            className="soft"
+            onClick={() => void window.desktop.invoke("manageChatGPT", { id })}
+          >
+            <ExternalLink /> Manage in ChatGPT
           </button>
         )}
       </div>
