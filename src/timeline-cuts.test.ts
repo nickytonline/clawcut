@@ -1,0 +1,135 @@
+import { createActor, SimulatedClock } from "xstate";
+import { it, expect } from "vite-plus/test";
+import {
+  compile,
+  removeClips,
+  split,
+  updateClip,
+  projectSchema,
+  moveToGlobal,
+  projectAssets,
+  removeAssets,
+  releaseUnusedSources,
+} from "./model";
+import type { Project } from "./model";
+import { sample } from "./sample";
+import { timelineCuts, timelineExample, restoreFootage } from "./timeline-cuts";
+import { cutProject, cutReview } from "./cut-review";
+
+function cuts(p: Project) {
+  return timelineCuts(p, compile(p));
+}
+const original = sample();
+const first = original.clips[0];
+const divided = split(original, first.id, 120);
+const marked = split(divided, divided.clips[1].id, 150);
+const edited = removeClips(marked, new Set([marked.clips[1].id]));
+
+it("distinguishes a split from removed footage and rebuilds the join from saved clip ranges", () => {
+  expect(cuts(original)).toEqual([]);
+  expect(cuts(divided)).toMatchObject([{ kind: "Split", at: 120, skipped: 0 }]);
+  const saved = JSON.stringify(edited);
+  const reopened = projectSchema.parse(JSON.parse(saved));
+  expect(cuts(reopened)).toEqual(cuts(edited));
+  expect(cuts(reopened)).toMatchObject([
+    { kind: "Source gap", at: 120, skipped: 30, sourceStart: 120 },
+  ]);
+  const plan = compile(reopened);
+  const point = cuts(reopened)[0];
+  expect(timelineExample(plan, point, false)).toMatchObject({
+    start: 60,
+    join: 120,
+    plan: { duration: 180 },
+  });
+  const source = timelineExample(plan, point, true);
+  expect(source.plan.duration).toBe(30);
+  expect(source.plan.clips).toMatchObject([{ track: "video", start: 0, offset: 120, frames: 30 }]);
+  expect(compile(reopened)).toEqual(plan);
+  const restored = projectSchema.parse(restoreFootage(reopened, point.key));
+  expect(compile(restored).duration).toBe(compile(original).duration);
+  expect(cuts(restored)).toMatchObject([{ kind: "Split", skipped: 0 }]);
+  expect(restoreFootage(restored, point.key)).toBeUndefined();
+  expect(restoreFootage(restored, cuts(restored)[0].key)).toBeUndefined();
+});
+
+it("identifies the same source edges after an earlier ripple but treats a retrim as new", () => {
+  const earlier = updateClip(edited, { ...edited.clips[0], offset: 10, frames: 110 });
+  expect(cuts(earlier)[1]).toMatchObject({ at: 110, key: cuts(edited)[0].key });
+  const changed = updateClip(edited, { ...edited.clips[0], frames: 115 });
+  expect(cuts(changed)[0].key).not.toBe(cuts(edited)[0].key);
+  expect(cuts(changed)[0].skipped).toBe(35);
+});
+
+it("includes both trimmed edges without counting other full recordings or standalone audio", () => {
+  const trimmed = updateClip(original, { ...first, offset: 12, frames: 300 });
+  expect(cuts(trimmed)).toMatchObject([
+    { kind: "Trimmed start", at: 0, skipped: 12, sourceStart: 0 },
+    { kind: "Trimmed end", at: 300, skipped: 48, sourceStart: 312 },
+  ]);
+  expect(cuts(split(original, "c4", 25))).toEqual([]);
+  const head = projectSchema.parse(restoreFootage(trimmed, cuts(trimmed)[0].key));
+  expect(head.clips[0]).toMatchObject({ offset: 0, frames: 312 });
+  const both = projectSchema.parse(restoreFootage(head, cuts(head)[0].key));
+  expect(both.clips[0]).toEqual(original.clips[0]);
+});
+
+it("replays the exact source frames for an applied proposal and includes linked audio only once", () => {
+  const p = projectSchema.parse({
+    ...original,
+    assets: [
+      { ...original.assets[0], audio: true },
+      { ...original.assets[4], extractedFrom: { asset: first.asset, stream: 0 } },
+    ],
+    clips: [
+      { ...first, muted: true },
+      { ...original.clips[4], track: "clipAudio", linkedTo: first.id, frames: first.frames },
+    ],
+  });
+  const after = cutProject(p, first.id, [
+    { start: 60, end: 90 },
+    { start: 135, end: 150 },
+  ]);
+  expect(cuts(after)).toMatchObject([
+    { at: 60, skipped: 30 },
+    { at: 105, skipped: 15 },
+  ]);
+  const restored = projectSchema.parse(restoreFootage(after, cuts(after)[1].key));
+  expect(restored.clips[1].frames).toBe(60);
+  expect(restored.clips[4].frames).toBe(60);
+  const sample = timelineExample(compile(after), cuts(after)[1], true);
+  expect(sample.plan.clips).toMatchObject([
+    { offset: 135, frames: 15, track: "video" },
+    { offset: 135, frames: 15, track: "clipAudio" },
+  ]);
+});
+
+it("resumes at the first pending cut and returns to the timeline when advancing from removed footage", () => {
+  const clock = new SimulatedClock();
+  const review = createActor(cutReview, {
+    clock,
+    input: { count: 4, initialIndex: 1, timeline: true },
+  }).start();
+  expect(review.getSnapshot().context.index).toBe(1);
+  review.send({ type: "MODE", mode: "Removed only" });
+  review.send({ type: "AUTO" });
+  review.send({ type: "STOP", ended: true, playback: review.getSnapshot().context.playback });
+  clock.increment(700);
+  expect(review.getSnapshot().context).toMatchObject({ index: 2, mode: "Proposed" });
+  review.send({ type: "MODE", mode: "Removed only" });
+  review.send({ type: "GO", index: 1 });
+  expect(review.getSnapshot().context.mode).toBe("Proposed");
+  review.stop();
+});
+
+it("restores through a timeline-only source while it is in use but cannot restore deleted clips", () => {
+  const id = original.assets[0].id;
+  const moved = projectSchema.parse(releaseUnusedSources(moveToGlobal(edited, id)));
+  expect(projectAssets(moved).some((a) => a.id === id)).toBe(false);
+  const key = cuts(edited)[0].key;
+  expect(cuts(moved)[0].key).toEqual(key);
+  const restored = projectSchema.parse(restoreFootage(moved, key));
+  expect(compile(restored).duration).toBe(compile(original).duration);
+  const deleted = projectSchema.parse(removeAssets(edited, new Set([id])));
+  expect(deleted.clips.some((c) => c.asset === id)).toBe(false);
+  expect(restoreFootage(deleted, key)).toBeUndefined();
+});

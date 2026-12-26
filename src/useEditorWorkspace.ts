@@ -25,6 +25,8 @@ import { useProjectCommands } from "./useProjectCommands";
 import { useProjectHistory } from "./useProjectHistory";
 import { useProjectFiles } from "./useProjectFiles";
 import { useMachine } from "@xstate/react";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { timelineCuts } from "./timeline-cuts";
 import { useVideoExport } from "./video-export";
 import { dialogEvent, editorDialog } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
@@ -210,6 +212,15 @@ export function useEditorWorkspace() {
   }
   const library = useSidebar(272);
   const preview = useEditorPlayback(p, id, revision);
+  const cuts = useMemo(
+    () => timelineCuts(preview.shown, preview.plan),
+    [preview.shown, preview.plan],
+  );
+  const lastScan = useQuery<PauseReview>({
+    queryKey: ["lastPauseScan", revision],
+    queryFn: skipToken,
+    gcTime: 0,
+  });
   const {
     clock,
     setAt,
@@ -343,7 +354,10 @@ export function useEditorWorkspace() {
   });
   const { openProjectWindow, handleFileCommand } = folders;
   function command(action: string, target?: string) {
-    if (modal === "reviewCuts") {
+    if (modal === "reviewCuts" || modal === "timelineCuts") {
+      return;
+    }
+    if (action === "timelineCuts" && (!id || !cuts.length || preview.agentRequest || exporting)) {
       return;
     }
     if (action === "scrubAudio") {
@@ -436,7 +450,12 @@ export function useEditorWorkspace() {
     id,
     revision,
     p,
-    preview.playing || preview.scrubbing || !!files.busy || exporting || modal === "reviewCuts",
+    preview.playing ||
+      preview.scrubbing ||
+      !!files.busy ||
+      exporting ||
+      modal === "reviewCuts" ||
+      modal === "timelineCuts",
   );
   return {
     speech,
@@ -464,6 +483,9 @@ export function useEditorWorkspace() {
     video,
     files,
     modal,
+    cuts,
+    lastScan: lastScan.data,
+    pauseSuggestions: pending?.cuts ?? lastScan.data,
     cutControls,
     preparedCuts: openDialog?.type === "CUTS" ? openDialog.prepared : undefined,
     clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,

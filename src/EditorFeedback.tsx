@@ -22,6 +22,7 @@ import { AssetDialogs } from "./AssetDialogs";
 import { shortcuts } from "./useEditorShortcuts";
 import { displayError } from "./useEditorWorkspace";
 import type { Workspace } from "./useEditorWorkspace";
+import { TimelineCutReview } from "./TimelineCutReview";
 import { ReviewCuts } from "./ReviewCuts";
 import { ClipDialog } from "./ClipDialog";
 
@@ -86,7 +87,8 @@ export function EditorFeedback(workspace: Workspace) {
       title={title}
       dismissible={!settingsSetup || mcp.dismissible}
       close={() => {
-        if (modal === "reviewCuts" && workspace.cutControls.current?.canDiscard() === false) {
+        if (modal === "reviewCuts" && workspace.cutControls.current) {
+          workspace.cutControls.current.requestClose();
           return;
         }
         streams?.cancel();
@@ -141,6 +143,16 @@ export function EditorFeedback(workspace: Workspace) {
       {modal === "reviewCuts" &&
         workspace.id &&
         dialog("Review cuts", <ReviewCuts workspace={workspace} session={workspace.id} />)}
+      {modal === "timelineCuts" &&
+        workspace.id &&
+        dialog(
+          "Review timeline cuts",
+          <TimelineCutReview
+            key={workspace.revision}
+            workspace={workspace}
+            session={workspace.id}
+          />,
+        )}
       <ClipDialog {...props} />
       <AnnotationDialog {...props} />
     </>

@@ -157,8 +157,8 @@ export const cutResult = z.union([
   }),
 ]);
 export type CutControls = {
-  canDiscard: () => boolean;
-  status: z.infer<typeof cutReviewStatus>;
+  requestClose: () => void;
+  status: z.infer<typeof cutReviewStatus> | undefined;
   control: (
     input: z.infer<typeof controlCutReview>["arguments"],
   ) => z.infer<typeof cutResult> | { error: "busy" };

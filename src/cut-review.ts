@@ -15,6 +15,7 @@ export function decisionFor(choice?: Choice): Decision | undefined {
 }
 type Context = {
   batchId: string;
+  timeline: boolean;
   count: number;
   index: number;
   mode: Mode;
@@ -31,14 +32,20 @@ type Event =
   | { type: "MODE"; mode: Mode }
   | { type: "DECIDE"; choice: Decision; index?: number }
   | { type: "STOP"; playback: number; ended: boolean }
+  | { type: "REQUEST_CLOSE" | "KEEP_REVIEWING" | "LEAVE" }
   | { type: "TOGGLE" | "ALL" | "AUTO" | "REPLAY" };
 
 // A completed example can advance, but comparing the original always waits.
 // A new playback ID discards callbacks from a previous example or comparison.
 export const cutReview = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
-  types: {} as { input: { count: number }; context: Context; events: Event },
+  types: {} as {
+    input: { count: number; initialIndex?: number; timeline?: boolean };
+    context: Context;
+    events: Event;
+  },
   actions: {
+    leave: () => {},
     restart: assign({ playback: ({ context }) => context.playback + 1 }),
     toggleAuto: assign({ auto: ({ context }) => !context.auto }),
   },
@@ -47,16 +54,27 @@ export const cutReview = setup({
   context: ({ input }) => ({
     batchId: uid(),
     count: input.count,
-    index: 0,
+    timeline: !!input.timeline,
+    index: input.initialIndex ?? 0,
     choices: Array.from({ length: input.count }, () => undefined),
     mode: "Proposed",
     auto: false,
     playback: 0,
   }),
   states: {
+    confirmingExit: {
+      // Invalidate any MCP approval in flight, even if the editor stays open.
+      entry: assign({ batchId: () => uid() }),
+      on: {
+        KEEP_REVIEWING: { target: "transport.paused", actions: "restart" },
+        LEAVE: { target: "closed", actions: "leave" },
+      },
+    },
+    closed: { type: "final" },
     transport: {
       initial: "paused",
       on: {
+        REQUEST_CLOSE: "confirmingExit",
         ALL: {
           target: ".playing",
           actions: [assign({ index: 0, auto: true, mode: "Proposed" }), "restart"],
@@ -97,7 +115,9 @@ export const cutReview = setup({
           actions: [
             assign(({ context, event }) => ({
               index: event.index,
-              mode: event.mode ?? (context.mode === "Original" ? "Proposed" : context.mode),
+              mode:
+                event.mode ??
+                (context.timeline || context.mode === "Original" ? "Proposed" : context.mode),
               auto: event.mode ? false : context.auto,
             })),
             "restart",
@@ -163,7 +183,13 @@ export const cutReview = setup({
           after: {
             700: {
               target: "playing",
-              actions: [assign({ index: ({ context }) => context.index + 1 }), "restart"],
+              actions: [
+                assign({
+                  index: ({ context }) => context.index + 1,
+                  mode: ({ context }) => (context.timeline ? "Proposed" : context.mode),
+                }),
+                "restart",
+              ],
             },
           },
         },
@@ -238,6 +264,15 @@ export function cutExample(p: Project, clipId: string, range: Range, mode: Mode)
   const join = clip.start + range.start;
   const end = mode === "Proposed" ? join : clip.start + range.end;
   const context = mode === "Removed only" ? 0 : 2 * fps;
+  return previewWindow(plan, join, end, context);
+}
+
+export function previewWindow(
+  plan: ReturnType<typeof compile>,
+  join: number,
+  end = join,
+  context = 2 * fps,
+) {
   const start = Math.max(0, join - context);
   const duration = Math.min(plan.duration, end + context);
   return {

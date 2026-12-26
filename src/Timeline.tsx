@@ -1,17 +1,20 @@
 import { useMachine } from "@xstate/react";
+import type { TimelineCut } from "./timeline-cuts";
 import { timelineGesture } from "./timeline-gesture";
 import { useStore } from "zustand";
 import type { ComponentProps } from "react";
 import { Timecode } from "./TimelinePreview";
 import type { Playhead } from "./TimelinePreview";
 import { ContextMenu } from "@base-ui/react/context-menu";
+import { Tooltip } from "@base-ui/react/tooltip";
 import { useRef, useState, useEffect, useMemo } from "react";
 import {
   AudioLines,
   Link2,
   Unlink,
   Scissors,
-  ListVideo,
+  ScanSearch,
+  ListChecks,
   Trash2,
   Magnet,
   MessageSquarePlus,
@@ -29,8 +32,8 @@ import {
   Diamond,
 } from "lucide-react";
 import { audioRows } from "./audio";
-import { updateClip, fps, time, reorder, shiftedHold } from "./model";
-import type { Project, Clip, Asset, LibraryAsset, compile } from "./model";
+import { updateClip, fps, time, reorder, shiftedHold, pauseTarget } from "./model";
+import type { Project, Clip, Asset, LibraryAsset, compile, PauseReview } from "./model";
 import { Button, Wave } from "./ui";
 import { isElement } from "./dom";
 function PlayheadSlider({ clock, ...props }: ComponentProps<"div"> & { clock: Playhead }) {
@@ -110,6 +113,8 @@ type TimelineProps = {
   proposed?: Project;
   working?: string;
   canReviewCuts?: boolean;
+  cuts?: Array<TimelineCut>;
+  suggestions?: PauseReview;
   clock: Playhead;
   seek: (f: number) => void;
   scrub: (phase: "start" | "move" | "end", frame: number) => void;
@@ -234,8 +239,12 @@ function TimelineRuler({
   seek,
   openNote,
   activeNoteId,
+  cuts,
 }: CanvasProps &
-  Pick<TimelineProps, "p" | "plan" | "clock" | "scrub" | "seek" | "openNote" | "activeNoteId">) {
+  Pick<
+    TimelineProps,
+    "p" | "plan" | "clock" | "scrub" | "seek" | "openNote" | "activeNoteId" | "cuts"
+  >) {
   const { total, step, position, percent, noteFrames } = canvas;
   const { pointer, send, scrubbing, cancelDrag } = gestures;
   return (
@@ -280,6 +289,14 @@ function TimelineRuler({
           ),
         )}
       </PlayheadSlider>
+      {cuts?.map((cut) => (
+        <i
+          key={cut.key}
+          className="timeline-cut-mark"
+          aria-hidden="true"
+          style={{ left: percent(cut.at) }}
+        />
+      ))}
       {p.markers.map((m) => (
         <button
           type="button"
@@ -561,24 +578,91 @@ function TimelineTrack({
   );
 }
 
+function CutTools({
+  plan,
+  clock,
+  selected,
+  cutCount,
+  suggestions,
+  command,
+}: { cutCount?: number } & Pick<
+  TimelineProps,
+  "plan" | "clock" | "selected" | "suggestions" | "command"
+>) {
+  const video = useStore(clock, (at) => pauseTarget(plan.clips, selected, at));
+  const count = suggestions && suggestions.clipId === video?.id ? suggestions.ranges.length : 0;
+  const sound = plan.clips.find((c) => c.linkedTo && c.linkedTo === video?.id) ?? video;
+  const scan = count ? "Review " + count + (count === 1 ? " pause" : " pauses") : "Find pauses";
+  const review = cutCount ? "Review cuts (" + cutCount + ")" : "Review cuts";
+  return (
+    <>
+      <Button
+        label={scan}
+        variant="secondary"
+        className="pause-trigger"
+        disabled={!count && (video?.kind !== "video" || !!video.fade || !sound?.audio)}
+        title={
+          count
+            ? "Review suggested pause removals"
+            : "Find pauses in a recording with audible sound and no fade"
+        }
+        onClick={() => command("reviewCuts")}
+      >
+        <ScanSearch />
+        <span>{scan}</span>
+      </Button>
+      <Tooltip.Root>
+        <Tooltip.Trigger
+          render={
+            <Button
+              label={review}
+              title={undefined}
+              className="cut-trigger"
+              variant="secondary"
+              disabled={!cutCount}
+              focusableWhenDisabled
+              onClick={() => command("timelineCuts")}
+            >
+              <ListChecks />
+              <span>{review}</span>
+            </Button>
+          }
+        />
+        <Tooltip.Portal>
+          <Tooltip.Positioner side="top" sideOffset={6} className="z-50">
+            <Tooltip.Popup className="max-w-72 rounded-md border border-(--border) bg-(--raised) p-2 text-xs text-(--text) shadow-md">
+              {cutCount
+                ? "Play across cuts and restore skipped footage when available."
+                : "No timeline cuts to review. Split or trim a recording, or choose Find pauses for suggestions."}
+            </Tooltip.Popup>
+          </Tooltip.Positioner>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </>
+  );
+}
+
 function TimelineTools({
   command,
   canReviewCuts,
+  plan,
+  clock,
+  selected,
+  cutCount,
+  suggestions,
   snap,
   setSnap,
-}: Pick<TimelineProps, "command" | "canReviewCuts"> &
+}: { cutCount?: number } & Pick<
+  TimelineProps,
+  "command" | "canReviewCuts" | "plan" | "clock" | "selected" | "suggestions"
+> &
   Pick<ReturnType<typeof useTimelineCanvas>, "snap" | "setSnap">) {
   return (
     <>
       <Button label="Snap to cuts and markers" aria-pressed={snap} onClick={() => setSnap(!snap)}>
         <Magnet />
       </Button>
-      {canReviewCuts && (
-        <Button label="Review cuts" className="cut-trigger" onClick={() => command("reviewCuts")}>
-          <ListVideo />
-          <span>Review cuts</span>
-        </Button>
-      )}
+      {canReviewCuts && <CutTools {...{ plan, clock, selected, cutCount, suggestions, command }} />}
       <Button label="Add story beat (M)" onClick={() => command("beat")}>
         <Flag />
       </Button>
@@ -591,6 +675,8 @@ function TimelineTools({
 
 export function Timeline({
   canReviewCuts,
+  cuts,
+  suggestions,
   p,
   plan,
   proposed,
@@ -689,7 +775,19 @@ export function Timeline({
             <SettingsIcon />
           </Button>
           <i />
-          <TimelineTools {...{ command, canReviewCuts, snap, setSnap }} />
+          <TimelineTools
+            {...{
+              command,
+              canReviewCuts,
+              plan,
+              clock,
+              selected,
+              cutCount: cuts?.length,
+              suggestions,
+              snap,
+              setSnap,
+            }}
+          />
         </div>
         <div className="flex items-center gap-2">
           <Button label="Zoom out" onClick={() => setZoom(Math.max(1, zoom - 0.5))}>
@@ -780,6 +878,7 @@ export function Timeline({
               <TimelineRuler
                 canvas={canvas}
                 gestures={gestures}
+                cuts={cuts}
                 p={p}
                 plan={plan}
                 clock={clock}

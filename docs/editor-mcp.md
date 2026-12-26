@@ -86,9 +86,14 @@ count, `batchId`, `removedFrames` and `withinLimit`. Send the current `revision`
 Each application requires an explicit **Apply** response or a click in Clawcut,
 including in direct mode. A form response is valid once on the same connection
 for five minutes. A different revision or selection invalidates the request.
+Opening the leave confirmation suspends controls and invalidates the batch.
 On `cancelled`, stop. On `review_changed`, read the current state again.
 Clawcut relies on the MCP client to present the form and return the person's
 choice. Connect clients you trust to collect that decision.
+
+These tools control pending suggestions. After applying, use **Review cuts**
+on the timeline to replay the resulting joins. Marking a join reviewed has
+no effect on MCP access, the project revision or export.
 
 ## Browse tools and hints
 

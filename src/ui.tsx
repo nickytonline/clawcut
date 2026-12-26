@@ -117,11 +117,13 @@ export function SeekButton({
 
 export function Modal({
   title,
+  descriptionId,
   close,
   dismissible = true,
   children,
 }: {
   title: string;
+  descriptionId?: string;
   close: () => void;
   dismissible?: boolean;
   children: ReactNode;
@@ -136,11 +138,13 @@ export function Modal({
   return (
     <dialog
       aria-label={title}
+      aria-describedby={descriptionId}
       ref={ref}
       onCancel={(event) => {
         // The owner may decline dismissal, e.g. while reviewing changed cuts.
         // The layout cleanup closes the dialog when the owner unmounts it.
         event.preventDefault();
+        event.stopPropagation();
         if (dismissible) {
           close();
         }

@@ -196,7 +196,7 @@ function ApplyProposal(chat: ProposalProps) {
   if (proposal.cuts) {
     return (
       <button type="button" className="primary" onClick={chat.panel.reviewCuts}>
-        Review cuts
+        Review {proposal.cuts.ranges.length} {proposal.cuts.ranges.length === 1 ? "cut" : "cuts"}
       </button>
     );
   }

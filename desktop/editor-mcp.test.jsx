@@ -25,6 +25,11 @@ function expectReadRequired(result) {
 const pending = (result) =>
   expect(JSON.parse(result.content[0].text)).toEqual({ status: "pending_review" });
 const click = async (selector) => act(async () => document.querySelector(selector).click());
+const escapeDialog = async (selector) => {
+  const dismiss = new Event("cancel", { cancelable: true });
+  await act(async () => document.querySelector(selector).dispatchEvent(dismiss));
+  expect(dismiss.defaultPrevented).toBe(true);
+};
 const mcpTab = async (name) =>
   act(async () => {
     Array.from(document.querySelectorAll(".mcp-setup [role=tab]"))
@@ -880,21 +885,21 @@ it("opens cut review without elicitation and leaves application to the person ev
   expect(document.getElementById(first.getAttribute("aria-describedby")).textContent).toContain(
     "Uncheck to keep",
   );
-  expect(batch.textContent).toContain("2.17s removed");
+  expect(batch.textContent).toContain("2.17s saved");
   const before = (await read()).cutReview;
   await click(".cut-toggle input");
   expect((await read()).cutReview.current).toBe(2);
   expect(first.checked).toBe(false);
   expect(all.indeterminate).toBe(true);
   expect(batch.querySelector(".primary").textContent).toBe("Apply 1 cut");
-  expect(batch.textContent).toContain("1.17s removed");
+  expect(batch.textContent).toContain("1.17s saved");
   await click(".cut-heading input");
   expect(all.checked).toBe(true);
   expect(all.indeterminate).toBe(false);
   expect(first.checked).toBe(true);
   await click(".cut-heading input");
   expect(batch.querySelector(".primary").disabled).toBe(true);
-  expect(batch.textContent).toContain("0s removed");
+  expect(batch.textContent).toContain("0s saved");
   expect(document.querySelector(".cut-queue li:last-child").textContent).toContain("Kept");
   await click(".cut-restore");
   expect(batch.querySelector(".primary").textContent).toBe("Apply 1 cut");
@@ -962,30 +967,91 @@ it("keeps focus and shortcuts working on every cut review control", async () => 
   expect(document.activeElement.textContent).toBe("Cancel");
 });
 
-it("protects customized cuts on close and makes bulk changes reversible", async () => {
+it("reviews manual splits without a scan, project change or extra undo step", async () => {
+  const { read, send } = await openEditor();
+  const original = await read();
+  expect(document.querySelector(".cut-trigger").getAttribute("aria-disabled")).toBe("true");
+  await click(".cut-trigger");
+  await send("timelineCuts");
+  expect(document.querySelector("dialog")).toBeNull();
+  await click('[data-clip="c0"]');
+  await send("forward");
+  await send("split");
+  const split = await read();
+  expect(split.clips.length).toBe(original.clips.length + 1);
+  expect(document.querySelectorAll(".timeline-cut-mark")).toHaveLength(1);
+  await click(".cut-trigger");
+  await vi.waitFor(() =>
+    expect(document.querySelector(".mark-reviewed")?.textContent).toBe("Mark reviewed"),
+  );
+  expect(document.querySelector(".cut-item").textContent).toContain("Split");
+  expect(document.querySelector(".restore-footage")).toBeNull();
+  await click(".mark-reviewed");
+  await click(".cut-footer .primary");
+  expect((await read()).revision).toBe(split.revision);
+  await click(".cut-trigger");
+  await vi.waitFor(() =>
+    expect(document.querySelector(".cut-heading")?.textContent).toContain("1 of 1 reviewed"),
+  );
+  await click(".cut-footer .primary");
+  await send("undo");
+  expect((await read()).clips).toEqual(original.clips);
+  expect(document.querySelector(".cut-trigger").getAttribute("aria-disabled")).toBe("true");
+  await send("redo");
+  expect((await read()).clips).toEqual(split.clips);
+  localStorage.removeItem("clawcut.reviewedCuts:/demo");
+});
+
+it("distinguishes pending pause removals from applied joins and restores one as an undoable edit", async () => {
+  const { read, send } = await openEditor();
+  const original = await read();
+  await click('[data-clip="c1"]');
+  await click(".pause-trigger");
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
+  expect((await read()).revision).toBe(original.revision);
+  await click(".cut-footer .primary");
+  const applied = await read();
+  expect(applied.duration).toBe(original.duration - 65);
+  await click(".cut-trigger");
+  await vi.waitFor(() =>
+    expect(document.querySelector(".restore-footage")?.textContent).toContain("Restore 1s"),
+  );
+  await click(".cut-options button:last-child");
+  expect(document.querySelector("dialog").textContent).toContain("Playing skipped source footage");
+  await click(".restore-footage");
+  expect((await read()).duration).toBe(original.duration - 35);
+  await send("undo");
+  expect((await read()).clips).toEqual(applied.clips);
+});
+
+it("confirms every exit from cut review and preserves choices when staying", async () => {
   const { read, call } = await openEditor();
   const original = await read();
   pending(await call("review_cuts", { revision: original.revision, clipId: "c1" }));
   await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-  try {
-    await click(".cut-toggle input");
-    const dialog = document.querySelector("dialog");
-    const dismiss = new Event("cancel", { cancelable: true });
-    await act(async () => dialog.dispatchEvent(dismiss));
-    expect(dismiss.defaultPrevented).toBe(true);
-    expect(document.querySelector(".cut-toggle input").checked).toBe(false);
-    await click(".cut-heading input");
-    await click(".cut-toggle input");
-    await click(".cut-restore");
-    expect(document.querySelector(".cut-toggle input").checked).toBe(false);
-    await click(".cut-footer button");
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(document.querySelector("dialog")).toBeNull();
-    expect((await read()).clips).toEqual(original.clips);
-  } finally {
-    confirm.mockRestore();
-  }
+  const outer = 'dialog[aria-label="Review cuts"]';
+  const prompt = 'dialog[aria-label="Leave cut review?"]';
+  const batch = (await read()).cutReview;
+  await click(".cut-footer .soft");
+  expect(document.querySelector(prompt).textContent).not.toContain("discards");
+  expect(document.activeElement.textContent).toBe("Keep reviewing");
+  expect((await read()).cutReview).toBeUndefined();
+  await click(prompt + " .primary");
+  expect((await read()).cutReview.batchId).not.toBe(batch.batchId);
+  await click(".cut-toggle input");
+  await escapeDialog(outer);
+  expect(document.querySelector(prompt).textContent).toContain("discards your cut choices");
+  await escapeDialog(prompt);
+  expect(document.querySelector(prompt)).toBeNull();
+  expect(document.querySelector(".cut-toggle input").checked).toBe(false);
+  await click(".cut-heading input");
+  await click(".cut-toggle input");
+  await click(".cut-restore");
+  expect(document.querySelector(".cut-toggle input").checked).toBe(false);
+  await click(outer + ' button[aria-label="Close"]');
+  await click(prompt + " .soft");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).clips).toEqual(original.clips);
 });
 
 it("describes long batches in minutes and seconds in the confirmation form", () => {

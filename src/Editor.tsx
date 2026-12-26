@@ -138,6 +138,8 @@ export function Editor() {
           plan={plan}
           proposed={reviewing ? undefined : pending?.next}
           canReviewCuts={!!id && !preview.agentRequest && !workspace.video.exporting}
+          cuts={workspace.cuts}
+          suggestions={workspace.pauseSuggestions}
           working={job?.phase === "running" ? job.clipId : undefined}
           selected={selected}
           select={select}

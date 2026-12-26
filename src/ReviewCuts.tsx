@@ -1,5 +1,5 @@
 import { useMachine } from "@xstate/react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,7 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { createStore, useStore } from "zustand";
 import type { ActorRefFrom, SnapshotFrom } from "xstate";
 import {
@@ -33,11 +33,12 @@ import {
   cutReview,
 } from "./cut-review";
 import type { Range } from "./cut-review";
+import { navigateCuts } from "./cut-navigation";
 import { isElement } from "./dom";
 import { compile, fps, pauseReview, pauseTarget, time, uid } from "./model";
 import type { Project, PauseReview } from "./model";
 import { TimelinePreview } from "./TimelinePreview";
-import { Button } from "./ui";
+import { Button, Modal } from "./ui";
 import type { Workspace } from "./useEditorWorkspace";
 
 type Props = { workspace: Workspace; session: string };
@@ -49,6 +50,7 @@ const elapsed = (frames: number) =>
     : Math.floor(frames / (60 * fps)) + "m " + seconds(frames % (60 * fps));
 const duration = (range: Range) => seconds(range.end - range.start);
 const modes = ["Proposed", "Original", "Removed only"] as const;
+const timelineModes = ["Proposed", "Removed only"] as const;
 
 export function ReviewCuts({ workspace, session }: Props) {
   const { revision, preview, p, selected, clientClipId } = workspace;
@@ -61,6 +63,8 @@ export function ReviewCuts({ workspace, session }: Props) {
       revision,
       at,
       selected: clientClipId ?? selected,
+      cached:
+        !clientClipId && workspace.lastScan?.clipId === target?.id ? workspace.lastScan : undefined,
       // An Agent suggestion for another recording must not replace this scan.
       proposal:
         !clientClipId &&
@@ -83,7 +87,8 @@ export function ReviewCuts({ workspace, session }: Props) {
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
-    enabled: revision === source.revision && !source.proposal && !workspace.preparedCuts,
+    enabled:
+      revision === source.revision && !source.proposal && !source.cached && !workspace.preparedCuts,
     queryFn: async ({ signal }) => {
       const request = uid();
       const cancel = () =>
@@ -107,7 +112,7 @@ export function ReviewCuts({ workspace, session }: Props) {
   if (revision !== source.revision) {
     return <p role="alert">The timeline changed. Close and reopen Review cuts.</p>;
   }
-  const cuts = workspace.preparedCuts ?? source.proposal?.cuts ?? scan.data;
+  const cuts = workspace.preparedCuts ?? source.proposal?.cuts ?? source.cached ?? scan.data;
   if (!cuts) {
     if (scan.error) {
       return (
@@ -122,11 +127,7 @@ export function ReviewCuts({ workspace, session }: Props) {
     return <p role="status">Finding pauses locally… Close to cancel.</p>;
   }
   if (!cuts.ranges.length) {
-    return (
-      <p role="status">
-        No pauses of at least half a second inside this clip. Your timeline is unchanged.
-      </p>
-    );
+    return <p role="status">No pauses found in this clip. Your timeline is unchanged.</p>;
   }
   return (
     <CutList
@@ -146,10 +147,22 @@ function CutList({
 }: Props & { cuts: PauseReview; request?: string }) {
   const { p, edit, history, show, preview, revision, projectStore, clientClipId } = workspace;
   const { ranges, clipId } = cuts;
-  const [state, send, actor] = useMachine(cutReview, { input: { count: ranges.length } });
-  const { index, mode, choices, auto, playback } = state.context;
-  const playing = state.matches({ transport: "playing" });
-  const between = state.matches({ transport: "between" });
+  const client = useQueryClient();
+  const [state, send, actor] = useMachine(
+    cutReview.provide({
+      actions: {
+        leave: () => {
+          if (!request) {
+            client.setQueryData(["lastPauseScan", revision], cuts);
+          }
+          workspace.fail("");
+          show("");
+        },
+      },
+    }),
+    { input: { count: ranges.length } },
+  );
+  const { index, mode, choices, auto } = state.context;
   const clip = useMemo(() => compile(p).clips.find((c) => c.id === clipId), [p, clipId]);
   const region = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -163,27 +176,31 @@ function CutList({
   );
   const independent = p.clips.some((c) => c.track !== "video" && !c.linkedTo);
   const current = adjusted(ranges[index], decisionFor(choices[index]));
+  const example = useMemo(() => {
+    const range = adjusted(ranges[index], decisionFor(choices[index]));
+    return clip && cutExample(p, clipId, range, mode);
+  }, [clip, p, clipId, ranges, index, choices, mode]);
   const busy = !!workspace.files.busy;
-  function canDiscard() {
-    return (
-      !choices.some((choice) => choice && (!choice.included || choice.shorten)) ||
-      confirm("Discard your cut choices? The timeline will stay unchanged.")
-    );
+  function requestClose() {
+    send({ type: "REQUEST_CLOSE" });
   }
   useImperativeHandle(workspace.cutControls, () => ({
-    canDiscard,
-    status: {
-      batchId: state.context.batchId,
-      clipId,
-      count: ranges.length,
-      current: index + 1,
-      included: included.length,
-      removedFrames: removed,
-      withinLimit: included.length <= limit,
-    },
+    requestClose,
+    status: state.matches("transport")
+      ? {
+          batchId: state.context.batchId,
+          clipId,
+          count: ranges.length,
+          current: index + 1,
+          included: included.length,
+          removedFrames: removed,
+          withinLimit: included.length <= limit,
+        }
+      : undefined,
     control(input) {
       const live = actor.getSnapshot();
       if (
+        !live.matches("transport") ||
         !clip ||
         live.context.batchId !== input.batchId ||
         state.context.batchId !== input.batchId ||
@@ -216,7 +233,7 @@ function CutList({
       };
     },
   }));
-  if (!clip) {
+  if (!clip || !example) {
     return <p role="alert">This recording is no longer available.</p>;
   }
   function apply() {
@@ -238,32 +255,14 @@ function CutList({
     return true;
   }
   function shortcuts(event: KeyboardEvent) {
-    if (event.metaKey || event.ctrlKey || event.altKey) {
+    if (!state.matches("transport") || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
-    const row = isElement(event.target)
-      ? event.target.closest<HTMLLIElement>(".cut-queue li")
-      : null;
-    const focused = row ? row.value - 1 : index;
-    function navigate(step: number) {
-      const target = focused + step;
-      if (row && ranges[target]) {
-        const sibling = step > 0 ? row.nextElementSibling : row.previousElementSibling;
-        const selector =
-          isElement(event.target) && event.target.matches("input") ? "input" : "button";
-        sibling?.querySelector<HTMLElement>(selector)?.focus();
-      }
-      send({ type: "GO", index: target });
+    const focused = navigateCuts(event, index, ranges.length, send);
+    if (event.defaultPrevented) {
+      return;
     }
     switch (event.key.toLowerCase()) {
-      case "arrowright":
-      case "arrowdown":
-        navigate(1);
-        break;
-      case "arrowleft":
-      case "arrowup":
-        navigate(-1);
-        break;
       case "k":
         send({ type: "DECIDE", index: focused, choice: "Keep" });
         break;
@@ -305,22 +304,10 @@ function CutList({
         <div className="cut-viewer flex min-w-0 flex-col gap-3">
           <div className="row">
             <div className="min-w-0 truncate text-(--dim)">
-              {clientClipId ? "MCP request · " : request ? "Agent suggestion · " : ""}
+              {clientClipId ? "MCP proposal · " : request ? "Agent proposal · " : "Proposed · "}
               {asset?.name} · {ranges.length} {ranges.length === 1 ? "pause" : "pauses"} found
             </div>
-            <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-4">
-              <label
-                className="flex items-center gap-2"
-                title="Play the next preview when this one finishes. Original always pauses."
-              >
-                <input type="checkbox" checked={auto} onChange={() => send({ type: "AUTO" })} />{" "}
-                Play next automatically
-              </label>
-              <button type="button" className="soft" onClick={() => send({ type: "ALL" })}>
-                <ListVideo />
-                Play all from start
-              </button>
-            </div>
+            <PlaySequence {...{ auto, send }} />
           </div>
           <div className="row">
             <strong className="text-[15px]" aria-live="polite">
@@ -331,25 +318,11 @@ function CutList({
             </span>
           </div>
           <Example
-            {...{ session, mode, playing, between, send, playback, clipId, p }}
-            from={current.start}
-            to={current.end}
+            {...{ session, mode, state, send, example, p }}
             muted={preview.muted}
             mute={preview.mute}
-            finished={state.matches({ transport: "finished" })}
           />
-          <div className="row cut-navigation">
-            <button
-              type="button"
-              className="soft"
-              title="Previous cut (←)"
-              aria-keyshortcuts="ArrowLeft ArrowUp"
-              aria-disabled={!index}
-              onClick={() => send({ type: "GO", index: index - 1 })}
-            >
-              <ArrowLeft />
-              Previous
-            </button>
+          <NavigateCuts index={index} next={!!next} send={send}>
             <div className="cut-options" role="group" aria-label="Decision for this cut">
               {(["Keep", "Shorten", "Cut"] as const).map((choice) => (
                 <button
@@ -374,18 +347,7 @@ function CutList({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="soft"
-              title="Next cut (→)"
-              aria-keyshortcuts="ArrowRight ArrowDown"
-              aria-disabled={!next}
-              onClick={() => send({ type: "GO", index: index + 1 })}
-            >
-              Next
-              <ArrowRight />
-            </button>
-          </div>
+          </NavigateCuts>
           <div className="row text-xs text-(--dim)">
             <span>← → Navigate · K Keep · C Cut · O Compare</span>
             <span>{next ? "Up next · " + time(clip.start + next.start) : "Last cut"}</span>
@@ -398,14 +360,49 @@ function CutList({
           selected={included.length}
           context={state.context}
           {...{ send, removed, limit, independent, apply, busy }}
-          cancel={() => {
-            if (canDiscard()) {
-              show("");
-            }
-          }}
+          cancel={requestClose}
         />
       </div>
+      {state.matches("confirmingExit") && (
+        <LeaveReview
+          changed={choices.some((choice) => choice && (!choice.included || choice.shorten))}
+          send={send}
+        />
+      )}
     </div>
+  );
+}
+
+function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
+  const description = useId();
+  const keep = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    keep.current?.focus();
+  }, []);
+  const stay = () => send({ type: "KEEP_REVIEWING" });
+  return (
+    <Modal title="Leave cut review?" descriptionId={description} close={stay}>
+      <p id={description}>
+        {changed && "Leaving discards your cut choices. "}
+        Your timeline will stay unchanged. Select this recording to reopen the suggestions.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <button type="button" className="primary" ref={keep} onClick={stay}>
+          Keep reviewing
+        </button>
+        <button
+          type="button"
+          className="soft"
+          onClick={(event) => {
+            // Close the inner dialog first so the outer dialog can restore focus.
+            event.currentTarget.closest("dialog")?.close?.();
+            send({ type: "LEAVE" });
+          }}
+        >
+          Leave review
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -487,7 +484,7 @@ function CutSelection({
             </span>
           )}
         </div>
-        <div id={help}>Check to cut. Uncheck to keep the footage.</div>
+        <div id={help}>Check to cut on Apply. Uncheck to keep the footage.</div>
         <button
           type="button"
           className="cut-skip sr-only focus:not-sr-only"
@@ -548,7 +545,7 @@ function CutSelection({
         <div id={summary} role="status" aria-atomic="true">
           <strong className="flex items-center gap-2">
             <Scissors aria-hidden="true" />
-            {elapsed(removed)} removed
+            {elapsed(removed)} saved
           </strong>
           <div className="mt-1 text-(--dim)">
             <span className="sr-only">
@@ -590,47 +587,98 @@ function CutSelection({
   );
 }
 
-function Example({
+export function PlaySequence({ auto, send }: { auto: boolean; send: Send }) {
+  return (
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-4">
+      <label
+        className="flex items-center gap-2"
+        title="Play the next preview when this one finishes. Playback pauses for the original."
+      >
+        <input type="checkbox" checked={auto} onChange={() => send({ type: "AUTO" })} /> Play next
+        automatically
+      </label>
+      <button type="button" className="soft" onClick={() => send({ type: "ALL" })}>
+        <ListVideo />
+        Play all from start
+      </button>
+    </div>
+  );
+}
+
+export function NavigateCuts({
+  index,
+  next,
+  send,
+  children,
+}: {
+  index: number;
+  next: boolean;
+  send: Send;
+  children: ReactNode;
+}) {
+  return (
+    <div className="row cut-navigation">
+      <button
+        type="button"
+        className="soft"
+        title="Previous cut (←)"
+        aria-keyshortcuts="ArrowLeft ArrowUp"
+        aria-disabled={!index}
+        onClick={() => send({ type: "GO", index: index - 1 })}
+      >
+        <ArrowLeft />
+        Previous
+      </button>
+      {children}
+      <button
+        type="button"
+        className="soft"
+        title="Next cut (→)"
+        aria-keyshortcuts="ArrowRight ArrowDown"
+        aria-disabled={!next}
+        onClick={() => send({ type: "GO", index: index + 1 })}
+      >
+        Next
+        <ArrowRight />
+      </button>
+    </div>
+  );
+}
+
+export function Example({
   session,
   p,
-  clipId,
-  from,
-  to,
+  example,
   mode,
-  playing,
-  between,
-  finished,
-  playback,
+  timeline = false,
+  state,
   send,
   muted,
   mute,
 }: {
   session: string;
   p: Project;
-  clipId: string;
-  from: number;
-  to: number;
-  mode: (typeof modes)[number];
-  playing: boolean;
-  between: boolean;
-  finished: boolean;
-  playback: number;
+  example: ReturnType<typeof cutExample>;
+  mode?: (typeof modes)[number];
+  timeline?: boolean;
+  state: SnapshotFrom<typeof cutReview>;
   send: Send;
   muted: boolean;
   mute: (value: boolean) => void;
 }) {
+  const { playback } = state.context;
+  const playing = state.matches({ transport: "playing" });
+  const between = state.matches({ transport: "between" });
+  const finished = state.matches({ transport: "finished" });
   const [showCaptions, setShowCaptions] = useState(false);
-  const hasCaptions = p.markers.some((m) => m.kind === "phrase" && m.text.trim());
-  const example = useMemo(
-    () => cutExample(p, clipId, { start: from, end: to }, mode),
-    [p, clipId, from, to, mode],
-  );
+  const sourceOnly = timeline && mode === "Removed only";
+  const hasCaptions = !sourceOnly && p.markers.some((m) => m.kind === "phrase" && m.text.trim());
   // Only the player restarts. Remounting the controls would drop keyboard focus.
   return (
     <>
       <ExamplePlayer
-        key={[playback, from, to].join("-")}
-        markers={p.markers}
+        key={[playback, example.join, example.end, example.plan.duration].join("-")}
+        markers={sourceOnly ? [] : p.markers}
         {...{ session, example, playing, between, playback, send, muted, showCaptions }}
       />
       <div className="row">
@@ -655,23 +703,37 @@ function Example({
             </Button>
           )}
         </div>
-        <div className="cut-options" role="group" aria-label="Playback comparison">
-          {modes.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-pressed={item === mode}
-              onClick={() => send({ type: "MODE", mode: item })}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
+        {mode && <PlaybackComparison {...{ timeline, mode, send }} />}
         <span className="min-w-16 text-right font-mono text-xs">
           {seconds(example.plan.duration - example.start)}
         </span>
       </div>
     </>
+  );
+}
+
+function PlaybackComparison({
+  timeline,
+  mode,
+  send,
+}: {
+  timeline: boolean;
+  mode: (typeof modes)[number];
+  send: Send;
+}) {
+  return (
+    <div className="cut-options" role="group" aria-label="Playback comparison">
+      {(timeline ? timelineModes : modes).map((item) => (
+        <button
+          key={item}
+          type="button"
+          aria-pressed={item === mode}
+          onClick={() => send({ type: "MODE", mode: item })}
+        >
+          {timeline && item === "Proposed" ? "Timeline" : item}
+        </button>
+      ))}
+    </div>
   );
 }
 

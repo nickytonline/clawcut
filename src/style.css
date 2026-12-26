@@ -1789,7 +1789,29 @@ dialog:has(.card-fields) {
   cursor: pointer;
 }
 
-@container (width < 780px) {
+.ruler .timeline-cut-mark {
+  position: absolute;
+  bottom: 0;
+  z-index: 1;
+  width: 10px;
+  height: 8px;
+  background: var(--change);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.bar .cut-trigger[aria-disabled="true"] {
+  background: transparent;
+  color: var(--dim);
+  border-color: var(--line);
+  cursor: default;
+}
+@container (width < 875px) {
+  .pause-trigger span {
+    display: none;
+  }
+}
+@container (width < 760px) {
   .cut-trigger span {
     display: none;
   }
@@ -1957,6 +1979,9 @@ dialog:has(.cut-review) {
   text-align: left;
   font-variant-numeric: tabular-nums;
 }
+.cut-queue .timeline-cut-item {
+  padding-left: 14px;
+}
 .cut-item b {
   font-family: ui-monospace, monospace;
   display: block;
@@ -1980,12 +2005,12 @@ dialog:has(.cut-review) {
 .cut-footer button {
   height: 36px;
 }
-.cut-footer .primary:not(:disabled) {
+.cut-review .primary:not(:disabled) {
   color: var(--panel);
   background: var(--focus);
   border-color: var(--focus);
 }
-.cut-footer .primary:hover:not(:disabled) {
+.cut-review .primary:hover:not(:disabled) {
   background: var(--secondary);
 }
 @media (max-width: 950px) {

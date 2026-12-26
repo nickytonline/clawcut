@@ -21,6 +21,7 @@ const standard = z.enum([
   "transcript",
   "importTranscript",
   "history",
+  "timelineCuts",
 ]);
 const asset = z.enum(["renameAsset", "editCard", "moveAsset", "removeAsset"]);
 type Open =
