@@ -1471,6 +1471,7 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
   const local = ["test:local"];
   let catalog: Array<string> = [];
   const setup = vi.fn<() => string>().mockReturnValue("waiting");
+  const signOut = vi.fn(async () => true);
   const connect = vi
     .fn<() => Promise<number | null>>()
     .mockResolvedValueOnce(null)
@@ -1505,6 +1506,8 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
         return setup();
       case "connectChatGPT":
         return connect();
+      case "signOutChatGPT":
+        return signOut();
       case "agentStatus":
         return "ready";
       case "ask":
@@ -1580,6 +1583,9 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     expect(button("test:local").closest("[hidden]")).not.toBeNull();
     expect(button("Connect to ChatGPT").closest("[hidden]")).toBeNull();
     expect(button("Connect to ChatGPT").disabled).toBe(false);
+    expect(button("Refresh models")).toBeUndefined();
+    expect(button("Sign out")).toBeUndefined();
+    expect(el.querySelector("dialog")?.textContent).toContain("not signed in");
     expect(el.querySelector("dialog")?.textContent).not.toContain(
       "Use your plan without an API key",
     );
@@ -1630,6 +1636,28 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     await advance(25);
     expect(button("Check connection").disabled).toBe(false);
     expect(picker.value).toBe("test:local");
+    signOut.mockRejectedValueOnce(Error("busy"));
+    await click("Sign out");
+    await advance(25);
+    expect(
+      el.querySelector('dialog [aria-label="ChatGPT subscription"] [role=alert]')?.textContent,
+    ).toContain("finish signing out");
+    expect(button("gpt-5.6")).toBeDefined();
+    const signedInCatalog = catalog;
+    catalog = [];
+    await click("Sign out");
+    await advance(25);
+    expect(invoke).toHaveBeenCalledWith("signOutChatGPT", { id: "saved" });
+    expect(el.querySelector("dialog")?.textContent).toContain("Signed out");
+    expect(button("gpt-5.6")).toBeUndefined();
+    expect(button("Refresh models")).toBeUndefined();
+    await click("Manage in ChatGPT");
+    expect(invoke).toHaveBeenCalledWith("manageChatGPT", { id: "saved" });
+    catalog = signedInCatalog;
+    setup.mockReturnValue("connected");
+    await click("Connect to ChatGPT");
+    await advance(25);
+    await advance(25);
     vi.useRealTimers();
     await click("gpt-5.6");
     expect(el.querySelector("dialog")).toBeNull();

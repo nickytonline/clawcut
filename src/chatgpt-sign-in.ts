@@ -40,6 +40,7 @@ export const chatGPTSignIn = setup({
         certificate: {},
         failed: {},
         timedOut: {},
+        stopped: {},
         signedOut: {},
         signOutFailed: {},
       },
@@ -72,7 +73,7 @@ export const chatGPTSignIn = setup({
       initial: "checking",
       exit: "refreshModels",
       after: { timeout: "available.timedOut" },
-      on: { STOP_WAITING: "available" },
+      on: { STOP_WAITING: "available.stopped" },
       states: {
         checking: {
           invoke: {

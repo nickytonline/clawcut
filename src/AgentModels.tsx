@@ -184,6 +184,10 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
   const { models, state, send } = useChatGPTSignIn(id);
   const available = models.data ?? [];
   const waiting = state.matches("waiting");
+  // Terminal can finish setup after Clawcut stops watching it.
+  const setupElsewhere = (["launchFailed", "timedOut", "stopped"] as const).some((available) =>
+    state.matches({ available }),
+  );
   function feedback() {
     if (state.matches("opening")) {
       return { status: "Choose Open Terminal to continue." };
@@ -237,11 +241,15 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
     if (state.matches({ available: "signedOut" }) && !available.length) {
       return {
         status:
-          "Signed out. The sign-in was removed from this computer. Clawcut’s access may still be listed in your ChatGPT security settings under connected apps.",
+          "Signed out. The sign-in was removed from this computer. OpenClaw may still be listed under connected apps in your ChatGPT security settings.",
       };
     }
     if (!available.length) {
-      return { status: "Signing in won’t change your selected model." };
+      return {
+        status: setupElsewhere
+          ? "Clawcut stopped checking. Refresh models when sign-in finishes in Terminal."
+          : "You’re not signed in to ChatGPT.",
+      };
     }
     if (state.matches({ available: "connected" })) {
       return { status: "ChatGPT is connected. Your model selection hasn’t changed." };
@@ -265,11 +273,12 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
           <ExternalLink />
           {available.length ? "Check connection" : "Connect to ChatGPT"}
         </button>
-        {waiting ? (
+        {waiting && (
           <button type="button" className="soft" onClick={() => send({ type: "STOP_WAITING" })}>
             Stop waiting
           </button>
-        ) : (
+        )}
+        {!waiting && (available.length > 0 || setupElsewhere || models.isError) && (
           <button
             type="button"
             className="soft"

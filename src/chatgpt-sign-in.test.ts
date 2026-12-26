@@ -43,6 +43,7 @@ it("ignores a stopped check even after another attempt starts", async () => {
   actor.send({ type: "CONNECT" });
   expect(launch).toHaveBeenCalledOnce();
   actor.send({ type: "STOP_WAITING" });
+  expect(actor.getSnapshot().matches({ available: "stopped" })).toBe(true);
   launch.mockResolvedValueOnce(200);
   actor.send({ type: "CONNECT" });
   await waitFor(actor, (s) => s.matches("waiting"));
