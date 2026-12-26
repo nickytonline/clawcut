@@ -340,11 +340,10 @@ export async function readJson(req, limit) {
 // access to editor commands, even if the provider emits a valid editor call.
 // No GET event stream, server-initiated requests, resources or write tools.
 export function mediaServer(options, token = randomUUID(), log, servers = []) {
+  const allowBloodshot = servers.includes("bloodshot");
   const tools = [
     ...builtins,
-    ...agentTools.filter(
-      ({ name }) => name !== "render_bloodshot" || servers.includes("bloodshot"),
-    ),
+    ...agentTools.filter(({ name }) => name !== "render_bloodshot" || allowBloodshot),
   ];
   const allowedTools = tools.map(({ name }) => "media__" + name);
   const { project, question, selected, memory } = options ?? {};

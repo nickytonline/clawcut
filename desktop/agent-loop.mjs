@@ -213,6 +213,7 @@ export async function runEditorAgent(
   let attempts = 0,
     previous,
     lastIssue;
+  const approvedFilms = new Set(bloodshot?.allowed ? bloodshot.films : []);
   const authorized = allowsPreview(question);
   const trims = spokenTrims(question).map((trim) => ({
     ...trim,
@@ -471,10 +472,9 @@ export async function runEditorAgent(
     if (name === "render_bloodshot") {
       const names = question.match(/[a-zA-Z0-9_-]+/g) ?? [];
       if (
-        !bloodshot?.allowed ||
         !bloodshotIntent(question) ||
         !names.includes(args.film) ||
-        !bloodshot.films.includes(args.film)
+        !approvedFilms.has(args.film)
       ) {
         return answer(
           "Name an allowed film in a request such as “Render Bloodshot celadon at frame 12”.",

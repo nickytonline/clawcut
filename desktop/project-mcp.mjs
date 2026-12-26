@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -26,7 +27,7 @@ async function location(root, userData) {
 
 // The picker supplies trusted self-contained programs, never an agent or a project file.
 // Pin the exact bytes and run a private copy to avoid executing a replaced path.
-async function program(root, file) {
+async function program(root, file, copy = false) {
   const relative = path.relative(root, file);
   if (
     !path.isAbsolute(file) ||
@@ -41,6 +42,14 @@ async function program(root, file) {
   if (!stat.isFile() || !stat.size || stat.size > 64 * 1024 ** 2) {
     throw Error("Invalid executable.");
   }
+  if (!copy) {
+    // Approvals only need hashes. Avoid loading the entire catalog into memory.
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file, { end: stat.size - 1 })) {
+      hash.update(chunk);
+    }
+    return { digest: hash.digest("hex") };
+  }
   const bytes = await fs.readFile(file);
   return { bytes, digest: createHash("sha256").update(bytes).digest("hex") };
 }
@@ -52,15 +61,19 @@ export async function chooseFilms(root, server, paths) {
     throw Error("Choose the bloodshot-mcp executable.");
   }
   const { digest: serverDigest } = await program(root, server);
-  const films = [];
-  for (const file of z.array(z.string()).min(1).max(16).parse(paths)) {
-    const id = filmId.parse(path.basename(file).replace(/\.exe$/i, ""));
-    if (films.some((item) => item.id === id)) {
-      throw Error("Duplicate film name.");
-    }
-    const { digest } = await program(root, file);
-    films.push({ id, file, digest });
-  }
+  const selected = z.array(z.string()).min(1).max(16).parse(paths);
+  const ids = new Set();
+  const films = await Promise.all(
+    selected.map(async (file) => {
+      const id = filmId.parse(path.basename(file).replace(/\.exe$/i, ""));
+      if (ids.has(id)) {
+        throw Error("Duplicate film name.");
+      }
+      ids.add(id);
+      const { digest } = await program(root, file);
+      return { id, file, digest };
+    }),
+  );
   return grant.parse({
     server: "bloodshot",
     program: { file: server, digest: serverDigest },
@@ -108,11 +121,11 @@ export async function renderBloodshot(root, userData, input, portrait, signal) {
   if (!film) {
     throw Error("Unapproved film.");
   }
-  const server = await program(root, saved.program.file);
+  const server = await program(root, saved.program.file, true);
   if (server.digest !== saved.program.digest) {
     throw Error("Server changed.");
   }
-  const { bytes, digest } = await program(root, film.file);
+  const { bytes, digest } = await program(root, film.file, true);
   if (digest !== film.digest) {
     throw Error("Film changed.");
   }
