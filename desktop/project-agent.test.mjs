@@ -1,12 +1,18 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
+import { subscriptions } from "./subscriptions.mjs";
+const { infer: chatgpt, hasProfile: hasChatGPTProfile } = subscriptions.chatgpt;
 import { createProjectAgent } from "./openclaw.mjs";
 import { startSandbox } from "./openshell.mjs";
 import { empty } from "../out/model.js";
 import { webIntent } from "../out/domains.js";
-vi.mock("./chatgpt.mjs", () => ({ hasChatGPTProfile: vi.fn(), chatgpt: vi.fn() }));
+vi.mock("./subscriptions.mjs", () => ({
+  subscriptions: {
+    chatgpt: { name: "ChatGPT", tab: "OpenAI", hasProfile: vi.fn(), infer: vi.fn() },
+    copilot: { name: "GitHub Copilot", tab: "GitHub Copilot", hasProfile: vi.fn(), infer: vi.fn() },
+  },
+}));
 vi.mock("./openshell.mjs", () => ({ startSandbox: vi.fn() }));
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -176,54 +182,58 @@ it("passes file requests through the normal model turn without triggering diagno
   await agent.close();
 });
 
-it("requires a current plan login and sends only the confirmed prompt to the selected ChatGPT model", async () => {
-  const fetchLocal = globalThis.fetch;
-  const { gate, run, provider } = fixture();
-  const agent = createProjectAgent("/project");
-  gate.resolve();
-  await vi.waitFor(() => expect(agent.status()).toBe("ready"));
-  vi.stubEnv("OPENAI_API_KEY", "other-billing-route");
-  const question = "Summarize this";
-  const prompt = JSON.stringify({ question });
-  const request = () =>
-    agent.ask(prompt, "chatgpt", "gpt-5.5", {
-      question,
-      project: empty("test"),
-      signal: new AbortController().signal,
-    });
-  hasChatGPTProfile.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  await expect(request()).rejects.toThrow("Sign in with ChatGPT");
-  expect(chatgpt).not.toHaveBeenCalled();
-  expect(provider).not.toHaveBeenCalled();
-  expect(run).toHaveBeenCalledOnce();
-
-  const reply = { answer: "A demo", edits: [] };
-  chatgpt.mockResolvedValueOnce(JSON.stringify(reply));
-  const token = startSandbox.mock.calls[0][1].models.providers.clawcut.apiKey;
-  run.mockImplementationOnce(async (port) => {
-    const complete = (key) =>
-      fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer " + key },
-        body: JSON.stringify({ messages: ["private sandbox text"] }),
+it.each(["chatgpt", "copilot"])(
+  "requires a current plan login and sends only the confirmed prompt to the selected %s model",
+  async (key) => {
+    const plan = subscriptions[key];
+    const fetchLocal = globalThis.fetch;
+    const { gate, run, provider } = fixture();
+    const agent = createProjectAgent("/project");
+    gate.resolve();
+    await vi.waitFor(() => expect(agent.status()).toBe("ready"));
+    vi.stubEnv("OPENAI_API_KEY", "other-billing-route");
+    const question = "Summarize this";
+    const prompt = JSON.stringify({ question });
+    const request = () =>
+      agent.ask(prompt, key, "gpt-5.5", {
+        question,
+        project: empty("test"),
+        signal: new AbortController().signal,
       });
-    expect((await complete("wrong")).status).toBe(403);
-    const response = await complete(token);
-    expect(response.status).toBe(200);
-    const chunk = (await response.text()).split("\n")[0];
-    expect((await complete(token)).status).toBe(403);
-    return JSON.parse(chunk.slice(6)).choices[0].delta.content;
-  });
-  await expect(request()).resolves.toEqual(reply);
-  expect(chatgpt).toHaveBeenCalledExactlyOnceWith(
-    "gpt-5.5",
-    expect.stringContaining("read-only"),
-    prompt,
-    expect.any(AbortSignal),
-  );
-  expect(provider).not.toHaveBeenCalled();
-  await agent.close();
-});
+    plan.hasProfile.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(request()).rejects.toThrow("Sign in with " + plan.name);
+    expect(plan.infer).not.toHaveBeenCalled();
+    expect(provider).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledOnce();
+
+    const reply = { answer: "A demo", edits: [] };
+    plan.infer.mockResolvedValueOnce(JSON.stringify(reply));
+    const token = startSandbox.mock.calls[0][1].models.providers.clawcut.apiKey;
+    run.mockImplementationOnce(async (port) => {
+      const complete = (key) =>
+        fetchLocal("http://127.0.0.1:" + port + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key },
+          body: JSON.stringify({ messages: ["private sandbox text"] }),
+        });
+      expect((await complete("wrong")).status).toBe(403);
+      const response = await complete(token);
+      expect(response.status).toBe(200);
+      const chunk = (await response.text()).split("\n")[0];
+      expect((await complete(token)).status).toBe(403);
+      return JSON.parse(chunk.slice(6)).choices[0].delta.content;
+    });
+    await expect(request()).resolves.toEqual(reply);
+    expect(plan.infer).toHaveBeenCalledExactlyOnceWith(
+      "gpt-5.5",
+      expect.stringContaining("read-only"),
+      prompt,
+      expect.any(AbortSignal),
+    );
+    expect(provider).not.toHaveBeenCalled();
+    await agent.close();
+  },
+);
 
 it("routes a ChatGPT selection through authenticated MCP and rejects invented arguments", async () => {
   // Simulate the gateway around the real relay and MCP listener.
@@ -446,6 +456,7 @@ async function gatewayFixture() {
   await vi.waitFor(() => expect(agent.status()).toBe("ready"));
   vi.stubEnv("OPENAI_API_KEY", "fake");
   hasChatGPTProfile.mockResolvedValue(true);
+  subscriptions.copilot.hasProfile.mockResolvedValue(true);
 
   const upstream = { respond: undefined, requests: 0 };
   const server = createServer((req, res) => {
@@ -465,13 +476,15 @@ async function gatewayFixture() {
       ? Response.json({ models: [{ name: "test" }] })
       : fetchLocal(target(), options),
   );
-  chatgpt.mockImplementation(async (_model, _system, _prompt, signal) => {
+  const infer = async (_model, _system, _prompt, signal) => {
     const response = await fetchLocal(target(), { signal });
     if (!response.ok) {
       throw Error("private");
     }
     return (await response.json()).choices[0].message.content;
-  });
+  };
+  chatgpt.mockImplementation(infer);
+  subscriptions.copilot.infer.mockImplementation(infer);
 
   const config = startSandbox.mock.calls[0][1];
   const gateway = {
@@ -570,6 +583,11 @@ const failures = {
   "a silent provider": () => {},
 };
 const routes = [
+  [
+    "GitHub Copilot",
+    "copilot",
+    "GitHub Copilot could not complete the request. Check your connection or sign in",
+  ],
   ["Ollama", false, "Ollama could not complete the request"],
   ["OpenAI", true, "OpenAI could not complete the request"],
   [

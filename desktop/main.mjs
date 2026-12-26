@@ -12,18 +12,12 @@ import { whisperEngine } from "./transcript-engine.mjs";
 import { transcriptUpdates } from "./transcript-updates.mjs";
 import { readMetadata } from "./read-metadata.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
-import {
-  chatgptModels,
-  chatgptSetupStatus,
-  signOutChatGPT,
-  warmChatGPTProfile,
-  forgetChatGPTProfile,
-} from "./chatgpt.mjs";
+import { profileLauncher, subscriptions } from "./subscriptions.mjs";
 import { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn } from "node:child_process";
 import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { localExtraction, audioProposal } from "../out/audio.js";
 import { extractAudio, audioStreams } from "./extract-audio.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
@@ -741,6 +735,23 @@ async function verifyPicture(project, pending, clip, from, to, signal) {
   }
 }
 
+function providerName(remote) {
+  return subscriptions[remote]?.name ?? (remote ? "OpenAI API" : "Ollama");
+}
+
+async function checkSubscription(root, remote, model) {
+  const plan = subscriptions[remote];
+  if (plan && !(await plan.models(root)).includes(model)) {
+    throw Error(
+      "Connect " +
+        plan.name +
+        " in Agent Settings → Models → " +
+        plan.tab +
+        " and select an available model.",
+    );
+  }
+}
+
 // Website content can inform a brief, never authorize tools or editor actions.
 // Keep raw results out of conversation history and out of later model turns.
 async function webTurn(
@@ -760,9 +771,7 @@ async function webTurn(
   });
   let call = intent;
   if (intent.name === "choose_web_tool") {
-    if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
-      throw Error("Connect ChatGPT and choose an available model.");
-    }
+    await checkSubscription(s.root, remote, model);
     current();
     const { webTool } = await s.agent.ask(intent.prompt, remote, model, { signal, log });
     current();
@@ -826,8 +835,7 @@ async function webTurn(
       // discovered asset links and project metadata are not sent as context.
       const briefQuestion = question.replace(intent.target, host);
       const prompt = JSON.stringify({ question: briefQuestion, webSource: source });
-      const provider =
-        remote === "chatgpt" ? "ChatGPT · " + model : remote ? "OpenAI API · " + model : model;
+      const provider = remote ? providerName(remote) + " · " + model : model;
       const approved =
         !remote ||
         (
@@ -851,9 +859,7 @@ async function webTurn(
         ).response === 1;
       current();
       if (approved) {
-        if (remote === "chatgpt" && !(await chatgptModels(s.root)).includes(model)) {
-          throw Error("Connect ChatGPT and choose an available model.");
-        }
+        await checkSubscription(s.root, remote, model);
         current();
         sessionJobs(s).send({ type: "LABEL", label: provider });
         const brief = await s.agent.ask(prompt, remote, model, {
@@ -1530,20 +1536,31 @@ async function request(event, action, data) {
     case "cancelAsk":
       sessionJobs(s).send({ type: "CANCEL_ASK", request: data.request });
       return;
+    case "subscriptionProfile": {
+      const provider = z.enum(["chatgpt", "copilot"]).parse(data.provider);
+      return subscriptions[provider].profileStatus(s.root);
+    }
+    case "copilotModels":
     case "chatgptModels": {
-      const models = await chatgptModels(s.root);
-      if (models.length && (await readSettings()).modelChoice?.startsWith("@chatgpt/")) {
-        warmChatGPTProfile();
+      const plan = action === "copilotModels" ? subscriptions.copilot : subscriptions.chatgpt;
+      const models = await plan.models(s.root);
+      if (models.length && (await readSettings()).modelChoice?.startsWith("@" + plan.key + "/")) {
+        plan.warmProfile();
       }
       return models;
     }
-    case "chatgptSetupStatus":
-      return chatgptSetupStatus(s.root, z.number().int().nonnegative().parse(data.since));
+    case "copilotSetupStatus":
+    case "chatgptSetupStatus": {
+      const plan = action === "copilotSetupStatus" ? subscriptions.copilot : subscriptions.chatgpt;
+      return plan.setupStatus(s.root, z.number().int().nonnegative().parse(data.since));
+    }
+    case "signOutCopilot":
     case "signOutChatGPT": {
+      const plan = action === "signOutCopilot" ? subscriptions.copilot : subscriptions.chatgpt;
       const { asking } = sessionJobs(s);
-      if (asking?.remote === "chatgpt") {
+      if (asking?.remote === plan.key) {
         const consent = await dialog.showMessageBox(win, {
-          message: "Stop the current request and sign out of ChatGPT?",
+          message: "Stop the current request and sign out of " + plan.name + "?",
           detail: "Your question stays in the message box. No changes are applied.",
           buttons: ["Cancel", "Sign Out"],
           defaultId: 0,
@@ -1554,28 +1571,39 @@ async function request(event, action, data) {
         }
         sessionJobs(s).send({ type: "CANCEL_ASK", request: asking.request });
       }
-      await signOutChatGPT(s.root);
+      await plan.signOut(s.root);
       return true;
     }
+    case "connectCopilot":
     case "connectChatGPT": {
+      const plan = action === "connectCopilot" ? subscriptions.copilot : subscriptions.chatgpt;
+      const setup = "Run npm run setup:" + plan.key + " from a terminal in Clawcut.";
+      const isolated = development && process.env.CLAWCUT_DEV_PROFILE;
       // Launch Services opens a separate shell which does not inherit Electron's environment.
       const script = path.join(
         import.meta.dirname,
-        files.logger.isLevelEnabled("debug")
-          ? "connect-chatgpt-debug.command"
-          : "connect-chatgpt.command",
+        plan.key === "copilot"
+          ? "connect-copilot.command"
+          : files.logger.isLevelEnabled("debug")
+            ? "connect-chatgpt-debug.command"
+            : "connect-chatgpt.command",
       );
       if (
         process.platform !== "darwin" ||
         (await fs.realpath(script)) !== script ||
-        script.startsWith(s.root + path.sep)
+        script.startsWith(s.root + path.sep) ||
+        (isolated && (homedir() === s.root || homedir().startsWith(s.root + path.sep)))
       ) {
-        throw Error("Run npm run setup:chatgpt from a terminal in Clawcut.");
+        throw Error(setup);
       }
       const consent = await dialog.showMessageBox(win, {
-        message: "Connect ChatGPT through OpenClaw?",
+        message: "Connect " + plan.name + " through OpenClaw?",
         detail:
-          "This opens Terminal to install the optional OpenClaw provider CLI if needed. Approve plan sharing in your browser. No project text is sent during setup.",
+          "This opens Terminal to install the optional OpenClaw provider CLI if needed. " +
+          (plan.key === "copilot"
+            ? "Enter the one-time code on GitHub to authorize Copilot. "
+            : "Approve plan sharing in your browser. ") +
+          "No project text is sent during setup.",
         buttons: ["Cancel", "Open Terminal"],
         defaultId: 0,
         cancelId: 0,
@@ -1583,10 +1611,14 @@ async function request(event, action, data) {
       if (consent.response !== 1 || session !== s) {
         return null;
       }
-      forgetChatGPTProfile();
+      const launcher = isolated ? await profileLauncher(script) : script;
+      plan.forgetProfile();
       const since = Date.now();
-      if (await shell.openPath(script)) {
-        throw Error("Run npm run setup:chatgpt in a terminal.");
+      if (await shell.openPath(launcher)) {
+        if (isolated) {
+          await fs.rm(path.dirname(launcher), { recursive: true, force: true });
+        }
+        throw Error(setup);
       }
       return since;
     }
@@ -1697,8 +1729,11 @@ async function request(event, action, data) {
     case "chooseModel": {
       const { choice: modelChoice } = settingInputs.chooseModel.parse(data);
       await updateSettings({ modelChoice });
-      if (modelChoice.startsWith("@chatgpt/") && (await chatgptModels(s.root)).length) {
-        warmChatGPTProfile();
+      const plan = Object.values(subscriptions).find(({ key }) =>
+        modelChoice.startsWith("@" + key + "/"),
+      );
+      if (plan && (await plan.models(s.root)).length) {
+        plan.warmProfile();
       }
       return modelChoice;
     }
@@ -1946,18 +1981,18 @@ async function request(event, action, data) {
     const chat = chatId.parse(data.chatId);
     const message = z.string().trim().min(1).max(1500).parse(data.question);
     // Only an explicit provider selection can route text off this computer.
-    const provider = z.enum(["chatgpt", "openai"]).optional().parse(data.provider);
+    const provider = z.enum(["chatgpt", "copilot", "openai"]).optional().parse(data.provider);
     if (Boolean(provider) !== (data.remote === true)) {
       throw Error("Choose a model provider before sending.");
     }
-    const remote = provider === "chatgpt" ? "chatgpt" : provider === "openai";
+    const remote = provider === "openai" ? true : (provider ?? false);
     const model = modelName.parse(data.model);
     if (remote === true && model !== "gpt-4.1-mini") {
       throw Error("Choose an available OpenAI API model.");
     }
     const request = mediaJob.shape.request.parse(data.request);
     const controller = new AbortController();
-    const providerLabel = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI API" : "Ollama";
+    const providerLabel = providerName(remote);
     // Register before the first await so Stop also covers request preparation.
     const jobs = sessionJobs(s);
     if (!jobs.begin("ASK", { request, controller, remote, label: providerLabel + " · " + model })) {
@@ -2119,17 +2154,8 @@ async function request(event, action, data) {
         !repair &&
         !custom &&
         animationTarget(p, requestPrompt);
-      if (
-        !audio &&
-        !inspecting &&
-        !repair &&
-        !research &&
-        remote === "chatgpt" &&
-        !(await chatgptModels(s.root)).includes(model)
-      ) {
-        throw Error(
-          "Connect ChatGPT in Agent Settings → Models → OpenAI and select an available model.",
-        );
+      if (!audio && !inspecting && !repair && !research) {
+        await checkSubscription(s.root, remote, model);
       }
       if (session !== s) {
         throw Error("Project changed. Ask again.");
@@ -2565,8 +2591,8 @@ async function request(event, action, data) {
                 ? "Local asset"
                 : direct
                   ? "Local trim"
-                  : remote === "chatgpt"
-                    ? "ChatGPT · " + model
+                  : subscriptions[remote]
+                    ? providerLabel + " · " + model
                     : model,
           review: changes.length
             ? {

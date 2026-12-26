@@ -5,7 +5,7 @@ import type { DesktopCommands } from "./desktop-ipc";
 type Change = DesktopCommands["setTranscriptAccess"]["input"];
 const groups = [
   { label: "Local access", recipients: ["local", "shared"] },
-  { label: "Remote providers", recipients: ["chatgpt", "openai"] },
+  { label: "Remote providers", recipients: ["chatgpt", "openai", "copilot"] },
 ] as const;
 const warning =
   "Access includes unused takes. Allowing a remote provider sends requested text and timings to that provider. MCP clients may forward text.";

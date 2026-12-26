@@ -35,6 +35,7 @@ it("keeps old local grants without granting speech to new providers", () => {
     shared: false,
     chatgpt: false,
     openai: false,
+    copilot: false,
   });
 });
 

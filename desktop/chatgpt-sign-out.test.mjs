@@ -9,7 +9,8 @@ const folder = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-s
 vi.stubEnv("HOME", folder);
 vi.stubEnv("USERPROFILE", folder);
 vi.stubEnv("PATH", folder + path.delimiter + process.env.PATH);
-const { command, home, signOutChatGPT } = await import("./chatgpt.mjs");
+const { subscriptions } = await import("./subscriptions.mjs");
+const { command, home, signOut: signOutChatGPT } = subscriptions.chatgpt;
 const saved = path.join(home, "state", "openclaw.sqlite");
 const project = path.join(folder, "project");
 

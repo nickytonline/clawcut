@@ -202,7 +202,7 @@ Mac. The cache does not travel with the project folder.
 ### Transcript access
 
 In **Global settings → Transcript access**, choose **Allow** or **Block**
-separately for **Local Ollama agent**, **ChatGPT plan**, **OpenAI API** and
+separately for **Local Ollama agent**, **ChatGPT plan**, **GitHub Copilot**, **OpenAI API** and
 **Local MCP clients**. Local Ollama starts allowed. Remote providers and
 MCP clients start blocked. Existing choices are preserved.
 In **Project Settings → Transcript access**, select **Use global default**,

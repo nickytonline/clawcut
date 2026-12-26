@@ -1,19 +1,20 @@
 import { it, expect, vi, describe, afterEach } from "vite-plus/test";
 import fs from "node:fs/promises";
-import {
+import { subscriptions } from "./subscriptions.mjs";
+const {
   catalog,
-  forgetChatGPTProfile,
-  hasChatGPTProfile,
-  warmChatGPTProfile,
-  verifyChatGPTProfile,
-  chatgpt,
-  chatgptSetupStatus,
+  forgetProfile: forgetChatGPTProfile,
+  hasProfile: hasChatGPTProfile,
+  warmProfile: warmChatGPTProfile,
+  verifyProfile: verifyChatGPTProfile,
+  infer: chatgpt,
+  setupStatus: chatgptSetupStatus,
   inventory,
-  setupFailure,
+  setupResult,
   output,
   profile,
   signedIn,
-} from "./chatgpt.mjs";
+} = subscriptions.chatgpt;
 import { execFile } from "node:child_process";
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 
@@ -80,26 +81,26 @@ it("runs only stateless inference with the confirmed prompt on stdin and no API 
 
 it("requires fresh setup results even when reconnecting to the same models", async () => {
   const root = "/project";
-  let models = [selected];
+  let result = "connected";
   let written = 10;
-  let failed = 10;
   vi.spyOn(fs, "realpath").mockImplementation(async (file) => file);
   vi.spyOn(fs, "stat").mockImplementation(async (file) => ({
     isFile: () => true,
     size: 12,
-    mtimeMs: file === inventory ? written : failed,
+    mtimeMs: file === setupResult ? written : 0,
   }));
   vi.spyOn(fs, "readFile").mockImplementation(async (file) =>
-    file === setupFailure ? "certificate" : JSON.stringify(models),
+    file === setupResult ? result : JSON.stringify([selected]),
   );
   try {
     expect(await chatgptSetupStatus(root, 20)).toBe("waiting");
     written = 25;
-    models = [];
+    result = "partial";
     expect(await chatgptSetupStatus(root, 20)).toBe("waiting");
-    models = [selected];
+    result = "connected";
     expect(await chatgptSetupStatus(root, 20)).toBe("connected");
-    failed = 30;
+    written = 30;
+    result = "certificate";
     expect(await chatgptSetupStatus(root, 28)).toBe("certificate");
     expect(await chatgptSetupStatus(root, 31)).toBe("waiting");
   } finally {
