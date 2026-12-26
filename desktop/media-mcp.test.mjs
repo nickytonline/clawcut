@@ -20,6 +20,7 @@ it.each([
   ["example.com", 200, "www.example.com", "www.example.com"],
   ["example.com", 302, "HTTP 302"],
   ["example.com", "example.com", "OpenShell denied"],
+  ["example.com", { error: "non-public" }, "non-public IP"],
   ["example.com", false, "unverified"],
   ["other.example.com", 200, "include the exact domain"],
 ])(
@@ -56,6 +57,22 @@ it.each([
     });
   },
 );
+
+it("explains a non-public IP denial without staging an image", async () => {
+  const stageImage = vi.fn();
+  const media = mediaServer({
+    project: empty("test"),
+    question: "Import the image https://example.com/picture.png",
+    download: async () => ({ error: "non-public" }),
+    stageImage,
+  });
+  await withMediaServer(media, async (call) => {
+    media.authorize({ tool: imageToolName, arguments: {} });
+    await call("tools/call", { name: "import_image", arguments: {} });
+    expect(media.result.answer).toContain("non-public IP");
+    expect(stageImage).not.toHaveBeenCalled();
+  });
+});
 
 it("requires the exact hostname in the question and ignores path, credentials and lookalikes", () => {
   expect(requestedDomain("Can I access (EXAMPLE.com)?", "example.com")).toBe(true);

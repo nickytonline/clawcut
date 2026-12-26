@@ -346,9 +346,12 @@ function SandboxLines({
 }) {
   return (
     <ol aria-label="OpenShell log lines" className="select-text" tabIndex={0}>
-      {rows.map(({ id, line, denied }) => (
+      {rows.map(({ id, line, denied, explanation }) => (
         <li key={id} className={denied ? "bg-amber-300/5 text-(--warning)" : "text-(--secondary)"}>
-          <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{line}</code>
+          <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+            {explanation && <strong className="block">{explanation}</strong>}
+            {line}
+          </code>
         </li>
       ))}
       {!rows.length && (

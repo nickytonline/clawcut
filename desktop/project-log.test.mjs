@@ -124,6 +124,7 @@ it("links only matching recent network decisions and keeps the named domain out 
   const check = { domain: "example.org", started: 1_797_738_771_500 };
   for (const text of [
     "NET:REFUSE [MED] DENIED example.org [reason:policy_dns_ineligible]",
+    "NET:REFUSE [MED] DENIED example.org [reason:policy_dns_no_valid_address]",
     "NET:OPEN [MED] DENIED /usr/local/bin/node(73) -> example.org:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]",
   ]) {
     const line = header + text;

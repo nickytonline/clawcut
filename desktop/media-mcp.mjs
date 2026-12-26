@@ -1,3 +1,4 @@
+import { publicAddressRequired } from "./public-destinations.mjs";
 import { createActor, toPromise } from "xstate";
 import { mediaAuthorization } from "./media-authorization.mjs";
 import { randomUUID } from "node:crypto";
@@ -189,6 +190,9 @@ async function proposeImage(options, log, signal) {
   const result = await options.download(url);
   if (!result) {
     return explain("Could not download the image. No matching OpenShell denial was recorded.");
+  }
+  if (result.error === "non-public") {
+    return explain(publicAddressRequired);
   }
   if (typeof result === "string") {
     return explain(
@@ -417,6 +421,9 @@ export function mediaServer(options, token = randomUUID(), log) {
         operation: networkToolName,
       });
       const address = await options.checkNetwork(domain);
+      if (address?.error === "non-public") {
+        return { reply: explain(publicAddressRequired) };
+      }
       return {
         reply: explain(
           typeof address === "number"

@@ -11,12 +11,12 @@ import { z } from "zod";
 import type { DomainRule } from "./domains";
 import { systemCardStyle } from "./model";
 import type { CardStyle } from "./model";
-import { allowedDomains } from "./domains";
+import { allowedDomains, storedDomains } from "./domains";
 
 const settings = z.strictObject({
   folder: z.string(),
   globalAssetsDirectory: z.string(),
-  domains: allowedDomains,
+  domains: storedDomains,
   approved: z.boolean(),
 });
 
@@ -188,8 +188,8 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-1 py-5">
         <p className="mt-0 text-(--secondary)">
-          OpenShell allows read-only HTTPS access to the domains below. All other external sites are
-          blocked.
+          OpenShell allows read-only HTTPS access to these domains. It blocks connections to
+          non-public IP addresses, including redirects.
         </p>
         {!approved && (
           <p className="mb-3 text-(--warning)" role="alert">

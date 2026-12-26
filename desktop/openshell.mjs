@@ -1,3 +1,4 @@
+import { publicDestinations } from "./public-destinations.mjs";
 import { openShellEndpoint, agentImage } from "./openshell-config.mjs";
 import { watchDenials } from "./project-log.mjs";
 import { execFile, spawn } from "node:child_process";
@@ -8,7 +9,8 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { projectSkills } from "../out/skills.js";
 import { allowedDomains } from "../out/domains.js";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { parse } from "yaml";
 import { z } from "zod";
 import { createActor, fromCallback, fromPromise, toPromise } from "xstate";
 import { sandboxLifecycle } from "./sandbox-lifecycle.mjs";
@@ -28,6 +30,7 @@ export async function sandboxPolicy(domains) {
   const endpoints = hosts.map((host) => ({
     host,
     port: 443,
+    allowed_ips: publicDestinations,
     protocol: "rest",
     enforcement: "enforce",
     access: "read-only",
@@ -41,6 +44,28 @@ export async function sandboxPolicy(domains) {
     throw Error("Missing network policy template");
   }
   return result;
+}
+
+// Verify before starting any guest Node process. An inherited global
+// policy or a gateway that discarded allowed_ips must fail closed.
+const effectiveNetwork = z.object({
+  status: z.literal("effective"),
+  policy_source: z.literal("sandbox"),
+  scope: z.literal("sandbox"),
+  policy: z.object({
+    network_policies: z.record(z.string(), z.unknown()).default({}),
+  }),
+});
+
+export function verifyNetworkPolicy(stdout, text) {
+  const { policy } = effectiveNetwork.parse(JSON.parse(stdout));
+  const expected = parse(text).network_policies;
+  for (const [name, rule] of Object.entries(expected)) {
+    rule.name ??= name;
+  }
+  if (!isDeepStrictEqual(policy.network_policies, expected)) {
+    throw Error("OpenShell did not apply the project's public-only network policy.");
+  }
 }
 
 async function withPolicyFile(text, create) {
@@ -127,8 +152,29 @@ export function startSandbox(cli, config, port, log, domains = []) {
   }
 
   function create() {
-    creation = sandboxPolicy(domains).then((text) => withPolicyFile(text, createWithPolicy));
-    return creation;
+    creation = sandboxPolicy(domains).then(async (text) => {
+      await withPolicyFile(text, createWithPolicy);
+      return text;
+    });
+    return creation.then(async (text) => {
+      const { stdout } = await run(
+        cli,
+        ["--gateway-endpoint", endpoint, "policy", "get", name, "--full", "-o", "json"],
+        { ...options, timeout: 15_000, signal },
+      );
+      try {
+        verifyNetworkPolicy(stdout, text);
+      } catch (error) {
+        log?.record(
+          "OpenShell",
+          "network.policy",
+          "Could not verify public-only network access. Check the gateway policy.",
+          { sandbox: name },
+          "error",
+        );
+        throw error;
+      }
+    });
   }
 
   async function cleanup() {

@@ -14,6 +14,8 @@ import { createProjectAgent, resolveOpenShell } from "../desktop/openclaw.mjs";
 import { agentImage } from "../desktop/openshell-config.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { runEditorAgent } from "../desktop/agent-loop.mjs";
+import { projectWeb } from "../desktop/web.mjs";
+import { saveNetwork } from "../desktop/project-network.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
 import { webIntent } from "../out/domains.js";
@@ -21,6 +23,69 @@ import { webIntent } from "../out/domains.js";
 const exact = { host: "example.com", includeSubdomains: false };
 const imageHost = "raw.githubusercontent.com";
 const project = empty("Integration");
+test("public IP egress", { timeout: 180_000 }, async (t) => {
+  // sslip.io returns the address encoded in the hostname. Only the initial
+  // redirect response is synthetic. Both targets use real OpenShell DNS.
+  const local = "127-0-0-1.sslip.io";
+  const privateHost = "10-0-0-1.sslip.io";
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-egress-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".clawcut"));
+  const user = path.join(root, "user");
+  const network = await saveNetwork(root, user, [
+    exact,
+    { ...exact, host: local },
+    { ...exact, host: privateHost },
+  ]);
+  const log = projectLog(randomUUID());
+  const agent = createProjectAgent(root, log, network.domains);
+  t.after(async () => {
+    await agent.close();
+    assert(!log.entries.some((entry) => entry.event === "cleanup.failed"));
+  });
+  while (agent.status() === "starting") {
+    await delay(100, undefined, { signal: t.signal });
+  }
+  assert.equal(agent.status(), "ready");
+  const real = agent.web;
+  t.mock.method(agent, "web", (events, url, asset, signal) =>
+    url.hostname === exact.host
+      ? { location: "https://" + privateHost + "/asset.png" }
+      : real(events, url, asset, signal),
+  );
+  const session = { root, agent, network, log };
+  const dispatch = projectWeb(
+    () => session,
+    () => user,
+    () => assert.fail("Unexpected content"),
+  );
+  for (const [source, target] of [
+    [local, local],
+    [exact.host, privateHost],
+  ]) {
+    await assert.rejects(
+      dispatch(session, webIntent("Read https://" + source), t.signal),
+      /non-public IP/,
+    );
+    const denial = log.entries.find((entry) => entry.event === "policy.denied");
+    const start = log.entries.find((entry) => entry.event === "web.started");
+    assert.equal(denial.requestId, start.requestId);
+    assert.equal(denial.reason, "policy_dns_no_valid_address");
+    assert.equal(denial.operation, "NET:REFUSE");
+    assert.match(denial.message, /non-public IP/);
+    const rows = log.openShell().lines;
+    assert(
+      rows.some(
+        ({ denied, line }) =>
+          denied && line.includes("DENIED " + target + " [reason:policy_dns_no_valid_address]"),
+      ),
+    );
+    assert(!rows.some(({ line }) => line.includes("Policy DNS mapped " + target)));
+    assert(!JSON.stringify(log.snapshot(false, false)).includes(target));
+  }
+  assert.equal(agent.web.mock.callCount(), 3);
+});
+
 test("global assets through OpenClaw MCP", { timeout: 180_000 }, async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "clawcut-global-mcp-"));
   t.after(() => rm(root, { recursive: true, force: true }));

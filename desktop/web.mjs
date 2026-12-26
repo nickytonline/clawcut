@@ -1,3 +1,4 @@
+import { publicAddressRequired } from "./public-destinations.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
 import { z } from "zod";
 import { domainName, searchHost, webSources } from "../out/domains.js";
@@ -262,6 +263,9 @@ export function projectWeb(active, userData, worker) {
         });
         const result = await agent.web(events, url, asset, signal);
         check();
+        if (result?.error === "non-public") {
+          throw new WebError(publicAddressRequired);
+        }
         if (typeof result === "string") {
           throw new WebError(
             "OpenShell denied access to " +

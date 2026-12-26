@@ -73,8 +73,17 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     if (!input) {
       throw Error("Missing domain field");
     }
+    for (const name of ["router.lan", "192.168.1.1", "[::1]"]) {
+      await act(async () => {
+        input.setRangeText(name, 0, input.value.length);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(el.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+      expect(el.textContent).toContain("Enter a public domain");
+    }
     await act(async () => {
-      input.setRangeText("assets.example.org");
+      input.setRangeText("assets.example.org", 0, input.value.length);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await click('[role="tab"]:nth-of-type(3)');

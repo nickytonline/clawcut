@@ -324,6 +324,17 @@ and does not import media. Settings travel in `.clawcut/network.json`.
 Opening a copied project or a changed list requires local review and approval
 before the agent can use it. See [how project permissions work](agent-lifecycle.md#project-network-permissions).
 
+Use a public domain name. IP addresses and local names such as `localhost`,
+`router.lan` and `host.docker.internal` are blocked. Even an approved domain
+cannot connect to a private address. OpenShell checks the destination on each
+connection, including redirects. If it blocks a non-public address, the Agent,
+**View → Project Logs** and **View → OpenShell Logs** explain the denial.
+Use a public link or import a local file through Media.
+
+<p align="center">
+  <img src="images/network-denied.webp" width="323" alt="Agent message explaining that OpenShell blocked a hostname that resolved to a non-public IP address">
+</p>
+
 ## Read a website or search from the Agent
 
 Start with **Agent Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with Ollama, ChatGPT or GitHub Copilot.

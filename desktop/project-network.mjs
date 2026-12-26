@@ -2,9 +2,9 @@ import { projectIdentity, replace } from "./project-files.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { allowedDomains } from "../out/domains.js";
+import { allowedDomains, storedDomains } from "../out/domains.js";
 
-const schema = z.strictObject({ allowedDomains });
+const schema = z.strictObject({ allowedDomains: storedDomains });
 
 // Project settings travel with the project. Approval belongs to this user,
 // directory and exact domain list, so opening a shared project grants nothing.
@@ -29,7 +29,12 @@ export async function projectNetwork(root, userData) {
     const { settings, approval } = await locations(root, userData);
     const domains = await read(settings);
     const approved = await read(approval).catch(() => []);
-    return { domains, approved: JSON.stringify(domains) === JSON.stringify(approved) };
+    return {
+      domains,
+      approved:
+        allowedDomains.safeParse(domains).success &&
+        JSON.stringify(domains) === JSON.stringify(approved),
+    };
   } catch (error) {
     return { domains: [], approved: error.code === "ENOENT" };
   }
