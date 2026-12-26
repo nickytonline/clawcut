@@ -14,6 +14,9 @@ import { createProjectAgent, resolveOpenShell } from "../desktop/openclaw.mjs";
 import { agentImage } from "../desktop/openshell-config.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { runEditorAgent } from "../desktop/agent-loop.mjs";
+import { projectWeb } from "../desktop/web.mjs";
+import { siteAccess } from "../desktop/site-access.mjs";
+import { saveNetwork } from "../desktop/project-network.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
 import { webIntent } from "../out/domains.js";
@@ -21,6 +24,69 @@ import { webIntent } from "../out/domains.js";
 const exact = { host: "example.com", includeSubdomains: false };
 const imageHost = "raw.githubusercontent.com";
 const project = empty("Integration");
+test("public IP egress", { timeout: 180_000 }, async (t) => {
+  // sslip.io returns the address encoded in the hostname. Only the initial
+  // redirect response is synthetic. Both targets use real OpenShell DNS.
+  const local = "127-0-0-1.sslip.io";
+  const privateHost = "10-0-0-1.sslip.io";
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-egress-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".clawcut"));
+  const user = path.join(root, "user");
+  const network = await saveNetwork(root, user, [
+    exact,
+    { ...exact, host: local },
+    { ...exact, host: privateHost },
+  ]);
+  const log = projectLog(randomUUID());
+  const agent = createProjectAgent(root, log, network.domains);
+  t.after(async () => {
+    await agent.close();
+    assert(!log.entries.some((entry) => entry.event === "cleanup.failed"));
+  });
+  while (agent.status() === "starting") {
+    await delay(100, undefined, { signal: t.signal });
+  }
+  assert.equal(agent.status(), "ready");
+  const real = agent.web;
+  t.mock.method(agent, "web", (events, url, asset, signal) =>
+    url.hostname === exact.host
+      ? { location: "https://" + privateHost + "/asset.png" }
+      : real(events, url, asset, signal),
+  );
+  const session = { root, agent, network, log };
+  const dispatch = projectWeb(
+    () => session,
+    () => user,
+    () => assert.fail("Unexpected content"),
+  );
+  for (const [source, target] of [
+    [local, local],
+    [exact.host, privateHost],
+  ]) {
+    await assert.rejects(
+      dispatch(session, webIntent("Read https://" + source), t.signal),
+      /non-public IP/,
+    );
+    const denial = log.entries.find((entry) => entry.event === "policy.denied");
+    const start = log.entries.find((entry) => entry.event === "web.started");
+    assert.equal(denial.requestId, start.requestId);
+    assert.equal(denial.reason, "policy_dns_no_valid_address");
+    assert.equal(denial.operation, "NET:REFUSE");
+    assert.match(denial.message, /non-public IP/);
+    const rows = log.openShell().lines;
+    assert(
+      rows.some(
+        ({ denied, line }) =>
+          denied && line.includes("DENIED " + target + " [reason:policy_dns_no_valid_address]"),
+      ),
+    );
+    assert(!rows.some(({ line }) => line.includes("Policy DNS mapped " + target)));
+    assert(!JSON.stringify(log.snapshot(false, false)).includes(target));
+  }
+  assert.equal(agent.web.mock.callCount(), 3);
+});
+
 test("global assets through OpenClaw MCP", { timeout: 180_000 }, async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "clawcut-global-mcp-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -149,7 +215,7 @@ for (const [title, domains, allowed, blocked] of [
         assert(turn.some((e) => e.event === "check.completed"));
         assert(!turn.some((e) => e.event === "policy.denied"));
       } else {
-        assert.match(result.answer, /OpenShell denied/);
+        assert.match(result.answer, /Network check blocked/);
         const decision = turn.find((e) => e.event === "policy.denied" && e.source === "OpenShell");
         assert(decision, "Missing verified denial");
         assert.equal(log.detail(decision.detailId).prompt, question);
@@ -220,7 +286,7 @@ for (const [title, domains, allowed, blocked] of [
       assert(turn.some((e) => e.event === "download.completed"));
     } else {
       assert.equal(received, undefined);
-      assert.match(result.answer, /OpenShell denied/);
+      assert.match(result.answer, /Image download blocked/);
       const denial = turn.find((e) => e.event === "policy.denied" && e.source === "OpenShell");
       assert(denial);
       assert.equal(log.detail(denial.detailId).prompt, question);
@@ -320,3 +386,89 @@ test(
     assert.deepEqual(await discovered(), builtins);
   },
 );
+
+test("public IP egress with an explicit site exception", { timeout: 180_000 }, async (t) => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-site-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".clawcut"));
+  const user = path.join(root, "user");
+  const log = projectLog(randomUUID());
+  const docker = async (...args) =>
+    (await promisify(execFile)("docker", args, { timeout: 30_000 })).stdout.trim();
+  // Disposable HTTP fixture on the private bridge. No host port is published.
+  const id = await docker(
+    "run",
+    "--rm",
+    "--detach",
+    "--network",
+    "bridge",
+    "--entrypoint",
+    "/usr/local/bin/node",
+    agentImage,
+    "-e",
+    "require('http').createServer((req,res)=>{console.log(req.url);res.setHeader('Content-Type','image/png');res.end('fixture')}).listen(3000,'0.0.0.0');setTimeout(()=>process.exit(),200000)",
+  );
+  t.after(() => docker("stop", "--time", "1", id));
+  const ip = await docker(
+    "inspect",
+    "--format",
+    "{{.NetworkSettings.Networks.bridge.IPAddress}}",
+    id,
+  );
+  const href = "http://" + ip + ":3000/demo.png";
+  const network = await saveNetwork(root, user, [exact]);
+  const agent = createProjectAgent(root, log, network.domains);
+  t.after(() => agent.close());
+  while (agent.status() === "starting") await delay(100, undefined, { signal: t.signal });
+  assert.equal(agent.status(), "ready");
+  const s = { agent, network, log, root };
+  const sites = siteAccess(s);
+  t.after(() => sites.close());
+  const web = projectWeb(
+    () => s,
+    () => user,
+  );
+  const invoke = () =>
+    web(s, webIntent("Import web asset " + href), t.signal, log.request(), {
+      agent: true,
+      requested: href,
+    });
+  for (const choice of ["once", "deny"]) {
+    const result = invoke();
+    const completion = choice === "deny" ? assert.rejects(result, /Access denied/) : result;
+    while (!sites.prompt)
+      await Promise.race([
+        delay(50, undefined, { signal: t.signal }),
+        result.then(() => assert.fail("Missing prompt")),
+      ]);
+    assert.equal(sites.prompt.address, ip);
+    sites.decide({ id: "test", token: sites.prompt.token, choice });
+    const asset = await completion;
+    if (choice === "once") assert.equal(Buffer.from(asset.data, "base64").toString(), "fixture");
+  }
+  // Test revocation in the actual guest, independent of the desktop prompt.
+  const { stdout } = await promisify(execFile)(
+    await resolveOpenShell(root),
+    [
+      "--gateway-endpoint",
+      process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670",
+      "sandbox",
+      "exec",
+      "-n",
+      log.openShell().sandbox,
+      "--no-tty",
+      "--no-login-shell",
+      "--timeout",
+      "12",
+      "--",
+      "/usr/local/bin/node",
+      "-e",
+      "fetch(process.argv[1],{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status)).catch(e=>console.log(e.name))",
+      href,
+    ],
+    { timeout: 20000 },
+  );
+  assert.match(stdout.trim(), /^(TypeError|403)$/);
+  assert.equal(await docker("logs", id), "/demo.png");
+  assert((await agent.web(log.request(), new URL("https://example.com/"), false, t.signal)).data);
+});

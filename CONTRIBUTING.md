@@ -197,7 +197,10 @@ each policy. It verifies filesystem isolation, tool discovery, default
 denial, exact hosts, subdomains and matching OpenShell log entries. It makes
 HTTPS checks against `example.com`, `www.example.com` and `example.org`.
 It also tests the same public image on `raw.githubusercontent.com` with
-and without permission. The allowed sites must be reachable. A timeout alone cannot pass a denial test.
+and without permission. The site approval test runs a disposable HTTP fixture on the private Docker bridge without publishing a host port. It checks denial after one use and recovery of the public policy. The egress test needs DNS resolution of
+`127-0-0-1.sslip.io` and `10-0-0-1.sslip.io`. OpenShell must refuse these
+addresses before connecting, including after a simulated redirect.
+The allowed sites must be reachable. A timeout alone cannot pass a denial test.
 
 Run `npm run test:animation` to check the offline media sandbox with
 synthetic inputs. The composition tests decode a continuous preview and

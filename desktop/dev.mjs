@@ -55,11 +55,13 @@ const server = await createServer({
           name === "src/editor-tools.ts" ||
           name === "src/device-settings.ts" ||
           name === "src/domains.ts" ||
+          name === "src/network-ranges.ts" ||
+          name === "src/sites.ts" ||
           name === "src/skills.ts"
         ) {
           rebuildModel = true;
         } else if (
-          !/^desktop\/(main\.mjs|extract-audio\.mjs|agent-loop\.mjs|agent-tools\.mjs|preview\.mjs|animation\.mjs|composition\.mjs|media-(render|sandbox)\.mjs|openclaw\.mjs|subscriptions\.mjs|openshell(-config)?\.mjs|project-log\.mjs|project-network\.mjs|project-skills\.mjs|project-files\.mjs|asset-insert\.mjs|opening-hold\.mjs|skill-mcp\.mjs|visual-edit\.mjs|clip-inspection\.mjs|edit-intent\.mjs|python\.mjs|web\.mjs|sandbox\/web-request\.cjs|image-import\.mjs|editor-uploads\.mjs|log-files\.mjs|media-mcp\.mjs|editor-mcp\.mjs|mcp-adapter\.mjs|mcp-socket\.mjs|direct-trim\.mjs|review-cuts\.mjs|preload\.cjs)$/.test(
+          !/^desktop\/(main\.mjs|extract-audio\.mjs|agent-loop\.mjs|agent-tools\.mjs|preview\.mjs|animation\.mjs|composition\.mjs|media-(render|sandbox)\.mjs|openclaw\.mjs|subscriptions\.mjs|openshell(-config)?\.mjs|project-log\.mjs|project-network\.mjs|site-access\.mjs|project-skills\.mjs|project-files\.mjs|asset-insert\.mjs|opening-hold\.mjs|skill-mcp\.mjs|visual-edit\.mjs|clip-inspection\.mjs|edit-intent\.mjs|python\.mjs|web\.mjs|sandbox\/web-request\.cjs|image-import\.mjs|editor-uploads\.mjs|log-files\.mjs|media-mcp\.mjs|editor-mcp\.mjs|mcp-adapter\.mjs|mcp-socket\.mjs|direct-trim\.mjs|review-cuts\.mjs|preload\.cjs)$/.test(
             name,
           )
         ) {

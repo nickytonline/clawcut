@@ -1,5 +1,6 @@
 import { expect, it, vi, afterEach } from "vite-plus/test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { workspaceSkills } from "./sandbox/workspace-skills.mjs";
@@ -13,7 +14,10 @@ vi.mock("node:child_process", async (original) => {
   const child = await original();
   return {
     ...child,
-    execFile: (file, args, ...rest) => child.execFile(process.execPath, [file, ...args], ...rest),
+    execFile: Object.assign(() => {}, {
+      [promisify.custom]: (file, args, options) =>
+        promisify(child.execFile)(process.execPath, [file, ...args], options),
+    }),
     spawn: (file, args, options) => child.spawn(process.execPath, [file, ...args], options),
   };
 });
@@ -44,6 +48,10 @@ fs.appendFileSync(log, JSON.stringify(args)+"\\n");
 const mode = ${JSON.stringify(mode)};
 if (args.includes("create") && mode==="create-fails") process.exit(2);
 if (args.includes("create") && mode==="creating") setInterval(()=>{},1000);
+if (args.includes("policy") && args.includes("get")) {
+  const policy = mode === "mismatch" ? {network_policies:{external:{}}} : {};
+  console.log(JSON.stringify({status:"effective",policy_source:"sandbox",scope:"sandbox",policy}));
+}
 if (args.includes("exec")) {
   const send = data => console.log(JSON.stringify(data));
   send({denied:mode==="missing"?"ENOENT":"EACCES"});
@@ -93,8 +101,8 @@ if (args.includes("exec")) {
       .split("\n")
       .map((s) => JSON.parse(s));
     const early = mode === "creating" || mode === "create-fails";
-    expect(commands).toHaveLength(early ? 2 : 3);
-    const [create, exec] = commands;
+    expect(commands).toHaveLength(early ? 2 : mode === "mismatch" ? 3 : 4);
+    const [create, inspect, exec] = commands;
     const cleanup = commands.at(-1);
     const name = create[create.indexOf("--name") + 1];
     expect(name).toMatch(/^clawcut-[a-f0-9]{11}$/);
@@ -102,12 +110,21 @@ if (args.includes("exec")) {
     expect(create).toContain("--policy");
     expect(create).not.toContain("--upload");
     if (!early) {
+      expect(inspect.slice(-6)).toEqual(["policy", "get", name, "--full", "-o", "json"]);
+    }
+    if (!early && mode !== "mismatch") {
       expect(exec).toContain(name);
       expect(exec).toContain("/usr/local/lib/clawcut-bridge.mjs");
     }
     expect(cleanup.slice(-2)).toEqual(["delete", name]);
   }
 }
+
+it("tears down a sandbox with unexpected network grants before starting the bridge", async () => {
+  await fixture(async (sandbox) => {
+    await expect(sandbox.ready).rejects.toThrow("Could not create");
+  }, "mismatch");
+});
 
 it("keeps the same sandbox and routes each turn only to its temporary listener", async () => {
   const fetch = vi.fn(async () => new Response("!"));

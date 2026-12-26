@@ -1,5 +1,6 @@
 import { TranscriptAccess } from "./TranscriptAccess";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { blockedIPv4, publicIPv6 } from "./network-ranges";
 import { FolderOpen } from "lucide-react";
 import type { z } from "zod";
 import { AppearanceSetting } from "./AppearanceSetting";
@@ -40,6 +41,42 @@ function LogLevelSetting({ current }: { current: z.infer<typeof loggingSettings>
           : "Applies to new Clawcut events across all projects. Debug and Trace include ChatGPT sign-in diagnostics."}
       </p>
       {save.isError && <p role="alert">Couldn’t save the log level. Try again.</p>}
+    </section>
+  );
+}
+
+function NetworkRestrictions() {
+  return (
+    <section aria-label="Agent web access" className="mt-5 border-t border-(--line) pt-4">
+      <h3 className="font-semibold">Agent web access</h3>
+      <p className="mt-1 text-(--secondary)">
+        These ranges are blocked by default. You can approve a specific private site when the Agent
+        asks. This never grants access to the rest of your network. Local Ollama still works.
+      </p>
+      <details className="mt-3">
+        <summary className="cursor-pointer font-semibold">Blocked IP ranges (read-only)</summary>
+        <div className="mt-3 rounded-lg bg-(--card) p-3 select-text">
+          <h4 className="font-semibold">Blocked IPv4 ranges</h4>
+          <dl className="mt-2 grid grid-cols-[minmax(7rem,1fr)_2fr] gap-x-4 gap-y-2">
+            {Object.entries(blockedIPv4).map(([label, ranges]) => (
+              <div key={label} className="contents">
+                <dt className="text-(--secondary)">{label}</dt>
+                <dd className="font-mono text-xs leading-5">{ranges.join(", ")}</dd>
+              </div>
+            ))}
+          </dl>
+          <h4 className="mt-4 font-semibold">Blocked IPv6 ranges</h4>
+          <p className="mt-1 text-(--secondary)">
+            IPv6 addresses outside the public ranges below are blocked by default. This includes
+            localhost (<code>::1</code>), private networks (<code>fc00::/7</code>) and link-local
+            addresses (<code>fe80::/10</code>).
+          </p>
+          <details className="mt-2">
+            <summary className="cursor-pointer">Permitted IPv6 ranges for approved sites</summary>
+            <p className="mt-2 font-mono text-xs leading-5">{publicIPv6.join(", ")}</p>
+          </details>
+        </div>
+      </details>
     </section>
   );
 }
@@ -168,6 +205,7 @@ export function GlobalSettings({
       </section>
       {window.desktop?.onTranscript && <TranscriptAccess />}
       <LogLevelSetting current={settings.logging} />
+      <NetworkRestrictions />
     </>
   );
 }

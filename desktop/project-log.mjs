@@ -8,8 +8,10 @@ import pino from "pino";
 import { createActor, waitFor } from "xstate";
 import { denialWait, endedProcess, guestPid, reportPid } from "./denial-wait.mjs";
 import { imageData, downloadResult, downloadScript, imageLimit } from "./image-import.mjs";
+import { publicAddressRequired } from "./public-destinations.mjs";
 import { domainName } from "../out/domains.js";
 
+const nonPublic = (reason) => reason === "policy_dns_no_valid_address";
 const webScript = readFileSync(import.meta.dirname + "/sandbox/web-request.cjs", "utf8");
 const webResult = z.union([
   z.strictObject({ data: imageData, type: z.string().max(128) }),
@@ -53,6 +55,7 @@ export function projectLog(session, changed, files) {
             id: randomUUID(),
             line: line.length > 8192 ? line.slice(0, 8192) + "… [truncated]" : line,
             denied: Boolean(decision),
+            explanation: nonPublic(decision?.reason) ? publicAddressRequired : undefined,
           });
           if (current.lines.length > 200) {
             current.lines.pop();
@@ -104,8 +107,7 @@ export function projectLog(session, changed, files) {
         );
         if (check?.requestId) {
           entry.requestId = check.requestId;
-          entry.message =
-            "OpenShell blocked the agent’s network check against a reserved test address.";
+          entry.message = "Network check blocked for the reserved test address.";
         }
       }
       if (entry.requestId && event.endsWith(".denied")) {
@@ -142,7 +144,7 @@ export function denial(line) {
   const [, timestamp, operation, detail] = match;
   const target = /(?:^| -> )(clawcut-check-[a-f0-9]{12}\.invalid)(?::443)? /.exec(detail)?.[1];
   const reason =
-    /\[reason:(policy_dns_ineligible|transparent_tcp_policy_denied|network connections not allowed by policy)\]$/.exec(
+    /\[reason:(policy_dns_ineligible|policy_dns_no_valid_address|transparent_tcp_policy_denied|network connections not allowed by policy)\]$/.exec(
       detail,
     )?.[1];
   return { operation, occurredAt: Number(timestamp) * 1000, reason, target };
@@ -164,7 +166,8 @@ export function matchesDomainCheck(line, decision, check) {
     )?.[1];
   return (
     host === check.domain &&
-    (decision.reason === "policy_dns_ineligible" ||
+    (nonPublic(decision.reason) ||
+      decision.reason === "policy_dns_ineligible" ||
       decision.reason === "transparent_tcp_policy_denied")
   );
 }
@@ -191,16 +194,18 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       named.events.record(
         "OpenShell",
         "policy.denied",
-        named.web
-          ? "OpenShell blocked the web request"
-          : named.image
-            ? "OpenShell blocked the image download"
-            : "OpenShell blocked the requested domain check",
+        nonPublic(decision.reason)
+          ? publicAddressRequired
+          : named.web
+            ? "Web request blocked"
+            : named.image
+              ? "Image download blocked"
+              : "Network check blocked",
         { sandbox, ...decision },
         "warn",
       );
       if (pending?.target === named.domain) {
-        pending.wait.send({ type: "DENIED" });
+        pending.wait.send({ type: "DENIED", reason: decision.reason });
       }
       return;
     }
@@ -208,7 +213,11 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     log.record(
       "OpenShell",
       "policy.denied",
-      check ? "Network isolation check blocked" : "Sandbox access blocked",
+      nonPublic(decision.reason)
+        ? publicAddressRequired
+        : check
+          ? "Network isolation check blocked"
+          : "Sandbox access blocked",
       { sandbox, ...decision },
       "warn",
     );
@@ -231,7 +240,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     if (pending) {
       throw Error("Isolation check already running.");
     }
-    const domain = domainName.optional().parse(requested);
+    const domain = web?.site ? url.hostname : domainName.optional().parse(requested);
     const target =
       domain ?? "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
     const fields = domain ? { sandbox } : { sandbox, target };
@@ -242,6 +251,8 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     const timeout = url ? 16_000 : 8000;
     const wait = createActor(denialWait, { input: { timeout } }).start();
     pending = { target, started, wait };
+    const denied = () =>
+      nonPublic(wait.getSnapshot().context.reason) ? { error: "non-public" } : target;
     const cancel = () => wait.send({ type: "STOP" });
     operation.addEventListener("abort", cancel, { once: true });
     try {
@@ -292,7 +303,9 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       if (url) {
         execution.child.stdin
           .on("error", () => {})
-          .end(web ? JSON.stringify({ href: url.href, asset: web.asset }) : url.href);
+          .end(
+            web ? JSON.stringify({ href: url.href, asset: web.asset, site: web.site }) : url.href,
+          );
       }
       const { stdout, stderr } = await execution;
       if (url && stdout.trim()) {
@@ -327,13 +340,13 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       wait.send({ type: "EXITED", pid: guestPid(stderr) });
       const settled = await waitFor(wait, (snapshot) => snapshot.hasTag("settled"));
       if (settled.matches("denied")) {
-        return target;
+        return denied();
       }
     } catch {
       operation.throwIfAborted();
       // A confirmed denial stands even if the command then failed.
       if (wait.getSnapshot().matches("denied")) {
-        return target;
+        return denied();
       }
     } finally {
       operation.removeEventListener("abort", cancel);
@@ -343,7 +356,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     events.record(
       "Clawcut",
       web ? "web.unverified" : url ? "download.failed" : "check.unverified",
-      "No matching OpenShell denial received",
+      "No matching denial received",
       fields,
       "warn",
     );
