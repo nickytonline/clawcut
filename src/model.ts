@@ -768,6 +768,7 @@ export const editorAction = z
       "transcript",
       "clip",
       "shortcuts",
+      "timelineCuts",
       "agentSettings",
       "projectSettings",
     ]),
@@ -794,8 +795,8 @@ export function validAction(p: Project, command: EditorAction) {
   return true;
 }
 // Literal local commands use the same analysis as the timeline's Find pauses button.
-export const reviewCutsIntent = (text: string) =>
-  /^(?:please )?(?:review cuts|(?:review|remove|find|cut(?: out)?) (?:all |the |all the )?(?:pauses|internal pauses|silent gaps|interior pauses))(?: (?:in|from) (?:this clip|the selected clip|this video|my video|the video clip at the playhead))?[.!]?$/i.test(
+export const findPausesIntent = (text: string) =>
+  /^(?:please )?(?:review|remove|find|cut(?: out)?) (?:all |the |all the )?(?:pauses|internal pauses|silent gaps|interior pauses)(?: (?:in|from) (?:this clip|the selected clip|this video|my video|the video clip at the playhead))?[.!]?$/i.test(
     text.trim(),
   );
 

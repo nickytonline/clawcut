@@ -24,7 +24,7 @@ export const editorTools = {
   },
   request_action: {
     description:
-      "Ask the editor to run a UI command after confirmation. Seek uses a frame. Select uses a clip ID. Import opens the native file picker. Cannot switch projects or approve proposals.",
+      "Ask the editor to run a UI command after confirmation. Seek uses a frame. Select uses a clip ID. Use timelineCuts to review existing video splits and trims without scanning for pauses. Import opens the native file picker. Cannot switch projects or approve proposals.",
     input: editorAction,
   },
 };

@@ -164,7 +164,7 @@ export function catalog(local = false) {
       {
         name: "review_cuts",
         description:
-          "Scan a timeline video for pauses locally. Read get_editor_state first. Clawcut asks the person to review or apply the batch via MCP form, or opens review directly when forms are unavailable. Stop on cancelled. For pending_review, read get_editor_state for cutReview.",
+          "Scan a timeline video for new pause suggestions locally. For existing splits or trims, use request_action with action timelineCuts. Read get_editor_state first. Clawcut asks the person to review or apply the batch via MCP form, or opens review directly when forms are unavailable. Stop on cancelled. For pending_review, read get_editor_state for cutReview.",
         inputSchema: z.toJSONSchema(reviewCuts.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),

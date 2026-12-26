@@ -20,12 +20,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Editor } from "../src/Editor";
-import { empty, modelName } from "../src/model";
+import { empty, modelName, findPausesIntent } from "../src/model";
 import { placeAudio, planAudio } from "../src/audio";
 import { sample } from "../src/sample";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
 
 import { createProjectAgent } from "./openclaw.mjs";
+import { scanPauses } from "./review-cuts.mjs";
 import { openingRepair } from "./opening-hold.mjs";
 import { projectLog } from "./project-log.mjs";
 
@@ -262,6 +263,15 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
         case "compareOpening":
           return ["YQ==", "Yg=="];
         case "ask":
+          if (findPausesIntent(data.question)) {
+            const cuts = await scanPauses(data.project, data.selected, data.at, async () => ({
+              ranges: [
+                { start: 40, end: 70 },
+                { start: 130, end: 165 },
+              ],
+            }));
+            return { answer: "Review the pauses.", edits: [], cuts };
+          }
           if (data.question === "Fix the clipped opening of the first clip") {
             return openingRepair(data.project, data.question, data.selected, data.at);
           }

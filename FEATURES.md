@@ -77,7 +77,9 @@ Clawcut** or **Apply**. Other clients open the review in Clawcut automatically.
 
 ### Review cuts already on the timeline
 
-After you split or trim a recording, choose **Review cuts** above the timeline.
+After you split or trim a recording, choose **Review cuts** above the timeline
+or type “Review cuts” in Agent. Both open existing edits. Use **Find pauses**
+to look for new suggestions.
 Small triangles on the ruler mark edit points. You can play across each join
 or choose **Go to timeline** to edit there. This works for manual edits and
 applied suggestions alike. A plain split skips no frames.
@@ -85,6 +87,8 @@ applied suggestions alike. A plain split skips no frames.
 When Clawcut can identify skipped frames, **Removed only** plays the source
 footage. **Restore 3.03s of footage**, for example, extends the clip and
 its linked audio by that amount as a new edit.
+If another video clip already uses any part of that source range, Clawcut
+leaves the join available to review and hides Restore to avoid duplicating footage.
 Independent audio stays put. Undo and Redo cover the current session. After
 reopening a project, Clawcut rebuilds the list from the saved clips and their
 source ranges. It needs the source media to play the footage and can’t

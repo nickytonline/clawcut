@@ -493,6 +493,7 @@ function WorkspaceAgent({
   edit,
   runCommand,
   command,
+  cuts,
   trigger,
   layoutMenu,
 }: Workspace & { trigger: ReactNode; layoutMenu: ReactNode }) {
@@ -513,6 +514,11 @@ function WorkspaceAgent({
       review={review}
       updatingHistory={updatingHistory}
       dismissed={(request) => record(request, "dismissed")}
+      reviewTimelineCuts={
+        cuts.length && !preview.agentRequest && !preview.reviewing && !exporting
+          ? () => command("timelineCuts")
+          : undefined
+      }
       reviewCuts={() => {
         // Select the scanned recording in case the selection changed since the request.
         select(preview.pending?.cuts?.clipId ?? selected);

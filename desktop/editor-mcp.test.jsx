@@ -1002,6 +1002,49 @@ it("reviews manual splits without a scan, project change or extra undo step", as
   localStorage.removeItem("clawcut.reviewedCuts:/demo");
 });
 
+it("opens only applied cuts from Agent or MCP and keeps pause scans separate", async () => {
+  const { read, call, send } = await openEditor();
+  const initial = await read();
+  const ask = async (text) => {
+    const box = document.querySelector(".agent textarea");
+    await act(async () => {
+      box.setRangeText(text, 0, box.value.length, "end");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(".agent .send");
+  };
+  const openCuts = async () =>
+    call("request_action", { revision: (await read()).revision, action: "timelineCuts" });
+  expect((await openCuts()).isError).toBe(true);
+  await ask("Review cuts");
+  expect(document.querySelector(".agent").textContent).toContain("No timeline cuts to review");
+  expect(document.querySelector("dialog")).toBeNull();
+  await click('[data-clip="c1"]');
+  await ask("Find pauses");
+  await vi.waitFor(() =>
+    expect(document.querySelector(".proposal .primary")?.textContent).toBe("Review 2 cuts"),
+  );
+  await click(".proposal .primary");
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-toggle")).toHaveLength(2));
+  expect((await read()).revision).toBe(initial.revision);
+  await click(".cut-footer .primary");
+  const applied = await read();
+  expect(applied.duration).toBe(initial.duration - 65);
+  await ask("Review cuts");
+  await vi.waitFor(() => expect(document.querySelectorAll(".timeline-cut-item")).toHaveLength(2));
+  expect(document.querySelector(".cut-toggle")).toBeNull();
+  await click(".cut-footer .primary");
+  pending(await openCuts());
+  await click("dialog .primary");
+  await vi.waitFor(() => expect(document.querySelectorAll(".timeline-cut-item")).toHaveLength(2));
+  await click(".cut-footer .primary");
+  expect((await read()).revision).toBe(applied.revision);
+  await send("undo");
+  expect((await read()).clips).toEqual(initial.clips);
+  await send("redo");
+  expect((await read()).clips).toEqual(applied.clips);
+});
+
 it("distinguishes pending pause removals from applied joins and restores one as an undoable edit", async () => {
   const { read, send } = await openEditor();
   const original = await read();
@@ -1052,6 +1095,30 @@ it("confirms every exit from cut review and preserves choices when staying", asy
   await click(prompt + " .soft");
   expect(document.querySelector("dialog")).toBeNull();
   expect((await read()).clips).toEqual(original.clips);
+});
+
+it("intercepts repeated Escape before Chromium can close either review dialog", async () => {
+  const { read, call } = await openEditor();
+  const original = await read();
+  pending(await call("review_cuts", { revision: original.revision, clipId: "c1" }));
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
+  await click(".cut-toggle input");
+  for (const repeat of [false, true, false, false, true, false, false, false]) {
+    const dialogs = Array.from(document.querySelectorAll("dialog"));
+    const key = new KeyboardEvent("keydown", {
+      key: "Escape",
+      repeat,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => dialogs.at(-1).querySelector("button").dispatchEvent(key));
+    expect(key.defaultPrevented).toBe(true);
+    expect(document.querySelectorAll("dialog")).toHaveLength(
+      repeat ? dialogs.length : 3 - dialogs.length,
+    );
+    expect(document.querySelector(".cut-toggle input").checked).toBe(false);
+  }
+  expect((await read()).revision).toBe(original.revision);
 });
 
 it("describes long batches in minutes and seconds in the confirmation form", () => {

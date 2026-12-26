@@ -120,12 +120,14 @@ export function Modal({
   descriptionId,
   close,
   dismissible = true,
+  guardEscape = false,
   children,
 }: {
   title: string;
   descriptionId?: string;
   close: () => void;
   dismissible?: boolean;
+  guardEscape?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -140,6 +142,22 @@ export function Modal({
       aria-label={title}
       aria-describedby={descriptionId}
       ref={ref}
+      onKeyDown={(event) => {
+        // Chromium can issue a non-cancelable dialog cancel after repeated Escapes.
+        // Let the review machine decide before the browser tries to close it.
+        if (
+          guardEscape &&
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          !event.nativeEvent.isComposing
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (dismissible && !event.repeat) {
+            close();
+          }
+        }
+      }}
       onCancel={(event) => {
         // The owner may decline dismissal, e.g. while reviewing changed cuts.
         // The layout cleanup closes the dialog when the owner unmounts it.

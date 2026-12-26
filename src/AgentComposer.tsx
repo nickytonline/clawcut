@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cloud,
   Clock,
+  ListChecks,
   ListVideo,
   MessageSquareText,
   Plug,
@@ -206,7 +207,12 @@ function RequestNotice(chat: Chat) {
         <AssetReference id={id} asset={reference} remove={() => attach()} disabled={sending} />
       )}
       <WebNotice web={web} webChoice={webChoice} remote={remote} />
-      {chat.intent.reviewCuts && (
+      {chat.intent.timelineCuts && (
+        <p role="status" className="mb-2 text-xs text-(--secondary)">
+          Review existing video splits and trims. No model request.
+        </p>
+      )}
+      {chat.intent.findPauses && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
           Find pauses locally and review before applying. No model request.
         </p>
@@ -312,7 +318,7 @@ function ComposerTools(chat: Chat) {
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
-    { Icon: Scissors, label: "Review cuts", prompt: "Review cuts" },
+    { Icon: ScanSearch, label: "Find pauses", prompt: "Find pauses" },
     { Icon: ListVideo, label: "New video sequence", prompt: "Compose: " },
     ...(asset && asset.kind !== "audio"
       ? [
@@ -412,6 +418,16 @@ function ComposerTools(chat: Chat) {
               </Menu.Item>
               <Menu.Separator />
               <div className="prompt-heading">Timeline</div>
+              <Menu.Item
+                disabled={
+                  !chat.panel.reviewTimelineCuts ||
+                  Boolean(text.trim()) ||
+                  Boolean(chat.draft.referenceId)
+                }
+                onClick={() => insertPrompt("Review cuts")}
+              >
+                <ListChecks /> Review cuts
+              </Menu.Item>
               {starters.map(({ Icon, label }) => (
                 <Menu.Item
                   key={label}

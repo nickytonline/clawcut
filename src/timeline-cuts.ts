@@ -48,23 +48,37 @@ export function timelineCuts(p: Project, plan: Plan): Array<TimelineCut> {
           : trimmedEnd && !trimmedStart && source
             ? source.frames - left.offset - left.frames
             : 0;
+    const sourceStart = clip === right ? right.offset - skipped : left.offset + left.frames;
+    // A split followed by a move, insert or replacement can look like a trim.
+    // Never extend through frames already in use, even if only part of this
+    // range overlaps. There is no single unambiguous removal in that case.
+    const inUse =
+      skipped > 0 &&
+      picture.some(
+        (other) =>
+          other.asset === clip.asset &&
+          other.offset < sourceStart + skipped &&
+          other.offset + other.frames > sourceStart,
+      );
     cuts.push({
       key: JSON.stringify([edge(left, true), edge(right, false)]),
       at: right?.start ?? left.start + left.frames,
       clipId: clip.id,
       name: assets.get(clip.asset ?? "")?.name ?? "Video",
       kind:
-        gap === 0
-          ? "Split"
-          : gap !== undefined && gap > 0
-            ? "Source gap"
-            : trimmedStart && trimmedEnd
-              ? "Join"
-              : trimmedStart
-                ? "Trimmed start"
-                : "Trimmed end",
-      skipped,
-      sourceStart: clip === right ? right.offset - skipped : left.offset + left.frames,
+        inUse && left && right
+          ? "Join"
+          : gap === 0
+            ? "Split"
+            : gap !== undefined && gap > 0
+              ? "Source gap"
+              : trimmedStart && trimmedEnd
+                ? "Join"
+                : trimmedStart
+                  ? "Trimmed start"
+                  : "Trimmed end",
+      skipped: inUse ? 0 : skipped,
+      sourceStart,
     });
   }
   return cuts;

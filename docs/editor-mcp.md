@@ -91,9 +91,12 @@ On `cancelled`, stop. On `review_changed`, read the current state again.
 Clawcut relies on the MCP client to present the form and return the person's
 choice. Connect clients you trust to collect that decision.
 
-These tools control pending suggestions. After applying, use **Review cuts**
-on the timeline to replay the resulting joins. Marking a join reviewed has
-no effect on MCP access, the project revision or export.
+These tools control pending suggestions. To replay existing splits and trims,
+read the current revision and call `request_action` with that revision and
+`action: "timelineCuts"`. This opens the same **Review cuts** list as the
+timeline button. It requires at least one video split or trim. It never scans
+for pauses. Marking a join reviewed has no effect on MCP access, the project
+revision or export.
 
 ## Browse tools and hints
 

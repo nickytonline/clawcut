@@ -11,7 +11,7 @@ import {
   visualRecipe,
   videoEditIntent,
   inspectClipIntent,
-  reviewCutsIntent,
+  findPausesIntent,
   transcriptSearch,
   context,
   animationIntent,
@@ -62,6 +62,7 @@ export type AgentProps = {
   review: AgentReview;
   togglePreview: () => void;
   reviewCuts?: () => void;
+  reviewTimelineCuts?: () => void;
   pausePlayback: () => void;
   save: () => void;
 };
@@ -120,16 +121,30 @@ function requestRoute(
     !inspecting &&
     webIntent(question);
   const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
-  const reviewCuts = !reference && !explicit && !activeSkill && reviewCutsIntent(question);
+  const plain = !reference && !explicit && !activeSkill;
+  const findPauses = plain && findPausesIntent(question);
+  const timelineCuts =
+    plain && /^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$/i.test(question);
   const localOnly =
-    reviewCuts ||
+    timelineCuts ||
+    findPauses ||
     !!search ||
     !!extracting ||
     (!!web && !webChoice) ||
     inspecting ||
     !!activeSkill?.recipe;
   const customEdit = !search && !web && videoEditIntent(question);
-  return { reviewCuts, search, extracting, inspecting, web, webChoice, localOnly, customEdit };
+  return {
+    timelineCuts,
+    findPauses,
+    search,
+    extracting,
+    inspecting,
+    web,
+    webChoice,
+    localOnly,
+    customEdit,
+  };
 }
 
 function useRequestContext(
@@ -471,6 +486,16 @@ export function useAgentChat(panel: AgentProps) {
       return;
     }
     if (!text.trim() || waiting) {
+      return;
+    }
+    if (intent.timelineCuts) {
+      if (panel.reviewTimelineCuts) {
+        setError("");
+        changeDraft("");
+        panel.reviewTimelineCuts();
+      } else {
+        setError("No timeline cuts to review. Split or trim a video first, or ask to find pauses.");
+      }
       return;
     }
     if (!localOnly && remote && !directSend && !(confirmed && confirming)) {

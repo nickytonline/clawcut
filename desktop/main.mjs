@@ -50,7 +50,7 @@ import {
   projectSchema,
   videoEditIntent,
   inspectClipIntent,
-  reviewCutsIntent,
+  findPausesIntent,
   transcriptSearch,
   visualRecipe,
   exportOptions,
@@ -2000,7 +2000,7 @@ async function request(event, action, data) {
         });
         return { answer, edits: [], speechFrame: frame };
       }
-      if (!referenceId && !activeSkill && reviewCutsIntent(message)) {
+      if (!referenceId && !activeSkill && findPausesIntent(message)) {
         jobs.send({ type: "LABEL", label: "Finding pauses locally" });
         const cuts = await scanPauses(p, selected, at, (job) => worker(s, job, controller.signal));
         controller.signal.throwIfAborted();

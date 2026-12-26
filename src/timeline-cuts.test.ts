@@ -2,6 +2,8 @@ import { createActor, SimulatedClock } from "xstate";
 import { it, expect } from "vite-plus/test";
 import {
   compile,
+  applyRenderedClip,
+  reorder,
   removeClips,
   split,
   updateClip,
@@ -50,6 +52,31 @@ it("distinguishes a split from removed footage and rebuilds the join from saved 
   expect(cuts(restored)).toMatchObject([{ kind: "Split", skipped: 0 }]);
   expect(restoreFootage(restored, point.key)).toBeUndefined();
   expect(restoreFootage(restored, cuts(restored)[0].key)).toBeUndefined();
+});
+
+it("never restores frames still used after reordering, inserting a card or rendering a replacement", () => {
+  const second = divided.clips[1];
+  const moved = reorder(divided, second.id, 2);
+  const movedMiddle = reorder(marked, marked.clips[1].id, 3);
+  const card = { ...first, id: "card", card: "Pause", asset: undefined, frames: 60 };
+  const inserted = { ...divided, clips: [divided.clips[0], card, ...divided.clips.slice(1)] };
+  const rendered = applyRenderedClip(marked, marked.clips[1].id, {
+    ...original.assets[1],
+    id: "replacement",
+    path: "media/replacement.mp4",
+    frames: 30,
+  });
+  for (const candidate of [moved, movedMiddle, inserted, rendered]) {
+    const saved = JSON.stringify(candidate);
+    const reopened = projectSchema.parse(JSON.parse(saved));
+    expect(cuts(reopened).length).toBeGreaterThan(0);
+    for (const cut of cuts(reopened)) {
+      expect(cut.skipped).toBe(0);
+      expect(restoreFootage(reopened, cut.key)).toBeUndefined();
+    }
+  }
+  // The two edges of the original gap did not move, but its frames are now in use.
+  expect(restoreFootage(movedMiddle, cuts(edited)[0].key)).toBeUndefined();
 });
 
 it("identifies the same source edges after an earlier ripple but treats a retrim as new", () => {

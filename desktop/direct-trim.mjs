@@ -94,14 +94,17 @@ export function directTrim(project, question, at, selected, previousReview) {
     return;
   }
 
+  // Preserving the original end is already guaranteed by remove_start.
+  // Only accept that qualifier on an otherwise complete start-trim command.
+  const startTrim = text.replace(/, keeping (?:its|the) original end$/, "");
   const by =
     /^(?:cut|trim|shorten) (.+?) by (.+?) (?:starting )?from (?:the )?(?:beginning|start|front)$/.exec(
-      text,
+      startTrim,
     );
   const leading =
     /^(?:cut|remove|trim|take) (.+?) (?:off |from )(?:the )?(?:beginning|start|front)(?: of (.+))?$/.exec(
-      text,
-    );
+      startTrim,
+    ) ?? /^(?:cut|remove|trim|take) (?:the )?first (.+?) off (.+)$/.exec(startTrim);
   const amount = duration(by?.[2] ?? leading?.[1]);
   if (amount) {
     const target = by?.[1] ?? leading?.[2] ?? "";

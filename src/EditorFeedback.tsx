@@ -85,6 +85,7 @@ export function EditorFeedback(workspace: Workspace) {
   const dialog = (title: string, content: ReactNode) => (
     <Modal
       title={title}
+      guardEscape={modal === "reviewCuts"}
       dismissible={!settingsSetup || mcp.dismissible}
       close={() => {
         if (modal === "reviewCuts" && workspace.cutControls.current) {

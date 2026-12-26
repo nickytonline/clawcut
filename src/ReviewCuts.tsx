@@ -381,7 +381,7 @@ function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
   }, []);
   const stay = () => send({ type: "KEEP_REVIEWING" });
   return (
-    <Modal title="Leave cut review?" descriptionId={description} close={stay}>
+    <Modal guardEscape title="Leave cut review?" descriptionId={description} close={stay}>
       <p id={description}>
         {changed && "Leaving discards your cut choices. "}
         Your timeline will stay unchanged. Select this recording to reopen the suggestions.
