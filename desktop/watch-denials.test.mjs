@@ -95,6 +95,14 @@ it("reports a denial logged before the process exits", async () => {
   expect(events()).toEqual(["policy.denied", "policy.denied", "web.started"]);
 });
 
+it("keeps a confirmed denial when the command then fails", async () => {
+  await guest("setTimeout(() => process.exit(1), 500);");
+  const result = web();
+  await print(refused, blocked);
+  expect(await result).toBe(url.hostname);
+  expect(events()).not.toContain("web.unverified");
+});
+
 it("waits for a denial that the log delivers after the process exits", async () => {
   await guest("");
   let settled = false;

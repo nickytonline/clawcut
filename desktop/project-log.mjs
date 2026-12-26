@@ -331,6 +331,10 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       }
     } catch {
       operation.throwIfAborted();
+      // A confirmed denial stands even if the command then failed.
+      if (wait.getSnapshot().matches("denied")) {
+        return target;
+      }
     } finally {
       operation.removeEventListener("abort", cancel);
       pending = undefined;
