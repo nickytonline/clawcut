@@ -248,11 +248,15 @@ class MediaTest(TestCase):
     def test_a_split_render_reports_errors_and_stops_its_encoder(self):
         import subprocess
         from backend import media
-        started, popen = [], subprocess.Popen
+        started, killed, popen = [], [], subprocess.Popen
         class Spy(popen):
             def __init__(self, *args, **options):
                 super().__init__(*args, **options)
                 started.append(self)
+            def kill(self):
+                if self.poll() is None:
+                    killed.append(self.pid)
+                super().kill()
         plan = self.split_plan()
         (self.root/"media/broken.mp4").write_bytes(b"not a movie")
         broken = dict(plan["clips"][0], path="media/broken.mp4", audio=False)
@@ -265,6 +269,7 @@ class MediaTest(TestCase):
             self.render_plan(dict(plan, clips=[*plan["clips"][:8], broken]), 2)
         self.assertTrue(started)
         self.assertTrue(all(process.returncode is not None for process in started))
+        self.assertEqual(killed, [], "A failed input should let the encoder close its files on EOF")
 
     def test_one_frame_cards_keep_their_order_and_duration(self):
         from unittest.mock import patch

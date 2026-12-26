@@ -46,6 +46,7 @@ def ff_fed(feeds, *args):
     with tempfile.TemporaryFile() as log:
         encoder = subprocess.Popen([str(a) for a in (*command, "-n", *args)],
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
+        failed = False
         try:
             for feed in feeds:
                 failed = subprocess.run([str(a) for a in (*command, *feed)], stdin=subprocess.DEVNULL,
@@ -53,14 +54,17 @@ def ff_fed(feeds, *args):
                                         timeout=deadline - time.monotonic()).returncode
                 if failed:
                     break
-            else:
-                encoder.stdin.close()
-                failed = encoder.wait(timeout=deadline - time.monotonic())
         finally:
-            encoder.kill()
-            encoder.wait()
+            # Even after a failed input, let FFmpeg release its files before
+            # retrying. Killing a Windows launcher can leave its child running.
             encoder.stdin.close()
-        if failed:
+            try:
+                status = encoder.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                encoder.kill()
+                encoder.wait()
+                raise
+        if failed or status:
             log.seek(max(0, log.seek(0, os.SEEK_END) - 4000))
             raise ValueError(log.read().decode(errors="replace")[-1000:] or "Media tool failed")
 
