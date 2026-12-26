@@ -51,6 +51,7 @@ vi.mock("./subscriptions.mjs", async (original) => {
     return {
       ...subscriptions[key],
       models: vi.fn(async () => []),
+      profileStatus: vi.fn(async () => "none"),
       warmProfile: vi.fn(),
       forgetProfile: vi.fn(),
       signOut: vi.fn(async () => {}),
@@ -2790,6 +2791,26 @@ it("reviews /extract-audio locally, creates a single WAV, persists links and reu
     p.assets[2].audio = true;
     await expect(request("extractAudio", { project: p, input })).rejects.toThrow();
     expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(2);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("reports only the requested subscription profile, even without available models", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-profile-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const status = (provider) =>
+      shell.request(shell.event, "subscriptionProfile", { id, provider });
+    copilot.profileStatus.mockResolvedValueOnce("saved");
+    expect(await status("copilot")).toBe("saved");
+    expect(await status("chatgpt")).toBe("none");
+    await expect(status("openai")).rejects.toThrow();
+    await expect(status("__proto__")).rejects.toThrow();
+    expect(copilot.profileStatus).toHaveBeenCalledExactlyOnceWith(await fs.realpath(folder));
+    expect(chatgpt.profileStatus).toHaveBeenCalledOnce();
   } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }

@@ -1471,6 +1471,8 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
   const local = ["test:local"];
   let catalog: Array<string> = [];
   let copilotModels: Array<string> = [];
+  const profiles = new Set<string>();
+  const copilotSetup = vi.fn<() => string>().mockReturnValue("waiting");
   const setup = vi.fn<() => string>().mockReturnValue("waiting");
   const signOut = vi.fn(async () => true);
   const connect = vi
@@ -1481,7 +1483,12 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
     .mockResolvedValue(300);
   let revision = "";
   const onTranscript = vi.fn((_receive: (message: unknown) => void) => () => {});
-  type Input = { choice?: string; enabled?: boolean; event?: { revision: string } };
+  type Input = {
+    choice?: string;
+    provider?: string;
+    enabled?: boolean;
+    event?: { revision: string };
+  };
   const invoke = vi.fn(async (action: string, data?: Input) => {
     switch (action) {
       case "transcriptControl":
@@ -1501,13 +1508,16 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
         return local.slice();
       case "projectSettings":
         return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
+      case "subscriptionProfile":
+        return profiles.has(data?.provider ?? "") ? "saved" : "none";
       case "copilotModels":
         return copilotModels;
       case "connectCopilot":
         return 400;
       case "copilotSetupStatus":
-        return copilotModels.length ? "connected" : "waiting";
+        return copilotSetup();
       case "signOutCopilot":
+        profiles.delete("copilot");
         copilotModels = [];
         return true;
       case "chatgptModels":
@@ -1517,7 +1527,11 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
       case "connectChatGPT":
         return connect();
       case "signOutChatGPT":
-        return signOut();
+        if (await signOut()) {
+          profiles.delete("chatgpt");
+          return true;
+        }
+        return false;
       case "agentStatus":
         return "ready";
       case "ask":
@@ -1626,6 +1640,7 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
     await advance(25);
     expect(el.querySelector("dialog")?.textContent).toContain("Finish sign-in");
     expect(invoke).toHaveBeenCalledWith("chatgptSetupStatus", { id: "saved", since: 200 });
+    profiles.add("chatgpt");
     catalog = ["gpt-5.5", "gpt-5.6"];
     setup.mockReturnValue("connected");
     await advance(1500);
@@ -1661,6 +1676,7 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
     expect(el.querySelector("dialog")?.textContent).toContain("Signed out");
     expect(button("gpt-5.6")).toBeUndefined();
     expect(button("Refresh models")).toBeUndefined();
+    profiles.add("chatgpt");
     catalog = signedInCatalog;
     setup.mockReturnValue("connected");
     await click("Connect to ChatGPT");
@@ -1808,7 +1824,9 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
     expect(invoke).toHaveBeenCalledWith("copilotSetupStatus", { id: "saved", since: 400 });
     expect(el.querySelector("dialog")?.textContent).toContain("one-time code");
     await click("OpenAI");
+    profiles.add("copilot");
     copilotModels = ["gpt-5.6", "claude-sonnet-5"];
+    copilotSetup.mockReturnValue("connected");
     await advance(1500);
     await advance(25);
     vi.useRealTimers();

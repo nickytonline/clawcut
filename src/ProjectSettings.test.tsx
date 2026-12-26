@@ -134,6 +134,8 @@ it("adds, enables and removes a skill without saving network settings", async ()
   client.setQueryData(["models", "demo"], []);
   client.setQueryData(["chatgptModels", "demo"], []);
   client.setQueryData(["copilotModels", "demo"], []);
+  client.setQueryData(["subscriptionProfile", "demo", "chatgpt"], "none");
+  client.setQueryData(["subscriptionProfile", "demo", "copilot"], "none");
   const item = {
     name: "pacing",
     description: "Review pacing",

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useMachine } from "@xstate/react";
 import {
   subscriptionSignIn,
+  profileStatus,
   setupStatus,
   subscriptions,
   selectedSubscription,
@@ -181,6 +182,7 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
 function useSubscriptionSignIn(plan: Subscription, id: string) {
   const client = useQueryClient();
   const models = useSubscriptionModels(plan, id);
+  const profileKey = ["subscriptionProfile", id, plan.key];
   const { mutateAsync: launch } = useLocalCommand({
     mutationFn: async () =>
       z
@@ -203,11 +205,79 @@ function useSubscriptionSignIn(plan: Subscription, id: string) {
           queryFn: async () =>
             setupStatus.parse(await window.desktop.invoke(plan.status, { id, since })),
         }),
-      refreshModels: () => void models.refetch(),
+      refreshModels: () => {
+        void client.resetQueries({ queryKey: profileKey });
+        void models.refetch();
+      },
       signOut: () => signOut(),
     },
   });
-  return { models, state, send };
+  const profile = useQuery({
+    queryKey: profileKey,
+    enabled: state.matches("available"),
+    retry: false,
+    queryFn: async () =>
+      profileStatus.parse(
+        await window.desktop.invoke("subscriptionProfile", { id, provider: plan.key }),
+      ),
+  });
+  const saved = profile.data === "saved";
+  const canRemove = saved || profile.data === "unknown";
+  const available = saved && !models.isError ? (models.data ?? []) : [];
+  const waiting = state.matches("waiting");
+  // Terminal can finish setup after Clawcut stops watching it.
+  const setupElsewhere = (["launchFailed", "timedOut", "stopped"] as const).some((available) =>
+    state.matches({ available }),
+  );
+  return { models, profile, state, send, saved, canRemove, available, waiting, setupElsewhere };
+}
+
+function SubscriptionActions({
+  plan,
+  signIn,
+}: {
+  plan: Subscription;
+  signIn: ReturnType<typeof useSubscriptionSignIn>;
+}) {
+  const { models, profile, state, send, canRemove, waiting, setupElsewhere } = signIn;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      <button
+        type="button"
+        className="soft"
+        disabled={!state.can({ type: "CONNECT" }) || profile.isPending || models.isPending}
+        onClick={() => send({ type: "CONNECT" })}
+      >
+        <ExternalLink />
+        {canRemove ? "Check connection" : "Connect to " + plan.name}
+      </button>
+      {waiting && (
+        <button type="button" className="soft" onClick={() => send({ type: "STOP_WAITING" })}>
+          Stop waiting
+        </button>
+      )}
+      {!waiting && (canRemove || setupElsewhere || models.isError || profile.isError) && (
+        <button
+          type="button"
+          className="soft"
+          disabled={!state.can({ type: "REFRESH" }) || models.isFetching}
+          onClick={() => send({ type: "REFRESH" })}
+        >
+          <RefreshCw /> Refresh models
+        </button>
+      )}
+      {(canRemove || state.matches({ available: "signOutFailed" })) && (
+        <button
+          type="button"
+          className="soft ml-auto"
+          disabled={!state.can({ type: "SIGN_OUT" })}
+          onClick={() => send({ type: "SIGN_OUT" })}
+        >
+          <LogOut /> Sign out
+        </button>
+      )}
+    </div>
+  );
 }
 
 function SubscriptionSettings({
@@ -216,13 +286,8 @@ function SubscriptionSettings({
   choice,
   onChoose,
 }: ModelSettings & { plan: Subscription }) {
-  const { models, state, send } = useSubscriptionSignIn(plan, id);
-  const available = models.data ?? [];
-  const waiting = state.matches("waiting");
-  // Terminal can finish setup after Clawcut stops watching it.
-  const setupElsewhere = (["launchFailed", "timedOut", "stopped"] as const).some((available) =>
-    state.matches({ available }),
-  );
+  const signIn = useSubscriptionSignIn(plan, id);
+  const { models, profile, state, saved, available, waiting, setupElsewhere } = signIn;
   function feedback() {
     if (state.matches("opening")) {
       return { status: "Choose Open Terminal to continue." };
@@ -260,7 +325,16 @@ function SubscriptionSettings({
           "Sign-in stopped because OpenClaw couldn’t verify the certificate for auth.openai.com. Check your network’s certificate settings before retrying.",
       };
     }
-    if (state.matches({ available: "failed" })) {
+    if (profile.isPending) {
+      return { status: "Checking the saved " + plan.name + " sign-in…" };
+    }
+    if (profile.data === "unknown") {
+      return { error: "Couldn’t verify the saved sign-in. Check the connection or sign out." };
+    }
+    if (profile.isError) {
+      return { error: "Couldn’t verify the saved sign-in. Check the connection or try again." };
+    }
+    if (state.matches({ available: "failed" }) && !saved) {
       return {
         error: plan.name + " sign-in didn’t finish. Check Terminal for details and try again.",
       };
@@ -277,16 +351,23 @@ function SubscriptionSettings({
     if (models.isFetching && !available.length) {
       return { status: "Loading " + plan.name + " models…" };
     }
-    if (state.matches({ available: "signedOut" }) && !available.length) {
+    if (state.matches({ available: "signedOut" }) && !saved) {
       return {
         status: "Signed out. The sign-in was removed from this computer.",
       };
     }
-    if (!available.length) {
+    if (!saved) {
       return {
         status: setupElsewhere
           ? "Clawcut stopped checking. Refresh models when sign-in finishes in Terminal."
           : "You’re not signed in to " + plan.name + ".",
+      };
+    }
+    if (!available.length) {
+      return {
+        error:
+          plan.name +
+          " sign-in is saved. No models are available. Check the connection or sign out.",
       };
     }
     if (state.matches({ available: "connected" })) {
@@ -301,42 +382,7 @@ function SubscriptionSettings({
   const { error, status } = feedback();
   return (
     <>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className="soft"
-          disabled={!state.can({ type: "CONNECT" }) || models.isPending}
-          onClick={() => send({ type: "CONNECT" })}
-        >
-          <ExternalLink />
-          {available.length ? "Check connection" : "Connect to " + plan.name}
-        </button>
-        {waiting && (
-          <button type="button" className="soft" onClick={() => send({ type: "STOP_WAITING" })}>
-            Stop waiting
-          </button>
-        )}
-        {!waiting && (available.length > 0 || setupElsewhere || models.isError) && (
-          <button
-            type="button"
-            className="soft"
-            disabled={!state.can({ type: "REFRESH" }) || models.isFetching}
-            onClick={() => send({ type: "REFRESH" })}
-          >
-            <RefreshCw /> Refresh models
-          </button>
-        )}
-        {(available.length > 0 || state.matches({ available: "signOutFailed" })) && (
-          <button
-            type="button"
-            className="soft ml-auto"
-            disabled={!state.can({ type: "SIGN_OUT" })}
-            onClick={() => send({ type: "SIGN_OUT" })}
-          >
-            <LogOut /> Sign out
-          </button>
-        )}
-      </div>
+      <SubscriptionActions plan={plan} signIn={signIn} />
       <p role={error ? "alert" : "status"} className="mt-3 mb-0">
         {error ?? status}
       </p>

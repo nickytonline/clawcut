@@ -144,6 +144,11 @@ Agent preserves the draft, conversation and pending review.
   Press ↑ in an empty prompt to recall previous questions from this project.
   Press ↓ to go forward again.
 
+If ChatGPT or GitHub Copilot can’t refresh its list of models, your sign-in
+can still be saved on this computer. In **Agent Settings → Models**, choose
+**Check connection** to try again or **Sign out** to remove the saved sign-in.
+The selected model stays unavailable until Clawcut can verify access.
+
 ## Sharing Media names
 
 Local Ollama can use project asset names to find clips. Clawcut filters out

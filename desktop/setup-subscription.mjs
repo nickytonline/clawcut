@@ -52,16 +52,18 @@ async function login(plan) {
 }
 
 export async function setupSubscription(plan) {
-  const { home, setupFailure } = plan;
+  const { home, setupResult } = plan;
   await fs.mkdir(home, { recursive: true, mode: 0o700 });
-  await fs.rm(setupFailure, { force: true });
+  await fs.rm(setupResult, { force: true });
   try {
     await connect(plan);
-    await fs.rm(setupFailure, { force: true });
+    await fs.rm(setupResult, { force: true });
+    await fs.writeFile(setupResult, "connected", { flag: "wx", mode: 0o600 });
+    notice(plan.name + " is connected. Choose a model in the Clawcut Agent panel.");
   } catch (error) {
     // Preserve a more specific failure reported by the login process.
-    await fs.writeFile(setupFailure, "failed", { flag: "wx", mode: 0o600 }).catch(() => {});
-    const failure = await fs.readFile(setupFailure, "utf8").catch(() => "");
+    await fs.writeFile(setupResult, "failed", { flag: "wx", mode: 0o600 }).catch(() => {});
+    const failure = await fs.readFile(setupResult, "utf8").catch(() => "");
     if (failure !== "certificate") {
       throw error;
     }
@@ -71,8 +73,7 @@ export async function setupSubscription(plan) {
 }
 async function connect(plan) {
   const { name, provider, env, profile, inventory, catalog, command, verifyProfile } = plan;
-  const discover = async () =>
-    catalog(await command(["models", "list", "--all", "--refresh", "--provider", provider]));
+  const discover = () => command(["models", "list", "--all", "--refresh", "--provider", provider]);
   if (!(await fs.stat(cli).catch(() => null))) {
     notice("Installing the OpenClaw provider CLI for " + name + "…");
     execFileSync(
@@ -112,11 +113,17 @@ async function connect(plan) {
   if (!known) {
     await login(plan);
   }
-  let models = await discover();
-  if (!models.length && known) {
-    notice("Could not verify " + name + " model access. Sign in again.");
+  const result = await discover();
+  let models = catalog(result);
+  if (
+    known &&
+    result.providerOutcomes?.some(
+      (row) => row.provider === provider && row.status === "auth-rejected",
+    )
+  ) {
+    notice(name + " rejected the saved sign-in. Sign in again.");
     await login(plan);
-    models = await discover();
+    models = catalog(await discover());
   }
   if (!models.length) {
     throw Error(
@@ -124,5 +131,4 @@ async function connect(plan) {
     );
   }
   await fs.writeFile(inventory, JSON.stringify(models), { mode: 0o600 });
-  notice(name + " is connected. Choose a model in the Clawcut Agent panel.");
 }

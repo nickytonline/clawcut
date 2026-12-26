@@ -118,7 +118,7 @@ subscribe("undici:request:error", ({ request, error }) => {
     }
     logger.debug({ stage, codes: [...codes] }, "Request failed");
     if ([...codes].some((code) => /CERT|ISSUER|SELF_SIGNED|UNABLE_TO_VERIFY_LEAF/.test(code))) {
-      writeFileSync("clawcut-signin-error", "certificate", {
+      writeFileSync("clawcut-signin-result", "certificate", {
         flag: "wx",
         mode: 0o600,
       });

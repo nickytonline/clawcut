@@ -57,20 +57,27 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
   const home = path.join(homedir(), ".clawcut", key);
   const prefix = provider + "/";
   const inventory = path.join(home, "clawcut-models.json");
-  const setupFailure = path.join(home, "clawcut-signin-error");
-  async function setupError(root, since) {
+  const setupResult = path.join(home, "clawcut-signin-result");
+  // Only the Terminal helper can report completion. An inventory may be
+  // stale or still being written, even if it already contains models.
+  async function setupStatus(root, since) {
     try {
-      const real = await fs.realpath(setupFailure);
-      if (real !== setupFailure || real === root || real.startsWith(root + path.sep)) {
-        return null;
+      const real = await fs.realpath(setupResult);
+      if (
+        real !== setupResult ||
+        real === root ||
+        real.startsWith(root + path.sep) ||
+        root.startsWith(home + path.sep)
+      ) {
+        return "waiting";
       }
       const stat = await fs.stat(real);
       if (!stat.isFile() || stat.size > 32 || stat.mtimeMs < since) {
-        return null;
+        return "waiting";
       }
-      return z.enum(["certificate", "failed"]).parse(await fs.readFile(real, "utf8"));
+      return z.enum(["connected", "certificate", "failed"]).parse(await fs.readFile(real, "utf8"));
     } catch {
-      return null;
+      return "waiting";
     }
   }
   const env = {
@@ -223,17 +230,50 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
       ),
     ];
   }
-  async function setupStatus(root, since) {
-    const error = await setupError(root, since);
-    if (error) {
-      return error;
+
+  // Never follow a link or use an open project as the provider home.
+  async function profileDirectory(root) {
+    const directory = await fs.lstat(home).catch((/** @type {unknown} */ error) => {
+      if (error instanceof Error && error.code === "ENOENT") {
+        return null;
+      }
+      throw error;
+    });
+    if (!directory) {
+      return "missing";
     }
-    // A connection check can rediscover exactly the same models. Only a
-    // nonempty inventory written after this launch confirms completion.
-    return (await models(root, since)).length ? "connected" : "waiting";
+    const real = await fs.realpath(home);
+    if (
+      !directory.isDirectory() ||
+      real === root ||
+      real.startsWith(root + path.sep) ||
+      root.startsWith(real + path.sep)
+    ) {
+      return "unsafe";
+    }
+    return "safe";
   }
 
-  async function models(root, since) {
+  // A cleared or missing inventory says nothing about the saved sign-in.
+  async function profileStatus(root) {
+    if ((await profileDirectory(root)) !== "safe") {
+      return "none";
+    }
+    try {
+      for (const entry of [cli, env.OPENCLAW_CONFIG_PATH, env.OPENCLAW_STATE_DIR]) {
+        const target = await fs.realpath(entry);
+        if (target === root || target.startsWith(root + path.sep)) {
+          return "unknown";
+        }
+      }
+      return (await hasProfile()) ? "saved" : "none";
+    } catch {
+      // A missing helper or unreadable profile must not prevent local sign-out.
+      return "unknown";
+    }
+  }
+
+  async function models(root) {
     try {
       for (const entry of [cli, home, inventory]) {
         const real = await fs.realpath(entry);
@@ -244,9 +284,6 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
         ) {
           return [];
         }
-      }
-      if (since !== undefined && (await fs.stat(inventory)).mtimeMs < since) {
-        return [];
       }
       return model.array().parse(JSON.parse(await fs.readFile(inventory, "utf8")));
     } catch {
@@ -298,23 +335,11 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
     } finally {
       clearTimeout(force);
     }
-    const stat = await fs.lstat(home).catch((/** @type {unknown} */ error) => {
-      if (error instanceof Error && error.code === "ENOENT") {
-        return null;
-      }
-      throw error;
-    });
-    if (!stat) {
+    const directory = await profileDirectory(root);
+    if (directory === "missing") {
       return;
     }
-    // This folder belongs to Clawcut. Never follow a link or delete an open project.
-    const real = await fs.realpath(home);
-    if (
-      !stat.isDirectory() ||
-      root === real ||
-      root.startsWith(real + path.sep) ||
-      real.startsWith(root + path.sep)
-    ) {
+    if (directory !== "safe") {
       throw Error("Clawcut could not remove the " + name + " sign-in.");
     }
     await fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -395,7 +420,7 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
     profile,
     home,
     inventory,
-    setupFailure,
+    setupResult,
     env,
     command,
     signedIn,
@@ -404,6 +429,7 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
     forgetProfile,
     warmProfile,
     catalog,
+    profileStatus,
     setupStatus,
     models,
     output,

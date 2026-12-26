@@ -102,7 +102,7 @@ it("reports a safe sign-in failure at every level and saves details only in debu
   try {
     const preload = new URL("./chatgpt-auth-diagnostics.mjs", import.meta.url).href;
     const logfile = path.join(directory, "chatgpt-signin.log");
-    const status = path.join(directory, "clawcut-signin-error");
+    const status = path.join(directory, "clawcut-signin-result");
     for (const level of [undefined, "info", "debug", "warn", "trace"]) {
       await rm(status, { force: true });
       const before = await readFile(logfile, "utf8").catch(() => null);

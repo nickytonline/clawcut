@@ -29,6 +29,7 @@ export function selectedSubscription(choice?: string) {
   return Object.values(subscriptions).find((plan) => choice?.startsWith("@" + plan.key + "/"));
 }
 
+export const profileStatus = z.enum(["none", "saved", "unknown"]);
 export const setupStatus = z.enum(["waiting", "connected", "certificate", "failed"]);
 type Services = {
   launch: () => Promise<number | null>;

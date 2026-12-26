@@ -1536,6 +1536,10 @@ async function request(event, action, data) {
     case "cancelAsk":
       sessionJobs(s).send({ type: "CANCEL_ASK", request: data.request });
       return;
+    case "subscriptionProfile": {
+      const provider = z.enum(["chatgpt", "copilot"]).parse(data.provider);
+      return subscriptions[provider].profileStatus(s.root);
+    }
     case "copilotModels":
     case "chatgptModels": {
       const plan = action === "copilotModels" ? subscriptions.copilot : subscriptions.chatgpt;
