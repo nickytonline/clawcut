@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { sessionId } from "./desktop-ipc";
@@ -19,6 +20,16 @@ import { useRequestCancellation } from "./useRequestCancellation";
 type Question = {
   input: DesktopCommands["ask"]["input"];
   historyRevision?: Parameters<typeof apply>[2];
+};
+
+// A question that ended without an answer. Saved history and model context hold
+// only completed exchanges, so these stay in this window.
+export type Unanswered = {
+  request: string;
+  chatId: string;
+  question: string;
+  endedAt: string;
+  outcome: "Stopped" | "Failed";
 };
 
 const answer = editorReply.or(z.strictObject({ cancelled: z.literal(true) }));
@@ -111,6 +122,13 @@ export function useAgentSession({
     );
   }
 
+  const [unanswered, setUnanswered] = useState<Array<Unanswered>>([]);
+  function keepQuestion(input: Question["input"], outcome: Unanswered["outcome"]) {
+    const { request, chatId, question } = input;
+    const endedAt = new Date().toISOString();
+    setUnanswered((items) => [...items, { request, chatId, question, endedAt, outcome }]);
+  }
+
   const task = useMutation({
     gcTime: 0,
     mutationFn: ask,
@@ -120,6 +138,7 @@ export function useAgentSession({
       }
       if (!result) {
         review.send({ type: "FINISH", request: input.request });
+        keepQuestion(input, "Stopped");
         restoreDraft(input.question, true);
         return;
       }
@@ -179,6 +198,7 @@ export function useAgentSession({
       }
       review.send({ type: "FINISH", request: input.request });
       setError(e.message.replace(/^Error invoking remote method 'editor': (?:Error: )?/, ""));
+      keepQuestion(input, "Failed");
       restoreDraft(input.question, false);
     },
     onSettled: async () => {
@@ -198,6 +218,7 @@ export function useAgentSession({
     status,
     activeRequest,
     prior,
+    unanswered,
     loading: agent.isPending || prior.isPending,
     ask: task.mutate,
     sentQuestion: task.variables?.input,

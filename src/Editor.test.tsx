@@ -2270,8 +2270,14 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
     expect(document.activeElement).toBe(draft);
     expect(composer.textContent).toContain("Headshot.JPEG");
     expect(el.querySelector(".agent [role=alert],.proposal")).toBeNull();
+    const log = el.querySelector('[aria-label="Agent conversation"]')!;
+    expect(log.textContent).toContain("Add this at the beginning for 2 secondsStopped");
+    expect(log.textContent).not.toContain("What would you like to edit?");
     await click(".send");
     await settle();
+    // The stopped question stays after the next one and is never sent as history.
+    expect(log.textContent).toContain("Add this at the beginning for 2 secondsStopped");
+    expect(JSON.stringify(invoke.mock.calls.at(-1))).not.toContain("Stopped");
     expect(invoke).toHaveBeenCalledWith(
       "ask",
       expect.objectContaining({ referenceId: "still", provider: "chatgpt", model: "gpt-5.5" }),

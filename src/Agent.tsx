@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { ArrowDown, Bot, Settings, UserRound } from "lucide-react";
 import { WebSources } from "./WebSources";
 import { Button } from "./ui";
@@ -6,6 +6,7 @@ import { SkillDraftReview } from "./ProjectSkills";
 import { ChatPicker } from "./ChatPicker";
 import { useAgentChat } from "./useAgentChat";
 import type { AgentProps, Chat } from "./useAgentChat";
+import type { Unanswered } from "./useAgentSession";
 import { Composer, ConversationStarters } from "./AgentComposer";
 import { ProposalCard, ClipComparison, SequenceReview } from "./AgentProposal";
 import { SharingOptions, LocalContext } from "./AgentDisclosure";
@@ -180,48 +181,60 @@ function Conversation(chat: Chat) {
 
 function ChatHistory(chat: Chat) {
   const { project, id } = chat.panel;
-  const { inProgress } = chat.session;
+  const { inProgress, unanswered } = chat.session;
   const { proposal } = chat.approval;
 
-  const { messages } = chat;
+  const { messages, activeChat } = chat;
+  const ended = unanswered.filter((item) => item.chatId === activeChat);
+  // Show each unanswered question where it was asked.
+  const endedBetween = (after = "", before?: string) =>
+    ended
+      .filter(({ endedAt }) => endedAt >= after && (before === undefined || endedAt < before))
+      .map((item) => <UnansweredQuestion key={item.request} {...item} />);
 
   return (
     <>
-      {!messages?.length && !inProgress ? (
+      {!messages?.length && !ended.length && !inProgress ? (
         <ConversationStarters {...chat} />
       ) : (
-        messages?.map((m, i) => (
-          <div key={m.chatId + (m.completedAt ?? i)} className="message">
-            <ChatQuestion text={m.question} />
-            <AgentLabel model={m.model} />
-            <p>{m.answer}</p>
-            {id && m.skillDraft && <SkillDraftReview id={id} draft={m.skillDraft} />}
-            {m.review && proposal?.request !== m.review.request && (
-              <div className="edit-record">
-                <b>
-                  {
-                    {
-                      applied: "Applied",
-                      undone: "Undone",
-                      dismissed: "Dismissed",
-                      unapplied: "Not applied",
-                    }[m.review.outcome]
-                  }
-                </b>
-                {m.review.changes.map((change, index) => {
-                  const clip = project.clips.find((c) => c.id === change.clipId);
-                  const name = project.assets.find((a) => a.id === clip?.asset)?.name;
-                  return (
-                    <div key={m.review?.request + ":" + index}>
-                      {name && name + " · "}
-                      {change.description}
-                    </div>
-                  );
-                })}
+        <>
+          {messages?.map((m, i) => (
+            <Fragment key={m.chatId + (m.completedAt ?? i)}>
+              {endedBetween(messages[i - 1]?.completedAt, m.completedAt ?? "")}
+              <div className="message">
+                <ChatQuestion text={m.question} />
+                <AgentLabel model={m.model} />
+                <p>{m.answer}</p>
+                {id && m.skillDraft && <SkillDraftReview id={id} draft={m.skillDraft} />}
+                {m.review && proposal?.request !== m.review.request && (
+                  <div className="edit-record">
+                    <b>
+                      {
+                        {
+                          applied: "Applied",
+                          undone: "Undone",
+                          dismissed: "Dismissed",
+                          unapplied: "Not applied",
+                        }[m.review.outcome]
+                      }
+                    </b>
+                    {m.review.changes.map((change, index) => {
+                      const clip = project.clips.find((c) => c.id === change.clipId);
+                      const name = project.assets.find((a) => a.id === clip?.asset)?.name;
+                      return (
+                        <div key={m.review?.request + ":" + index}>
+                          {name && name + " · "}
+                          {change.description}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        ))
+            </Fragment>
+          ))}
+          {endedBetween(messages?.at(-1)?.completedAt)}
+        </>
       )}
     </>
   );
@@ -251,6 +264,15 @@ function requestStatus(
       : activeRequest.label + " is working…";
   }
   return status === "starting" ? "Starting OpenClaw…" : "Reviewing timeline…";
+}
+
+function UnansweredQuestion({ question, outcome }: Unanswered) {
+  return (
+    <div className="message">
+      <ChatQuestion text={question} />
+      <p className="text-right text-[12px] text-(--dim)">{outcome}</p>
+    </div>
+  );
 }
 
 function CurrentRequest(chat: Chat) {
