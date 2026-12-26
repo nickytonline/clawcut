@@ -482,6 +482,14 @@ test(
         ),
     );
 
+    await assert.rejects(
+      agent.withOnce([], [], once, async () => {
+        throw new Error("request cancelled");
+      }),
+      /request cancelled/,
+    );
+    assert.equal(await request(target), target.hostname, "cancelled request left no grant");
+    assert.equal(log.openShell().sandbox, sandbox);
     const scoped = [{ ...exact, includeSubdomains: true, pathPrefix: "/existing" }];
     const subdomain = new URL("https://www.example.com/");
     const session = [

@@ -313,6 +313,8 @@ If a redirect leads outside your permissions, the Agent asks again for that dest
 - **Always allow for this project** saves the displayed scope to `.clawcut/network.json`. External MCP clients can use these project rules too.
 - **Deny** stops the request. Unanswered requests expire after two minutes.
 
+Some encoded paths cannot be matched exactly. For example, if a filename uses `%28` and `%29` for parentheses, the prompt offers **Deny** first. Only choose **Allow all paths for this session** if you trust every path on that host. Clawcut does not save this choice.
+
 Public permissions never authorize a private address. A server on your
 network needs a [separate approval](#approve-a-private-site).
 

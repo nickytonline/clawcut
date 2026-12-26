@@ -92,6 +92,7 @@ export const networkPrompt = z.strictObject({
     .url({ protocol: /^https$/ }),
   method: z.enum(["GET", "HEAD"]),
   pathPrefix: pathPrefix.optional(),
+  sessionHostOnly: z.literal(true).optional(),
 });
 export const networkDecision = z.strictObject({
   id: z.string().min(1),

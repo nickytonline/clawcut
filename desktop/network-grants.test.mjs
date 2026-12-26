@@ -214,6 +214,55 @@ it("applies a committed project grant on cancellation without running the cancel
   expect(guest).toHaveBeenCalledOnce();
 });
 
+it("restores local approval when the project settings file cannot be replaced", async (t) => {
+  const { run, guest, prompt, decide, read, root } = await fixture(t);
+  const rename = fs.rename;
+  async function failedSave() {
+    const failure = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (to === path.join(root, ".clawcut", "network.json")) {
+        throw Error("read only");
+      }
+      await rename(from, to);
+    });
+    try {
+      const result = expect(run("https://example.com/new/photo.png")).rejects.toThrow(
+        "Could not save",
+      );
+      await prompt();
+      await expect(decide("project")).rejects.toThrow("Could not save");
+      await result;
+    } finally {
+      failure.mockRestore();
+    }
+  }
+  await failedSave();
+  expect(await fs.readdir(path.join(root, "user", "project-permissions"))).toEqual([]);
+  const first = run();
+  await prompt();
+  await decide("project");
+  await first;
+  await failedSave();
+  expect(await read()).toEqual({ domains: [scoped], approved: true });
+  await run();
+  expect(guest).toHaveBeenCalledTimes(2);
+});
+
+it("offers only explicit whole-host session access for unsupported benign encodings", async (t) => {
+  const { run, prompt, decide, access, agent, read } = await fixture(t);
+  await expect(run("https://example.com/org%2Ffile.png")).rejects.toThrow("encoded separators");
+  const url = "https://example.com/caf%c3%a9/Photo_%28cropped%29.png";
+  const result = run(url);
+  expect(await prompt()).toMatchObject({ url, sessionHostOnly: true });
+  await expect(decide("once", true)).rejects.toThrow("expired");
+  await expect(decide("project", true)).rejects.toThrow("expired");
+  await expect(decide("session")).rejects.toThrow("expired");
+  await decide("session", true);
+  await result;
+  expect(agent.withOnce).not.toHaveBeenCalled();
+  expect(access.rules).toEqual([{ host: "example.com", includeSubdomains: false }]);
+  expect(await read()).toEqual({ domains: [], approved: true });
+});
+
 it("reports that the grant was saved if the live update fails and never fetches", async (t) => {
   const { run, guest, prompt, decide, agent, read } = await fixture(t);
   agent.setNetwork.mockRejectedValueOnce(Error("policy failure"));

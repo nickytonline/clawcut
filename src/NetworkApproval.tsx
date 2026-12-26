@@ -57,39 +57,58 @@ export function NetworkApproval({
           on approved paths.
         </p>
       )}
-      <fieldset disabled={decision.isPending || decision.isSuccess} className="grid min-w-0 gap-2">
-        <button type="button" className="primary" onClick={() => decision.mutate("once")}>
-          Allow this URL once
-        </button>
-        <div className="mt-1 border-t border-(--line) pt-2">
-          <strong>Session and project access</strong>
-          {pathPrefix && (
-            <label className="mt-1 flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={wholeHost}
-                onChange={(event) => setWholeHost(event.target.checked)}
-              />
-              Allow the whole host
-            </label>
-          )}
-          <p className="mt-1 text-xs text-(--secondary)">
-            {wholeHost ? "All paths on " + hostname : "Only " + pathPrefix + " and its subpaths"}
-          </p>
-        </div>
-        <button type="button" className="soft" onClick={() => decision.mutate("session")}>
-          Allow for this session
-        </button>
-        <button type="button" className="soft" onClick={() => decision.mutate("project")}>
-          Always allow for this project
-        </button>
-        <button type="button" className="py-1" onClick={() => decision.mutate("deny")}>
-          Deny
-        </button>
+      <fieldset disabled={!decision.isIdle} className="grid min-w-0 gap-2">
+        {prompt.sessionHostOnly ? (
+          <>
+            <p className="text-(--secondary)">
+              Clawcut can’t limit access to this encoded path. Allowing access covers every path on{" "}
+              {hostname} until you close or switch projects.
+            </p>
+            <button type="button" className="primary" onClick={() => decision.mutate("deny")}>
+              Deny
+            </button>
+            <button type="button" className="soft" onClick={() => decision.mutate("session")}>
+              Allow all paths for this session
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="primary" onClick={() => decision.mutate("once")}>
+              Allow this URL once
+            </button>
+            <div className="mt-1 border-t border-(--line) pt-2">
+              <strong>Session and project access</strong>
+              {pathPrefix && (
+                <label className="mt-1 flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={wholeHost}
+                    onChange={(event) => setWholeHost(event.target.checked)}
+                  />
+                  Allow the whole host
+                </label>
+              )}
+              <p className="mt-1 text-xs text-(--secondary)">
+                {wholeHost
+                  ? "All paths on " + hostname
+                  : "Only " + pathPrefix + " and its subpaths"}
+              </p>
+            </div>
+            <button type="button" className="soft" onClick={() => decision.mutate("session")}>
+              Allow for this session
+            </button>
+            <button type="button" className="soft" onClick={() => decision.mutate("project")}>
+              Always allow for this project
+            </button>
+            <button type="button" className="py-1" onClick={() => decision.mutate("deny")}>
+              Deny
+            </button>
+          </>
+        )}
       </fieldset>
       {decision.isError && (
         <p role="alert" className="text-(--warning)">
-          Could not apply this choice. Try again or stop the request.
+          Could not apply this choice. Send the request again for a new approval.
         </p>
       )}
     </section>

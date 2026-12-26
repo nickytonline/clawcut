@@ -92,12 +92,27 @@ const machine = createMachine({
             actions: reject("Network access denied."),
           },
           {
-            guard: (args) => matching(args) && args.event.choice === "once",
+            guard: (args) =>
+              matching(args) &&
+              args.event.choice === "once" &&
+              !args.context.task.prompt.sessionHostOnly,
             target: "once",
           },
           {
-            guard: (args) =>
-              matching(args) && (args.event.wholeHost || !!args.context.task.prompt.pathPrefix),
+            guard: (args) => {
+              const { event, context } = args;
+              const { prompt } = context.task;
+              if (!matching(args)) {
+                return false;
+              }
+              if (prompt.sessionHostOnly) {
+                return event.choice === "session" && event.wholeHost;
+              }
+              return (
+                (event.choice === "session" || event.choice === "project") &&
+                (event.wholeHost || !!prompt.pathPrefix)
+              );
+            },
             target: "updating",
             actions: assign({ decision: ({ event }) => event }),
           },
@@ -194,9 +209,16 @@ export function networkGrants(session) {
     },
     async request(url, method, { signal, check, userData, fetch }) {
       signal.throwIfAborted();
-      if (!literalPath.safeParse(url.pathname).success) {
+      const literal = literalPath.safeParse(url.pathname).success;
+      // Some encodings cannot be matched literally in a path policy. Offer
+      // only an explicit host-wide session decision for encoded parentheses
+      // and UTF-8. Never rewrite the request or accept encoded separators.
+      if (
+        !literal &&
+        !literalPath.safeParse(url.pathname.replaceAll(/%(?:28|29|[89a-f][0-9a-f])/gi, "x")).success
+      ) {
         throw new NetworkError(
-          "This path can’t be approved safely. Use a direct link without wildcards or encoded separators, or review the host in Agent Settings → Network.",
+          "This path can’t be approved safely. Use a direct link without wildcards or encoded separators.",
         );
       }
       const directory = url.pathname.slice(0, url.pathname.lastIndexOf("/")) || url.pathname;
@@ -204,7 +226,9 @@ export function networkGrants(session) {
         token: randomUUID(),
         method,
         url: url.href,
-        pathPrefix: pathPrefix.safeParse(directory).data,
+        ...(literal
+          ? { pathPrefix: pathPrefix.safeParse(directory).data }
+          : { sessionHostOnly: true }),
       });
       async function current() {
         const domains = await checkedNetwork(session, userData);

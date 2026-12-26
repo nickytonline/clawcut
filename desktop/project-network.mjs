@@ -48,7 +48,26 @@ export async function saveNetwork(root, userData, input, grants) {
     throw Error("Project network settings exceed 32 KiB.");
   }
   await fs.mkdir(path.dirname(approval), { recursive: true, mode: 0o700 });
+  let previous;
+  try {
+    previous = await read(approval);
+  } catch (error) {
+    if (error.code && error.code !== "ENOENT") {
+      throw error;
+    }
+  }
   await replace(approval, content);
-  await replace(settings, content);
+  try {
+    await replace(settings, content);
+  } catch (error) {
+    // A read-only project must not invalidate the last working approval
+    // or leave a new approval behind for a file someone could add later.
+    if (previous) {
+      await replace(approval, JSON.stringify({ allowedDomains: previous }));
+    } else {
+      await fs.unlink(approval);
+    }
+    throw error;
+  }
   return { domains, approved: true };
 }

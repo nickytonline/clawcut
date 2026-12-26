@@ -2260,10 +2260,10 @@ it("recovers an inline approval, resets the scope on redirects and binds choices
   const { sample } = await import("./sample");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  const prompts = ["images", "archive", "assets", "documents"].map((host, index) => ({
+  const prompts = ["images", "archive", "assets", "documents", "encoded"].map((host, index) => ({
     token: crypto.randomUUID(),
-    url: "https://" + host + ".example.org/demo/file?version=1",
-    pathPrefix: "/demo",
+    url: "https://" + host + ".example.org/demo/" + (index === 4 ? "%28file%29" : "file?version=1"),
+    ...(index === 4 ? { sessionHostOnly: true } : { pathPrefix: "/demo" }),
     method: index === 0 ? "HEAD" : "GET",
   }));
   let step = 0;
@@ -2341,6 +2341,19 @@ it("recovers an inline approval, resets the scope on redirects and binds choices
         wholeHost,
       });
     }
+    const buttons = Array.from(panel()!.querySelectorAll("button"));
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Deny",
+      "Allow all paths for this session",
+    ]);
+    expect(panel()?.textContent).toContain("every path on encoded.example.org");
+    await act(async () => buttons[1].click());
+    expect(invoke).toHaveBeenCalledWith("decideNetworkGrant", {
+      id: "demo",
+      token: prompts[4].token,
+      choice: "session",
+      wholeHost: true,
+    });
     expect(panel()).toBeNull();
   } finally {
     await act(async () => root.unmount());
