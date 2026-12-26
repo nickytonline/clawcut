@@ -16,6 +16,16 @@ import { allowedDomains } from "./domains";
 const settings = z.strictObject({
   folder: z.string(),
   globalAssetsDirectory: z.string(),
+  servers: z
+    .array(
+      z.strictObject({
+        id: z.literal("bloodshot"),
+        allowed: z.boolean(),
+        films: z.array(z.string()),
+        changed: z.boolean().optional(),
+      }),
+    )
+    .optional(),
   domains: allowedDomains,
   approved: z.boolean(),
 });
@@ -231,6 +241,9 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
             </p>
           )}
         </fieldset>
+        {current.servers && (
+          <ServerPermissions id={id} servers={current.servers} busy={save.isPending} />
+        )}
       </div>
       <footer className="shrink-0 border-t border-(--line) px-1 pt-4 pb-1">
         <div className="flex items-center justify-between gap-2">
@@ -271,6 +284,81 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
         )}
       </footer>
     </form>
+  );
+}
+
+function ServerPermissions({
+  id,
+  servers,
+  busy,
+}: {
+  id: string;
+  servers: NonNullable<z.infer<typeof settings>["servers"]>;
+  busy: boolean;
+}) {
+  const client = useQueryClient();
+  const change = useMutation({
+    mutationFn: async (allowed: boolean) =>
+      settings
+        .nullable()
+        .parse(
+          await window.desktop.invoke("setProjectServer", { id, server: "bloodshot", allowed }),
+        ),
+    onSuccess: async (value) => {
+      if (value) {
+        client.setQueryData(["projectSettings", id], value);
+        await client.invalidateQueries({ queryKey: ["agentStatus", id] });
+      }
+    },
+  });
+  return (
+    <section className="mt-5 border-t border-(--line) pt-4" aria-label="Allowed MCP servers">
+      <h4 className="font-semibold">Allowed MCP servers</h4>
+      <p className="mt-1 text-sm text-(--secondary)">
+        Optional tools for this project on this computer. Changes take effect immediately and
+        restart the agent.
+      </p>
+      <ul>
+        {servers.map((server) => (
+          <li key={server.id}>
+            <div className="min-w-0 flex-1">
+              <strong className="flex items-center gap-2">
+                <Plug size={14} />
+                Bloodshot
+              </strong>
+              <p className="my-1 text-sm text-(--secondary)">
+                Choose a trusted bloodshot-mcp executable and compiled films for stills and silent
+                clips. These programs run outside OpenShell.
+              </p>
+              <span className="text-sm wrap-anywhere">
+                {server.allowed
+                  ? "Allowed · " + server.films.join(", ")
+                  : server.changed
+                    ? "Blocked. Check the server and film programs."
+                    : "Off"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="soft mt-2"
+              disabled={busy || change.isPending}
+              aria-label={server.allowed ? "Revoke Bloodshot" : "Allow Bloodshot"}
+              onClick={() => change.mutate(!server.allowed)}
+            >
+              {server.allowed ? "Revoke" : "Allow…"}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {change.isPending && <p role="status">Updating access…</p>}
+      {change.isError && (
+        <p role="alert" className="text-(--warning)">
+          Could not change access. Finish active requests and choose the trusted server and
+          executable films outside the project with unique names using letters, numbers, underscores
+          or hyphens.
+        </p>
+      )}
+    </section>
   );
 }
 

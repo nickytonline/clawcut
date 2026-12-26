@@ -152,7 +152,7 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
       .mockResolvedValueOnce({ filePaths: [folder] });
     const { id, project: initial } = await request("new");
     expect(initial.name).toBe("Demo");
-    expect(shell.start).toHaveBeenCalledWith(await fs.realpath(folder), expect.anything(), []);
+    expect(shell.start).toHaveBeenCalledWith(await fs.realpath(folder), expect.anything(), [], []);
     const agent = shell.start.mock.results.at(-1).value;
     expect(await request("agentStatus", { id })).toBe("ready");
     const assets = await request("import", { id });
@@ -222,6 +222,7 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const previous = shell.start.mock.results.at(-1).value;
     const domains = [{ host: "example.com", includeSubdomains: true }];
     const settings = {
+      servers: [{ id: "bloodshot", allowed: false, films: [], changed: false }],
       folder: await fs.realpath(folder),
       globalAssetsDirectory: (await request("settings")).globalAssetsDirectory,
       domains: [],
@@ -234,7 +235,7 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const saved = await request("saveProjectSettings", { ...active, domains });
     expect(saved).toEqual({ ...settings, domains });
     expect(previous.close).toHaveBeenCalledOnce();
-    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), domains);
+    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), domains, []);
     expect(await request("projectSettings", active)).toEqual(saved);
     const allow = (host, includeSubdomains = false) =>
       request("allowDomain", { ...active, rule: { host, includeSubdomains } });
@@ -245,10 +246,12 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     expect(await allow("example.org")).toBe("applied");
     expect(await allow("example.org", true)).toBe("applied");
     expect(await allow("example.org")).toBe("already_allowed");
-    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), [
-      ...domains,
-      { host: "example.org", includeSubdomains: true },
-    ]);
+    expect(shell.start).toHaveBeenLastCalledWith(
+      settings.folder,
+      expect.anything(),
+      [...domains, { host: "example.org", includeSubdomains: true }],
+      [],
+    );
     await fs.writeFile(
       path.join(folder, ".clawcut/network.json"),
       JSON.stringify({ allowedDomains: domains }),
@@ -256,7 +259,42 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     await expect(allow("other.example.org")).rejects.toThrow("Review changed");
     expect(shell.start).toHaveBeenCalledTimes(starts + 2);
     await request("saveProjectSettings", { ...active, domains: [] });
-    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), []);
+    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), [], []);
+    const access = { ...active, server: "bloodshot", allowed: true };
+    await expect(request("setProjectServer", { ...access, command: take })).rejects.toThrow();
+    const server = path.join(
+      await fs.realpath(dir),
+      process.platform === "win32" ? "bloodshot-mcp.exe" : "bloodshot-mcp",
+    );
+    const film = path.join(
+      await fs.realpath(dir),
+      process.platform === "win32" ? "testfilm.exe" : "testfilm",
+    );
+    await fs.writeFile(server, "test", { mode: 0o700 });
+    await fs.writeFile(film, "film", { mode: 0o700 });
+    const pick = () =>
+      shell.dialog
+        .mockResolvedValueOnce({ filePaths: [server] })
+        .mockResolvedValueOnce({ filePaths: [film] });
+    pick();
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    expect(await request("setProjectServer", access)).toBeNull();
+    expect((await request("projectSettings", active)).servers).toEqual(settings.servers);
+    pick();
+    shell.remote.mockResolvedValueOnce({ response: 1 });
+    expect((await request("setProjectServer", access)).servers).toEqual([
+      { id: "bloodshot", allowed: true, films: ["testfilm"] },
+    ]);
+    expect(shell.start).toHaveBeenLastCalledWith(
+      settings.folder,
+      expect.anything(),
+      [],
+      ["bloodshot"],
+    );
+    expect((await request("setProjectServer", { ...access, allowed: false })).servers).toEqual(
+      settings.servers,
+    );
+    expect(shell.start).toHaveBeenLastCalledWith(settings.folder, expect.anything(), [], []);
     await request("showOpenShellLogs", active);
     const stream = shell.start.mock.calls.at(-1)[1].startStream("sandbox");
     stream.append("private path");
@@ -1171,7 +1209,12 @@ it("resumes the last successful project and falls back to the demo while it is u
     const resumed = await request("bootstrap");
     expect(resumed.id).not.toBe(opened.id);
     expect(resumed.project.name).toBe("Second");
-    expect(shell.start).toHaveBeenLastCalledWith(await fs.realpath(second), expect.anything(), []);
+    expect(shell.start).toHaveBeenLastCalledWith(
+      await fs.realpath(second),
+      expect.anything(),
+      [],
+      [],
+    );
 
     await fs.rename(second, second + "-offline");
     expect((await request("bootstrap")).project.name).toBe("Clawcut demo");

@@ -283,6 +283,36 @@ supporting files, skipping hidden entries and links. Scripts never run.
 Review and enable copied or changed skills locally before use. A skill cannot
 authorize an edit, grant network access or change the agent's tools.
 
+## Bloodshot
+
+This optional integration requires a separate local build of the Go
+`bloodshot-mcp` server, FFprobe on PATH and self-contained films built with
+[Bloodshot](https://github.com/anomalyco/bloodshot). The editor does not
+ship those programs. Use a platform supported by the film engine.
+
+1. Open **Agent Settings → Network → Allowed MCP servers**. Choose **Allow**
+   for Bloodshot. Select the server, then one to sixteen compiled films
+   outside the project. Use distinct film names starting with a letter and
+   containing only letters, digits, hyphens or underscores.
+2. Check every path before confirming. These native programs run **outside
+   OpenShell** with your account's filesystem and network access. Approve
+   only builds you trust. This does not grant the agent direct access to
+   those programs or change its web permissions.
+3. After the agent restarts, try “Render a Bloodshot still of celadon at
+   frame 12” or “Render Bloodshot copper_relay as a 15 frame clip starting
+   at frame 5”. Include the exact film name. Review the result and choose
+   whether to add it to Media. The agent receives no executable paths or
+   rendered bytes.
+4. Choose **Revoke** to remove access and restart the agent. To change the
+   selection, revoke and allow again. Permissions apply only to this project
+   on this device. If you rebuild a program, approve the new version again.
+
+The broker requests 1080p in the project orientation at 30 fps, with at
+most 300 frames and 8 MiB per result. For 4K or 60 fps, use the standalone
+MCP from an external client and import the resulting files. An external
+agent can connect separately to the [editor MCP](editor-mcp.md). The
+built-in Agent already has its own broker connection.
+
 ## Network
 
 External access starts blocked. Importing media through the editor still works.

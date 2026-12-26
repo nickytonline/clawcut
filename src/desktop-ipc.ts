@@ -38,6 +38,7 @@ type Preference<K extends keyof typeof settingInputs, Result> = Command<
 type ProjectSettings = {
   folder: string;
   globalAssetsDirectory: string;
+  servers: Array<{ id: "bloodshot"; allowed: boolean; films: Array<string>; changed?: boolean }>;
   domains: Array<DomainRule>;
   approved: boolean;
 };
@@ -102,6 +103,10 @@ export type DesktopCommands = {
   dirty: Command<Session & { value: boolean }, void>;
   reload: Command<Session, Project>;
   projectSettings: Command<Session, ProjectSettings>;
+  setProjectServer: Command<
+    Session & { server: "bloodshot"; allowed: boolean },
+    ProjectSettings | null
+  >;
   saveProjectSettings: Command<Session & { domains: Array<DomainRule> }, ProjectSettings>;
   allowDomain: Command<Session & { rule: DomainRule }, "applied" | "already_allowed">;
   mediaNameSharing: Command<Session, boolean>;

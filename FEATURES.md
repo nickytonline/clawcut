@@ -85,6 +85,10 @@ project folder on the host and handles media operations locally. To let
 the Agent read a site, add the hostname under **Agent Settings → Network**.
 Subdomains are optional. Remove the entry and save to revoke access.
 
+Under **Allowed MCP servers**, you can [allow Bloodshot](docs/openclaw.md#bloodshot)
+to render a still or a short silent clip from a trusted film. Review the
+result before adding it to Media. Clawcut's own tools already use the broker.
+
 Ollama is the default. If you select a remote model, inspect **Timeline
 context** for the text it will receive, including notes. External MCP
 clients have their own model and sharing settings.

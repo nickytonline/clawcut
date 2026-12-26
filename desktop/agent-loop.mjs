@@ -1,6 +1,13 @@
 import { audioProposal } from "../out/audio.js";
 import { transcriptDenied } from "./transcript-access.mjs";
-import { compile, namedClips, prepareReply, time, validAction } from "../out/model.js";
+import {
+  bloodshotIntent,
+  compile,
+  namedClips,
+  prepareReply,
+  time,
+  validAction,
+} from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
@@ -151,6 +158,7 @@ export function replacementCheck(before, after, updated) {
 const labels = {
   get_transcript: "Finding speech",
   seek_to_speech: "Locating speech",
+  render_bloodshot: "Rendering Bloodshot locally",
   list_media: "Reading Media",
   list_global_assets: "Reading Global assets",
   propose_global_import: "Checking the global asset",
@@ -180,6 +188,8 @@ export async function runEditorAgent(
     transcriptStatus,
     labelsAllowed = false,
     listGlobals,
+    bloodshot,
+    stageBloodshot,
     remote = false,
     transcriptRecipient = remote ? undefined : "local",
   },
@@ -203,6 +213,7 @@ export async function runEditorAgent(
   let attempts = 0,
     previous,
     lastIssue;
+  const approvedFilms = new Set(bloodshot?.allowed ? bloodshot.films : []);
   const authorized = allowsPreview(question);
   const trims = spokenTrims(question).map((trim) => ({
     ...trim,
@@ -457,6 +468,39 @@ export async function runEditorAgent(
     }
     if (!authorized) {
       return clarifyEdit();
+    }
+    if (name === "render_bloodshot") {
+      const names = question.match(/[a-zA-Z0-9_-]+/g) ?? [];
+      if (
+        !bloodshotIntent(question) ||
+        !names.includes(args.film) ||
+        !approvedFilms.has(args.film)
+      ) {
+        return answer(
+          "Name an allowed film in a request such as “Render Bloodshot celadon at frame 12”.",
+        );
+      }
+      if (project.assets.length >= 500) {
+        return answer("Remove a project asset before adding another one.");
+      }
+      try {
+        const request = { ...args };
+        if (/\b(still|png)\b/i.test(question)) {
+          delete request.frames;
+        }
+        await stageBloodshot(request);
+        signal.throwIfAborted();
+        return answer(
+          "Review the Bloodshot " +
+            (request.frames ? "clip" : "still") +
+            " before adding it to Media.",
+        );
+      } catch {
+        signal.throwIfAborted();
+        return answer(
+          "Could not render this film. Check Bloodshot access, controls and frame range. Choose a result up to 8 MiB.",
+        );
+      }
     }
     if (name === "extract_audio") {
       if (

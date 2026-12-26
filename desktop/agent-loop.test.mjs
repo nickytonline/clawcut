@@ -799,3 +799,37 @@ it.each([
   expect(await f.run()).toMatchObject({ edits: [] });
   expect(f.ask).toHaveBeenCalledOnce();
 });
+
+it("requires a current explicit Bloodshot request, its named film and project approval", async () => {
+  const args = { film: "demo", start: 5, frames: 30 };
+  const stageBloodshot = vi.fn();
+  const run = (question, allowed = true) =>
+    fixture(question, [call("render_bloodshot", args)]).run({
+      bloodshot: { allowed, films: ["demo"] },
+      stageBloodshot,
+    });
+  await run("What if we render Bloodshot demo?");
+  await run("Render Bloodshot other");
+  await run("Render demo");
+  await run("Render Bloodshot demo", false);
+  expect(stageBloodshot).not.toHaveBeenCalled();
+  expect((await run("Render Bloodshot demo for one second starting at frame 5")).answer).toContain(
+    "Review",
+  );
+  expect(stageBloodshot).toHaveBeenCalledExactlyOnceWith(args);
+
+  expect((await run("Render a Bloodshot still of demo at frame 5")).answer).toContain("still");
+  expect(stageBloodshot).toHaveBeenLastCalledWith({ film: "demo", start: 5 });
+});
+
+it("drops a Bloodshot result after cancellation", async () => {
+  const f = fixture("Render Bloodshot demo", [call("render_bloodshot", { film: "demo" })]);
+  await expect(
+    f.run({
+      bloodshot: { allowed: true, films: ["demo"] },
+      stageBloodshot: async () => {
+        f.controller.abort();
+      },
+    }),
+  ).rejects.toThrow();
+});
