@@ -39,6 +39,8 @@ it.each([
   "Keep the first 5 seconds of Dashboard.mov and mute it",
   "Trim Dashboard.mov to 5 seconds from the end",
   "Trim missing.mov to 3s",
+  "Trim 2 seconds from the beginning of Dashboard.mov, keeping its original end and mute it.",
+  "Trim the first 2 seconds off Dashboard.mov and add a title.",
   "Remove dead air from Dashboard.mov",
   "Should I cut Dashboard.mov in half?",
   "Keep the last half of the selected clip",
@@ -46,6 +48,16 @@ it.each([
   "Actually, make it seven seconds instead.",
 ])("leaves other requests to OpenClaw even with a selection: %s", (question) => {
   expect(directTrim(sample(), question, 0, "c1")).toBeUndefined();
+});
+
+it.each([
+  "Trim 2 seconds from the beginning of the video clip at the playhead, keeping its original end.",
+  "Trim the first 2 seconds off the video clip at the playhead.",
+])("preserves the source end even for a previously trimmed clip: %s", async (question) => {
+  const project = split(sample(), "c0", 90);
+  const args = directTrim(project, question, 90);
+  const result = await runTrim({ project, question, publish: vi.fn() }, args);
+  expect(result.edits).toEqual([{ op: "trim", id: project.clips[1].id, offset: 150, frames: 210 }]);
 });
 
 it("only resolves a correction against a matching duration review", () => {

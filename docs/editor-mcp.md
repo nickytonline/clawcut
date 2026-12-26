@@ -58,6 +58,46 @@ On macOS and Linux the adapter checks ownership and permissions on `~/.clawcut-m
 
 **Any process running as your OS account can read the cut.** This includes asset filenames, title text, notes and transcript markers. Clawcut omits media bytes, asset paths and credentials. Check what your client forwards to external models, including any personal information in text fields. Local clients can create or open a project by path without a prompt, even in Review. They cannot enumerate projects, read arbitrary files or change their own review mode.
 
+## Review pauses
+
+Call `get_editor_state`, then `review_cuts` with the current `revision` and a video
+`clipId`. If the client supports MCP form elicitation, Clawcut scans the clip
+locally and offers **Review in Clawcut** (the default) or **Apply** with the
+number of cuts and time saved. Declining or cancelling leaves the project
+unchanged. A scan with no matches returns `no_pauses`. Batches above the
+project clip limit open in Clawcut so the person can narrow the selection.
+
+Clients without form support open the review directly. This also applies to
+URL-only clients. The response `pending_review` means the person can review the
+suggestions in Clawcut. The scan may still be running. Check the editor for
+errors and empty results.
+
+Read `get_editor_state` again before each control request. When the list is
+ready, `cutReview` includes the current one-based cut number, count, included
+count, `batchId`, `removedFrames` and `withinLimit`. Send the current `revision` and `batchId` to
+`control_cut_review` with one of these actions.
+
+| Action | Other arguments | Result |
+| --- | --- | --- |
+| `inspect` | `cut` | Returns the decision, inclusion and original timeline frames with an exclusive end. |
+| `play` | `cut`, optional `mode` | Plays `Proposed` (default), `Original` or `Removed only` in the editor. |
+| `apply` | None | Prompts for the current batch or leaves it open for manual approval. |
+
+Each application requires an explicit **Apply** response or a click in Clawcut,
+including in direct mode. A form response is valid once on the same connection
+for five minutes. A different revision or selection invalidates the request.
+Opening the leave confirmation suspends controls and invalidates the batch.
+On `cancelled`, stop. On `review_changed`, read the current state again.
+Clawcut relies on the MCP client to present the form and return the person's
+choice. Connect clients you trust to collect that decision.
+
+These tools control pending suggestions. To replay existing splits and trims,
+read the current revision and call `request_action` with that revision and
+`action: "timelineCuts"`. This opens the same **Review cuts** list as the
+timeline button. It requires at least one video split or trim. It never scans
+for pauses. Marking a join reviewed has no effect on MCP access, the project
+revision or export.
+
 ## Browse tools and hints
 
 Open **MCP → Tools** while the local server is running. Search names and descriptions, or filter by **Read only**, **Write** or **External access**. Expand a tool for its full description and the [MCP annotations](https://modelcontextprotocol.io/specification/latest/schema#toolannotations) advertised through `tools/list`.

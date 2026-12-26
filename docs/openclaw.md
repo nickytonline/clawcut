@@ -106,6 +106,10 @@ the selected filename and track. The analysis checks both ends and preserves
 pauses in the middle. In the demo, select the voiceover because the Overview
 video has no embedded audio.
 
+Use “Find pauses” to propose cuts from a local scan, or “Review cuts” to
+replay splits and trims already on the timeline. Both work without a model.
+See [Review cuts already on the timeline](../FEATURES.md#review-cuts-already-on-the-timeline).
+
 ## Working in the Agent panel
 
 Agent opens at full height on the right. Choose **Agent panel layout** next

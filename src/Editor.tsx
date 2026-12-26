@@ -79,6 +79,8 @@ export function Editor() {
   const agentTrigger = (
     <SidebarTrigger sidebar={agent} side={agentLeft ? "left" : "right"} label="Agent" />
   );
+  const collapsedAgent = !agent.open && agentTrigger;
+  const collapsedLibrary = !library.open && libraryTrigger;
   return (
     <main
       data-agent-layout={layout}
@@ -103,8 +105,8 @@ export function Editor() {
           command={command}
           full={full}
           expand={expand}
-          left={agentLeft ? !agent.open && agentTrigger : !library.open && libraryTrigger}
-          right={agentLeft ? !library.open && libraryTrigger : !agent.open && agentTrigger}
+          left={agentLeft ? collapsedAgent : collapsedLibrary}
+          right={agentLeft ? collapsedLibrary : collapsedAgent}
         />
         <Sidebar sidebar={agent}>
           <Divider
@@ -135,6 +137,9 @@ export function Editor() {
           p={shown}
           plan={plan}
           proposed={reviewing ? undefined : pending?.next}
+          canReviewCuts={!!id && !preview.agentRequest && !workspace.video.exporting}
+          cuts={workspace.cuts}
+          suggestions={workspace.pauseSuggestions}
           working={job?.phase === "running" ? job.clipId : undefined}
           selected={selected}
           select={select}
@@ -239,6 +244,8 @@ function EditorConnection({
   id,
   mcp,
   picked,
+  cutControls,
+  show,
   revision,
   modal,
   preview,
@@ -260,6 +267,11 @@ function EditorConnection({
           project={p}
           clock={clock}
           selected={picked?.id}
+          cutControls={modal === "reviewCuts" ? cutControls : undefined}
+          reviewCuts={(clipId, prepared) => {
+            stop();
+            show("reviewCuts", clipId, prepared);
+          }}
           revision={revision}
           busy={
             !!busy ||
@@ -472,6 +484,7 @@ function WorkspaceAgent({
   modelPreference,
   composer,
   selected,
+  select,
   batch,
   preview,
   files,
@@ -480,6 +493,7 @@ function WorkspaceAgent({
   edit,
   runCommand,
   command,
+  cuts,
   trigger,
   layoutMenu,
 }: Workspace & { trigger: ReactNode; layoutMenu: ReactNode }) {
@@ -500,6 +514,16 @@ function WorkspaceAgent({
       review={review}
       updatingHistory={updatingHistory}
       dismissed={(request) => record(request, "dismissed")}
+      reviewTimelineCuts={
+        cuts.length && !preview.agentRequest && !preview.reviewing && !exporting
+          ? () => command("timelineCuts")
+          : undefined
+      }
+      reviewCuts={() => {
+        // Select the scanned recording in case the selection changed since the request.
+        select(preview.pending?.cuts?.clipId ?? selected);
+        command("reviewCuts");
+      }}
       togglePreview={togglePreview}
       pausePlayback={stop}
       key={id}

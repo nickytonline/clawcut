@@ -11,7 +11,8 @@ import {
   removeClips,
   split,
 } from "./model";
-import type { Project, EditorAction } from "./model";
+import type { CutControls } from "./editor-tools";
+import type { Project, EditorAction, PauseReview } from "./model";
 import { useSidebar } from "./components/ui/sidebar";
 import type { NoteSelection } from "./Library";
 import { useMcpSetup } from "./EditorMcp";
@@ -24,6 +25,8 @@ import { useProjectCommands } from "./useProjectCommands";
 import { useProjectHistory } from "./useProjectHistory";
 import { useProjectFiles } from "./useProjectFiles";
 import { useMachine } from "@xstate/react";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { timelineCuts } from "./timeline-cuts";
 import { useVideoExport } from "./video-export";
 import { dialogEvent, editorDialog } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
@@ -162,6 +165,7 @@ export function useEditorWorkspace() {
   const revision = useStore(projectStore, (state) => state.revision);
   const [id, setId] = useState<string>();
   const mcp = useMcpSetup();
+  const cutControls = useRef<CutControls | null>(null);
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<string | undefined>("c0");
@@ -194,13 +198,13 @@ export function useEditorWorkspace() {
   const openDialog = dialogs.context.dialog;
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
-  function show(name: string, target?: string) {
+  function show(name: string, target?: string, prepared?: PauseReview) {
     if (name === "export") {
       sendDialog({ type: "CLOSE" });
       sendExport({ type: "CONFIGURE" });
       return;
     }
-    const event = name ? dialogEvent(name, target) : ({ type: "CLOSE" } as const);
+    const event = name ? dialogEvent(name, target, prepared) : ({ type: "CLOSE" } as const);
     if (event) {
       sendExport({ type: "CLOSE" });
       sendDialog(event);
@@ -208,6 +212,15 @@ export function useEditorWorkspace() {
   }
   const library = useSidebar(272);
   const preview = useEditorPlayback(p, id, revision);
+  const cuts = useMemo(
+    () => timelineCuts(preview.shown, preview.plan),
+    [preview.shown, preview.plan],
+  );
+  const lastScan = useQuery<PauseReview>({
+    queryKey: ["lastPauseScan", revision],
+    queryFn: skipToken,
+    gcTime: 0,
+  });
   const {
     clock,
     setAt,
@@ -341,6 +354,12 @@ export function useEditorWorkspace() {
   });
   const { openProjectWindow, handleFileCommand } = folders;
   function command(action: string, target?: string) {
+    if (modal === "reviewCuts" || modal === "timelineCuts") {
+      return;
+    }
+    if (action === "timelineCuts" && (!id || !cuts.length || preview.agentRequest || exporting)) {
+      return;
+    }
     if (action === "scrubAudio") {
       transport({ type: "TOGGLE_AUDIO" });
       return;
@@ -431,7 +450,12 @@ export function useEditorWorkspace() {
     id,
     revision,
     p,
-    preview.playing || preview.scrubbing || !!files.busy || exporting,
+    preview.playing ||
+      preview.scrubbing ||
+      !!files.busy ||
+      exporting ||
+      modal === "reviewCuts" ||
+      modal === "timelineCuts",
   );
   return {
     speech,
@@ -459,6 +483,12 @@ export function useEditorWorkspace() {
     video,
     files,
     modal,
+    cuts,
+    lastScan: lastScan.data,
+    pauseSuggestions: pending?.cuts ?? lastScan.data,
+    cutControls,
+    preparedCuts: openDialog?.type === "CUTS" ? openDialog.prepared : undefined,
+    clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,
     show,
     library,
     preview,

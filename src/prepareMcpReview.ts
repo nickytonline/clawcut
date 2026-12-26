@@ -1,3 +1,4 @@
+import { timelineCuts } from "./timeline-cuts";
 import { planAudio } from "./audio";
 import { validSceneSources } from "./composition";
 import type { Review } from "./mcp-review";
@@ -83,7 +84,11 @@ export function prepareMcpReview(
       }
       return { item: { ...item, next: { ...project, notes: [], markers: [] } } };
     case "request_action":
-      if (!validAction(project, call.arguments)) {
+      if (
+        !validAction(project, call.arguments) ||
+        (call.arguments.action === "timelineCuts" &&
+          !timelineCuts(project, compile(project)).length)
+      ) {
         return { reply: { error: true } };
       }
       break;

@@ -193,6 +193,13 @@ function ApplyProposal(chat: ProposalProps) {
   if (proposal.revision !== revision) {
     return <p>Timeline changed. Ask again to refresh.</p>;
   }
+  if (proposal.cuts) {
+    return (
+      <button type="button" className="primary" onClick={chat.panel.reviewCuts}>
+        Review {proposal.cuts.ranges.length} {proposal.cuts.ranges.length === 1 ? "cut" : "cuts"}
+      </button>
+    );
+  }
   if (proposal.composition || comparisonId) {
     return (
       <button

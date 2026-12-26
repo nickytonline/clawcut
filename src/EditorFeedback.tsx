@@ -22,6 +22,8 @@ import { AssetDialogs } from "./AssetDialogs";
 import { shortcuts } from "./useEditorShortcuts";
 import { displayError } from "./useEditorWorkspace";
 import type { Workspace } from "./useEditorWorkspace";
+import { TimelineCutReview } from "./TimelineCutReview";
+import { ReviewCuts } from "./ReviewCuts";
 import { ClipDialog } from "./ClipDialog";
 
 const ProjectSettings = lazy(() => import("./ProjectSettings"));
@@ -30,6 +32,28 @@ export type DialogProps = Workspace & {
   dialog: (title: string, content: ReactNode) => ReactNode;
   settingsSetup: boolean;
 };
+
+function PlaybackNotices({
+  audio,
+  preview,
+  problem,
+}: Pick<Workspace, "audio" | "preview"> & { problem?: string }) {
+  const { scrubNotice } = preview;
+  return (
+    <>
+      {scrubNotice && !problem && !audio.notice && (
+        <div role="status" className="notice pointer-events-none bg-(--panel)">
+          {scrubNotice}
+        </div>
+      )}
+      {audio.notice && (
+        <button className="notice" type="button" onClick={audio.dismiss}>
+          <span role="status">{audio.notice}</span> · Dismiss
+        </button>
+      )}
+    </>
+  );
+}
 
 export function EditorFeedback(workspace: Workspace) {
   const {
@@ -48,7 +72,6 @@ export function EditorFeedback(workspace: Workspace) {
   } = workspace;
   const { external, streams } = files;
   const { reports } = video;
-  const { scrubNotice } = preview;
   const problem = error || external.error?.message || reports.error?.message;
   const errorBox = problem && (
     <div role="alert" className="error">
@@ -62,8 +85,13 @@ export function EditorFeedback(workspace: Workspace) {
   const dialog = (title: string, content: ReactNode) => (
     <Modal
       title={title}
+      guardEscape={modal === "reviewCuts"}
       dismissible={!settingsSetup || mcp.dismissible}
       close={() => {
+        if (modal === "reviewCuts" && workspace.cutControls.current) {
+          workspace.cutControls.current.requestClose();
+          return;
+        }
         streams?.cancel();
         if (settingsSetup) {
           mcp.close();
@@ -81,16 +109,7 @@ export function EditorFeedback(workspace: Workspace) {
   return (
     <>
       {!modal && errorBox}
-      {!modal && scrubNotice && !problem && !audio.notice && (
-        <div role="status" className="notice pointer-events-none bg-(--panel)">
-          {scrubNotice}
-        </div>
-      )}
-      {!modal && audio.notice && (
-        <button className="notice" type="button" onClick={audio.dismiss}>
-          <span role="status">{audio.notice}</span> · Dismiss
-        </button>
-      )}
+      {!modal && <PlaybackNotices audio={audio} preview={preview} problem={problem} />}
       {streams && dialog("Extract audio", <AudioStreamForm {...streams} />)}
       {notice.hasTag("open") && (
         <Modal
@@ -122,6 +141,19 @@ export function EditorFeedback(workspace: Workspace) {
 
       <ProjectDialogs {...props} />
       <SettingsDialogs {...props} />
+      {modal === "reviewCuts" &&
+        workspace.id &&
+        dialog("Review cuts", <ReviewCuts workspace={workspace} session={workspace.id} />)}
+      {modal === "timelineCuts" &&
+        workspace.id &&
+        dialog(
+          "Review timeline cuts",
+          <TimelineCutReview
+            key={workspace.revision}
+            workspace={workspace}
+            session={workspace.id}
+          />,
+        )}
       <ClipDialog {...props} />
       <AnnotationDialog {...props} />
     </>

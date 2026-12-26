@@ -40,6 +40,65 @@ keeps the original cut. The source file stays untouched.
 This precise duration request runs locally without a model. In the starter
 project, try *“Keep the first five seconds of Overview.mp4.”*
 
+### Preview suggested pause cuts
+
+Select a video and choose **Find pauses** above the timeline, or ask the Agent to
+*“Remove pauses.”* Clawcut scans the recording locally. Jump to any suggestion
+to hear the join with up to two seconds on each side. **Original** plays the
+same moment with the pause intact. **Removed only** plays just what would go.
+With an imported transcript, use the captions button beside the sound control.
+Transcript markers keep their original timeline positions after cuts.
+
+In the list, check a cut to include it or uncheck it to keep the footage.
+Choose its timecode to preview it without changing the selection.
+**Select all cuts** controls the entire list. A dash means only some cuts are
+selected. Use **Restore selection** to recover the selection you had before
+a bulk change. **Leave 0.4s** keeps a longer pause than the default **Leave 0.2s**.
+**Cancel**, **Esc** and the close button ask before leaving a list of suggestions.
+**Keep reviewing** preserves your choices. **Leave review** discards the choices
+and leaves the timeline alone. To reopen the latest scan, select the recording and
+choose the button showing the pause count, such as **Review 8 pauses**.
+Editing or closing the project clears the scan.
+
+Use **←** and **→** to jump between suggestions, **O** to compare, **K** to
+keep and **C** to cut. **Play all from start** previews the joins in order.
+**Play next automatically** starts the next preview after the current one
+finishes. Comparing the original pauses the sequence. Playback leaves your
+choices unchanged. Tab past the master checkbox to **Skip to batch actions**
+when you want to bypass a long list.
+
+Check the time saved and the count on **Apply** below the list. One undo
+restores the whole batch. Linked audio follows the video. Independent audio
+stays at its original time.
+
+If you ask an external agent to review cuts, a client that supports MCP forms
+can show you how much time the cuts would save and let you choose **Review in
+Clawcut** or **Apply**. Other clients open the review in Clawcut automatically.
+
+### Review cuts already on the timeline
+
+After you split or trim a recording, choose **Review cuts** above the timeline
+or type “Review cuts” in Agent. Both open existing edits. Use **Find pauses**
+to look for new suggestions.
+Small triangles on the ruler mark edit points. You can play across each join
+or choose **Go to timeline** to edit there. This works for manual edits and
+applied suggestions alike. A plain split skips no frames.
+
+When Clawcut can identify skipped frames, **Removed only** plays the source
+footage. **Restore 3.03s of footage**, for example, extends the clip and
+its linked audio by that amount as a new edit.
+If another video clip already uses any part of that source range, Clawcut
+leaves the join available to review and hides Restore to avoid duplicating footage.
+Independent audio stays put. Undo and Redo cover the current session. After
+reopening a project, Clawcut rebuilds the list from the saved clips and their
+source ranges. It needs the source media to play the footage and can’t
+reconstruct an entire deleted clip from a missing timeline entry.
+
+**Mark reviewed** remembers your place on this device for this project folder.
+The next review starts at the first unreviewed cut. Changing the frames at a
+join makes it unreviewed again. **Done** closes the list. Review is optional.
+Export uses the current timeline regardless of review progress.
+
 ### Ask OpenClaw for help
 
 For an edit that needs judgment, select a voiceover and ask *“Trim the dead
