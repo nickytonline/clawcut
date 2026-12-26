@@ -165,6 +165,107 @@ class MediaTest(TestCase):
            "testsrc2=s=160x90:r=30:d=15", "-map", "1:v", "-map", "0:a", self.root/"media/late.mkv")
         self.assertEqual(seek_input(self.root/"media/late.mkv", 420), ([], 0))
 
+    def split_plan(self):
+        """Every kind of picture and overlapping sound, with more clips than one pass in the tests."""
+        picture = "testsrc2=s=160x90:r=30:d=16"
+        ff("-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", "sine=r=44100:d=16", "-g", 30, self.root/"media/plain.mp4")
+        # Audio stops early, and one full-range recording changes the range of the whole video.
+        ff("-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", "sine=f=600:d=2", "-vf",
+           "scale=out_range=pc,format=yuvj420p", "-color_range", "pc", self.root/"media/full.mp4")
+        ff("-f", "lavfi", "-i", "testsrc2=s=90x160:r=60:d=2", "-frames:v", 1, self.root/"media/still.jpg")
+        ff("-f", "lavfi", "-i", "sine=f=250:r=22050:d=4", self.root/"media/voice.wav")
+        clips, start = [], 0
+        for i, (name, offset, frames, extra) in enumerate([
+                ("plain.mp4", 0, 5, {}), ("plain.mp4", 400, 1, {}), ("plain.mp4", 90, 8, dict(openingHold=3)),
+                (None, 0, 6, dict(fade=True)), ("full.mp4", 420, 7, dict(layout="fill")),
+                ("still.jpg", 0, 1, {}), ("plain.mp4", 33, 9, dict(audio=False, fade="out")),
+                ("full.mp4", 20, 4, dict(layout="inset"))]):
+            kind = dict(card="Title") if name is None else dict(kind="image" if name == "still.jpg" else "video",
+                                                                path=f"media/{name}")
+            clip = dict(track="video", start=start, offset=offset, frames=frames, layout="fit",
+                        fade=False, audio=bool(name and name.endswith(".mp4")))
+            clips.append({**clip, **kind, **extra})
+            start += frames
+        for track, at in (("voice", 2), ("voice", 20), ("music", 0), ("clipAudio", 10), ("voice", 30)):
+            clips.append(dict(track=track, kind="audio", path="media/voice.wav", audio=True, start=at,
+                              offset=at, frames=15, layout="fit", fade=False))
+        return dict(width=320, height=180, duration=start + 10, clips=clips)
+
+    def render_plan(self, plan, limit, fps=30, **patches):
+        from unittest.mock import patch
+        from backend import media
+        with (TemporaryDirectory(dir=self.root) as folder, patch.dict("os.environ", CLAWCUT_VIDEO_ENCODER="software"),
+              patch.multiple(media, CLIPS_PER_PASS=limit, **patches)):
+            movie = media.render(self.root, plan, Path(folder), False, fps)
+            self.assertEqual([f.name for f in Path(folder).iterdir() if f.suffix != ".png"], ["video.mp4"])
+            return movie.read_bytes()
+
+    def test_splitting_a_long_edit_does_not_change_the_file(self):
+        plan = self.split_plan()
+        for fps in (30, 60):
+            for clips in (plan["clips"], plan["clips"][8:]):
+                with self.subTest(fps=fps, clips=len(clips)):
+                    edit = dict(plan, clips=clips)
+                    whole = self.render_plan(edit, 100, fps)
+                    self.assertTrue(whole == self.render_plan(edit, 2, fps), "Splitting changed the video")
+
+    def test_long_edits_open_few_clips_per_process(self):
+        from unittest.mock import patch
+        import subprocess
+        ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2", "-f", "lavfi", "-i", "sine=d=2", self.root/"media/demo.mp4")
+        clips = [dict(track="video", kind="video", path="media/demo.mp4", audio=True, start=i, offset=i % 50,
+                      frames=1, layout="fit", fade=False) for i in range(60)]
+        opened, popen = [], subprocess.Popen.__init__
+        def spy(self, args, *rest, **options):
+            opened.append(list(args).count("-i"))
+            popen(self, args, *rest, **options)
+        with patch.object(subprocess.Popen, "__init__", spy):
+            self.render_plan(dict(width=320, height=180, duration=60, clips=clips), 25)
+        self.assertLessEqual(max(opened), 25)
+
+    def test_distant_sounds_do_not_write_hours_of_temporary_silence(self):
+        from backend.media import mix_sounds
+        sounds = [dict(start=i * 108000, end=i * 108000 + 30) for i in range(3)]
+        self.assertEqual(mix_sounds(sounds, self.root), sounds)
+
+    def test_a_failed_pass_restarts_the_whole_video_on_the_cpu(self):
+        from unittest.mock import patch
+        from backend import media
+        plan = self.split_plan()
+        expected, runs, fed = self.render_plan(plan, 2), [], media.ff_fed
+        def busy(feeds, *args):
+            runs.append(args[args.index("-c:v") + 1])
+            if runs[-1] != "libx264":
+                # The hardware encoder stops after it has already taken one pass.
+                args = [*args]
+                args[args.index("-c:v"):args.index("-pix_fmt", args.index("-c:v"))] = ["-c:v", "libx264"]
+                feeds = [feeds[0], ["-i", self.root/"media/missing.mp4"]]
+            fed(feeds, *args)
+        with patch("backend.encoding.hardware_available", return_value=True):
+            self.assertTrue(self.render_plan(plan, 2, ff_fed=busy) == expected, "The retry changed the video")
+        self.assertEqual(runs, ["h264_videotoolbox", "libx264"])
+
+    def test_a_split_render_reports_errors_and_stops_its_encoder(self):
+        import subprocess
+        from backend import media
+        started, popen = [], subprocess.Popen
+        class Spy(popen):
+            def __init__(self, *args, **options):
+                super().__init__(*args, **options)
+                started.append(self)
+        plan = self.split_plan()
+        (self.root/"media/broken.mp4").write_bytes(b"not a movie")
+        broken = dict(plan["clips"][0], path="media/broken.mp4", audio=False)
+        media.subprocess.Popen = Spy
+        self.addCleanup(setattr, media.subprocess, "Popen", popen)
+        with self.assertRaisesRegex(ValueError, "broken.mp4"):
+            media.ff_fed([["-i", self.root/"media/broken.mp4", "-f", "rawvideo", "pipe:1"]],
+                         "-f", "rawvideo", "-video_size", "16x16", "-i", "pipe:0", self.root/"out.mp4")
+        with self.assertRaises(ValueError):
+            self.render_plan(dict(plan, clips=[*plan["clips"][:8], broken]), 2)
+        self.assertTrue(started)
+        self.assertTrue(all(process.returncode is not None for process in started))
+
     def test_one_frame_cards_keep_their_order_and_duration(self):
         from unittest.mock import patch
         clips = []
