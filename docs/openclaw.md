@@ -335,6 +335,21 @@ Use a public link or import a local file through Media.
   <img src="images/network-denied.webp" width="323" alt="Agent message explaining that OpenShell blocked a hostname that resolved to a non-public IP address">
 </p>
 
+### Check blocked addresses
+
+In **Global settings → Agent web access**, expand **Blocked IP ranges (read-only)**.
+The same restrictions apply across projects. For example, even if you approve a
+website, a DNS answer pointing to `10.0.0.1` cannot take the Agent to a router
+on your network. Clawcut’s separate connection to local Ollama still works.
+
+The IPv4 list shows the blocked ranges. For IPv6, expand **Permitted IPv6
+ranges for approved sites** to see the public ranges OpenShell can use.
+Everything outside those IPv6 ranges stays blocked.
+
+<p align="center">
+  <img src="images/network-ranges.webp" width="623" alt="Global settings showing the blocked IPv4 ranges by purpose and explaining IPv6 restrictions">
+</p>
+
 ## Read a website or search from the Agent
 
 Start with **Agent Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with Ollama, ChatGPT or GitHub Copilot.

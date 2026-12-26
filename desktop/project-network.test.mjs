@@ -71,7 +71,9 @@ it("restricts DNS answers to public IPv4 and allocated IPv6 unicast", () => {
     "::ffff:192.168.1.1",
     "::ffff:6440:1",
     "64:ff9b::a00:1",
+    "2001::1",
     "2001:db8::1",
+    "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
     "2002:c0a8:101::1",
     "3fff::1",
     "fc00::1",
@@ -92,6 +94,8 @@ it("restricts DNS answers to public IPv4 and allocated IPv6 unicast", () => {
     "192.167.255.255",
     "192.169.0.0",
     "223.255.255.255",
+    "2001:db7:ffff::1",
+    "2001:db9::1",
     "2001:4860:4860::8888",
     "2606:4700:4700::1111",
   ]) {

@@ -55,6 +55,7 @@ const server = await createServer({
           name === "src/editor-tools.ts" ||
           name === "src/device-settings.ts" ||
           name === "src/domains.ts" ||
+          name === "src/network-ranges.ts" ||
           name === "src/skills.ts"
         ) {
           rebuildModel = true;
