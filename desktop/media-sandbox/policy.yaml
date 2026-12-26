@@ -6,6 +6,16 @@ process:
   run_as_group: "1000"
 filesystem_policy:
   include_workdir: false
-  read_only: [/usr, /etc, /dev/urandom]
-  read_write: [/sandbox, /dev/null]
+  read_only:
+    - /usr
+    - /etc
+    - /dev/urandom
+    - /sys/fs/cgroup/cpu.max
+    - /sys/fs/cgroup/memory.max
+    - /sys/fs/cgroup/memory.swap.max
+    - /sys/fs/cgroup/memory.events
+    - /sys/fs/cgroup/memory.stat
+    - /sys/fs/cgroup/pids.max
+    - /sys/fs/cgroup/pids.events
+  read_write: [/sandbox, /dev/null, /clip.z]
 network_policies: {}

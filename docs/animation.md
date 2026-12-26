@@ -29,14 +29,30 @@ Every render uses the same contract. The program supplies camera coordinates or 
 
 ## Setup and verification
 
-Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:3`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
+Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:4`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
 
 On macOS, setup tries to compile the trusted Core Image helper with Swift. Camera moves use Metal when available and Pillow otherwise. Custom pixel effects run in the Linux sandbox. Host FFmpeg tests a hardware-only H.264 encode and retries failed hardware jobs with libx264. This applies to animations, timeline previews and exports. Set `CLAWCUT_VIDEO_ENCODER=software` in the launching environment to force CPU encoding. The animation preview identifies the renderer and encoder actually used.
+
+### Render limits
+
+Each scene, still animation or custom clip edit runs in its own offline OpenShell sandbox. The local Docker engine must support Linux cgroup v2 controls. Clawcut looks for the Docker CLI on PATH and in standard installation directories. Configure it to use the same local engine as OpenShell. If a limit cannot be verified, Clawcut stops before sending pixels or the generated program.
+
+| Resource | Limit per sandbox |
+| --- | --- |
+| CPU | Two cores shared across all processes. The kernel throttles extra work. Python also limits CPU time to 90 seconds per process. |
+| Memory | 2 GiB including scratch files, with swap disabled. Set `CLAWCUT_RENDER_MEMORY_MIB` to an integer from 256 through 2048 to lower it. |
+| Processes | Up to 64 tasks including child processes and threads. A lower gateway limit stays in effect. |
+| Temporary storage | `/sandbox` and `/tmp` share Docker’s `/dev/shm` tmpfs. The mount must provide at least 64 MiB, Docker’s usual default. Total writes cannot exceed the mount capacity or the remaining memory budget. Individual files are limited to 64 MiB during execution. |
+| Time | 120 seconds for script execution and 180 seconds overall including sandbox creation and transfer. Set `CLAWCUT_RENDER_TIMEOUT_SECONDS` to an integer from 5 through 120 to shorten the script deadline. |
+
+Set overrides in the environment that launches Clawcut. If the Agent reports a memory, process, storage or timeout error, try fewer simultaneous effects or a shorter scene. Filling a large tmpfs can trigger the memory limit first. A failed render leaves the cut unchanged.
+
+<img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the OpenShell render hit its temporary storage or file size limit and suggests a simpler scene.">
 
 ### Tests and evals
 
 - `npm test` runs deterministic checks for request routing, reply validation, history, approval and undo. These checks use no live model.
-- `npm run test:animation` uses the local gateway and real disposable sandboxes. It renders synthetic fixtures and decodes the MP4s to check camera and pixel effects, speech, mouth movement, stable framing, source preservation and rejection of missing faces or excessive speech duration. It needs no provider or API key.
+- `npm run test:animation` uses the local gateway and real disposable sandboxes. It renders synthetic fixtures and decodes the MP4s to check camera and pixel effects, speech, mouth movement, stable framing, source preservation and rejection of missing faces or excessive speech duration. It also exercises memory, process, aggregate scratch, FFmpeg file size and time limits, verifies the CPU quota and checks for leftover containers and partial files. It needs no provider or API key.
 - `npm run eval:animation` asks local Ollama to respond to synthetic prompts through the editor's model request and validation code. It checks a greeting, a voice follow-up, a missing line, an informational question and a camera request. It never runs returned Python or renders media. The default is `qwen3:8b`. Use `CLAWCUT_EVAL_MODEL=qwen3:14b npm run eval:animation` to compare another installed model. Expect some variation between runs.
 
 ## Data and execution boundaries
@@ -44,8 +60,8 @@ On macOS, setup tries to compile the trusted Core Image helper with Swift. Camer
 1. Electron verifies the current context and resolves the still locally. A direct animation command is required. A model response, previous turn, note or skill alone cannot start a render. The usual provider choice applies. Only the approved prompt and fixed instructions go to the model.
 2. The host decodes one local still, applies orientation and fits it to an RGB canvas. It accepts single JPEG, PNG and WebP images up to 16 MiB and 16 megapixels. The canvas is 1280 × 720 or 720 × 1280 at 30 fps for 1–300 frames.
 3. The broker starts a separate OpenShell sandbox with no project mount, provider credentials or project network grants. It verifies the effective sandbox policy and a denied file read before sending pixels or code. A global policy override or failed probe stops the job. The script receives normalized pixels and numeric canvas settings. It has no access to the project agent's workspace. Temporary files and caches default to `/sandbox/work`.
-4. The sandbox requests two CPUs and 2 GiB of RAM. Python applies process, CPU, open-file and per-file limits. The render command has a 120-second timeout. The broker requests deletion on every exit and the sandbox's main process expires after 210 seconds. The 64 MiB individual file limit does not cap aggregate sandbox disk usage.
-5. The host accepts a fixed byte count of RGB frames or camera coordinates and optional mono 48 kHz PCM. It validates camera ranges, constructs its own encoder arguments and decodes the finished MP4. No guest command, path or container format controls a host tool. Guest errors are discarded and the broker never forwards render data back to a provider. The original provider response can include code in private project log details.
+4. OpenShell sets CPU and memory limits. The broker uses the sandbox ID and workload labels to set the Docker PID and swap limits, then checks the effective kernel controls and scratch mounts inside OpenShell. A fixed writer can stage up to 1 GiB of compressed source frames in the single precreated file `/clip.z` outside tmpfs. Its parent directory stays unwritable. The broker requests deletion on every exit, retries cleanup and checks that both containers disappear. If the broker exits unexpectedly, the sandbox’s main process expires after 185 seconds.
+5. The host accepts a fixed byte count of RGB frames or camera coordinates and optional mono 48 kHz PCM. It validates camera ranges, constructs its own encoder arguments and decodes the finished MP4. No guest command, path or container format controls a host tool. Only fixed failure codes select local messages. Raw guest errors are discarded and the broker never forwards render data back to a provider. The original provider response can include code in private project log details.
 6. The trusted host worker uses a private temporary directory for the source copy and raw data, removed at the end of the job. Allow about 1.2 GB of free scratch space for a ten-second render. Pending MP4s up to 32 MiB stay in memory. Approval consumes the pending result once. No generated script is saved as an executable project tool.
 
 Generated code and output are untrusted. Keep the local gateway, Docker engine and both images under your control. Resource limits reduce the impact of runaway work. They do not guarantee availability, visual quality or safe audio levels. Preview at a comfortable volume.

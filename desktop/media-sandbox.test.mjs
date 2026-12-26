@@ -1,0 +1,173 @@
+import { expect, it, vi } from "vite-plus/test";
+import { createActor, SimulatedClock, toPromise, waitFor } from "xstate";
+import fs from "node:fs/promises";
+import path from "node:path";
+import {
+  constrainWorkload,
+  findDocker,
+  limitError,
+  renderJob,
+  removeSandbox,
+} from "./media-sandbox.mjs";
+
+const sandbox = { name: "test", id: "099290eb-4f12-42cc-a974-c84b67577c9a" };
+const container = "a".repeat(64);
+
+it("tightens only the OpenShell workload selected by exact identity and role", async () => {
+  const docker = vi
+    .fn()
+    .mockResolvedValueOnce({ stdout: container + "\n" })
+    .mockResolvedValueOnce({ stdout: "2048" });
+  await constrainWorkload(sandbox.name, sandbox, 2 ** 31, docker);
+  expect(docker.mock.calls[0]).toEqual([
+    "ps",
+    "--no-trunc",
+    "--quiet",
+    "--filter",
+    "label=openshell.ai/managed-by=openshell",
+    "--filter",
+    "label=openshell.ai/sandbox-name=test",
+    "--filter",
+    "label=openshell.ai/sandbox-id=" + sandbox.id,
+    "--filter",
+    "label=openshell.ai/isolation-role=sandbox",
+  ]);
+  expect(docker.mock.calls[1]).toEqual([
+    "inspect",
+    "--format",
+    "{{json .HostConfig.PidsLimit}}",
+    container,
+  ]);
+  expect(docker.mock.calls[2]).toEqual([
+    "update",
+    "--memory-swap",
+    String(2 ** 31),
+    "--pids-limit",
+    "64",
+    container,
+  ]);
+  docker
+    .mockClear()
+    .mockResolvedValueOnce({ stdout: container })
+    .mockResolvedValueOnce({ stdout: "32" });
+  await constrainWorkload(sandbox.name, sandbox, 2 ** 31, docker);
+  expect(docker.mock.calls[2].at(-2)).toBe("32");
+  for (const stdout of ["", "-a", container + "\n" + "b".repeat(64)]) {
+    docker.mockClear().mockResolvedValue({ stdout });
+    await expect(constrainWorkload(sandbox.name, sandbox, 2 ** 31, docker)).rejects.toThrow();
+    expect(docker).toHaveBeenCalledOnce();
+  }
+  docker.mockClear();
+  await expect(constrainWorkload("other", sandbox, 2 ** 31, docker)).rejects.toThrow();
+  expect(docker).not.toHaveBeenCalled();
+});
+
+function start(overrides = {}) {
+  const clock = new SimulatedClock();
+  const input = {
+    seconds: 120,
+    prepare: vi.fn().mockResolvedValue(),
+    render: vi.fn().mockResolvedValue(),
+    cleanup: vi.fn().mockResolvedValue(),
+    ...overrides,
+  };
+  const actor = createActor(renderJob, { clock, input }).start();
+  return { ...input, actor, clock, result: toPromise(actor) };
+}
+
+it("waits for cleanup on success and rejects a failed isolation check before transfer", async () => {
+  const pending = Promise.withResolvers();
+  const job = start({ cleanup: () => pending.promise });
+  await waitFor(job.actor, (state) => state.matches("cleaning"));
+  expect(job.render).toHaveBeenCalledOnce();
+  job.actor.send({ type: "CANCEL", reason: Error("too late") });
+  expect(job.actor.getSnapshot().matches("cleaning")).toBe(true);
+  pending.resolve();
+  expect(await job.result).toBeUndefined();
+  const failed = start({ prepare: () => Promise.reject(Error("private details")) });
+  expect((await failed.result).message).toContain("Could not verify");
+  expect(failed.render).not.toHaveBeenCalled();
+  expect(failed.cleanup).toHaveBeenCalledOnce();
+});
+
+it("starts the execution deadline after transfer and aborts rendering before cleanup", async () => {
+  const ready = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const render = vi.fn(() => late.promise);
+  const job = start({ prepare: () => ready.promise, render });
+  job.clock.increment(55_000);
+  ready.resolve();
+  await waitFor(job.actor, (state) => state.matches({ active: "rendering" }));
+  job.clock.increment(119_000);
+  expect(job.actor.getSnapshot().matches({ active: "rendering" })).toBe(true);
+  job.clock.increment(1000);
+  expect((await job.result).message).toContain("timed out after 120 seconds");
+  expect(render.mock.calls[0][0].aborted).toBe(true);
+  late.resolve();
+  expect(job.cleanup).toHaveBeenCalledOnce();
+});
+
+it("ignores late preparation after cancellation and cleans up exactly once", async () => {
+  const pending = Promise.withResolvers();
+  const prepare = vi.fn(() => pending.promise);
+  const job = start({ prepare });
+  job.actor.send({ type: "CANCEL", reason: Error("cancelled") });
+  pending.resolve();
+  expect((await job.result).message).toBe("cancelled");
+  expect(prepare.mock.calls[0][0].aborted).toBe(true);
+  expect(job.render).not.toHaveBeenCalled();
+  expect(job.cleanup).toHaveBeenCalledOnce();
+});
+
+it("reports fixed limit messages, discards arbitrary errors and surfaces cleanup failures", async () => {
+  for (const [code, limit] of [
+    [71, "memory"],
+    [72, "process"],
+    [73, "storage"],
+  ]) {
+    const job = start({ render: () => Promise.reject(limitError(code)) });
+    expect((await job.result).message).toContain(limit);
+    expect(job.cleanup).toHaveBeenCalledOnce();
+  }
+  const failed = start({
+    render: () => Promise.reject(Error("private diagnostics")),
+    cleanup: () => Promise.reject(Error("private details")),
+  });
+  expect((await failed.result).message).toMatch(/complete animation.*cleanup/);
+  expect((await failed.result).message).not.toContain("private");
+});
+
+it("bounds setup and transfer without ever starting a late render", async () => {
+  const pending = Promise.withResolvers();
+  const job = start({ transfer: () => pending.promise });
+  await waitFor(job.actor, (state) => state.matches({ active: "transferring" }));
+  job.clock.increment(180_000);
+  pending.resolve();
+  expect((await job.result).message).toContain("180 seconds");
+  expect(job.render).not.toHaveBeenCalled();
+  expect(job.cleanup).toHaveBeenCalledOnce();
+});
+
+it("verifies removal after a lost acknowledgement", async () => {
+  const remove = vi.fn().mockRejectedValue(Error("lost reply"));
+  const remaining = vi.fn().mockResolvedValue({ stdout: "" });
+  await removeSandbox(remove, remaining, true);
+  expect(remaining).toHaveBeenCalledOnce();
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("resolves the Docker Desktop executable without a login PATH and skips relative entries", async () => {
+  const env = { ProgramFiles: path.resolve("programs"), PATH: "relative" };
+  const file = path.join(env.ProgramFiles, "Docker", "Docker", "resources", "bin", "docker.exe");
+  const access = vi.spyOn(fs, "access").mockResolvedValue();
+  const stat = vi.spyOn(fs, "stat").mockResolvedValue({ isFile: () => true });
+  try {
+    expect(await findDocker(env, "win32")).toBe(file);
+    expect(access).toHaveBeenCalledOnce();
+    access.mockRejectedValue(Error("missing"));
+    await expect(findDocker(env, "win32")).rejects.toThrow("Docker CLI not found");
+  } finally {
+    access.mockRestore();
+    stat.mockRestore();
+  }
+});

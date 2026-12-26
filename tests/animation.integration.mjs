@@ -37,7 +37,7 @@ test("offline camera and custom frames yield validated movies with the requested
       frames: 3,
       audio: false,
       script:
-        "import tempfile, cv2, os\nassert tempfile.gettempdir() == os.getcwd() == '/sandbox/work'\ndef frame(t): return Image.blend(source, Image.new('RGB',source.size,'black'), t)",
+        "import tempfile, cv2, os\nassert os.path.samefile(tempfile.gettempdir(), os.getcwd()) and os.path.samefile(os.getcwd(), '/sandbox/work')\ndef frame(t): return Image.blend(source, Image.new('RGB',source.size,'black'), t)",
     },
   ]) {
     const { preview, bytes } = await makeAnimation(
@@ -319,4 +319,119 @@ test("OpenShell composition uses existing media and only the requested silent vi
   const sound = ff("-i", preview, "-vn", "-f", "s16le", "-");
   assert.ok(sound.length && sound.every((byte) => byte === 0));
   assert.deepEqual(await originals(), before);
+});
+
+test("offline render enforces resource limits and removes all job artifacts", async (t) => {
+  const scratch = await fs.mkdtemp(path.join(tmpdir(), "clawcut-limits-"));
+  const env = {
+    TMPDIR: scratch,
+    TMP: scratch,
+    TEMP: scratch,
+    CLAWCUT_RENDER_MEMORY_MIB: "256",
+    CLAWCUT_RENDER_TIMEOUT_SECONDS: "15",
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+    process.env[key] = value;
+  }
+  t.after(() => fs.rm(scratch, { recursive: true, force: true }));
+  // All stress inputs are independently bounded, even if a limit regresses.
+  const cases = [
+    ["memory", "data = bytearray(300 * 1024**2)", /memory limit/],
+    [
+      "process",
+      `import subprocess as sp
+children = [sp.Popen(["/usr/bin/sleep", "3"], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            for _ in range(70)]`,
+      /process limit/,
+    ],
+    [
+      "storage",
+      `import os
+assert os.path.samefile("/tmp", "/sandbox") and os.path.samefile("/tmp", "/dev/shm")
+with open("/tmp/test", "wb") as f:
+    f.truncate(65 * 1024**2)`,
+      /storage or file size limit/,
+    ],
+    [
+      "aggregate scratch",
+      `import os
+fs = os.statvfs("/tmp")
+assert fs.f_blocks * fs.f_frsize >= 64 * 1024**2
+data = bytes(1024**2)
+for i in range(18):
+    path = "/tmp" if i % 2 else "/sandbox"
+    with open(path + "/frame" + str(i), "wb") as f:
+        for _ in range(16):
+            f.write(data)`,
+      /storage or file size limit/,
+    ],
+    [
+      "FFmpeg file",
+      `import subprocess
+# Limit decoder, filter and encoder threads independently of the VM CPU count.
+subprocess.run(["ffmpeg", "-v", "error", "-cpucount", "1", "-filter_threads", "1",
+                "-threads", "1", "-f", "lavfi", "-i", "color=size=1280x720",
+                "-frames:v", "52", "-threads", "1", "-f", "rawvideo", "/tmp/clip.raw"],
+                check=True, stderr=subprocess.PIPE)`,
+      /storage or file size limit/,
+    ],
+    ["cancel creation", "pass", /cancelled/],
+    [
+      "timeout",
+      "import time\nstart = time.monotonic()\nwhile time.monotonic() - start < 12: pass",
+      /timed out after 5 seconds/,
+    ],
+  ];
+  for (const [label, script, message] of cases) {
+    await t.test(label, async (test) => {
+      if (label === "timeout") process.env.CLAWCUT_RENDER_TIMEOUT_SECONDS = "5";
+      let name;
+      const controller = new AbortController();
+      const log = {
+        record(_source, event, _message, details) {
+          if (event === "render.starting" && label === "cancel creation") {
+            name = details.sandbox;
+            setTimeout(() => controller.abort(Error("cancelled")), 100);
+          }
+          if (event === "render.ready") name = details.sandbox;
+        },
+      };
+      const job = {
+        mode: "pixels",
+        frames: 1,
+        audio: false,
+        script: `quota, period = map(int, open("/sys/fs/cgroup/cpu.max").read().split())
+assert quota == 2 * period
+assert int(open("/sys/fs/cgroup/memory.max").read()) == 256 * 1024**2
+assert int(open("/sys/fs/cgroup/memory.swap.max").read()) == 0
+assert 0 < int(open("/sys/fs/cgroup/pids.max").read()) <= 64
+${script}
+def frame(t): return source`,
+      };
+      await assert.rejects(
+        makeAnimation(
+          process.env.CLAWCUT_OPENSHELL ?? "openshell",
+          null,
+          false,
+          job,
+          AbortSignal.any([controller.signal, test.signal]),
+          log,
+        ),
+        message,
+      );
+      assert.ok(name, "expected the disposable sandbox identity");
+      const remaining = execFileSync(
+        "docker",
+        ["ps", "--all", "--quiet", "--filter", "label=openshell.ai/sandbox-name=" + name],
+        { encoding: "utf8" },
+      );
+      assert.equal(remaining.trim(), "", "workload and supervisor removed");
+      assert.deepEqual(await fs.readdir(scratch), [], "no partial host frames");
+    });
+  }
 });

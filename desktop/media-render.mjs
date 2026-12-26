@@ -1,6 +1,5 @@
-import { openShellEndpoint, mediaImage } from "./openshell-config.mjs";
+import { limitError, withOfflineSandbox } from "./media-sandbox.mjs";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createDeflate } from "node:zlib";
 import { pipeline } from "node:stream/promises";
@@ -9,23 +8,6 @@ import { promisify } from "node:util";
 import { z } from "zod";
 
 const execute = promisify(execFile);
-const policy = path.join(import.meta.dirname, "media-sandbox/policy.yaml");
-export const effective = z.object({
-  status: z.literal("effective"),
-  policy_source: z.literal("sandbox"),
-  scope: z.literal("sandbox"),
-  policy: z.object({
-    network_policies: z.strictObject({}).optional(),
-    landlock: z.object({ compatibility: z.literal("hard_requirement") }),
-    process: z.object({ run_as_user: z.literal("1000"), run_as_group: z.literal("1000") }),
-    filesystem_policy: z.object({
-      include_workdir: z.literal(false),
-      read_only: z.array(z.enum(["/usr", "/etc", "/dev/urandom", "/lib", "/var/log"])),
-      read_write: z.array(z.enum(["/sandbox", "/dev/null", "/tmp"])),
-    }),
-  }),
-});
-
 export const recipe = z.strictObject({
   mode: z.enum(["camera", "pixels"]),
   script: z.string().trim().min(1).max(12_000),
@@ -50,7 +32,7 @@ export async function* exactBytes(input, size) {
 // audio. Expose the first frame during setup and advance once per frame(t).
 function withVideoSource(script) {
   return `import zlib
-_clip = open("/sandbox/work/clip.z", "rb")
+_clip = open("/clip.z", "rb")
 _decoder = zlib.decompressobj()
 def _picture():
     remaining = width * height * 3
@@ -88,72 +70,25 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
   ) {
     throw Error("Invalid render canvas");
   }
-  const endpoint = openShellEndpoint();
-  const name = "cc-" + randomUUID().replaceAll("-", "").slice(0, 16);
-  const args = ["--gateway-endpoint", endpoint];
-  const base = {
-    cwd: import.meta.dirname,
-    env: { HOME: process.env.HOME, PATH: process.env.PATH },
-  };
-  const options = { ...base, signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]) };
-  const run = (...params) => execute(cli, [...args, ...params], options);
-  const command = [
-    "sandbox",
-    "exec",
-    "-n",
-    name,
-    "--no-tty",
-    "--no-login-shell",
-    "--timeout",
-    "120",
-    "--",
-    "/usr/bin/python3",
-    "-IB",
-    "/usr/local/lib/render.py",
-  ];
-  let ready = false;
-  try {
-    await run(
-      "sandbox",
-      "create",
-      "--name",
-      name,
-      "--detach",
-      "--no-keep",
-      "--no-auto-providers",
-      "--cpu",
-      "2",
-      "--memory",
-      "2Gi",
-      "--from",
-      mediaImage,
-      "--policy",
-      policy,
-      "--",
-      "/usr/bin/sleep",
-      "210",
-    );
-    const { stdout } = await run("policy", "get", name, "--full", "-o", "json");
-    effective.parse(JSON.parse(stdout));
-    if ((await run(...command, "probe")).stdout.trim() !== "isolated") {
-      throw Error("Invalid probe");
-    }
+  async function transfer(command, options) {
     if (streaming) {
       // OpenShell limits piped stdin to 4 MiB. Send lossless RGB chunks only
       // after verification. No host path or generated code in the writer.
-      const compressed = createReadStream(path.join(directory, "source.rgb"))
+      const compressed = createReadStream(path.join(directory, "source.rgb"), {
+        signal: options.signal,
+      })
         .compose((input) => exactBytes(input, frameBytes * job.frames))
         .compose(createDeflate({ level: 1 }));
       const writer = [
         ...command.slice(0, -1),
         "-c",
-        "import sys; open('/sandbox/work/clip.z', 'ab').write(sys.stdin.buffer.read(4000000))",
+        "import resource,sys; resource.setrlimit(resource.RLIMIT_FSIZE, (2**30,)*2); open('/clip.z', 'ab').write(sys.stdin.buffer.read(4000000))",
       ];
       const limit = 3 * 1024 * 1024;
       let chunks = [],
         length = 0;
       async function flush() {
-        const child = spawn(cli, [...args, ...writer], {
+        const child = spawn(cli, writer, {
           ...options,
           stdio: ["pipe", "ignore", "ignore"],
         });
@@ -178,54 +113,55 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
         await flush();
       }
     }
-    ready = true;
-    log?.record("Broker", "render.ready", "Verified offline media sandbox");
+  }
+  return withOfflineSandbox(cli, signal, log, transfer, async (command, options) => {
     const payload = streaming ? { ...job, script: withVideoSource(spec.script) } : job;
-    const child = spawn(cli, [...args, ...command], {
+    const child = spawn(cli, command, {
       ...options,
       stdio: ["pipe", "pipe", "ignore"],
     });
     const closed = new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("close", (code) => (code === 0 ? resolve() : reject(Error("Render failed"))));
+      child.once("close", resolve);
     });
     const expected =
       ((job.mode === "camera" ? 32 : frameBytes) + (job.audio ? 3200 : 0)) * job.frames;
-    try {
-      await Promise.all([
-        closed,
-        pipeline(
-          [Buffer.from(JSON.stringify(payload) + "\n"), pixels ?? Buffer.alloc(frameBytes)],
-          child.stdin,
-        ),
-        pipeline(
-          child.stdout,
-          (input) => exactBytes(input, expected),
-          createWriteStream(path.join(directory, "frames.raw"), { flags: "wx", mode: 0o600 }),
-        ),
-      ]);
-    } finally {
-      if (child.exitCode === null) {
-        child.kill();
+    const output = createWriteStream(path.join(directory, "frames.raw"), {
+      flags: "wx",
+      mode: 0o600,
+    });
+    // A short stream often precedes the process exit status. Wait for both
+    // before deciding which failure to report, but stop excess output now.
+    const writes = pipeline(
+      [Buffer.from(JSON.stringify(payload) + "\n"), pixels ?? Buffer.alloc(frameBytes)],
+      child.stdin,
+    );
+    async function receive() {
+      try {
+        await pipeline(child.stdout, (input) => exactBytes(input, expected), output);
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== "Incomplete render") {
+          child.kill("SIGKILL");
+        }
+        throw error;
       }
     }
-  } catch {
-    signal.throwIfAborted();
-    throw Error(
-      ready
-        ? "The sandbox did not produce a complete animation. Try simplifying the request."
-        : "Could not verify the offline media sandbox. Check OpenShell and run npm run setup:openclaw.",
-    );
-  } finally {
-    await execute(cli, [...args, "sandbox", "delete", name], { ...base, timeout: 15_000 }).catch(
-      () =>
-        log?.record(
-          "OpenShell",
-          "cleanup.failed",
-          "Check media sandbox cleanup",
-          { sandbox: name },
-          "warn",
-        ),
-    );
-  }
+    const [exit, sent, received] = await Promise.allSettled([closed, writes, receive()]);
+    if (exit.value !== 0 || sent.status !== "fulfilled" || received.status !== "fulfilled") {
+      const limit = limitError(exit.value);
+      if (limit && exit.value !== 137) {
+        throw limit;
+      }
+      // A cgroup OOM can kill the worker before it reports its own status.
+      const events = await execute(cli, [...command, "events"], {
+        ...options,
+        timeout: 2000,
+      }).catch(() => undefined);
+      const code = Number(events?.stdout);
+      if (code === 0 && exit.value === 137) {
+        throw limitError(74);
+      }
+      throw limitError(code) ?? limit ?? Error("Render failed");
+    }
+  });
 }

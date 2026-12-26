@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
-import { exactBytes, effective, recipe } from "./media-render.mjs";
+import { effective } from "./media-sandbox.mjs";
+import { exactBytes, recipe } from "./media-render.mjs";
 import { parse } from "yaml";
 import { readFile } from "node:fs/promises";
 

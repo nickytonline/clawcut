@@ -1,10 +1,63 @@
 """Run only in a disposable OpenShell instance. Treat ALL stdout as untrusted."""
+import ctypes
+import errno
 import json
 import math
 import os
 import resource
-import sys
+import signal
 import struct
+import subprocess
+import sys
+from pathlib import Path
+
+
+def cgroup(name):
+    return (Path("/sys/fs/cgroup") / name).read_text().strip()
+
+
+# Check the actual Linux controls, not just the driver's requested settings.
+# Both aliases must refer to Docker's tmpfs inside this disposable container.
+def probe(memory, pids):
+    buf = ctypes.create_string_buffer(256)
+    if (ctypes.CDLL(None).statfs(b"/dev/shm", buf) != 0
+            or ctypes.c_long.from_buffer(buf).value != 0x01021994
+            or not all(os.path.samefile(path, "/dev/shm") for path in ("/sandbox", "/tmp"))):
+        sys.exit(1)
+    # Docker defaults to 64 MiB. Larger tmpfs mounts still charge each
+    # allocated page to this sandbox's verified, non-swappable cgroup.
+    fs = os.statvfs("/dev/shm")
+    capacity = min(memory, fs.f_blocks * fs.f_frsize)
+    if not 64 * 1024**2 <= capacity <= 2 * 1024**3:
+        sys.exit(1)
+    quota, period = map(int, cgroup("cpu.max").split())
+    if (quota != 2 * period or int(cgroup("memory.max")) != memory
+            or cgroup("memory.swap.max") != "0" or not 0 < int(cgroup("pids.max")) <= pids):
+        sys.exit(1)
+
+
+# A new cgroup starts with zero events. This also catches a child process
+# reaching a limit while the Python interpreter survives.
+def counter(name, key):
+    return int(dict(line.split() for line in cgroup(name).splitlines())[key])
+
+
+def events():
+    if counter("memory.events", "oom_kill"):
+        # A large tmpfs can exhaust the cgroup before its own block limit.
+        if counter("memory.stat", "shmem") > int(cgroup("memory.max")) // 2:
+            return 73
+        return 71
+    if counter("pids.events", "max"):
+        return 72
+    return 0
+
+
+if sys.argv[1:] == ["events"]:
+    fs = os.statvfs("/dev/shm")
+    print(events() or (73 if fs.f_bavail == 0 or fs.f_favail == 0 else 0))
+    sys.exit(0)
+
 
 def limit(which, value):
     _, hard = resource.getrlimit(which)
@@ -14,7 +67,6 @@ def limit(which, value):
 
 limit(resource.RLIMIT_CORE, 0)
 limit(resource.RLIMIT_FSIZE, 64 * 1024**2)
-limit(resource.RLIMIT_NPROC, 48)
 limit(resource.RLIMIT_NOFILE, 128)
 limit(resource.RLIMIT_CPU, 90)
 os.umask(0o077)
@@ -43,7 +95,8 @@ import speech
 
 import cv2
 cv2.setNumThreads(1)
-if sys.argv[1:] == ["probe"]:
+if sys.argv[1:2] == ["probe"]:
+    probe(int(sys.argv[2]), int(sys.argv[3]))
     print("isolated")
     sys.exit(0)
 
@@ -61,18 +114,37 @@ def synthesize(text, voice="neutral", speed=165):
 scope = dict(source=source, width=width, height=height, frames=frames,
              fps=30, np=np, Image=Image, math=math, cv2=cv2,
              synthesize=synthesize, mouth_motion=speech.mouth_motion)
-exec(compile(job["script"], "<animation>", "exec"), scope)
-for i in range(frames):
-    t = i / max(frames - 1, 1)
-    if job["mode"] == "camera":
-        output.write(struct.pack("<4d", *scope["camera"](t)))
-        continue
-    frame = scope["frame"](t)
-    if not isinstance(frame, Image.Image) or frame.size != source.size:
-        raise ValueError("Expected a canvas-sized image")
-    output.write(frame.convert("RGB").tobytes())
-if job["audio"]:
-    samples = np.asarray(scope["sound"](np.arange(frames * 1600) / 48000), dtype=float)
-    if samples.shape != (frames * 1600,):
-        raise ValueError("Invalid sound")
-    output.write((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+try:
+    exec(compile(job["script"], "<animation>", "exec"), scope)
+    for i in range(frames):
+        t = i / max(frames - 1, 1)
+        if job["mode"] == "camera":
+            output.write(struct.pack("<4d", *scope["camera"](t)))
+            continue
+        frame = scope["frame"](t)
+        if not isinstance(frame, Image.Image) or frame.size != source.size:
+            raise ValueError("Expected a canvas-sized image")
+        output.write(frame.convert("RGB").tobytes())
+    if job["audio"]:
+        samples = np.asarray(scope["sound"](np.arange(frames * 1600) / 48000), dtype=float)
+        if samples.shape != (frames * 1600,):
+            raise ValueError("Invalid sound")
+        output.write((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+except subprocess.CalledProcessError as exc:
+    if (exc.returncode in (-signal.SIGXFSZ, 128 + signal.SIGXFSZ)
+            or any(reason in str(exc.stderr) for reason in ("File too large", "No space left on device"))):
+        sys.exit(73)
+    if exc.returncode in (-signal.SIGXCPU, 128 + signal.SIGXCPU):
+        sys.exit(74)
+    raise
+except MemoryError:
+    sys.exit(71)
+except OSError as exc:
+    if exc.errno == errno.ENOMEM:
+        sys.exit(71)
+    if exc.errno == errno.EAGAIN:
+        sys.exit(72)
+    if exc.errno in (errno.EFBIG, errno.ENOSPC, errno.EDQUOT):
+        sys.exit(73)
+    raise
+sys.exit(events())
