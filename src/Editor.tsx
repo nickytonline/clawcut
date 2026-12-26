@@ -79,6 +79,8 @@ export function Editor() {
   const agentTrigger = (
     <SidebarTrigger sidebar={agent} side={agentLeft ? "left" : "right"} label="Agent" />
   );
+  const collapsedAgent = !agent.open && agentTrigger;
+  const collapsedLibrary = !library.open && libraryTrigger;
   return (
     <main
       data-agent-layout={layout}
@@ -103,8 +105,8 @@ export function Editor() {
           command={command}
           full={full}
           expand={expand}
-          left={agentLeft ? !agent.open && agentTrigger : !library.open && libraryTrigger}
-          right={agentLeft ? !library.open && libraryTrigger : !agent.open && agentTrigger}
+          left={agentLeft ? collapsedAgent : collapsedLibrary}
+          right={agentLeft ? collapsedLibrary : collapsedAgent}
         />
         <Sidebar sidebar={agent}>
           <Divider

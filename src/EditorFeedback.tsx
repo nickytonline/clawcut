@@ -32,6 +32,28 @@ export type DialogProps = Workspace & {
   settingsSetup: boolean;
 };
 
+function PlaybackNotices({
+  audio,
+  preview,
+  problem,
+}: Pick<Workspace, "audio" | "preview"> & { problem?: string }) {
+  const { scrubNotice } = preview;
+  return (
+    <>
+      {scrubNotice && !problem && !audio.notice && (
+        <div role="status" className="notice pointer-events-none bg-(--panel)">
+          {scrubNotice}
+        </div>
+      )}
+      {audio.notice && (
+        <button className="notice" type="button" onClick={audio.dismiss}>
+          <span role="status">{audio.notice}</span> · Dismiss
+        </button>
+      )}
+    </>
+  );
+}
+
 export function EditorFeedback(workspace: Workspace) {
   const {
     preview,
@@ -49,7 +71,6 @@ export function EditorFeedback(workspace: Workspace) {
   } = workspace;
   const { external, streams } = files;
   const { reports } = video;
-  const { scrubNotice } = preview;
   const problem = error || external.error?.message || reports.error?.message;
   const errorBox = problem && (
     <div role="alert" className="error">
@@ -85,16 +106,7 @@ export function EditorFeedback(workspace: Workspace) {
   return (
     <>
       {!modal && errorBox}
-      {!modal && scrubNotice && !problem && !audio.notice && (
-        <div role="status" className="notice pointer-events-none bg-(--panel)">
-          {scrubNotice}
-        </div>
-      )}
-      {!modal && audio.notice && (
-        <button className="notice" type="button" onClick={audio.dismiss}>
-          <span role="status">{audio.notice}</span> · Dismiss
-        </button>
-      )}
+      {!modal && <PlaybackNotices audio={audio} preview={preview} problem={problem} />}
       {streams && dialog("Extract audio", <AudioStreamForm {...streams} />)}
       {notice.hasTag("open") && (
         <Modal

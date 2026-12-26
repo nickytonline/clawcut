@@ -561,6 +561,34 @@ function TimelineTrack({
   );
 }
 
+function TimelineTools({
+  command,
+  canReviewCuts,
+  snap,
+  setSnap,
+}: Pick<TimelineProps, "command" | "canReviewCuts"> &
+  Pick<ReturnType<typeof useTimelineCanvas>, "snap" | "setSnap">) {
+  return (
+    <>
+      <Button label="Snap to cuts and markers" aria-pressed={snap} onClick={() => setSnap(!snap)}>
+        <Magnet />
+      </Button>
+      {canReviewCuts && (
+        <Button label="Review cuts" className="cut-trigger" onClick={() => command("reviewCuts")}>
+          <ListVideo />
+          <span>Review cuts</span>
+        </Button>
+      )}
+      <Button label="Add story beat (M)" onClick={() => command("beat")}>
+        <Flag />
+      </Button>
+      <Button label="Add note (N)" onClick={() => command("note")}>
+        <MessageSquarePlus />
+      </Button>
+    </>
+  );
+}
+
 export function Timeline({
   canReviewCuts,
   p,
@@ -661,29 +689,7 @@ export function Timeline({
             <SettingsIcon />
           </Button>
           <i />
-          <Button
-            label="Snap to cuts and markers"
-            aria-pressed={snap}
-            onClick={() => setSnap(!snap)}
-          >
-            <Magnet />
-          </Button>
-          {canReviewCuts && (
-            <Button
-              label="Review cuts"
-              className="cut-trigger"
-              onClick={() => command("reviewCuts")}
-            >
-              <ListVideo />
-              <span>Review cuts</span>
-            </Button>
-          )}
-          <Button label="Add story beat (M)" onClick={() => command("beat")}>
-            <Flag />
-          </Button>
-          <Button label="Add note (N)" onClick={() => command("note")}>
-            <MessageSquarePlus />
-          </Button>
+          <TimelineTools {...{ command, canReviewCuts, snap, setSnap }} />
         </div>
         <div className="flex items-center gap-2">
           <Button label="Zoom out" onClick={() => setZoom(Math.max(1, zoom - 0.5))}>
