@@ -152,16 +152,17 @@ projects by path even in Review.
 ## Choose what the agent can access
 
 <p align="center">
-  <img src="docs/images/network.webp" width="530" alt="Allowed sites with a temporary server on port 3000 and a domain with optional subdomains">
+  <img src="docs/images/network.webp" width="600" alt="Network settings showing a temporary session grant, a project path prefix and the Include subdomains checkbox">
 </p>
 
 The built-in Agent runs in an OpenShell sandbox. The editor keeps the
-project folder on the host and handles media operations locally. To let
-the Agent read a site, add the hostname under **Agent Settings → Network**.
-Subdomains are optional for public domains. When you ask to read an asset
-on your private network, review the warning and full address. You can deny
-the request or allow it once, for the session or for the project. Remove an
-entry under **Allowed sites** to revoke it. Save changes to project entries.
+project folder on the host and handles media operations locally. When the
+Agent needs network access, review the URL and allow it once, for this
+project session or permanently for the project. Choose **Deny** to stop.
+Use **Agent Settings → Network** to revoke temporary grants or edit saved
+hosts, path prefixes and optional subdomain access.
+
+A site on a private network needs separate explicit approval. Check the address and port before allowing access.
 
 Ollama is the default. If you select a remote model, inspect **Timeline
 context** for the text it will receive, including notes. External MCP

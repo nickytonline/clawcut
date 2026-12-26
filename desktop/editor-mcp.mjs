@@ -262,7 +262,7 @@ export function catalog(local = false) {
       {
         name: "allow_domain",
         description:
-          "Add a read-only HTTPS host to the current project's OpenShell policy. Supply host without protocol, path, wildcard or port. Set includeSubdomains to true only for recursive access. Read the revision first. Applying a change restarts the project agent. Revoke access in Project Settings.",
+          "Add a read-only HTTPS host to the current project's OpenShell policy. Supply host without protocol, path, wildcard or port. Set includeSubdomains to true only for recursive access. Read the revision first. Applies to every path on the host. Revoke access in Project Settings.",
         inputSchema: z.toJSONSchema(allowDomain.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
           io: "input",

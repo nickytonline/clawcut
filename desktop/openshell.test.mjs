@@ -48,8 +48,22 @@ fs.appendFileSync(log, JSON.stringify(args)+"\\n");
 const mode = ${JSON.stringify(mode)};
 if (args.includes("create") && mode==="create-fails") process.exit(2);
 if (args.includes("create") && mode==="creating") setInterval(()=>{},1000);
+if (args.includes("update") && mode==="cleanup-fails") process.exit(2);
+
+const file = log + ".network";
+const network = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+if (args.includes("--policy")) {
+  const text = fs.readFileSync(args[args.indexOf("--policy") + 1], "utf8");
+  const current = JSON.parse(text.split("network_policies: ")[1]);
+  for (const [name, rule] of Object.entries(current)) rule.name = name;
+  fs.writeFileSync(file, JSON.stringify(current));
+}
+if (args.includes("update") && mode !== "stale") {
+  delete network.one_shot;
+  fs.writeFileSync(file, JSON.stringify(network));
+}
 if (args.includes("policy") && args.includes("get")) {
-  const policy = mode === "mismatch" ? {network_policies:{external:{}}} : {};
+  const policy = {network_policies:mode === "mismatch" ? {external:{}} : network};
   console.log(JSON.stringify({status:"effective",policy_source:"sandbox",scope:"sandbox",policy}));
 }
 if (args.includes("exec")) {
@@ -101,7 +115,9 @@ if (args.includes("exec")) {
       .split("\n")
       .map((s) => JSON.parse(s));
     const early = mode === "creating" || mode === "create-fails";
-    expect(commands).toHaveLength(early ? 2 : mode === "mismatch" ? 3 : 4);
+    expect(commands.filter((args, i) => i < 2 || !args.includes("policy"))).toHaveLength(
+      early ? 2 : mode === "mismatch" ? 3 : 4,
+    );
     const [create, inspect, exec] = commands;
     const cleanup = commands.at(-1);
     const name = create[create.indexOf("--name") + 1];
@@ -119,6 +135,47 @@ if (args.includes("exec")) {
     expect(cleanup.slice(-2)).toEqual(["delete", name]);
   }
 }
+
+it.each(["success", "abort", "timeout", "cleanup-fails", "stale"])(
+  "waits for one-shot policy install and revocation on %s",
+  async (mode) => {
+    await fixture(async (sandbox, log) => {
+      await sandbox.ready;
+      const once = {
+        url: "https://example.com/photo?secret",
+        method: "GET",
+        token: crypto.randomUUID(),
+      };
+      const commands = async () =>
+        (await readFile(log, "utf8"))
+          .trim()
+          .split("\n")
+          .map((row) => JSON.parse(row));
+      const run = sandbox.withOnce([], [], once, async () => {
+        const calls = await commands();
+        expect(calls.at(-1)).toContain("get");
+        expect(calls.at(-2)).toContain("set");
+        expect(calls.at(-2)).toContain("--wait");
+        if (mode === "abort") {
+          AbortSignal.abort().throwIfAborted();
+        } else if (mode === "timeout") {
+          throw Error("timed out");
+        }
+        return "complete";
+      });
+      if (mode === "success") {
+        await expect(run).resolves.toBe("complete");
+      } else {
+        await expect(run).rejects.toThrow(/abort|timed out|sandbox was closed/i);
+      }
+      const calls = await commands();
+      const remove = calls.find((args) => args.includes("update"));
+      expect(remove).toEqual(expect.arrayContaining(["--remove-rule", "one_shot", "--wait"]));
+      expect(JSON.stringify(calls)).not.toContain("secret");
+      expect(sandbox.signal.aborted).toBe(mode === "cleanup-fails" || mode === "stale");
+    }, mode);
+  },
+);
 
 it("tears down a sandbox with unexpected network grants before starting the bridge", async () => {
   await fixture(async (sandbox) => {

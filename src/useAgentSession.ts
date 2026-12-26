@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { sessionId } from "./desktop-ipc";
+import { networkPrompt } from "./domains";
 import { sitePrompt } from "./sites";
 import type { DesktopCommands } from "./desktop-ipc";
 import type { AgentReview } from "./agent-review";
@@ -94,6 +95,7 @@ export function useAgentSession({
           z.object({
             request: mediaJob.shape.request,
             label: z.string().max(180),
+            network: networkPrompt.optional(),
             site: sitePrompt.optional(),
           }),
         ])
@@ -207,11 +209,16 @@ export function useAgentSession({
     observed: activeRequest?.request,
     setError,
   });
+  const pending = !stopping && activeRequest?.request === requestId ? activeRequest : undefined;
+  const network = pending?.network;
+  const site = pending?.site;
 
   return {
     status,
     activeRequest,
-    site: !stopping && activeRequest?.request === requestId ? activeRequest?.site : undefined,
+    network,
+    site,
+    permissionToken: (network ?? site)?.token,
     prior,
     loading: agent.isPending || prior.isPending,
     ask: task.mutate,

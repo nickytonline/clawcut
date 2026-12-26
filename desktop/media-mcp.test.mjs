@@ -381,3 +381,33 @@ it("rejects a cancelled authorization before any work starts", async () => {
     expect(checkNetwork).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  ["example.com", "Image download blocked"],
+  [{ status: 404 }, "HTTP 404"],
+  [{ data: "YQ==", type: "image/png" }, "ready for review"],
+])(
+  "waits until after the Gateway turn for inline approval of image reads (%s)",
+  async (result, expected) => {
+    const download = vi.fn(async () => result);
+    const media = mediaServer({
+      project: empty("test"),
+      question: "Import this image https://example.com/test.png",
+      signal: new AbortController().signal,
+      networkRequest: vi.fn(),
+      download,
+      stageImage: async () => true,
+    });
+    await withMediaServer(media, async (call) => {
+      media.authorize({ tool: imageToolName, arguments: {} });
+      expect(await call("tools/call", { name: "import_image", arguments: {} })).toHaveProperty(
+        "result",
+      );
+      expect(media.result).toEqual({ status: "accepted" });
+      expect(download).not.toHaveBeenCalled();
+      media.close();
+      expect((await media.afterTurn()).answer).toContain(expected);
+      expect(download).toHaveBeenCalledOnce();
+    });
+  },
+);

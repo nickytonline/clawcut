@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowDown, Bot, Settings, UserRound } from "lucide-react";
 import { WebSources } from "./WebSources";
+import { NetworkApproval } from "./NetworkApproval";
 import { SiteApproval } from "./SiteApproval";
 import { Button } from "./ui";
 import { SkillDraftReview } from "./ProjectSkills";
@@ -112,7 +113,13 @@ function AgentHeader(chat: Chat) {
               thinking: "Thinking…",
               permission: "Needs permission",
               unavailable: "Unavailable",
-            }[chat.session.site ? "permission" : inProgress ? "thinking" : status]
+            }[
+              chat.session.network || chat.session.site
+                ? "permission"
+                : inProgress
+                  ? "thinking"
+                  : status
+            ]
           }
         </small>
       )}
@@ -256,7 +263,7 @@ function requestStatus(
 }
 
 function CurrentRequest(chat: Chat) {
-  const { requestId, sending, sentQuestion, site } = chat.session;
+  const { requestId, sending, sentQuestion, network, site } = chat.session;
   const { job } = chat.approval;
 
   return (
@@ -267,6 +274,8 @@ function CurrentRequest(chat: Chat) {
           <AgentLabel />
           {chat.panel.id && site ? (
             <SiteApproval key={site.token} id={chat.panel.id} prompt={site} />
+          ) : chat.panel.id && network ? (
+            <NetworkApproval key={network.token} id={chat.panel.id} prompt={network} />
           ) : (
             <p role="status">{requestStatus(chat.session, job)}</p>
           )}

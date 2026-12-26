@@ -12,12 +12,13 @@ import type { DomainRule } from "./domains";
 import { systemCardStyle } from "./model";
 import type { CardStyle } from "./model";
 import { siteList, siteInput, siteLabel, siteOrigin } from "./sites";
-import { allowedDomains, storedDomains } from "./domains";
+import { domainsWithGrants, sessionGrants, storedDomains } from "./domains";
 
 const settings = z.strictObject({
   folder: z.string(),
   globalAssetsDirectory: z.string(),
   domains: storedDomains,
+  sessionGrants: sessionGrants.optional(),
   sites: siteList.optional(),
   temporarySites: siteList.optional(),
   approved: z.boolean(),
@@ -143,7 +144,9 @@ export default function ProjectSettings({
   );
 }
 
-function listedSites(current: z.infer<typeof settings>): Array<DomainRule> {
+function listedSites(
+  current: Pick<z.infer<typeof settings>, "domains" | "sites">,
+): Array<DomainRule> {
   return [
     ...current.domains,
     ...(current.sites ?? []).map((host) => ({ host, includeSubdomains: false })),
@@ -154,29 +157,42 @@ function validateDomains(
   current: z.infer<typeof settings>,
   rules: Array<DomainRule>,
   host: string,
+  pathPrefix: string,
 ) {
-  const next = host.trim()
-    ? [...rules, { host: siteInput(host), includeSubdomains: false }]
-    : rules;
+  const next =
+    host.trim() || pathPrefix
+      ? [
+          ...rules,
+          { host: siteInput(host), includeSubdomains: false, pathPrefix: pathPrefix || undefined },
+        ]
+      : rules;
   const publicRules = next.filter((rule) => !rule.host.includes("://"));
   const sites = next.filter((rule) => rule.host.includes("://")).map((rule) => rule.host);
   const parsed = z
     .object({
-      domains: allowedDomains,
+      domains: domainsWithGrants(current.sessionGrants),
       sites: siteList.refine(
         (values) => new Set(values).size === values.length,
         "That site is already listed.",
       ),
     })
+    .refine(
+      () => !next.some((rule) => rule.host.includes("://") && rule.pathPrefix),
+      "Leave the path blank for this site.",
+    )
     .safeParse({ domains: publicRules, sites });
   const changed =
     !current.approved || JSON.stringify(next) !== JSON.stringify(listedSites(current));
+  const issue = parsed.error?.issues[0];
+  const field = issue?.path[1] === publicRules.length - 1 ? issue?.path.at(-1) : undefined;
   return {
+    next: parsed.success ? listedSites(parsed.data) : next,
     parsed,
-    changed,
-    next,
+    issue,
+    field,
     canAdd: !!host.trim() && parsed.success,
-    empty: !next.length && !current.temporarySites?.length,
+    canClear: !!(rules.length || host || pathPrefix),
+    canSave: changed && parsed.success,
   };
 }
 
@@ -186,6 +202,11 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
   const key = ["projectSettings", id];
   const [draft, edit] = useState<Array<DomainRule>>();
   const [host, setHost] = useState("");
+  const [prefix, setPrefix] = useState("");
+  function clearInput() {
+    setHost("");
+    setPrefix("");
+  }
   const save = useMutation({
     mutationFn: async ({ domains, sites }: { domains: Array<DomainRule>; sites: Array<string> }) =>
       settings.parse(
@@ -198,19 +219,39 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
     onSuccess: async (saved) => {
       client.setQueryData(key, saved);
       edit(undefined);
-      setHost("");
+      clearInput();
       await client.invalidateQueries({ queryKey: ["agentStatus", id] });
     },
   });
   const revoke = useMutation({
+    mutationFn: async (rule?: DomainRule) =>
+      settings.parse(await window.desktop.invoke("revokeNetworkGrant", { id, rule })),
+    onSuccess: (saved) => {
+      client.setQueryData(key, saved);
+      save.reset();
+    },
+    onError: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: key }),
+        client.invalidateQueries({ queryKey: ["agentStatus", id] }),
+      ]);
+    },
+  });
+  const removeSite = useMutation({
     mutationFn: async (origin: string) =>
       settings.parse(await window.desktop.invoke("revokeSite", { id, origin })),
     onSuccess: (saved) => {
       client.setQueryData(key, saved);
     },
   });
+  const busy = save.isPending || revoke.isPending || removeSite.isPending;
   const rules = draft ?? listedSites(current);
-  const { parsed, changed, next, canAdd, empty } = validateDomains(current, rules, host);
+  const { next, parsed, issue, field, canAdd, canClear, canSave } = validateDomains(
+    current,
+    rules,
+    host,
+    prefix,
+  );
   function update(next: Array<DomainRule>) {
     edit(next);
     save.reset();
@@ -220,60 +261,79 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
       className="flex h-full flex-col"
       onSubmit={(event) => {
         event.preventDefault();
-        if (canAdd) {
+        if (!busy && canAdd && parsed.success) {
           update(next);
-          setHost("");
+          clearInput();
         }
       }}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto px-1 py-5">
-        <p className="mt-0 text-(--secondary)">
-          Enter a site or IP address. HTTPS is the default. Private addresses are blocked unless you
-          approve an exception for one site.
+      <div className="min-h-0 flex-1 overflow-y-auto px-1 py-3">
+        <SessionGrants
+          grants={[
+            ...(current.sessionGrants ?? []),
+            ...(current.temporarySites ?? []).map((host) => ({ host, includeSubdomains: false })),
+          ]}
+          disabled={busy}
+          revoke={(rule) =>
+            rule && siteOrigin.safeParse(rule.host).success
+              ? removeSite.mutate(rule.host)
+              : revoke.mutate(rule)
+          }
+          failed={revoke.isError || removeSite.isError}
+        />
+        <h4 className="mt-3 border-t border-(--line) pt-3 font-semibold">Saved for this project</h4>
+        <p className="mt-1 mb-3 text-(--secondary)">
+          Enter a site or IP address. HTTPS is the default. A private address needs separate
+          approval. Leave the path blank for the whole site.
         </p>
         {!approved && (
           <p className="mb-3 text-(--warning)" role="alert">
             Access is blocked. Review and save these permissions to approve them on this computer.
           </p>
         )}
-        <fieldset disabled={save.isPending || revoke.isPending}>
-          <label htmlFor="allowed-domain" className="mt-4">
-            Allowed sites
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              id="allowed-domain"
-              spellCheck={false}
-              autoCapitalize="none"
-              autoCorrect="off"
-              placeholder="example.com"
-              value={host}
-              aria-invalid={!parsed.success}
-              onChange={(event) => {
-                setHost(event.target.value);
-                save.reset();
-              }}
-            />
+        <fieldset disabled={busy}>
+          <div className="network-rule grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+            <label>
+              Allowed sites
+              <input
+                id="allowed-domain"
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder="example.com"
+                value={host}
+                aria-invalid={field === "host"}
+                onChange={(event) => {
+                  setHost(event.target.value);
+                  save.reset();
+                }}
+              />
+            </label>
+            <label>
+              Path prefix
+              <input
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder="/images"
+                value={prefix}
+                aria-invalid={field === "pathPrefix"}
+                onChange={(event) => {
+                  setPrefix(event.target.value);
+                  save.reset();
+                }}
+              />
+            </label>
             <button className="soft" type="submit" disabled={!canAdd}>
               <Plus size={16} />
               Add
             </button>
           </div>
-          <DomainList
-            rules={rules}
-            update={update}
-            temporary={current.temporarySites}
-            revoke={revoke.mutate}
-          />
-          {revoke.isError && <p role="alert">Could not revoke that permission. Try again.</p>}
-          {empty && (
-            <p className="mt-3 text-sm text-(--dim)">
-              No sites allowed. External access is blocked.
-            </p>
-          )}
-          {!parsed.success && (
+          <DomainList rules={rules} update={update} invalid={issue?.path[1]} />
+          {!canClear && <p className="mt-3 text-sm text-(--dim)">No saved sites.</p>}
+          {issue && (
             <p role="alert" className="mt-2 text-(--warning)">
-              {parsed.error.issues[0].message}
+              {issue.message}
             </p>
           )}
         </fieldset>
@@ -283,10 +343,10 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
           <button
             className="soft"
             type="button"
-            disabled={save.isPending || (!rules.length && !host)}
+            disabled={busy || !canClear}
             onClick={() => {
               update([]);
-              setHost("");
+              clearInput();
             }}
           >
             Clear list
@@ -294,7 +354,7 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
           <button
             className="primary"
             type="button"
-            disabled={!changed || !parsed.success || save.isPending}
+            disabled={busy || !canSave}
             onClick={() => {
               if (parsed.success) {
                 save.mutate(parsed.data);
@@ -311,7 +371,8 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
         )}
         {save.isError && (
           <p role="alert" className="mt-3 text-(--warning)">
-            Could not save settings. Check the site address, confirm access and try again.
+            Could not save settings. Finish any active request and check that the project folder is
+            writable.
           </p>
         )}
       </footer>
@@ -319,68 +380,129 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
   );
 }
 
+function SessionGrants({
+  grants,
+  disabled,
+  revoke,
+  failed,
+}: {
+  grants: Array<DomainRule>;
+  disabled: boolean;
+  revoke: (rule?: DomainRule) => void;
+  failed: boolean;
+}) {
+  return (
+    <fieldset disabled={disabled}>
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <h4 className="font-semibold">Active session grants (temporary)</h4>
+        {grants.length > 0 && (
+          <button type="button" className="soft" onClick={() => revoke(undefined)}>
+            Clear session grants
+          </button>
+        )}
+      </div>
+      {grants.length ? (
+        <>
+          <p className="mt-1 text-(--secondary)">These expire when you close or switch projects.</p>
+          <ul aria-label="Active session grants">
+            {grants.map((rule) => {
+              const scope = siteLabel(rule.host) + (rule.pathPrefix ?? "");
+              return (
+                <li key={scope}>
+                  <span className="min-w-0 flex-1 wrap-anywhere">{scope}</span>
+                  <button
+                    type="button"
+                    className="soft"
+                    aria-label={"Revoke " + scope}
+                    onClick={() => revoke(rule)}
+                  >
+                    Revoke
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        <p className="mt-1 text-(--dim)">No temporary access.</p>
+      )}
+      {failed && (
+        <p className="mt-2 text-(--warning)" role="alert">
+          Could not confirm the update. Check the active grants and try again.
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 function DomainList({
   rules,
   update,
-  temporary,
-  revoke,
+  invalid,
 }: {
-  temporary?: Array<string>;
-  revoke: (origin: string) => void;
   rules: Array<DomainRule>;
   update: (next: Array<DomainRule>) => void;
+  invalid: PropertyKey | undefined;
 }) {
   return (
     <ul aria-label="Allowed sites">
-      {temporary?.map((origin) => (
-        <li key={"session" + origin}>
-          <div className="min-w-0 flex-1">
-            <strong className="flex items-center gap-2">
-              <Globe size={14} />
-              <span className="wrap-anywhere">{siteLabel(origin)}</span>
-            </strong>
-            <span className="text-xs text-(--dim)">This session</span>
-          </div>
-          <button
-            type="button"
-            aria-label={"Revoke " + siteLabel(origin)}
-            onClick={() => revoke(origin)}
-          >
-            <X size={16} />
-          </button>
-        </li>
-      ))}
-      {rules.map(({ host: domain, includeSubdomains }, index) => (
-        <li key={domain}>
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <strong className="flex items-center gap-2">
+      {rules.map(({ host: domain, includeSubdomains, pathPrefix }, index) => (
+        <li key={domain + "/" + index}>
+          {siteOrigin.safeParse(domain).success ? (
+            <strong className="flex flex-1 items-center gap-2">
               <Globe size={14} />
               <span className="wrap-anywhere">{siteLabel(domain)}</span>
             </strong>
-            {siteOrigin.safeParse(domain).success ? (
-              <span className="text-xs text-(--dim)">This project</span>
-            ) : (
+          ) : (
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <div className="flex flex-wrap justify-between gap-1">
+                <strong className="flex min-w-0 items-center gap-2">
+                  <Globe size={14} />
+                  <span className="wrap-anywhere">{domain}</span>
+                </strong>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={includeSubdomains}
+                    aria-label={"Include subdomains of " + domain}
+                    onChange={(event) =>
+                      update(
+                        rules.map((rule, i) =>
+                          i === index ? { ...rule, includeSubdomains: event.target.checked } : rule,
+                        ),
+                      )
+                    }
+                  />
+                  Include subdomains
+                </label>
+              </div>
               <label>
+                <span className="shrink-0">Path prefix</span>
                 <input
-                  type="checkbox"
-                  checked={includeSubdomains}
-                  aria-label={"Include subdomains of " + domain}
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  aria-label={"Path prefix for " + domain}
+                  placeholder="Whole host"
+                  aria-invalid={invalid === index}
+                  value={pathPrefix ?? ""}
                   onChange={(event) =>
                     update(
                       rules.map((rule, i) =>
-                        i === index ? { ...rule, includeSubdomains: event.target.checked } : rule,
+                        i === index
+                          ? { ...rule, pathPrefix: event.target.value || undefined }
+                          : rule,
                       ),
                     )
                   }
                 />
-                Include subdomains
               </label>
-            )}
-          </div>
+            </div>
+          )}
           <button
             type="button"
-            aria-label={"Remove " + siteLabel(domain)}
-            title={"Remove " + siteLabel(domain)}
+            aria-label={"Remove " + siteLabel(domain) + (pathPrefix ?? "")}
+            title={"Remove " + siteLabel(domain) + (pathPrefix ?? "")}
             onClick={() => update(rules.filter((_, i) => i !== index))}
           >
             <X size={16} />
