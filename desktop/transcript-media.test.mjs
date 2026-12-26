@@ -1,14 +1,16 @@
 import { expect, it } from "vite-plus/test";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { compile } from "../out/model.js";
 import { python } from "./python.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
 import { exportSpeech, readSpeech } from "./transcript-view.mjs";
 
+const run = promisify(execFile);
 const signal = (value) => Math.abs(value) > 500;
 
 async function fixture(t, live) {
@@ -27,18 +29,26 @@ async function fixture(t, live) {
   const audio = path.join(root, "speech.flac");
   if (live) {
     // Use the same spoken sample as Whisper's own tests on every host.
-    const response = await fetch(
-      "https://raw.githubusercontent.com/openai/whisper/31243bad24cc746f07d4c8bfdd2d974872cb1803/tests/jfk.flac",
-      { signal: AbortSignal.timeout(30_000) },
+    // GitHub's file server sometimes returns a temporary 503. The delay doubles
+    // from one second, so seven retries wait about two minutes.
+    await run(
+      "curl",
+      [
+        "-fsSL",
+        "--retry",
+        "7",
+        "--max-time",
+        "30",
+        "-o",
+        audio,
+        "https://raw.githubusercontent.com/openai/whisper/31243bad24cc746f07d4c8bfdd2d974872cb1803/tests/jfk.flac",
+      ],
+      { signal: t.signal },
     );
-    if (!response.ok) {
-      throw Error("Cannot fetch Whisper speech fixture: " + response.status);
-    }
-    const sample = Buffer.from(await response.arrayBuffer());
+    const sample = await fs.readFile(audio);
     expect(createHash("sha256").update(sample).digest("hex")).toBe(
       "63a4b1e4c1dc655ac70961ffbf518acd249df237e5a0152faae9a4a836949715",
     );
-    await fs.writeFile(audio, sample);
   }
   execFileSync("ffmpeg", [
     "-v",
@@ -156,5 +166,5 @@ it.runIf(process.env.CLAWCUT_TEST_WHISPER === "1")(
     ]);
     expect(search({ start: 195 })).toEqual([]);
   },
-  120_000,
+  300_000,
 );
