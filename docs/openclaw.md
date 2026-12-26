@@ -332,7 +332,7 @@ connection, including redirects. If it blocks a non-public address, the Agent,
 Use a public link or import a local file through Media.
 
 <p align="center">
-  <img src="images/network-denied.webp" width="323" alt="Agent message explaining that OpenShell blocked a hostname that resolved to a non-public IP address">
+  <img src="images/network-denied.webp" width="323" alt="Agent message explaining that a request was blocked because the site points to a non-public IP address">
 </p>
 
 ### Check blocked addresses

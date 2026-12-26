@@ -107,8 +107,7 @@ export function projectLog(session, changed, files) {
         );
         if (check?.requestId) {
           entry.requestId = check.requestId;
-          entry.message =
-            "OpenShell blocked the agent’s network check against a reserved test address.";
+          entry.message = "Network check blocked for the reserved test address.";
         }
       }
       if (entry.requestId && event.endsWith(".denied")) {
@@ -198,10 +197,10 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
         nonPublic(decision.reason)
           ? publicAddressRequired
           : named.web
-            ? "OpenShell blocked the web request"
+            ? "Web request blocked"
             : named.image
-              ? "OpenShell blocked the image download"
-              : "OpenShell blocked the requested domain check",
+              ? "Image download blocked"
+              : "Network check blocked",
         { sandbox, ...decision },
         "warn",
       );
@@ -355,7 +354,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     events.record(
       "Clawcut",
       web ? "web.unverified" : url ? "download.failed" : "check.unverified",
-      "No matching OpenShell denial received",
+      "No matching denial received",
       fields,
       "warn",
     );

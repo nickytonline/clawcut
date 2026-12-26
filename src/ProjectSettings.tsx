@@ -188,8 +188,8 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-1 py-5">
         <p className="mt-0 text-(--secondary)">
-          OpenShell allows read-only HTTPS access to these domains. It blocks connections to
-          non-public IP addresses, including redirects.
+          The Agent can read approved public sites over HTTPS. Local and private addresses stay
+          blocked, even on redirects.
         </p>
         {!approved && (
           <p className="mb-3 text-(--warning)" role="alert">

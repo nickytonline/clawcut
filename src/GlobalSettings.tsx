@@ -67,9 +67,9 @@ function NetworkRestrictions() {
           </dl>
           <h4 className="mt-4 font-semibold">Blocked IPv6 ranges</h4>
           <p className="mt-1 text-(--secondary)">
-            OpenShell blocks every IPv6 address outside the public ranges below. This includes
-            localhost (<code>::1</code>), private networks (<code>fc00::/7</code>) and link-local
-            addresses (<code>fe80::/10</code>).
+            IPv6 addresses outside the public ranges below are blocked. This includes localhost (
+            <code>::1</code>), private networks (<code>fc00::/7</code>) and link-local addresses (
+            <code>fe80::/10</code>).
           </p>
           <details className="mt-2">
             <summary className="cursor-pointer">Permitted IPv6 ranges for approved sites</summary>
