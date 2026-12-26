@@ -241,12 +241,16 @@ export async function removeSandbox(remove, remaining, verified) {
   // Deletion can be acknowledged before Docker removes the containers, or
   // complete after a lost reply. If creation was interrupted, reissue the
   // deletion after a grace period even when the first lookup found nothing.
+  let acknowledged = false;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const acknowledged = await remove().then(
+    const removed = await remove().then(
       () => true,
       () => false,
     );
-    const deadline = performance.now() + 2000;
+    // A second delete can report "not found" after the first succeeded.
+    // Always retry interrupted creation and check Docker after the retry.
+    acknowledged ||= removed;
+    const deadline = performance.now() + (attempt === 0 ? 2000 : 5000);
     do {
       const absent = await remaining().then(
         ({ stdout }) => !stdout.trim(),

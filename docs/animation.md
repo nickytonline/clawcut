@@ -47,6 +47,8 @@ Each scene, still animation or custom clip edit runs in its own offline OpenShel
 
 Set overrides in the environment that launches Clawcut. If the Agent reports a memory, process, storage or timeout error, try fewer simultaneous effects or a shorter scene. Filling a large tmpfs can trigger the memory limit first. A failed render leaves the cut unchanged.
 
+Generate one frame at a time and avoid saving sequences of raw frames. Plan for less than 64 MiB of temporary files in total. Clawcut discards the render if the kernel kills a process for running out of memory or refuses a new process at the task limit, even if the script catches the error. It also withholds the result if it cannot confirm cleanup. Check **View → Project Logs** for the sandbox name in that case.
+
 <img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the render hit its temporary storage or file size limit and suggests a simpler scene.">
 
 ### Tests and evals

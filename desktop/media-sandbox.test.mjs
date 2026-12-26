@@ -158,6 +158,24 @@ it("verifies removal after a lost acknowledgement", async () => {
   expect(remove).toHaveBeenCalledOnce();
 });
 
+it("accepts an earlier deletion acknowledgement only after rechecking interrupted creation", async () => {
+  const remove = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(Error("not found"));
+  const remaining = vi.fn().mockResolvedValue({ stdout: "" });
+  await removeSandbox(remove, remaining, false);
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(remaining.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+    remove.mock.invocationCallOrder[1],
+  );
+});
+
+it("withholds even a complete render if cleanup cannot be confirmed", async () => {
+  const job = start({ cleanup: () => Promise.reject(Error("private details")) });
+  const error = await job.result;
+  expect(job.render).toHaveBeenCalledOnce();
+  expect(error.message).toContain("temporary files");
+  expect(error.message).not.toContain("private");
+});
+
 it("resolves the Docker Desktop executable without a login PATH and skips relative entries", async () => {
   const env = { ProgramFiles: path.resolve("programs"), PATH: "relative" };
   const file = path.join(env.ProgramFiles, "Docker", "Docker", "resources", "bin", "docker.exe");

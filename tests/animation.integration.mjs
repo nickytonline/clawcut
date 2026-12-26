@@ -358,6 +358,21 @@ with open("/tmp/test", "wb") as f:
       /storage or file size limit/,
     ],
     [
+      "caught process limit",
+      `import subprocess as sp
+children = []
+try:
+    for _ in range(70):
+        children.append(sp.Popen(["/usr/bin/sleep", "3"], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL))
+except BlockingIOError:
+    pass
+finally:
+    for child in children:
+        child.terminate()
+        child.wait()`,
+      /process limit/,
+    ],
+    [
       "aggregate scratch",
       `import os
 fs = os.statvfs("/tmp")
@@ -391,9 +406,11 @@ subprocess.run(["ffmpeg", "-v", "error", "-cpucount", "1", "-filter_threads", "1
     await t.test(label, async (test) => {
       if (label === "timeout") process.env.CLAWCUT_RENDER_TIMEOUT_SECONDS = "5";
       let name;
+      const cleanupFailures = [];
       const controller = new AbortController();
       const log = {
         record(_source, event, _message, details) {
+          if (event === "cleanup.failed") cleanupFailures.push(details.sandbox);
           if (event === "render.starting" && label === "cancel creation") {
             name = details.sandbox;
             setTimeout(() => controller.abort(Error("cancelled")), 100);
@@ -425,6 +442,7 @@ def frame(t): return source`,
         message,
       );
       assert.ok(name, "expected the disposable sandbox identity");
+      assert.deepEqual(cleanupFailures, [], "cleanup was confirmed");
       const remaining = execFileSync(
         "docker",
         ["ps", "--all", "--quiet", "--filter", "label=openshell.ai/sandbox-name=" + name],
