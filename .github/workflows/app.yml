@@ -68,6 +68,21 @@ jobs:
       - name: Run the full Python suite
         if: ${{ !cancelled() && steps.media.outcome == 'success' && matrix.suite != 'mcp' }}
         run: npm run test:python
+      # Keep the 498-clip export out of the parallel Python suite.
+      - name: Check large exports after rendering changes
+        if: matrix.suite != 'mcp' && github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            BASE_SHA=HEAD^1
+          fi
+          if git diff --quiet "$BASE_SHA" HEAD -- backend tests/large_export.py requirements.txt .github/workflows/app.yml; then
+            echo "No rendering changes. Skipping the large export."
+          else
+            node desktop/python.mjs -m unittest -v tests.large_export.LargeExport.test_small tests.large_export.LargeExport.test_audio
+          fi
       - name: Run Vitest
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         shell: bash
@@ -105,6 +120,22 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: test "${{ needs.app-windows.result }}" = success
+
+  large-export:
+    name: 498-clip export (1080p30)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          python -m venv .venv
+          node desktop/python.mjs -m pip install -r requirements.txt
+      - run: node desktop/python.mjs -m unittest -v tests.large_export.LargeExport.test_1080p
 
   whisper:
     name: ${{ matrix.os == 'macos-latest' && 'whisper' || format('whisper ({0})', matrix.os) }}
