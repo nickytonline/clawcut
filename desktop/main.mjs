@@ -51,6 +51,7 @@ import {
   projectSchema,
   videoEditIntent,
   inspectClipIntent,
+  findPausesIntent,
   transcriptSearch,
   visualRecipe,
   exportOptions,
@@ -86,6 +87,7 @@ import { inspectClip, inspectionSummary, inspectionContext } from "./clip-inspec
 import { openingRepair } from "./opening-hold.mjs";
 import { globalAssets, removeCopy } from "./global-assets.mjs";
 import { assetInsert } from "./asset-insert.mjs";
+import { PauseScanError, scanPauses } from "./review-cuts.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 import { inspectUpload, preparedImage, preparedMedia, writeUpload } from "./editor-uploads.mjs";
@@ -120,7 +122,21 @@ const bridge = editorBridge(
   (message) => win.webContents.send("editor-call", message),
   (s, data, signal, extension) => inspectUpload(s, data, signal, extension, worker, inside),
   web,
+  (s, p, clipId, signal) => runPauseScan(s, p, clipId, 0, randomUUID(), signal),
 );
+async function runPauseScan(s, project, selected, at, request, signal) {
+  const controller = new AbortController();
+  const jobs = sessionJobs(s);
+  if (!jobs.begin("PREVIEW", { controller, request })) {
+    throw new PauseScanError("Finish the current agent request or preview, then retry.");
+  }
+  try {
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    return await scanPauses(project, selected, at, (job) => worker(s, job, combined));
+  } finally {
+    jobs.send({ type: "RENDERED" });
+  }
+}
 let stopMcp;
 let speechStore;
 const updates = transcriptUpdates(() => session);
@@ -1489,6 +1505,9 @@ async function request(event, action, data) {
       await replace(file, JSON.stringify(enabled) + "\n");
       return enabled;
     }
+    case "cancelPauseScan":
+      sessionJobs(s).send({ type: "CANCEL_PREVIEW", request: z.uuid().parse(data.request) });
+      return;
     case "dismissClipEdit":
       sessionJobs(s).send({ type: "CANCEL_PREVIEW", request: data.request });
       if (s.mcpPreview?.request === data.request) {
@@ -1799,6 +1818,11 @@ async function request(event, action, data) {
       return;
   }
   const p = projectSchema.parse(data.project);
+  if (action === "reviewPauses") {
+    const selected = assetSchema.shape.id.optional().parse(data.selected);
+    const at = z.int().nonnegative().parse(data.at);
+    return runPauseScan(s, p, selected, at, z.uuid().parse(data.request));
+  }
   if (action === "audioStreams") {
     return audioStreams(s, p, data.input, worker);
   }
@@ -1994,6 +2018,42 @@ async function request(event, action, data) {
           durationMs: Math.round(performance.now() - started),
         });
         return { answer, edits: [], speechFrame: frame };
+      }
+      if (!referenceId && !activeSkill && findPausesIntent(message)) {
+        jobs.send({ type: "LABEL", label: "Finding pauses locally" });
+        const cuts = await scanPauses(p, selected, at, (job) => worker(s, job, controller.signal));
+        controller.signal.throwIfAborted();
+        const count = cuts.ranges.length;
+        const answer = count
+          ? "Found " +
+            count +
+            (count === 1 ? " pause." : " pauses.") +
+            " Keep any pauses you want, then apply the rest."
+          : "No pauses of at least half a second inside this clip.";
+        const review = count
+          ? {
+              request,
+              outcome: "unapplied",
+              changes: [{ clipId: cuts.clipId, description: "Review pauses in one recording" }],
+            }
+          : undefined;
+        await updateMessages(
+          s,
+          (history) => [
+            ...history.slice(-99),
+            {
+              chatId: chat,
+              completedAt: new Date().toISOString(),
+              question: message,
+              model: "Local pause scan",
+              answer,
+              review,
+            },
+          ],
+          controller.signal,
+        );
+        controller.signal.throwIfAborted();
+        return { answer, edits: [], cuts: count ? cuts : undefined };
       }
       const literal = transcriptSearch(message);
       if (literal) {

@@ -70,6 +70,7 @@ const connection = createMachine(
       },
       destination: formSlot("destination"),
       format: formSlot("format"),
+      cuts: formSlot("cuts"),
     },
   },
   {
@@ -113,6 +114,17 @@ export function editorClient() {
     answer: (modern, id, revision, call) =>
       modern &&
       consume({ type: "ANSWER", slot: "destination", id, revision, args: JSON.stringify(call) }),
+    promptCuts(revision, call, batch) {
+      const pending = { ...form(revision, call), batch };
+      actor.send({ type: "WAIT", slot: "cuts", form: pending });
+      return pending.id;
+    },
+    takeCuts(id, revision, call) {
+      const batch = actor.getSnapshot().context.cuts?.batch;
+      return consume({ type: "ANSWER", slot: "cuts", id, revision, args: JSON.stringify(call) })
+        ? batch
+        : undefined;
+    },
     formatTimeLeft(id) {
       const pending = actor.getSnapshot().context.format;
       return pending?.id === id ? Math.max(0, pending.expires - Date.now()) : 0;

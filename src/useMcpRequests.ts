@@ -1,4 +1,6 @@
 import { currentAppearance, setAppearance } from "./appearance";
+import type { RefObject } from "react";
+import type { CutControls } from "./editor-tools";
 import type { VideoFormat } from "./video-export";
 import type { Playhead } from "./TimelinePreview";
 import type { ActorRefFrom } from "xstate";
@@ -8,7 +10,8 @@ import { useEditorMcpBridge } from "./useEditorMcpBridge";
 import type { mcpReview, Review } from "./mcp-review";
 import { prepareMcpReview } from "./prepareMcpReview";
 import { projectSchema, applyRenderedClip, assetSchema } from "./model";
-import type { Project, EditorAction, ExportOptions, ExportResolution } from "./model";
+import { cutProject } from "./cut-review";
+import type { PauseReview, Project, EditorAction, ExportOptions, ExportResolution } from "./model";
 
 export type McpEditor = {
   session: string;
@@ -16,6 +19,8 @@ export type McpEditor = {
   project: Project;
   clock: Playhead;
   selected?: string;
+  cutControls?: RefObject<CutControls | null>;
+  reviewCuts?: (clipId: string, prepared?: PauseReview) => void;
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
@@ -164,6 +169,7 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
       project,
       at: clock.getState(),
       selected,
+      cutReview: editor.cutControls?.current?.status,
       direct: actor.getSnapshot().context.mode !== "review",
       unsaved,
       theme: currentAppearance(),
@@ -178,6 +184,52 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
         return;
       }
       try {
+        if (call.name === "control_cut_review") {
+          const controls = editor.cutControls?.current;
+          if (!controls) {
+            respond({ status: "review_changed" });
+            return;
+          }
+          const result = controls.control(call.arguments);
+          send({ type: "DIRECT" });
+          void afterCommit().then(() => {
+            send({ type: "DONE" });
+            respond(result);
+          });
+          return;
+        }
+        if (call.name === "review_cuts") {
+          const { clipId } = call.arguments;
+          const clip = project.clips.find((c) => c.id === clipId && c.track === "video");
+          if (
+            !editor.reviewCuts ||
+            !clip ||
+            !project.assets.some((a) => a.id === clip.asset && a.kind === "video")
+          ) {
+            respond({ error: true });
+            return;
+          }
+          const { prepared } = call;
+          if (prepared && prepared.cuts.clipId !== clipId) {
+            respond({ error: true });
+            return;
+          }
+          const applyBatch = prepared?.choice === "apply";
+          if (applyBatch) {
+            if (!edit(cutProject(project, clipId, prepared.cuts.ranges))) {
+              respond({ error: true });
+              return;
+            }
+          } else {
+            editor.reviewCuts(clipId, prepared?.cuts);
+          }
+          send({ type: "DIRECT" });
+          void afterCommit().then(() => {
+            send({ type: "DONE" });
+            respond({ status: applyBatch ? "applied" : "pending_review" });
+          });
+          return;
+        }
         if (call.name === "open_project" || call.name === "create_project") {
           if (unsaved) {
             respond({ error: "unsaved" });

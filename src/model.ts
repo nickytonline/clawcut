@@ -768,6 +768,7 @@ export const editorAction = z
       "transcript",
       "clip",
       "shortcuts",
+      "timelineCuts",
       "agentSettings",
       "projectSettings",
     ]),
@@ -793,7 +794,33 @@ export function validAction(p: Project, command: EditorAction) {
   }
   return true;
 }
+// Literal local commands use the same analysis as the timeline's Find pauses button.
+export const findPausesIntent = (text: string) =>
+  /^(?:please )?(?:review|remove|find|cut(?: out)?) (?:all |the |all the )?(?:pauses|internal pauses|silent gaps|interior pauses)(?: (?:in|from) (?:this clip|the selected clip|this video|my video|the video clip at the playhead))?[.!]?$/i.test(
+    text.trim(),
+  );
+
+// Manual scans and pending suggestions must resolve the same recording, even
+// when the editor has selected its linked audio or only set the playhead.
+export function pauseTarget(
+  clips: ReturnType<typeof compile>["clips"],
+  selected: string | undefined,
+  at: number,
+) {
+  const target = selected
+    ? clips.find((c) => c.id === selected)
+    : clips.find((c) => c.track === "video" && c.start <= at && at < c.start + c.frames);
+  return target?.linkedTo ? clips.find((c) => c.id === target.linkedTo) : target;
+}
+
+export const pauseReview = z.strictObject({
+  clipId: id,
+  ranges: z.array(z.strictObject({ start: frame, end: frame })).max(43_200),
+});
+export type PauseReview = z.infer<typeof pauseReview>;
+
 export const editorReply = proposalReply.extend({
+  cuts: pauseReview.optional(),
   extraction: extraction.optional(),
   globalAsset: z
     .strictObject({

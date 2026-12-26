@@ -413,7 +413,13 @@ function EditDetails({
       {(call.name === "propose_edits" ? call.arguments.edits : [call.arguments]).map((item, i) => (
         <li key={request + ":" + i} className="rounded border border-(--line) p-2">
           <strong>
-            {"op" in item ? (item.op === "card" ? "Add title card" : item.op) : item.action}
+            {"op" in item
+              ? item.op === "card"
+                ? "Add title card"
+                : item.op
+              : item.action === "timelineCuts"
+                ? "Review timeline cuts"
+                : item.action}
           </strong>
           {"op" in item && item.op === "card" && (
             <p>

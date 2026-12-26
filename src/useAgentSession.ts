@@ -28,11 +28,20 @@ async function ask({ input, historyRevision }: Question) {
   if ("cancelled" in response) {
     return null;
   }
-  const { edits, extraction, image, globalAsset, animation, composition, command, web } = response;
+  const { edits, cuts, extraction, image, globalAsset, animation, composition, command, web } =
+    response;
   const proposal =
-    edits.length || extraction || image || globalAsset || animation || composition || command
+    edits.length ||
+    cuts ||
+    extraction ||
+    image ||
+    globalAsset ||
+    animation ||
+    composition ||
+    command
       ? {
           revision: input.revision,
+          cuts,
           extraction,
           command,
           image,

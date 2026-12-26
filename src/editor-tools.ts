@@ -24,7 +24,7 @@ export const editorTools = {
   },
   request_action: {
     description:
-      "Ask the editor to run a UI command after confirmation. Seek uses a frame. Select uses a clip ID. Import opens the native file picker. Cannot switch projects or approve proposals.",
+      "Ask the editor to run a UI command after confirmation. Seek uses a frame. Select uses a clip ID. Use timelineCuts to review existing video splits and trims without scanning for pauses. Import opens the native file picker. Cannot switch projects or approve proposals.",
     input: editorAction,
   },
 };
@@ -119,6 +119,53 @@ export const videoProgram = z.strictObject({ script: z.string().trim().min(1).ma
 export const proposeComposition = z.strictObject({
   name: z.literal("propose_composition"),
   arguments: mediaComposition,
+});
+// Playback and inspection do not confer permission to change the project.
+export const cutReviewStatus = z.strictObject({
+  batchId: z.uuid(),
+  clipId: extraction.shape.clipIds.element,
+  count: z.int().positive(),
+  current: z.int().positive(),
+  included: z.int().nonnegative(),
+  removedFrames: z.int().nonnegative(),
+  withinLimit: z.boolean(),
+});
+export const controlCutReview = z.strictObject({
+  name: z.literal("control_cut_review"),
+  arguments: z
+    .strictObject({
+      batchId: z.uuid(),
+      action: z.enum(["inspect", "play", "apply"]),
+      cut: z.int().positive().optional(),
+      mode: z.enum(["Proposed", "Original", "Removed only"]).optional(),
+    })
+    .refine(
+      ({ action, cut, mode }) =>
+        (action === "apply" ? cut === undefined : cut !== undefined) &&
+        (action === "play" || mode === undefined),
+    ),
+});
+export const cutResult = z.union([
+  z.strictObject({ status: z.enum(["applied", "review_changed"]) }),
+  z.strictObject({
+    status: z.enum(["inspected", "playing"]),
+    cut: z.int().positive(),
+    start: z.int().nonnegative(),
+    end: z.int().positive(),
+    decision: z.enum(["Keep", "Shorten", "Cut", "undecided"]),
+    included: z.boolean(),
+  }),
+]);
+export type CutControls = {
+  requestClose: () => void;
+  status: z.infer<typeof cutReviewStatus> | undefined;
+  control: (
+    input: z.infer<typeof controlCutReview>["arguments"],
+  ) => z.infer<typeof cutResult> | { error: "busy" };
+};
+export const reviewCuts = z.strictObject({
+  name: z.literal("review_cuts"),
+  arguments: z.strictObject({ clipId: extraction.shape.clipIds.element }),
 });
 export const proposeClipEdit = z.strictObject({
   name: z.literal("propose_clip_edit"),

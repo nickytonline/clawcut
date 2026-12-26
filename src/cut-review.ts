@@ -1,0 +1,505 @@
+import { assign, setup, or, stateIn, and } from "xstate";
+import { compile, fps, shiftedHold, uid } from "./model";
+import type { PauseReview, Project } from "./model";
+
+export type Range = PauseReview["ranges"][number];
+export type Mode = "Proposed" | "Original" | "Removed only";
+type Decision = "Cut" | "Keep" | "Shorten";
+type Choice = { included: boolean; shorten: boolean };
+type Choices = Array<Choice | undefined>;
+export function decisionFor(choice?: Choice): Decision | undefined {
+  if (!choice) {
+    return undefined;
+  }
+  return !choice.included ? "Keep" : choice.shorten ? "Shorten" : "Cut";
+}
+type Join = { key: string; skipped: number; blocked?: boolean };
+type ReviewInput =
+  | { count: number }
+  | { timeline: Array<Join>; reviewed: ReadonlySet<string>; resume?: string; longest?: boolean };
+type Context = {
+  batchId: string;
+  timeline?: Array<Join & { position: number }>;
+  longest: boolean;
+  reviewed: ReadonlySet<string>;
+  count: number;
+  index: number;
+  mode: Mode;
+  choices: Choices;
+  previous?: Choices;
+  auto: boolean;
+  playback: number;
+};
+type Event =
+  | { type: "GO"; index: number; mode?: Mode }
+  | { type: "SELECT"; index: number; included: boolean }
+  | { type: "SELECT_ALL"; included: boolean }
+  | { type: "FIT"; ranges: Array<Range>; limit: number }
+  | { type: "RESTORE_SELECTION" }
+  | { type: "MODE"; mode: Mode }
+  | { type: "DECIDE"; choice: Decision; index?: number }
+  | { type: "STOP"; playback: number; ended: boolean }
+  | { type: "MARK" | "MARK_NEXT" | "NEXT_UNREVIEWED" | "ORDER" }
+  | { type: "RESTORE_FOOTAGE"; key: string }
+  | { type: "REQUEST_CLOSE" | "KEEP_REVIEWING" | "LEAVE" }
+  | { type: "TOGGLE" | "ALL" | "AUTO" | "REPLAY" };
+
+function nextUnreviewed({ timeline, index, reviewed }: Context) {
+  if (timeline) {
+    for (let step = 1; step < timeline.length; step++) {
+      const next = (index + step) % timeline.length;
+      if (!reviewed.has(timeline[next].key)) {
+        return next;
+      }
+    }
+  }
+  return -1;
+}
+
+function orderJoins<T extends Join>(cuts: Array<T>, longest: boolean) {
+  return longest ? cuts.toSorted((a, b) => b.skipped - a.skipped) : cuts;
+}
+
+function replayable(cut?: Join) {
+  return !!cut && cut.skipped > 0 && !cut.blocked;
+}
+
+function canCompare({ timeline }: Context, index: number, mode?: Mode) {
+  return (
+    !timeline ||
+    !mode ||
+    mode === "Proposed" ||
+    (mode === "Original" && replayable(timeline[index])) ||
+    (mode === "Removed only" && timeline[index]?.skipped > 0)
+  );
+}
+
+function changedSelection(context: Context) {
+  return { batchId: uid(), playback: context.playback + 1, mode: "Proposed" as const };
+}
+
+// A completed example can advance, but comparing the original always waits.
+// A new playback ID discards callbacks from a previous example or comparison.
+export const cutReview = setup({
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
+  types: {} as {
+    input: ReviewInput;
+    context: Context;
+    events: Event;
+  },
+  guards: {
+    stableTarget: or([
+      ({ context }) => !context.auto,
+      stateIn({ transport: "paused" }),
+      stateIn({ transport: "finished" }),
+    ]),
+  },
+  actions: {
+    leave: () => {},
+    saveProgress: () => {},
+    restoreFootage: () => {},
+    mark: assign({
+      reviewed: ({ context, event }) => {
+        const key = context.timeline?.[context.index].key;
+        const marked = new Set(context.reviewed);
+        if (key) {
+          if (event.type === "MARK" && marked.has(key)) {
+            marked.delete(key);
+          } else {
+            marked.add(key);
+          }
+        }
+        return marked;
+      },
+    }),
+    restart: assign({ playback: ({ context }) => context.playback + 1 }),
+    toggleAuto: assign({ auto: ({ context }) => !context.auto }),
+  },
+}).createMachine({
+  initial: "transport",
+  context: ({ input }) => {
+    const longest = "timeline" in input && !!input.longest;
+    const timeline =
+      "timeline" in input
+        ? orderJoins(
+            input.timeline.map(({ key, skipped, blocked }, position) => ({
+              key,
+              skipped,
+              blocked,
+              position,
+            })),
+            longest,
+          )
+        : undefined;
+    const resume =
+      "timeline" in input ? (timeline?.findIndex((c) => c.key === input.resume) ?? -1) : -1;
+    const reviewed = new Set<string>();
+    if ("timeline" in input) {
+      for (const { key } of input.timeline) {
+        if (input.reviewed.has(key)) {
+          reviewed.add(key);
+        }
+      }
+    }
+    const count = "count" in input ? input.count : input.timeline.length;
+    return {
+      batchId: uid(),
+      count,
+      timeline,
+      longest,
+      reviewed,
+      index:
+        resume >= 0
+          ? resume
+          : timeline
+            ? Math.max(
+                0,
+                timeline.findIndex((c) => !reviewed.has(c.key)),
+              )
+            : 0,
+      choices: Array.from({ length: count }, () => undefined),
+      mode: "Proposed",
+      auto: false,
+      playback: 0,
+    };
+  },
+  states: {
+    confirmingExit: {
+      // Invalidate any MCP approval in flight, even if the editor stays open.
+      entry: assign({ batchId: () => uid() }),
+      on: {
+        KEEP_REVIEWING: { target: "transport.paused", actions: "restart" },
+        LEAVE: { target: "closed", actions: "leave" },
+      },
+    },
+    closed: { type: "final" },
+    transport: {
+      initial: "paused",
+      on: {
+        REQUEST_CLOSE: { guard: ({ context }) => !context.timeline, target: "confirmingExit" },
+        MARK: {
+          guard: and(["stableTarget", ({ context }) => !!context.timeline?.[context.index]]),
+          actions: ["mark", "saveProgress"],
+        },
+        MARK_NEXT: {
+          guard: and(["stableTarget", ({ context }) => nextUnreviewed(context) >= 0]),
+          target: ".playing",
+          actions: [
+            "mark",
+            "saveProgress",
+            assign({
+              index: ({ context }) => nextUnreviewed(context),
+              mode: "Proposed",
+              auto: false,
+            }),
+            "restart",
+          ],
+        },
+        RESTORE_FOOTAGE: {
+          guard: and([
+            "stableTarget",
+            ({ context, event }) => {
+              const cut = context.timeline?.[context.index];
+              return !!cut && cut.key === event.key && replayable(cut);
+            },
+          ]),
+          actions: "restoreFootage",
+        },
+        ORDER: {
+          guard: ({ context }) => !!context.timeline,
+          target: ".paused",
+          actions: [
+            assign(({ context }) => {
+              const longest = !context.longest;
+              const current = context.timeline?.[context.index];
+              const timeline = longest
+                ? orderJoins(context.timeline ?? [], true)
+                : (context.timeline ?? []).toSorted((a, b) => a.position - b.position);
+              const index = longest
+                ? timeline.findIndex((c) => !context.reviewed.has(c.key))
+                : timeline.findIndex((c) => c.key === current?.key);
+              return {
+                longest,
+                timeline,
+                index: Math.max(0, index),
+                mode: "Proposed" as const,
+                auto: false,
+              };
+            }),
+            "restart",
+          ],
+        },
+        NEXT_UNREVIEWED: {
+          guard: ({ context }) => nextUnreviewed(context) >= 0,
+          target: ".playing",
+          actions: [
+            assign({ index: ({ context }) => nextUnreviewed(context), mode: "Proposed" }),
+            "restart",
+          ],
+        },
+        ALL: {
+          target: ".playing",
+          actions: [assign({ index: 0, auto: true, mode: "Proposed" }), "restart"],
+        },
+        FIT: {
+          guard: ({ context, event }) =>
+            !context.timeline &&
+            event.ranges.length === context.count &&
+            Number.isInteger(event.limit) &&
+            event.limit > 0 &&
+            event.limit < chosenRanges(event.ranges, context).length,
+          target: ".paused",
+          actions: assign(({ context, event }) => {
+            const ranked = event.ranges
+              .flatMap((range, i) => {
+                const decision = decisionFor(context.choices[i]);
+                if (decision === "Keep") {
+                  return [];
+                }
+                const { start, end } = adjusted(range, decision);
+                return [{ i, frames: end - start }];
+              })
+              .sort((a, b) => b.frames - a.frames);
+            const checked = new Set(ranked.slice(0, event.limit).map(({ i }) => i));
+            return {
+              ...changedSelection(context),
+              previous: context.choices,
+              choices: context.choices.map((c, i) => ({
+                included: checked.has(i),
+                shorten: !!c?.shorten,
+              })),
+            };
+          }),
+        },
+        SELECT: {
+          target: ".paused",
+          guard: ({ context, event }) =>
+            !context.timeline &&
+            Number.isInteger(event.index) &&
+            event.index >= 0 &&
+            event.index < context.count,
+          actions: assign(({ context, event }) => ({
+            ...changedSelection(context),
+            choices: context.choices.with(event.index, {
+              included: event.included,
+              shorten: !!context.choices[event.index]?.shorten,
+            }),
+          })),
+        },
+        SELECT_ALL: {
+          target: ".paused",
+          guard: ({ context }) => !context.timeline,
+          actions: assign(({ context, event }) => ({
+            ...changedSelection(context),
+            previous: context.previous ?? context.choices,
+            choices: context.choices.map((choice) => ({
+              included: event.included,
+              shorten: !!choice?.shorten,
+            })),
+          })),
+        },
+        RESTORE_SELECTION: {
+          target: ".paused",
+          guard: ({ context }) => !!context.previous,
+          actions: assign(({ context }) => ({
+            ...changedSelection(context),
+            choices: context.previous ?? context.choices,
+            previous: undefined,
+          })),
+        },
+        GO: {
+          guard: ({ context, event }) =>
+            Number.isInteger(event.index) &&
+            event.index >= 0 &&
+            event.index < context.count &&
+            canCompare(context, event.index, event.mode),
+          target: ".playing",
+          actions: [
+            assign(({ context, event }) => ({
+              index: event.index,
+              mode:
+                event.mode ??
+                (context.timeline || context.mode === "Original" ? "Proposed" : context.mode),
+              auto: event.mode ? false : context.auto,
+            })),
+            "restart",
+          ],
+        },
+        MODE: {
+          guard: ({ context, event }) => canCompare(context, context.index, event.mode),
+          target: ".playing",
+          actions: [assign({ mode: ({ event }) => event.mode }), "restart"],
+        },
+        DECIDE: {
+          guard: ({ context, event }) =>
+            !context.timeline &&
+            (event.index === undefined ||
+              (Number.isInteger(event.index) && event.index >= 0 && event.index < context.count)),
+          target: ".playing",
+          actions: [
+            assign(({ context, event }) => ({
+              batchId: uid(),
+              index: event.index ?? context.index,
+              choices: context.choices.with(event.index ?? context.index, {
+                included: event.choice !== "Keep",
+                shorten:
+                  event.choice === "Keep"
+                    ? !!context.choices[event.index ?? context.index]?.shorten
+                    : event.choice === "Shorten",
+              }),
+              mode: event.choice === "Keep" ? ("Original" as const) : ("Proposed" as const),
+            })),
+            "restart",
+          ],
+        },
+        AUTO: { actions: "toggleAuto" },
+        REPLAY: { target: ".playing", actions: "restart" },
+      },
+      states: {
+        playing: {
+          on: {
+            TOGGLE: "paused",
+            STOP: [
+              {
+                guard: ({ context, event }) =>
+                  event.playback === context.playback &&
+                  event.ended &&
+                  context.auto &&
+                  context.mode !== "Original" &&
+                  context.index + 1 < context.count,
+                target: "between",
+              },
+              {
+                guard: ({ context, event }) => event.playback === context.playback && event.ended,
+                target: "finished",
+              },
+              {
+                guard: ({ context, event }) => event.playback === context.playback,
+                target: "paused",
+              },
+            ],
+          },
+        },
+        paused: { on: { TOGGLE: "playing" } },
+        finished: { on: { TOGGLE: { target: "playing", actions: "restart" } } },
+        between: {
+          on: { TOGGLE: "finished", AUTO: { target: "finished", actions: "toggleAuto" } },
+          after: {
+            700: {
+              target: "playing",
+              actions: [
+                assign({
+                  index: ({ context }) => context.index + 1,
+                  mode: ({ context }) => (context.timeline ? "Proposed" : context.mode),
+                }),
+                "restart",
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
+});
+
+export function adjusted(range: Range, choice?: Decision): Range {
+  // The scan already leaves three frames at each end. Leave three more per
+  // side for a gentler join without widening the proposed removal.
+  return choice === "Shorten" ? { start: range.start + 3, end: range.end - 3 } : range;
+}
+
+export function chosenRanges(ranges: Array<Range>, { choices }: Pick<Context, "choices">) {
+  return ranges.flatMap((range, index) => {
+    const choice = decisionFor(choices[index]);
+    return choice === "Keep" ? [] : [adjusted(range, choice)];
+  });
+}
+
+// Split only the affected recording and its linked audio. Work in original
+// clip coordinates throughout so earlier cuts cannot shift a later decision.
+export function cutProject(p: Project, clipId: string, ranges: Array<Range>) {
+  const video = p.clips.find((clip) => clip.id === clipId && clip.track === "video");
+  if (!video || !p.assets.some((a) => a.id === video.asset && a.kind === "video")) {
+    throw Error("Select a recording to review.");
+  }
+  if (video.fade) {
+    throw Error("Turn off the video fade before reviewing pauses.");
+  }
+  const parts: Array<{ from: number; frames: number }> = [];
+  let from = 0;
+  for (const { start, end } of ranges) {
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start <= from ||
+      end <= start ||
+      end >= video.frames
+    ) {
+      throw Error("These cuts no longer fit the recording.");
+    }
+    parts.push({ from, frames: start - from });
+    from = end;
+  }
+  parts.push({ from, frames: video.frames - from });
+  const ids = parts.map((_, i) => (i ? uid() : clipId));
+  const clips = p.clips.flatMap((c) => {
+    if (c.id !== clipId && c.linkedTo !== clipId) {
+      return [c];
+    }
+    return parts.map(({ from, frames }, i) => ({
+      ...c,
+      id: c.linkedTo ? (i ? uid() : c.id) : ids[i],
+      linkedTo: c.linkedTo ? ids[i] : undefined,
+      offset: c.offset + from,
+      frames,
+      openingHold: shiftedHold(c, from),
+    }));
+  });
+  return { ...p, clips };
+}
+
+// Preview the same selection Apply will use. A kept pause stays in the
+// preview, and earlier cuts shift both the join and its surrounding audio.
+export function cutExample(
+  p: Project,
+  clipId: string,
+  range: Range,
+  mode: Mode,
+  included: Array<Range> = [range],
+) {
+  const original = compile(p);
+  const clip = original.clips.find((c) => c.id === clipId);
+  if (!clip) {
+    throw Error("Missing recording.");
+  }
+  const proposed = mode === "Proposed";
+  const plan = proposed && included.length ? compile(cutProject(p, clipId, included)) : original;
+  const shift = proposed
+    ? included.reduce((total, r) => (r.end <= range.start ? total + r.end - r.start : total), 0)
+    : 0;
+  const join = clip.start + range.start - shift;
+  const removed = proposed && included.some((r) => r.start === range.start && r.end === range.end);
+  const end = removed ? join : join + range.end - range.start;
+  const context = mode === "Removed only" ? 0 : 2 * fps;
+  return previewWindow(plan, join, end, context);
+}
+
+export function previewWindow(
+  plan: ReturnType<typeof compile>,
+  join: number,
+  end = join,
+  context = 2 * fps,
+) {
+  const start = Math.max(0, join - context);
+  const duration = Math.min(plan.duration, end + context);
+  return {
+    start,
+    join,
+    end,
+    plan: {
+      ...plan,
+      duration,
+      clips: plan.clips.filter((c) => c.start < duration && c.start + c.frames > start),
+    },
+  };
+}

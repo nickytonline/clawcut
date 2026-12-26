@@ -11,6 +11,7 @@ import {
   visualRecipe,
   videoEditIntent,
   inspectClipIntent,
+  findPausesIntent,
   transcriptSearch,
   context,
   animationIntent,
@@ -60,6 +61,8 @@ export type AgentProps = {
   dismissed: (request: string) => void;
   review: AgentReview;
   togglePreview: () => void;
+  reviewCuts?: () => void;
+  reviewTimelineCuts?: { open: () => void; reason?: never } | { reason: string; open?: never };
   pausePlayback: () => void;
   save: () => void;
 };
@@ -118,10 +121,30 @@ function requestRoute(
     !inspecting &&
     webIntent(question);
   const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
+  const plain = !reference && !explicit && !activeSkill;
+  const findPauses = plain && findPausesIntent(question);
+  const timelineCuts =
+    plain && /^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$/i.test(question);
   const localOnly =
-    !!search || !!extracting || (!!web && !webChoice) || inspecting || !!activeSkill?.recipe;
+    timelineCuts ||
+    findPauses ||
+    !!search ||
+    !!extracting ||
+    (!!web && !webChoice) ||
+    inspecting ||
+    !!activeSkill?.recipe;
   const customEdit = !search && !web && videoEditIntent(question);
-  return { search, extracting, inspecting, web, webChoice, localOnly, customEdit };
+  return {
+    timelineCuts,
+    findPauses,
+    search,
+    extracting,
+    inspecting,
+    web,
+    webChoice,
+    localOnly,
+    customEdit,
+  };
 }
 
 function useRequestContext(
@@ -463,6 +486,19 @@ export function useAgentChat(panel: AgentProps) {
       return;
     }
     if (!text.trim() || waiting) {
+      return;
+    }
+    if (intent.timelineCuts) {
+      if (panel.reviewTimelineCuts?.open) {
+        setError("");
+        changeDraft("");
+        panel.reviewTimelineCuts.open();
+      } else {
+        setError(
+          panel.reviewTimelineCuts?.reason ??
+            "No timeline cuts to review. Split or trim a video first, or ask to find pauses.",
+        );
+      }
       return;
     }
     if (!localOnly && remote && !directSend && !(confirmed && confirming)) {
