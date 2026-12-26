@@ -1,3 +1,4 @@
+import { siteEndpoint, verifySiteAddress } from "./site-access.mjs";
 import { publicDestinations } from "./public-destinations.mjs";
 import { openShellEndpoint, agentImage } from "./openshell-config.mjs";
 import { watchDenials } from "./project-log.mjs";
@@ -64,7 +65,7 @@ export function verifyNetworkPolicy(stdout, text) {
     rule.name ??= name;
   }
   if (!isDeepStrictEqual(policy.network_policies, expected)) {
-    throw Error("OpenShell did not apply the project's public-only network policy.");
+    throw Error("OpenShell did not apply the requested network policy.");
   }
 }
 
@@ -156,25 +157,27 @@ export function startSandbox(cli, config, port, log, domains = []) {
       await withPolicyFile(text, createWithPolicy);
       return text;
     });
-    return creation.then(async (text) => {
-      const { stdout } = await run(
-        cli,
-        ["--gateway-endpoint", endpoint, "policy", "get", name, "--full", "-o", "json"],
-        { ...options, timeout: 15_000, signal },
+    return creation.then(verifyPolicy);
+  }
+
+  async function verifyPolicy(text) {
+    const { stdout } = await run(
+      cli,
+      ["--gateway-endpoint", endpoint, "policy", "get", name, "--full", "-o", "json"],
+      { ...options, timeout: 15_000, signal },
+    );
+    try {
+      verifyNetworkPolicy(stdout, text);
+    } catch (error) {
+      log?.record(
+        "OpenShell",
+        "network.policy",
+        "Could not verify network access. Check the gateway policy.",
+        { sandbox: name },
+        "error",
       );
-      try {
-        verifyNetworkPolicy(stdout, text);
-      } catch (error) {
-        log?.record(
-          "OpenShell",
-          "network.policy",
-          "Could not verify public-only network access. Check the gateway policy.",
-          { sandbox: name },
-          "error",
-        );
-        throw error;
-      }
-    });
+      throw error;
+    }
   }
 
   async function cleanup() {
@@ -278,6 +281,49 @@ export function startSandbox(cli, config, port, log, domains = []) {
     input: { config, port, controller, ready, recordProbe },
   }).start();
   const closed = toPromise(actor);
+  // Do not interrupt a submitted policy change on request cancellation. A
+  // timed-out CLI may already have changed the gateway. Retire that sandbox
+  // before returning if an update or a revocation cannot be confirmed.
+  async function changePolicy(update) {
+    try {
+      signal.throwIfAborted();
+      await update((command, ...flags) =>
+        run(
+          cli,
+          [
+            "--gateway-endpoint",
+            endpoint,
+            "policy",
+            command,
+            name,
+            ...flags,
+            "--wait",
+            "--timeout",
+            "20",
+          ],
+          { ...options, timeout: 25_000, signal },
+        ),
+      );
+    } catch {
+      log?.record(
+        "OpenShell",
+        "network.policy",
+        "Policy update failed. Closing the sandbox.",
+        { sandbox: name },
+        "error",
+      );
+      actor.send({ type: "CLOSE" });
+      await closed;
+      throw Error("OpenShell could not confirm network permissions. The sandbox was closed.");
+    }
+  }
+
+  function replaceNetwork(text) {
+    return changePolicy(async (apply) => {
+      await withPolicyFile(text, (file) => apply("set", "--policy", file));
+      await verifyPolicy(text);
+    });
+  }
   function monitor(...args) {
     signal.throwIfAborted();
     if (!check) {
@@ -288,6 +334,38 @@ export function startSandbox(cli, config, port, log, domains = []) {
   return {
     signal,
     ready: ready.promise,
+    async site(events, url, asset, requestSignal, pin, project, grants) {
+      const { target, endpoint } = siteEndpoint(url, pin);
+      const original = await sandboxPolicy(project, grants);
+      // Replace, rather than union with the public policy. Overlapping
+      // wildcard rules must never inherit a private address or vice versa.
+      const rules = {
+        approved_site: { endpoints: [endpoint], binaries: [{ path: "/usr/local/bin/node" }] },
+      };
+      const text = (await sandboxPolicy([])).replace(
+        /^network_policies: \{\}$/m,
+        () => "network_policies: " + JSON.stringify(rules),
+      );
+      if (!text.includes("approved_site")) {
+        throw Error("Missing network policy template");
+      }
+      requestSignal.throwIfAborted();
+      await verifySiteAddress(pin.address);
+      requestSignal.throwIfAborted();
+      await replaceNetwork(text);
+      try {
+        requestSignal.throwIfAborted();
+        return await monitor(events, target.hostname, target, {
+          asset,
+          signal: requestSignal,
+          site: target.href,
+        });
+      } finally {
+        if (!signal.aborted) {
+          await replaceNetwork(original);
+        }
+      }
+    },
     setSkills(items) {
       // Send only the approved Markdown over the isolated bridge, never file
       // paths, scripts, untrusted YAML metadata or a project directory mount.

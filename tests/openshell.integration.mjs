@@ -15,6 +15,7 @@ import { agentImage } from "../desktop/openshell-config.mjs";
 import { imageToolName, networkToolName } from "../desktop/media-mcp.mjs";
 import { runEditorAgent } from "../desktop/agent-loop.mjs";
 import { projectWeb } from "../desktop/web.mjs";
+import { siteAccess } from "../desktop/site-access.mjs";
 import { saveNetwork } from "../desktop/project-network.mjs";
 import { projectLog } from "../desktop/project-log.mjs";
 import { context, empty } from "../out/model.js";
@@ -385,3 +386,89 @@ test(
     assert.deepEqual(await discovered(), builtins);
   },
 );
+
+test("public IP egress with an explicit site exception", { timeout: 180_000 }, async (t) => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "clawcut-site-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".clawcut"));
+  const user = path.join(root, "user");
+  const log = projectLog(randomUUID());
+  const docker = async (...args) =>
+    (await promisify(execFile)("docker", args, { timeout: 30_000 })).stdout.trim();
+  // Disposable HTTP fixture on the private bridge. No host port is published.
+  const id = await docker(
+    "run",
+    "--rm",
+    "--detach",
+    "--network",
+    "bridge",
+    "--entrypoint",
+    "/usr/local/bin/node",
+    agentImage,
+    "-e",
+    "require('http').createServer((req,res)=>{console.log(req.url);res.setHeader('Content-Type','image/png');res.end('fixture')}).listen(3000,'0.0.0.0');setTimeout(()=>process.exit(),200000)",
+  );
+  t.after(() => docker("stop", "--time", "1", id));
+  const ip = await docker(
+    "inspect",
+    "--format",
+    "{{.NetworkSettings.Networks.bridge.IPAddress}}",
+    id,
+  );
+  const href = "http://" + ip + ":3000/demo.png";
+  const network = await saveNetwork(root, user, [exact]);
+  const agent = createProjectAgent(root, log, network.domains);
+  t.after(() => agent.close());
+  while (agent.status() === "starting") await delay(100, undefined, { signal: t.signal });
+  assert.equal(agent.status(), "ready");
+  const s = { agent, network, log, root };
+  const sites = siteAccess(s);
+  t.after(() => sites.close());
+  const web = projectWeb(
+    () => s,
+    () => user,
+  );
+  const invoke = () =>
+    web(s, webIntent("Import web asset " + href), t.signal, log.request(), {
+      agent: true,
+      requested: href,
+    });
+  for (const choice of ["once", "deny"]) {
+    const result = invoke();
+    const completion = choice === "deny" ? assert.rejects(result, /Access denied/) : result;
+    while (!sites.prompt)
+      await Promise.race([
+        delay(50, undefined, { signal: t.signal }),
+        result.then(() => assert.fail("Missing prompt")),
+      ]);
+    assert.equal(sites.prompt.address, ip);
+    sites.decide({ id: "test", token: sites.prompt.token, choice });
+    const asset = await completion;
+    if (choice === "once") assert.equal(Buffer.from(asset.data, "base64").toString(), "fixture");
+  }
+  // Test revocation in the actual guest, independent of the desktop prompt.
+  const { stdout } = await promisify(execFile)(
+    await resolveOpenShell(root),
+    [
+      "--gateway-endpoint",
+      process.env.CLAWCUT_OPENSHELL_GATEWAY ?? "https://localhost:17670",
+      "sandbox",
+      "exec",
+      "-n",
+      log.openShell().sandbox,
+      "--no-tty",
+      "--no-login-shell",
+      "--timeout",
+      "12",
+      "--",
+      "/usr/local/bin/node",
+      "-e",
+      "fetch(process.argv[1],{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status)).catch(e=>console.log(e.name))",
+      href,
+    ],
+    { timeout: 20000 },
+  );
+  assert.match(stdout.trim(), /^(TypeError|403)$/);
+  assert.equal(await docker("logs", id), "/demo.png");
+  assert((await agent.web(log.request(), new URL("https://example.com/"), false, t.signal)).data);
+});

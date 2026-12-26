@@ -111,7 +111,7 @@ const entry = z.strictObject({
   url: z
     .string()
     .max(2048)
-    .url({ protocol: /^https$/ }),
+    .url({ protocol: /^https?$/ }),
   label: z.string().max(160),
   allowed: z.boolean(),
 });

@@ -1,3 +1,11 @@
+import {
+  verifySiteAddress,
+  resolveSite,
+  siteAccess,
+  siteEndpoint,
+  SiteError,
+} from "./site-access.mjs";
+import { siteOrigin } from "../out/sites.js";
 import { publicAddressRequired } from "./public-destinations.mjs";
 import { sessionJobs } from "./session-jobs.mjs";
 import { z } from "zod";
@@ -72,6 +80,23 @@ export function webTools(revision) {
   }));
 }
 
+function siteURL(raw, base) {
+  if (!raw || raw.length > 2048 || /[\\\p{Cc}]/u.test(raw)) {
+    return;
+  }
+  const url = URL.parse(raw, base);
+  if (!url || url.username || url.password || !siteOrigin.safeParse(url.origin).success) {
+    return;
+  }
+  url.hash = "";
+  if (url.href.length <= 2048) {
+    return url;
+  }
+}
+function sameSiteURL(raw, base) {
+  const target = siteURL(raw, base);
+  return target?.origin === base.origin ? target : undefined;
+}
 export function publicURL(raw, base) {
   if (!raw || raw.length > 2048 || /[\\\p{Cc}]/u.test(raw) || !URL.canParse(raw, base)) {
     return;
@@ -150,9 +175,10 @@ function webAsset(url, { data, type }) {
 }
 
 const clean = (s) => s.replaceAll(/[\p{Cc}\p{Cf}]/gu, " ").trim();
-export function pageResult(doc, url, domains, name) {
+export function pageResult(doc, url, domains, name, site) {
   const search = name === "web_search";
-  const base = publicURL(doc.base, url) ?? url;
+  const parse = site ? sameSiteURL : publicURL;
+  const base = parse(doc.base, url) ?? url;
   const links = [],
     assets = [],
     seen = new Set();
@@ -160,7 +186,7 @@ export function pageResult(doc, url, domains, name) {
     if (search && !item.result) {
       continue;
     }
-    let target = publicURL(item.href, base);
+    let target = parse(item.href, base);
     if (
       search &&
       (target?.hostname === "duckduckgo.com" || target?.hostname.endsWith(".duckduckgo.com")) &&
@@ -174,7 +200,7 @@ export function pageResult(doc, url, domains, name) {
     const row = {
       url: target.href,
       label: clean(item.label).slice(0, 160),
-      allowed: permits(domains, target.hostname),
+      allowed: !!site || permits(domains, target.hostname),
     };
     const kind = !search && (item.kind || mediaKind(target.pathname));
     if (kind && assets.length < 40) {
@@ -201,8 +227,8 @@ export function pageResult(doc, url, domains, name) {
 
 // The broker can only dispatch to the current project's isolated guest. Check
 // the local approval again on every hop, including apex-to-www redirects.
-export function projectWeb(active, userData, worker) {
-  return async (session, input, signal, events = session.log.request()) => {
+export function projectWeb(active, userData, worker, resolve, verify = verifySiteAddress) {
+  return async (session, input, signal, events = session.log.request(), turn) => {
     const parsed = webCall.safeParse(input);
     if (!parsed.success) {
       throw new WebError("Supply one HTTPS URL or a search query up to 300 characters.");
@@ -210,9 +236,18 @@ export function projectWeb(active, userData, worker) {
     const { name, arguments: args } = parsed.data;
     const search = name === "web_search";
     const asset = name === "import_web_asset";
-    let url = publicURL(
-      search ? "https://" + searchHost + "/html/?q=" + encodeURIComponent(args.query) : args.url,
-    );
+    // Only the built-in Agent may review a site named by the person in
+    // this turn. Never use the desktop resolver for search, MCP or a
+    // third-party redirect. Public connections still resolve in the proxy.
+    const direct =
+      turn?.agent && !turn.fetch && !search && turn.requested === args.url
+        ? siteURL(args.url)
+        : undefined;
+    let url =
+      direct ??
+      publicURL(
+        search ? "https://" + searchHost + "/html/?q=" + encodeURIComponent(args.query) : args.url,
+      );
     const agent = session.agent;
     const check = () => {
       signal.throwIfAborted();
@@ -239,7 +274,14 @@ export function projectWeb(active, userData, worker) {
         ) {
           throw new WebError("Review changed network permissions in Agent Settings → Network.");
         }
-        if (!permits(domains, url.hostname)) {
+        const site = direct?.origin === url.origin ? await resolveSite(url, resolve) : undefined;
+        check();
+        if (!site && !publicURL(url.href)) {
+          throw new WebError(
+            "Request blocked. Use a public HTTPS site or a private server on your network.",
+          );
+        }
+        if (!site && !permits(domains, url.hostname)) {
           events.record(
             "Broker",
             "tool.denied",
@@ -259,8 +301,28 @@ export function projectWeb(active, userData, worker) {
         events.record("Broker", "tool.called", "Requesting web content through OpenShell", {
           operation: name,
         });
-        const result = await agent.web(events, url, asset, signal);
+        let result;
+        if (site) {
+          siteEndpoint(url, site);
+          await verify(site.address);
+          check();
+          await siteAccess(session).authorize(url, site, {
+            signal,
+            userData: userData(),
+            check,
+            events,
+          });
+          check();
+          result = await agent.site(events, url, asset, signal, site, domains, []);
+        } else {
+          result = await agent.web(events, url, asset, signal);
+        }
         check();
+        if (site && (!result || result.error === "non-public")) {
+          throw new WebError(
+            "Request blocked. The sandbox must reach the approved address. Check the site name and port or try its LAN IP.",
+          );
+        }
         if (result?.error === "non-public") {
           throw new WebError(publicAddressRequired);
         }
@@ -275,7 +337,10 @@ export function projectWeb(active, userData, worker) {
           );
         }
         if (result.location) {
-          const next = publicURL(result.location, url);
+          const next = site ? sameSiteURL(result.location, url) : publicURL(result.location, url);
+          if (site && !next) {
+            throw new WebError("Redirect blocked. Ask to open the new site separately.");
+          }
           if (search && next?.hostname !== searchHost) {
             throw new WebError("The search provider redirected to another host. Search stopped.");
           }
@@ -303,11 +368,14 @@ export function projectWeb(active, userData, worker) {
           signal,
         );
         check();
-        return pageResult(doc, url, domains, name);
+        return pageResult(doc, url, domains, name, site);
       }
       throw new WebError("Too many redirects. Supply the final HTTPS address.");
     } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof SiteError) {
+        throw new WebError(error.message);
+      }
       if (error instanceof WebError) {
         throw error;
       }

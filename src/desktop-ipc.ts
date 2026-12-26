@@ -9,6 +9,7 @@ import type {
 } from "./device-settings";
 import type { profileStatus, setupStatus, Subscription } from "./subscription-sign-in";
 import type { CompositionPreview } from "./composition";
+import type { sitePrompt, siteDecision } from "./sites";
 import type { DomainRule } from "./domains";
 import type { proposeClipEdit, proposeComposition } from "./editor-tools";
 import type { nativeSnapshot, privateText, snapshot } from "./log-contract";
@@ -40,6 +41,8 @@ type ProjectSettings = {
   folder: string;
   globalAssetsDirectory: string;
   domains: Array<DomainRule>;
+  sites?: Array<string>;
+  temporarySites?: Array<string>;
   approved: boolean;
 };
 export type SkillChange =
@@ -103,7 +106,12 @@ export type DesktopCommands = {
   dirty: Command<Session & { value: boolean }, void>;
   reload: Command<Session, Project>;
   projectSettings: Command<Session, ProjectSettings>;
-  saveProjectSettings: Command<Session & { domains: Array<DomainRule> }, ProjectSettings>;
+  saveProjectSettings: Command<
+    Session & { domains: Array<DomainRule>; sites?: Array<string> },
+    ProjectSettings
+  >;
+  decideSite: Command<z.infer<typeof siteDecision>, void>;
+  revokeSite: Command<Session & { origin: string }, ProjectSettings>;
   allowDomain: Command<Session & { rule: DomainRule }, "applied" | "already_allowed">;
   mediaNameSharing: Command<Session, boolean>;
   setMediaNameSharing: Command<Session & { enabled: boolean }, boolean>;
@@ -142,7 +150,7 @@ export type DesktopCommands = {
     | "thinking"
     | "unavailable"
     | "restarting"
-    | { request: string; label: string }
+    | { request: string; label: string; site?: z.infer<typeof sitePrompt> }
   >;
   models: Command<Session, Array<string>>;
   subscriptionProfile: Command<

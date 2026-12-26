@@ -11,12 +11,15 @@ import { z } from "zod";
 import type { DomainRule } from "./domains";
 import { systemCardStyle } from "./model";
 import type { CardStyle } from "./model";
+import { siteList, siteInput, siteLabel, siteOrigin } from "./sites";
 import { allowedDomains, storedDomains } from "./domains";
 
 const settings = z.strictObject({
   folder: z.string(),
   globalAssetsDirectory: z.string(),
   domains: storedDomains,
+  sites: siteList.optional(),
+  temporarySites: siteList.optional(),
   approved: z.boolean(),
 });
 
@@ -140,28 +143,58 @@ export default function ProjectSettings({
   );
 }
 
+function listedSites(current: z.infer<typeof settings>): Array<DomainRule> {
+  return [
+    ...current.domains,
+    ...(current.sites ?? []).map((host) => ({ host, includeSubdomains: false })),
+  ];
+}
+
 function validateDomains(
   current: z.infer<typeof settings>,
   rules: Array<DomainRule>,
   host: string,
 ) {
-  const parsed = allowedDomains.safeParse(
-    host.trim() ? [...rules, { host, includeSubdomains: false }] : rules,
-  );
+  const next = host.trim()
+    ? [...rules, { host: siteInput(host), includeSubdomains: false }]
+    : rules;
+  const publicRules = next.filter((rule) => !rule.host.includes("://"));
+  const sites = next.filter((rule) => rule.host.includes("://")).map((rule) => rule.host);
+  const parsed = z
+    .object({
+      domains: allowedDomains,
+      sites: siteList.refine(
+        (values) => new Set(values).size === values.length,
+        "That site is already listed.",
+      ),
+    })
+    .safeParse({ domains: publicRules, sites });
   const changed =
-    !current.approved || JSON.stringify(parsed.data) !== JSON.stringify(current.domains);
-  return { parsed, changed };
+    !current.approved || JSON.stringify(next) !== JSON.stringify(listedSites(current));
+  return {
+    parsed,
+    changed,
+    next,
+    canAdd: !!host.trim() && parsed.success,
+    empty: !next.length && !current.temporarySites?.length,
+  };
 }
 
 function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof settings> }) {
-  const { domains, approved } = current;
+  const { approved } = current;
   const client = useQueryClient();
   const key = ["projectSettings", id];
   const [draft, edit] = useState<Array<DomainRule>>();
   const [host, setHost] = useState("");
   const save = useMutation({
-    mutationFn: async (domains: Array<DomainRule>) =>
-      settings.parse(await window.desktop.invoke("saveProjectSettings", { id, domains })),
+    mutationFn: async ({ domains, sites }: { domains: Array<DomainRule>; sites: Array<string> }) =>
+      settings.parse(
+        await window.desktop.invoke("saveProjectSettings", {
+          id,
+          domains,
+          ...(current.sites || sites.length ? { sites } : null),
+        }),
+      ),
     onSuccess: async (saved) => {
       client.setQueryData(key, saved);
       edit(undefined);
@@ -169,8 +202,15 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
       await client.invalidateQueries({ queryKey: ["agentStatus", id] });
     },
   });
-  const rules = draft ?? domains;
-  const { parsed, changed } = validateDomains(current, rules, host);
+  const revoke = useMutation({
+    mutationFn: async (origin: string) =>
+      settings.parse(await window.desktop.invoke("revokeSite", { id, origin })),
+    onSuccess: (saved) => {
+      client.setQueryData(key, saved);
+    },
+  });
+  const rules = draft ?? listedSites(current);
+  const { parsed, changed, next, canAdd, empty } = validateDomains(current, rules, host);
   function update(next: Array<DomainRule>) {
     edit(next);
     save.reset();
@@ -180,25 +220,25 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
       className="flex h-full flex-col"
       onSubmit={(event) => {
         event.preventDefault();
-        if (host.trim() && parsed.success) {
-          update(parsed.data);
+        if (canAdd) {
+          update(next);
           setHost("");
         }
       }}
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-1 py-5">
         <p className="mt-0 text-(--secondary)">
-          The Agent can read approved public sites over HTTPS. Local and private addresses stay
-          blocked, even on redirects.
+          Enter a site or IP address. HTTPS is the default. Private addresses are blocked unless you
+          approve an exception for one site.
         </p>
         {!approved && (
           <p className="mb-3 text-(--warning)" role="alert">
             Access is blocked. Review and save these permissions to approve them on this computer.
           </p>
         )}
-        <fieldset disabled={save.isPending}>
+        <fieldset disabled={save.isPending || revoke.isPending}>
           <label htmlFor="allowed-domain" className="mt-4">
-            Allowed domains
+            Allowed sites
           </label>
           <div className="flex items-center gap-2">
             <input
@@ -214,15 +254,21 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
                 save.reset();
               }}
             />
-            <button className="soft" type="submit" disabled={!host.trim() || !parsed.success}>
+            <button className="soft" type="submit" disabled={!canAdd}>
               <Plus size={16} />
               Add
             </button>
           </div>
-          <DomainList rules={rules} update={update} />
-          {!rules.length && !host.trim() && (
+          <DomainList
+            rules={rules}
+            update={update}
+            temporary={current.temporarySites}
+            revoke={revoke.mutate}
+          />
+          {revoke.isError && <p role="alert">Could not revoke that permission. Try again.</p>}
+          {empty && (
             <p className="mt-3 text-sm text-(--dim)">
-              No domains allowed. External access is blocked.
+              No sites allowed. External access is blocked.
             </p>
           )}
           {!parsed.success && (
@@ -265,8 +311,7 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
         )}
         {save.isError && (
           <p role="alert" className="mt-3 text-(--warning)">
-            Could not save settings. Finish any active request and check that the project folder is
-            writable.
+            Could not save settings. Check the site address, confirm access and try again.
           </p>
         )}
       </footer>
@@ -277,39 +322,65 @@ function NetworkSettings({ id, current }: { id: string; current: z.infer<typeof 
 function DomainList({
   rules,
   update,
+  temporary,
+  revoke,
 }: {
+  temporary?: Array<string>;
+  revoke: (origin: string) => void;
   rules: Array<DomainRule>;
   update: (next: Array<DomainRule>) => void;
 }) {
   return (
-    <ul aria-label="Allowed domains">
+    <ul aria-label="Allowed sites">
+      {temporary?.map((origin) => (
+        <li key={"session" + origin}>
+          <div className="min-w-0 flex-1">
+            <strong className="flex items-center gap-2">
+              <Globe size={14} />
+              <span className="wrap-anywhere">{siteLabel(origin)}</span>
+            </strong>
+            <span className="text-xs text-(--dim)">This session</span>
+          </div>
+          <button
+            type="button"
+            aria-label={"Revoke " + siteLabel(origin)}
+            onClick={() => revoke(origin)}
+          >
+            <X size={16} />
+          </button>
+        </li>
+      ))}
       {rules.map(({ host: domain, includeSubdomains }, index) => (
         <li key={domain}>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <strong className="flex items-center gap-2">
               <Globe size={14} />
-              <span className="wrap-anywhere">{domain}</span>
+              <span className="wrap-anywhere">{siteLabel(domain)}</span>
             </strong>
-            <label>
-              <input
-                type="checkbox"
-                checked={includeSubdomains}
-                aria-label={"Include subdomains of " + domain}
-                onChange={(event) =>
-                  update(
-                    rules.map((rule, i) =>
-                      i === index ? { ...rule, includeSubdomains: event.target.checked } : rule,
-                    ),
-                  )
-                }
-              />
-              Include subdomains
-            </label>
+            {siteOrigin.safeParse(domain).success ? (
+              <span className="text-xs text-(--dim)">This project</span>
+            ) : (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includeSubdomains}
+                  aria-label={"Include subdomains of " + domain}
+                  onChange={(event) =>
+                    update(
+                      rules.map((rule, i) =>
+                        i === index ? { ...rule, includeSubdomains: event.target.checked } : rule,
+                      ),
+                    )
+                  }
+                />
+                Include subdomains
+              </label>
+            )}
           </div>
           <button
             type="button"
-            aria-label={"Remove " + domain}
-            title={"Remove " + domain}
+            aria-label={"Remove " + siteLabel(domain)}
+            title={"Remove " + siteLabel(domain)}
             onClick={() => update(rules.filter((_, i) => i !== index))}
           >
             <X size={16} />

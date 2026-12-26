@@ -120,7 +120,7 @@ it("requires the effective project policy to retain every address constraint", a
   expect(verify).not.toThrow();
   expect(() => verify("global")).toThrow();
   delete network.project_assets.endpoints[1].allowed_ips;
-  expect(verify).toThrow("public-only");
+  expect(verify).toThrow("requested network policy");
 });
 
 it("rejects literal IPs and local-only names even in exact-host rules", () => {
