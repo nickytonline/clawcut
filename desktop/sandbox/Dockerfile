@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.19.0@sha256:b6afd42430b15f2d2a4c5a02b919e98a525b785b1aaff16747d2f623364e39b6
 FROM ghcr.io/openclaw/openclaw:2026.12.21-slim@sha256:38464f4e1e145342bb937df81968ef6883ecd02e8db7acb71a1cbf0c00a4d791 AS openclaw
 
 FROM node:26.15.1-bookworm-slim
