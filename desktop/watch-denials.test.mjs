@@ -95,6 +95,27 @@ it("reports a denial logged before the process exits", async () => {
   expect(events()).toEqual(["policy.denied", "policy.denied", "web.started"]);
 });
 
+it("identifies a non-public DNS denial without leaking the destination into structured logs", async () => {
+  await guest("");
+  const result = web();
+  const denial = "NET:REFUSE [MED] DENIED example.org [reason:policy_dns_no_valid_address]";
+  await print(denial, end());
+  expect(await result).toEqual({ error: "non-public" });
+  expect(log.entries[0]).toMatchObject({
+    source: "OpenShell",
+    event: "policy.denied",
+    operation: "NET:REFUSE",
+    requestId: log.entries[1].requestId,
+    reason: "policy_dns_no_valid_address",
+    message: expect.stringContaining("non-public IP"),
+  });
+  expect(JSON.stringify(log.snapshot(false, false))).not.toContain(url.hostname);
+  expect(log.openShell().lines.find((row) => row.denied)).toMatchObject({
+    line: expect.stringContaining(denial),
+    explanation: expect.stringContaining("non-public IP"),
+  });
+});
+
 it("keeps a confirmed denial when the command then fails", async () => {
   await guest("setTimeout(() => process.exit(1), 500);");
   const result = web();

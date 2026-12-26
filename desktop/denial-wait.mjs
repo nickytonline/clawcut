@@ -22,14 +22,25 @@ export function endedProcess(line, started) {
 
 export const denialWait = createMachine(
   {
-    context: ({ input }) => ({ timeout: input.timeout, ended: [], pid: undefined }),
+    context: ({ input }) => ({
+      timeout: input.timeout,
+      ended: [],
+      pid: undefined,
+      reason: undefined,
+    }),
     initial: "waiting",
     states: {
       waiting: {
         // Without an end line, for example after a PID is missing or the log
         // falls behind, keep waiting for a denial until the request deadline.
         after: { deadline: "unverified" },
-        on: { DENIED: "denied", STOP: "unverified" },
+        on: {
+          DENIED: {
+            target: "denied",
+            actions: assign({ reason: ({ event }) => event.reason }),
+          },
+          STOP: "unverified",
+        },
         initial: "running",
         states: {
           // The log can report the end before the CLI itself has returned.

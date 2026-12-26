@@ -33,7 +33,16 @@ export const nativeSnapshot = z.object({
     .object({
       sandbox: z.string(),
       live: z.boolean(),
-      lines: z.array(z.object({ id: z.uuid(), line: z.string(), denied: z.boolean() })).max(200),
+      lines: z
+        .array(
+          z.object({
+            id: z.uuid(),
+            line: z.string(),
+            denied: z.boolean(),
+            explanation: z.string().optional(),
+          }),
+        )
+        .max(200),
     })
     .optional(),
 });

@@ -819,6 +819,13 @@ export function createProjectAgent(root, log, domains = []) {
       }
       return runtime.sandbox.check().then(Boolean);
     },
+    async site(events, url, asset, signal, pin, project, grants) {
+      signal.throwIfAborted();
+      if (status() !== "ready") {
+        throw Error("Wait for the Agent to be ready.");
+      }
+      return runtime.sandbox.site(events, url, asset, signal, pin, project, grants);
+    },
     async web(events, url, asset, signal) {
       signal.throwIfAborted();
       if (status() !== "ready") {

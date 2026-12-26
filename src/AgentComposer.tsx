@@ -173,13 +173,13 @@ function WebNotice({
       {web && (
         <p className="mb-2 text-xs text-(--secondary)">
           {webChoice
-            ? "OpenShell can read the page, list its media or prepare one file for review. " +
+            ? "The Agent can read the page, list its media or prepare one file for review. " +
               (remote ? "You’ll review any page excerpt before sharing it." : "")
             : web.name === "web_search"
-              ? "OpenShell will send only your search query to " + searchHost + "."
+              ? "The Agent will send only your search query to " + searchHost + "."
               : web.name === "import_web_asset"
-                ? "OpenShell will download one asset for review."
-                : "OpenShell will read the page without running scripts."}
+                ? "The Agent will download one asset for review."
+                : "The Agent will read the page without running scripts."}
         </p>
       )}
     </>

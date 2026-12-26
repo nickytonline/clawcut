@@ -5,9 +5,15 @@ async function request() {
   for await (const chunk of process.stdin) {
     input += chunk;
   }
-  const { href, asset } = JSON.parse(input);
+  const { href, asset, site } = JSON.parse(input);
   const url = new URL(href);
-  if (url.protocol !== "https:" || url.port || url.username || url.password) {
+  if (
+    url.username ||
+    url.password ||
+    (site
+      ? url.href !== site || !["http:", "https:"].includes(url.protocol)
+      : url.protocol !== "https:" || url.port)
+  ) {
     throw Error("Invalid target");
   }
   const response = await fetch(url, {

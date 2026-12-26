@@ -802,6 +802,14 @@ it("remembers scrub audio, respects mute and stops samples when the playhead is 
   try {
     await render("first");
     await click("Global settings");
+    const restrictions = el.querySelector('[aria-label="Agent web access"]')!;
+    expect(restrictions.querySelector("summary")?.textContent).toBe(
+      "Blocked IP ranges (read-only)",
+    );
+    expect(restrictions.textContent).toContain("10.0.0.0/8");
+    expect(restrictions.textContent).toContain("fc00::/7");
+    expect(restrictions.textContent).toContain("2600::/12");
+    expect(restrictions.querySelector("input, textarea, select, button")).toBeNull();
     expect(setting().checked).toBe(true);
     await act(async () => setting().click());
     await render("second");
