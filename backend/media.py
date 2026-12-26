@@ -857,7 +857,11 @@ def process(root, job, *, control=None):
     if job["op"] not in ("preview", "export"):
         raise ValueError("Unknown media operation")
     plan = job["plan"]
-    with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as scratch:
+    # The desktop owns this folder for an export so it can clean up after a cancellation.
+    parent = job.get("scratch", "")
+    if not re.fullmatch(r"[a-zA-Z0-9-]*", parent):
+        raise ValueError("Invalid scratch folder")
+    with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp"/parent) as scratch:
         folder = Path(scratch)
         preview = job["op"] == "preview"
         options = None if preview else job.get("options")

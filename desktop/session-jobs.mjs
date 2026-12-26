@@ -21,7 +21,27 @@ const lifecycle = createMachine(
     context: {},
     states: {
       manifest: job("SAVE", "SAVED", { tags: switching }),
-      video: job("EXPORT", "EXPORTED", { tags: switching }),
+      video: {
+        initial: "idle",
+        states: {
+          idle: {
+            entry: assign({ render: undefined }),
+            on: { EXPORT: "choosing" },
+          },
+          // Native dialogs may still be open. There is nothing to cancel yet.
+          choosing: {
+            tags: switching,
+            on: {
+              EXPORT_RENDER: {
+                target: "rendering",
+                actions: assign({ render: ({ event }) => event.active }),
+              },
+              EXPORTED: "idle",
+            },
+          },
+          rendering: { tags: switching, on: { EXPORTED: "idle" } },
+        },
+      },
       comparison: job("COMPARE", "COMPARED"),
       skills: job("UPDATE_SKILLS", "SKILLS_DONE", { guard: not(asking) }),
       web: job("WEB", "WEB_DONE", { guard: not(restarting) }),
@@ -116,6 +136,9 @@ export function sessionJobs(session) {
       get restarting() {
         return actor.getSnapshot().matches({ gateway: "running" });
       },
+      get exporting() {
+        return actor.getSnapshot().matches({ video: "rendering" });
+      },
       get rendering() {
         return actor.getSnapshot().matches({ request: "rendering" });
       },
@@ -123,9 +146,13 @@ export function sessionJobs(session) {
         const snapshot = actor.getSnapshot();
         return snapshot.matches({ request: "asking" }) ? snapshot.context.active : undefined;
       },
+      // Returns the cancelled export's cleanup so quitting can wait for it.
       close() {
-        actor.getSnapshot().context.active?.controller.abort();
+        const { active, render } = actor.getSnapshot().context;
+        active?.controller.abort();
+        render?.controller.abort();
         actor.stop();
+        return render?.done;
       },
     });
   }

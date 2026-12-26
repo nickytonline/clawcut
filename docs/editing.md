@@ -132,6 +132,9 @@ From a local MCP client, use [`export_video`](editor-mcp.md#export-a-video)
 with a destination folder or MP4 path. Omit the path to choose a location
 when prompted. The tool offers the same resolutions and optional files.
 
+Quitting during an export asks first. Choosing **Cancel export and quit** stops
+the render and removes the unfinished video.
+
 Open **Export history** to review checks and story-beat frames. Clawcut
 keeps a numbered copy of each render in the project, starting with
 `exports/v001/video.mp4`, alongside a snapshot and checks in `report.json`

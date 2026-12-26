@@ -1227,6 +1227,78 @@ it("limits dev IPC to the active Vite page and asks before a restart discards ed
   }
 });
 
+it("asks before quitting during an export, then stops it and removes the unfinished video", async () => {
+  vi.resetModules();
+  const { app, BrowserWindow } = await import("electron");
+  app.on.mockClear();
+  shell.exit.mockClear();
+  const windows = vi.spyOn(BrowserWindow.prototype, "loadURL");
+  const quit = () =>
+    app.on.mock.calls.find(([name]) => name === "will-quit")[1]({ preventDefault: vi.fn() });
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-quit-")));
+  try {
+    await import("./main.mjs");
+    const win = await vi.waitFor(() => {
+      expect(windows).toHaveBeenCalled();
+      return windows.mock.contexts[0];
+    });
+    const folder = path.join(dir, "Demo");
+    const target = path.join(dir, "Out.mp4");
+    await fs.mkdir(folder);
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id, project } = await shell.request(shell.event, "new");
+    // Long enough that the render cannot finish before it is cancelled.
+    project.clips = Array.from({ length: 4 }, (_, i) => ({
+      id: "card" + i,
+      track: "video",
+      card: "Hello",
+      frames: 900,
+      start: 0,
+      offset: 0,
+      layout: "fit",
+      fade: false,
+      muted: false,
+    }));
+    shell.saveDialog.mockResolvedValueOnce({ filePath: target });
+    const options = { resolution: "4K", formats: [], source: "markers" };
+    const result = shell.request(shell.event, "export", { id, project, options }).then(
+      () => "finished",
+      () => "stopped",
+    );
+    const scratch = path.join(folder, ".clawcut/tmp");
+    // The card is drawn just before FFmpeg starts.
+    const rendering = async () =>
+      (await fs.readdir(scratch, { recursive: true })).some((name) => name.endsWith("card3.png"));
+    await vi.waitFor(async () => expect(await rendering()).toBe(true), { timeout: 15_000 });
+
+    const close = win.on.mock.calls.find(([name]) => name === "close")[1];
+    const event = { preventDefault: vi.fn() };
+    shell.confirm.mockReturnValueOnce(0).mockReturnValueOnce(1);
+    close(event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(shell.confirm).toHaveBeenLastCalledWith(
+      win,
+      expect.objectContaining({ message: "Cancel the export and quit?", defaultId: 0 }),
+    );
+    expect(await rendering()).toBe(true);
+    close(event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+
+    quit();
+    await vi.waitFor(() => expect(shell.exit).toHaveBeenCalledWith(0), { timeout: 10_000 });
+    // Cleanup must be complete by the time the app exits.
+    expect(await fs.readdir(scratch)).toEqual([]);
+    expect(await fs.readdir(path.join(folder, "exports"))).toEqual([]);
+    expect(await result).toBe("stopped");
+    await expect(fs.access(target)).rejects.toThrow();
+  } finally {
+    windows.mockRestore();
+    // Never leave a render behind when an assertion above fails.
+    quit();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 10 });
+  }
+}, 40_000);
+
 it("rejects replayed relative trims and mixed edits across local and remote follow-ups", async () => {
   await import("./main.mjs");
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-follow-up-"));
