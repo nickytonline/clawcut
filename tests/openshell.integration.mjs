@@ -195,13 +195,25 @@ for (const [title, domains, allowed, blocked] of [
     const href = "https://" + imageHost + "/github/explore/main/topics/nodejs/nodejs.png";
     const question = "Add this image " + href + " to our assets";
     let received;
-    const { result, turn } = await ask(question, imageToolName, {}, (url, data) => {
-      assert.equal(url.href, href);
-      received = Buffer.from(data, "base64");
-      return true;
-    });
+    const download = () =>
+      ask(question, imageToolName, {}, (url, data) => {
+        assert.equal(url.href, href);
+        received = Buffer.from(data, "base64");
+        return true;
+      });
+    const imageAllowed = domains.some((d) => d.host === imageHost);
+    let { result, turn } = await download();
+    // GitHub's file server sometimes returns a temporary 5xx. Any other failure
+    // stands, and so does any response from a host the sandbox should block.
+    for (const wait of imageAllowed ? [5_000, 15_000, 30_000] : []) {
+      if (!/returned HTTP 5\d\d\./.test(result.answer)) {
+        break;
+      }
+      await delay(wait, undefined, { signal: t.signal });
+      ({ result, turn } = await download());
+    }
     assert(turn.some((e) => e.event === "download.started"));
-    if (domains.some((d) => d.host === imageHost)) {
+    if (imageAllowed) {
       assert.match(result.answer, /ready for review/);
       assert.equal(received.subarray(1, 4).toString(), "PNG");
       assert(turn.some((e) => e.event === "download.completed"));

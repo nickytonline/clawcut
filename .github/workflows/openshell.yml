@@ -60,7 +60,9 @@ jobs:
           sudo systemctl start "user@$(id -u).service"
           systemctl --user daemon-reload
           installer="$RUNNER_TEMP/openshell-install.sh"
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.12/install.sh -o "$installer"
+          # GitHub's file server sometimes returns 503 for longer than three retries last.
+          # The delay doubles from one second, so seven retries wait about two minutes.
+          curl -fsSL --retry 7 https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.12/install.sh -o "$installer"
           echo "83d3bdc5ef140ccfa4cdbca02a0777b8754ebf560d44645b626022db975f97d8  $installer" | sha256sum -c -
           OPENSHELL_VERSION=v0.1.12 OPENSHELL_INSTALL_METHOD=deb sh "$installer"
           openshell --gateway-endpoint "$CLAWCUT_OPENSHELL_GATEWAY" sandbox list
