@@ -58,16 +58,24 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
   const prefix = provider + "/";
   const inventory = path.join(home, "clawcut-models.json");
   const setupResult = path.join(home, "clawcut-signin-result");
+
+  function overlapsProject(root, resolvedHome) {
+    return [home, resolvedHome].some(
+      (dir) => dir === root || dir.startsWith(root + path.sep) || root.startsWith(dir + path.sep),
+    );
+  }
+
   // Only the Terminal helper can report completion. An inventory may be
   // stale or still being written, even if it already contains models.
   async function setupStatus(root, since) {
     try {
       const real = await fs.realpath(setupResult);
+      // Resolve aliases above the account, but never follow a redirected
+      // provider directory or result file.
+      const resolvedHome = path.join(await fs.realpath(path.dirname(home)), key);
       if (
-        real !== setupResult ||
-        real === root ||
-        real.startsWith(root + path.sep) ||
-        root.startsWith(home + path.sep)
+        real !== path.join(resolvedHome, path.basename(setupResult)) ||
+        overlapsProject(root, resolvedHome)
       ) {
         return "waiting";
       }
@@ -242,13 +250,7 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
     if (!directory) {
       return "missing";
     }
-    const real = await fs.realpath(home);
-    if (
-      !directory.isDirectory() ||
-      real === root ||
-      real.startsWith(root + path.sep) ||
-      root.startsWith(real + path.sep)
-    ) {
+    if (!directory.isDirectory() || overlapsProject(root, await fs.realpath(home))) {
       return "unsafe";
     }
     return "safe";
@@ -275,13 +277,12 @@ function createSubscription({ key, name, tab, provider, profile, type, model }) 
 
   async function models(root) {
     try {
-      for (const entry of [cli, home, inventory]) {
+      if ((await profileDirectory(root)) !== "safe") {
+        return [];
+      }
+      for (const entry of [cli, inventory]) {
         const real = await fs.realpath(entry);
-        if (
-          real === root ||
-          real.startsWith(root + path.sep) ||
-          (entry === home && root.startsWith(real + path.sep))
-        ) {
+        if (real === root || real.startsWith(root + path.sep)) {
           return [];
         }
       }

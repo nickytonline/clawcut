@@ -6,6 +6,10 @@ import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("node:child_process", () => ({ execFile: vi.fn(), execFileSync: vi.fn() }));
 const folder = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "clawcut-copilot-")));
+// An account parent can be an alias, as with /tmp on macOS.
+const accounts = path.join(folder, "accounts");
+await fs.mkdir(accounts);
+await fs.symlink(accounts, path.join(folder, ".clawcut"), "junction");
 vi.stubEnv("HOME", folder);
 vi.stubEnv("USERPROFILE", folder);
 const { cli, subscriptions } = await import("./subscriptions.mjs");
@@ -22,6 +26,51 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   await fs.rm(folder, { recursive: true, force: true });
 });
+
+it.each([chatgpt, copilot])("reads $name setup results through a linked parent", async (plan) => {
+  const resolvedHome = path.join(accounts, plan.key);
+  await fs.mkdir(resolvedHome);
+  try {
+    for (const result of ["connected", "failed", "certificate"]) {
+      await fs.writeFile(plan.setupResult, result);
+      expect(await plan.setupStatus(root, 0)).toBe(result);
+      expect(await plan.setupStatus(root, Date.now() + 5000)).toBe("waiting");
+      expect(await plan.setupStatus(accounts, 0)).toBe("waiting");
+      expect(await plan.setupStatus(plan.home, 0)).toBe("waiting");
+      expect(await plan.setupStatus(path.join(resolvedHome, "project"), 0)).toBe("waiting");
+    }
+  } finally {
+    await fs.rm(resolvedHome, { recursive: true, force: true });
+  }
+});
+
+it("refuses to read or remove a redirected provider directory", async () => {
+  const other = path.join(folder, "other");
+  await fs.mkdir(other);
+  await fs.symlink(other, copilot.home, "junction");
+  try {
+    await fs.writeFile(copilot.setupResult, "connected");
+    expect(await copilot.setupStatus(root, 0)).toBe("waiting");
+    expect(await copilot.profileStatus(root)).toBe("none");
+    await expect(copilot.signOut(root)).rejects.toThrow("could not remove");
+    expect(await fs.readFile(copilot.setupResult, "utf8")).toBe("connected");
+  } finally {
+    await fs.unlink(copilot.home);
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "ignores a linked setup result outside the account",
+  async () => {
+    await fs.mkdir(copilot.home);
+    const target = path.join(folder, "other-result");
+    await fs.writeFile(target, "connected");
+    await fs.symlink(target, copilot.setupResult);
+    expect(await copilot.setupStatus(root, 0)).toBe("waiting");
+    await copilot.signOut(root);
+    expect(await fs.readFile(target, "utf8")).toBe("connected");
+  },
+);
 
 it.each([
   { initial: "missing", known: false },
