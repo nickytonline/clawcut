@@ -80,7 +80,7 @@ Several agents and worktrees often share one computer, one Ollama server and one
 ## Waiting on checks and approvals
 
 - Wait for CI with one blocking command, `gh pr checks <number> --required --watch --fail-fast`. It returns when the required checks finish or one fails. Avoid fixed sleeps and repeated status calls.
-- Checks outside the required set, such as CodeQL's Swift analysis, can take much longer. Report them as pending and carry on unless the change affects them.
+- Include the required `Analyze (swift)` check when waiting for CI. Report any optional checks still pending and carry on unless the change affects them.
 - Finish edits and checks first, then ask once for the related commands that need approval, such as staging and committing. Each separate request can wait on a person.
 - After a DNS error such as `ENOTFOUND` in a sandbox, request network access. Retrying inside the sandbox cannot succeed.
 
