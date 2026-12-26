@@ -572,6 +572,11 @@ function worker(s, job, signal, group) {
         // Exports render into a folder that the broker removes. Without
         // SIGKILL, FFmpeg would first finish writing a video nobody will see.
         cancelGroup(child, job.op === "export" ? "SIGKILL" : undefined);
+        if (job.op === "export") {
+          // Quitting waits for this job. Do not hold the app open if the
+          // operating system fails to stop it.
+          setTimeout(() => reject(Error("The export did not stop.")), 10_000).unref();
+        }
       }
     };
     signal?.addEventListener("abort", cancel, { once: true });
@@ -1153,11 +1158,11 @@ async function exportVideo(s, project, plan, options, destination) {
     if (session !== s) {
       throw Error("The project changed during export.");
     }
+    sessionJobs(s).send({ type: "EXPORT_DELIVER" });
     const outputs = targets.filter(({ format }) => format === "mp4" || !report.captionError);
     // Check each project path just before copying. Stop on failure so
     // subsequent destinations remain untouched.
     await Array.fromAsync(outputs, async (output) => {
-      signal.throwIfAborted();
       const { format, target } = output;
       const file = await inside(s.root, "exports/" + report.version + "/video." + format);
       try {
@@ -1188,7 +1193,9 @@ async function exportVideo(s, project, plan, options, destination) {
     // The worker cannot clean up after itself when its process tree is killed.
     // Windows can briefly hold files open after that.
     if (scratch) {
-      await fs.rm(scratch, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
+      await fs.rm(scratch, { recursive: true, force: true, maxRetries: 10 }).catch(() => {
+        s.log.record("Clawcut", "export.cleanup", "Unfinished export files remain", {}, "warn");
+      });
     }
     finish();
   }

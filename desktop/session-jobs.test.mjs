@@ -54,6 +54,16 @@ it("cancels an export only once it renders and reports when its cleanup ends", a
   expect(await jobs.close()).toBe("cleaned");
   expect(active.controller.signal.aborted).toBe(true);
 
+  const copying = sessionJobs({});
+  const copies = { controller: new AbortController(), done: Promise.resolve("copied") };
+  copying.begin("EXPORT");
+  copying.begin("EXPORT_RENDER", copies);
+  copying.send({ type: "EXPORT_DELIVER" });
+  expect(copying.exporting).toBe(false);
+  expect(copying.blocksSwitch).toBe(true);
+  expect(await copying.close()).toBe("copied");
+  expect(copies.controller.signal.aborted).toBe(false);
+
   const later = sessionJobs({});
   const finished = { controller: new AbortController(), done: Promise.resolve() };
   later.begin("EXPORT");

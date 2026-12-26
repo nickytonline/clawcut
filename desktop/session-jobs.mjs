@@ -39,7 +39,13 @@ const lifecycle = createMachine(
               EXPORTED: "idle",
             },
           },
-          rendering: { tags: switching, on: { EXPORTED: "idle" } },
+          rendering: {
+            tags: switching,
+            on: { EXPORT_DELIVER: "delivering", EXPORTED: "idle" },
+          },
+          // The video is finished. Quitting waits for the copies instead of
+          // leaving a new video beside old captions.
+          delivering: { tags: switching, on: { EXPORTED: "idle" } },
         },
       },
       comparison: job("COMPARE", "COMPARED"),
@@ -146,11 +152,13 @@ export function sessionJobs(session) {
         const snapshot = actor.getSnapshot();
         return snapshot.matches({ request: "asking" }) ? snapshot.context.active : undefined;
       },
-      // Returns the cancelled export's cleanup so quitting can wait for it.
+      // Returns the export's remaining cleanup or copying so quitting can wait.
       close() {
         const { active, render } = actor.getSnapshot().context;
         active?.controller.abort();
-        render?.controller.abort();
+        if (this.exporting) {
+          render.controller.abort();
+        }
         actor.stop();
         return render?.done;
       },
