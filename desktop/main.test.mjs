@@ -20,7 +20,6 @@ const shell = vi.hoisted(() => ({
   nativeLogs: { senderFrame: { url: "" } },
   logs: { senderFrame: { url: "" } },
   openPath: vi.fn(),
-  openExternal: vi.fn(),
   saveDialog: vi.fn(),
   fetch: vi.fn(),
   dialog: vi.fn(),
@@ -109,7 +108,7 @@ vi.mock("electron", () => ({
     },
   },
   net: { fetch: shell.fetch },
-  shell: { openPath: shell.openPath, openExternal: shell.openExternal },
+  shell: { openPath: shell.openPath },
   protocol: {
     registerSchemesAsPrivileged: vi.fn(),
     handle: (scheme, handler) => {
@@ -2852,10 +2851,6 @@ it("confirms sign-out only while ChatGPT is answering, and stops that request fi
     expect(await signOut()).toBe(true);
     expect(signOutChatGPT).toHaveBeenCalledTimes(2);
     await answer;
-    await shell.request(shell.event, "manageChatGPT", { id });
-    expect(shell.openExternal).toHaveBeenCalledExactlyOnceWith(
-      "https://chatgpt.com/#settings/Security/linked-apps",
-    );
   } finally {
     await fs.rm(folder, { recursive: true, force: true });
   }

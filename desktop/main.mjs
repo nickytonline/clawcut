@@ -1520,8 +1520,6 @@ async function request(event, action, data) {
     }
     case "chatgptSetupStatus":
       return chatgptSetupStatus(s.root, z.number().int().nonnegative().parse(data.since));
-    case "manageChatGPT":
-      return shell.openExternal("https://chatgpt.com/#settings/Security/linked-apps");
     case "signOutChatGPT": {
       const { asking } = sessionJobs(s);
       if (asking?.remote === "chatgpt") {

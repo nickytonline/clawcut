@@ -1651,8 +1651,6 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     expect(el.querySelector("dialog")?.textContent).toContain("Signed out");
     expect(button("gpt-5.6")).toBeUndefined();
     expect(button("Refresh models")).toBeUndefined();
-    await click("Manage in ChatGPT");
-    expect(invoke).toHaveBeenCalledWith("manageChatGPT", { id: "saved" });
     catalog = signedInCatalog;
     setup.mockReturnValue("connected");
     await click("Connect to ChatGPT");

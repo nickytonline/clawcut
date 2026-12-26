@@ -240,8 +240,7 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
     }
     if (state.matches({ available: "signedOut" }) && !available.length) {
       return {
-        status:
-          "Signed out. The sign-in was removed from this computer. OpenClaw may still be listed under connected apps in your ChatGPT security settings.",
+        status: "Signed out. The sign-in was removed from this computer.",
       };
     }
     if (!available.length) {
@@ -291,20 +290,11 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
         {(available.length > 0 || state.matches({ available: "signOutFailed" })) && (
           <button
             type="button"
-            className="soft"
+            className="soft ml-auto"
             disabled={!state.can({ type: "SIGN_OUT" })}
             onClick={() => send({ type: "SIGN_OUT" })}
           >
             <LogOut /> Sign out
-          </button>
-        )}
-        {(available.length > 0 || state.matches({ available: "signedOut" })) && (
-          <button
-            type="button"
-            className="soft"
-            onClick={() => void window.desktop.invoke("manageChatGPT", { id })}
-          >
-            <ExternalLink /> Manage in ChatGPT
           </button>
         )}
       </div>
