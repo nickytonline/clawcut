@@ -91,14 +91,13 @@ export function playbackMedia(root, inside, convert, limit) {
       await unlink(await inside(root, file));
     }
   }
-  async function prepare(relative, source) {
-    const file = await copy(relative, source);
+  async function verifyCopy(relative, key, file) {
     // A conversion can take minutes. Recheck even if the cache cannot
     // publish or evict this copy, so stale scratch files cannot play.
     const current = await inside(root, relative)
       .then(proxySource)
       .catch(() => {});
-    if (current?.key === source.key) {
+    if (current?.key === key) {
       return file;
     }
     await discardTemporary(file);
@@ -107,7 +106,7 @@ export function playbackMedia(root, inside, convert, limit) {
     const source = await proxySource(await inside(root, relative));
     const { key } = source;
     if (!proxies.has(key)) {
-      const job = prepare(relative, source);
+      const job = copy(relative, source).then((file) => verifyCopy(relative, key, file));
       proxies.set(key, job);
       void job.catch(() => proxies.delete(key));
     }

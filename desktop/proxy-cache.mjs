@@ -77,10 +77,13 @@ export function proxyCache(root, inside, limit = maximum) {
         break;
       }
       if (!used.has(name)) {
-        await fs.unlink(file).then(
-          () => (total -= size),
-          () => {},
-        );
+        try {
+          await fs.unlink(file);
+          total -= size;
+        } catch {
+          // A locked copy still counts. Try the next oldest copy.
+          continue;
+        }
       }
     }
   }
