@@ -578,8 +578,11 @@ function relay(request, remote, token, localModel, broker, signal, log) {
   });
   return {
     server,
-    get failure() {
-      return actor.getSnapshot().context.failure;
+    throwIfFailed() {
+      const { failure } = actor.getSnapshot().context;
+      if (failure) {
+        throw failure;
+      }
     },
     close() {
       signal.removeEventListener("abort", cancel);
@@ -675,9 +678,7 @@ async function turn(runtime, media, signal, request, remote, localModel, log = r
       signal,
       extended ? (media.planner || input.composition ? 295_000 : 210_000) : undefined,
     );
-    if (listener.failure) {
-      throw listener.failure;
-    }
+    listener.throwIfFailed();
     // The gateway can publish a tool result during run. Read it only after completion.
     const result = media?.result;
     if (result) {
@@ -718,7 +719,10 @@ async function turn(runtime, media, signal, request, remote, localModel, log = r
     }
   } catch (error) {
     // The guest only reports a generic failure. Keep provider diagnostics on the host.
-    throw signal.aborted ? error : (listener.failure ?? error);
+    if (!signal.aborted) {
+      listener.throwIfFailed();
+    }
+    throw error;
   } finally {
     listener.close();
     media.close();
