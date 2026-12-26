@@ -4,6 +4,8 @@ import { QueryClient } from "@tanstack/query-core";
 import { addAbortListener } from "node:events";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { planOnly, savedSignIn } from "./chatgpt-signin.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -53,15 +55,27 @@ export function signedIn(data) {
   );
 }
 export async function verifyChatGPTProfile(signal) {
-  return signedIn(await command(["models", "auth", "list", "--provider", "openai"], "", signal));
+  const list = () => command(["models", "auth", "list", "--provider", "openai"], "", signal);
+  let saved;
+  try {
+    saved = await list();
+  } catch (error) {
+    if (!error.busy) {
+      throw error;
+    }
+    // Another OpenClaw process is starting or stopping. This check sends no prompt.
+    await delay(500, undefined, { signal });
+    saved = await list();
+  }
+  return signedIn(saved) && planOnly(env.OPENCLAW_CONFIG_PATH);
 }
 
-// The pinned OpenClaw version stores profiles in its state database. Check metadata
-// only, including uncheckpointed writes. Unknown layouts always use the live CLI.
-const database = path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
-const required = [cli, inventory, env.OPENCLAW_CONFIG_PATH, database];
+// A successful check holds until the saved sign-in or a file that can redirect
+// it changes. Every reply writes to OpenClaw's database, so its file times say
+// nothing about the sign-in. Unknown layouts always use the live CLI.
+const required = [cli, inventory, env.OPENCLAW_CONFIG_PATH];
 const optional = [
-  database + "-wal",
+  path.join(env.OPENCLAW_STATE_DIR, "agents", "main", "agent", "models.json"),
   path.join(env.OPENCLAW_STATE_DIR, "client", "credentials.sqlite"),
   path.join(env.CODEX_HOME, "auth.json"),
   path.join(home, ".env"),
@@ -85,7 +99,7 @@ async function profileRevision() {
         }
       }),
     );
-    return JSON.stringify(files);
+    return JSON.stringify([files, savedSignIn(env.OPENCLAW_STATE_DIR)]);
   } catch {
     return undefined;
   }
@@ -212,19 +226,22 @@ export function output(data, selected) {
 
 export function command(args, input = "", signal) {
   return new Promise((resolve, reject) => {
-    const fail = () =>
+    const fail = (busy = false) =>
       reject(
-        Error(
-          "OpenClaw could not access ChatGPT. Check your connection and sign in again in Agent Settings → Models → OpenAI.",
+        Object.assign(
+          Error(
+            "OpenClaw could not access ChatGPT. Check your connection and sign in again in Agent Settings → Models → OpenAI.",
+          ),
+          { busy },
         ),
       );
     const child = execFile(
       "node",
       [cli, ...args, "--json"],
       { cwd: home, env, signal, timeout: 90_000, maxBuffer: 4_000_000 },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error) {
-          fail();
+          fail(/state is undergoing offline maintenance/.test(stdout + stderr));
           return;
         }
         try {
@@ -234,7 +251,7 @@ export function command(args, input = "", signal) {
         }
       },
     );
-    child.stdin.on("error", fail);
+    child.stdin.on("error", () => fail());
     child.stdin.end(input);
   });
 }
@@ -248,7 +265,7 @@ export async function chatgpt(selected, system, prompt, signal) {
       signal,
     );
     const text = output(data, id);
-    // OpenClaw can update its state database during inference.
+    // OpenClaw can renew the sign-in during inference.
     if (profiles.getQueryCache().getAll().length) {
       warmChatGPTProfile();
     }

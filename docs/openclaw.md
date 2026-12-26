@@ -405,8 +405,12 @@ choice. Clawcut never switches from your plan to API billing automatically.
 
 With ChatGPT selected, the desktop checks the dedicated OAuth profile in
 the background. It reuses a successful check in memory for up to five
-minutes while local account files stay unchanged. The cache holds no
-credentials. Reconnecting or a failed inference clears the check. If your
+minutes while the saved sign-in and its settings stay unchanged. Before each
+step it reads the sign-in’s name, type and last change from OpenClaw’s
+database, never its credentials. Anything it cannot read gets the full check.
+Reconnecting or a failed inference clears the check. Clawcut also refuses
+custom model providers in this OpenClaw config, because they can send plan
+requests to the paid API. If your
 session expired, sign in again in Agent Settings → Models → OpenAI and
 resend your request.
 
