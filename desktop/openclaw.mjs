@@ -566,7 +566,10 @@ function relay(request, remote, token, localModel, broker, signal, log) {
     }
     const { delta } = next.context;
     if (!delta) {
-      return res.writeHead(502).end("Check provider, credentials and installed model");
+      // End the Gateway turn normally. It retries a 5xx, and this finished turn
+      // answers the retry with 403. The Gateway then disables the model key.
+      // turn() throws the recorded failure, so this text is never shown.
+      return completion(res, { content: "The model request failed." });
     }
     return completion(res, delta, delta.tool_calls ? "tool_calls" : "stop");
   }
@@ -672,6 +675,9 @@ async function turn(runtime, media, signal, request, remote, localModel, log = r
       signal,
       extended ? (media.planner || input.composition ? 295_000 : 210_000) : undefined,
     );
+    if (listener.failure) {
+      throw listener.failure;
+    }
     // The gateway can publish a tool result during run. Read it only after completion.
     const result = media?.result;
     if (result) {

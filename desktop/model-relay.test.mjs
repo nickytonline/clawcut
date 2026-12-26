@@ -37,7 +37,23 @@ it("rejects duplicates during validation and ends the turn on a missing tool", a
   gate.reject(Error("Missing tool"));
   const state = await waitFor(actor, (state) => state.matches("failed"));
   expect(provide).not.toHaveBeenCalled();
+  expect(state.context.failure.message).toBe(
+    "OpenClaw request failed. Check the model and provider.",
+  );
+  expect(state.context.delta).toBeUndefined();
   expect(state.can(result)).toBe(false);
+});
+
+it("records a failure when the decision is refused", async () => {
+  const { actor } = relay({
+    decide: () => {
+      throw Error("private");
+    },
+  });
+  const state = await waitFor(actor, (state) => state.matches("failed"));
+  expect(state.context.failure.message).toContain("OpenClaw request failed");
+  expect(state.context.delta).toBeUndefined();
+  expect(state.can(request)).toBe(false);
 });
 
 it("does not start a provider after cancellation during validation", async () => {
@@ -109,6 +125,9 @@ it.each(["cancel", "timeout"])(
     gate.resolve("late decision");
     await gate.promise;
     expect(decide).not.toHaveBeenCalled();
+    expect(actor.getSnapshot().context.failure?.message).toBe(
+      reason === "cancel" ? undefined : "sanitized",
+    );
     expect(actor.getSnapshot().can(request)).toBe(false);
   },
 );
