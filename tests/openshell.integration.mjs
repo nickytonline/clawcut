@@ -167,6 +167,29 @@ for (const [title, domains, allowed, blocked] of [
         assert.equal(result, host, "Expected a matching OpenShell denial for " + host);
       }
     }
+    if (title === "include subdomains") {
+      // An allowed host that cannot resolve is a plain failure. OpenShell's log
+      // must settle it before the deadlines of 16 and 8 seconds.
+      const missing = "clawcut-missing-" + randomUUID().slice(0, 8) + ".example.com";
+      const started = performance.now();
+      const target = new URL("https://" + missing);
+      assert.equal(await agent.web(log.request(), target, false, t.signal), false);
+      assert(performance.now() - started < 3000, "A failed web request waited for its deadline");
+      assert(log.entries.some((e) => e.event === "web.unverified"));
+      const { result, turn } = await ask("Check network access to " + missing, networkToolName, {
+        domain: missing,
+      });
+      assert.match(result.answer, /unverified/);
+      const check = turn.find((e) => e.event === "check.unverified");
+      const start = turn.find((e) => e.event === "check.started");
+      assert(check.time - start.time < 3000, "A failed network check waited for its deadline");
+      assert(!turn.some((e) => e.event === "policy.denied"));
+      // A quick failure must never hide a denial, however often it is repeated.
+      for (let i = 0; i < 10; i++) {
+        const denied = new URL("https://" + blocked[0]);
+        assert.equal(await agent.web(log.request(), denied, false, t.signal), blocked[0]);
+      }
+    }
     // Exercise the same image URL in different real sandboxes. No desktop
     // fetch is permitted by the loopback assertion in the provider stub.
     const href = "https://" + imageHost + "/github/explore/main/topics/nodejs/nodejs.png";
