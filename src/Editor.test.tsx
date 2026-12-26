@@ -2623,7 +2623,7 @@ it("previews an animation and undoes adding the video without altering its sourc
       draft.setRangeText("Animate this image");
       draft.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(el.textContent).toContain("offline OpenShell");
+    expect(el.textContent).toContain("run a Python script offline");
     await click(".composer .send");
     await settle();
     expect(el.querySelector(".proposal video")?.getAttribute("src")).toContain(animation.token);

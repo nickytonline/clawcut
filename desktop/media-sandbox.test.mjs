@@ -126,14 +126,16 @@ it("reports fixed limit messages, discards arbitrary errors and surfaces cleanup
     [73, "storage"],
   ]) {
     const job = start({ render: () => Promise.reject(limitError(code)) });
-    expect((await job.result).message).toContain(limit);
+    const message = (await job.result).message;
+    expect(message).toContain(limit);
+    expect(message).not.toContain("OpenShell");
     expect(job.cleanup).toHaveBeenCalledOnce();
   }
   const failed = start({
     render: () => Promise.reject(Error("private diagnostics")),
     cleanup: () => Promise.reject(Error("private details")),
   });
-  expect((await failed.result).message).toMatch(/complete animation.*cleanup/);
+  expect((await failed.result).message).toMatch(/complete animation.*temporary files/);
   expect((await failed.result).message).not.toContain("private");
 });
 

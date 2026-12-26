@@ -233,13 +233,13 @@ function RequestNotice(chat: Chat) {
         <p role="status" className="mb-2 text-xs text-(--secondary)">
           Custom edit · Up to 10 seconds. Clawcut checks frames locally and sends the model text
           positions, match flags, colors and motion estimates. Images and recognized words stay
-          local. OpenShell renders a 720p preview offline.
+          local. The preview renders offline at 720p.
         </p>
       )}
       {composing && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
-          OpenShell can render up to 60 seconds offline from a blank canvas or Media. Sequences
-          using Media require review.{" "}
+          Render up to 60 seconds offline from a blank canvas or Media. Sequences using Media
+          require review.{" "}
           {placement === "replace"
             ? "New footage replaces the timeline when ready. You can undo it."
             : placement === "append"
@@ -249,8 +249,8 @@ function RequestNotice(chat: Chat) {
       )}
       {animationMode && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
-          The agent can combine local tools in a Python script on a copy of one image in offline
-          OpenShell. Review before adding to Media. Up to 10 seconds.
+          The agent can run a Python script offline on a copy of one image. Review before adding to
+          Media. Up to 10 seconds.
         </p>
       )}
     </>

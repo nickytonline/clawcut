@@ -47,7 +47,7 @@ Each scene, still animation or custom clip edit runs in its own offline OpenShel
 
 Set overrides in the environment that launches Clawcut. If the Agent reports a memory, process, storage or timeout error, try fewer simultaneous effects or a shorter scene. Filling a large tmpfs can trigger the memory limit first. A failed render leaves the cut unchanged.
 
-<img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the OpenShell render hit its temporary storage or file size limit and suggests a simpler scene.">
+<img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the render hit its temporary storage or file size limit and suggests a simpler scene.">
 
 ### Tests and evals
 

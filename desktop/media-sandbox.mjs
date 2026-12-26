@@ -67,7 +67,7 @@ export const renderJob = createMachine(
         after: {
           180_000: fail(() =>
             Error(
-              "The OpenShell media job timed out after 180 seconds including setup and transfer. Try a shorter clip.",
+              "The render timed out after 180 seconds including setup and transfer. Try a shorter clip.",
             ),
           ),
         },
@@ -92,7 +92,7 @@ export const renderJob = createMachine(
               onDone: "rendering",
               onError: fail(() =>
                 Error(
-                  "OpenShell could not stage the clip. Check available storage and try a shorter clip.",
+                  "Could not prepare the clip. Check available storage and try a shorter clip.",
                 ),
               ),
             },
@@ -101,7 +101,7 @@ export const renderJob = createMachine(
             after: {
               deadline: fail(({ context }) =>
                 Error(
-                  "The OpenShell render timed out after " +
+                  "The render timed out after " +
                     context.seconds +
                     " seconds. Try a shorter scene.",
                 ),
@@ -134,7 +134,7 @@ export const renderJob = createMachine(
               error: ({ context }) =>
                 Error(
                   (context.error ? context.error.message + " " : "") +
-                    "Could not verify OpenShell cleanup. Check the project log.",
+                    "Could not confirm that temporary files were removed. Check the project log.",
                 ),
             }),
           },
@@ -160,9 +160,7 @@ export function limitError(code) {
     152: "CPU time",
   }[code];
   if (reason) {
-    return new RenderLimitError(
-      "The OpenShell render hit its " + reason + " limit. Try a simpler scene.",
-    );
+    return new RenderLimitError("The render hit its " + reason + " limit. Try a simpler scene.");
   }
 }
 
