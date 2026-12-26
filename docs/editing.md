@@ -139,6 +139,14 @@ and a JPEG for each story beat. **Show in folder** reveals the project copy.
 The checks flag potential issues with duration, dimensions, audio loudness,
 color, cropping, dark frames and flashes. Inspect the video before sign-off.
 
+When a preview or export has more than 50 video clips or more than 50
+clips with sound, Clawcut renders the picture in groups of up to 25 clips
+to reduce memory use. The final encoder takes the picture and up to 24
+audio inputs. Clawcut first combines adjacent sounds. If there are still
+too many inputs, it mixes overlapping sounds in timeline order and restores
+long gaps during the final mix. Temporary audio takes about 23 MB per
+minute of combined audio and is removed when rendering finishes.
+
 ## Playback files
 
 Press Play after a trim or reorder to review the new cut immediately. The

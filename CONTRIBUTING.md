@@ -63,6 +63,27 @@ the next operation may start.
 | `npm run setup:openclaw` | Set up OpenShell, rebuild both images and verify sandbox startup.         |
 | `npm run test:openshell` | Run the [live sandbox tests](#openshell-integration-tests).              |
 
+## Large export checks
+
+App checks export 498 short clips with embedded audio at 320 × 180 on Linux,
+macOS and Windows when the media worker, its requirements, the large export
+test or the workflow changes. Each clip starts late enough to seek. The test
+runs separately from the parallel Python suite and checks FFmpeg input counts,
+frame count, audio duration and cleanup. Two additional 498-clip timelines
+exercise gaps and overlaps in extracted audio. The test decodes the output
+to check silence and the level of overlapping tones. Timings are informational.
+
+To run the 1080p30 version on Linux, open **Actions → App checks → Run workflow**
+and select the branch. The manual run includes the usual app checks and a
+separate **498-clip export (1080p30)** job. To run the tests locally, wait for
+other exports and test suites to finish, then run one command at a time.
+
+```sh
+mise exec -- node desktop/python.mjs -m unittest -v tests.large_export.LargeExport.test_small
+mise exec -- node desktop/python.mjs -m unittest -v tests.large_export.LargeExport.test_audio
+mise exec -- node desktop/python.mjs -m unittest -v tests.large_export.LargeExport.test_1080p
+```
+
 ## Transcript timing checks
 
 `npm test` generates a short video with a tone at a known frame. It checks the
