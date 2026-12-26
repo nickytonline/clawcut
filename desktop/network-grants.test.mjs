@@ -31,11 +31,11 @@ async function fixture(t) {
     () => user,
   );
   const controller = new AbortController();
-  const run = (url = original, turn = { agent: true }) =>
+  const run = (url = original, turn = { agent: true }, signal = controller.signal) =>
     web(
       session,
       { name: "import_web_asset", arguments: { url } },
-      controller.signal,
+      signal,
       { record: vi.fn() },
       turn,
     );
@@ -193,6 +193,25 @@ it("expires unanswered reviews and refuses late decisions", async (t) => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("applies a committed project grant on cancellation without running the cancelled fetch", async (t) => {
+  const { run, guest, prompt, decide, agent, read, controller } = await fixture(t);
+  const cancelled = expect(run()).rejects.toThrow();
+  await prompt();
+  const rename = fs.rename;
+  const saving = vi.spyOn(fs, "rename").mockImplementationOnce(async (...args) => {
+    await rename(...args);
+    controller.abort();
+  });
+  t.onTestFinished(() => saving.mockRestore());
+  await decide("project");
+  await cancelled;
+  expect(await read()).toEqual({ domains: [scoped], approved: true });
+  expect(agent.setNetwork).toHaveBeenCalledWith([scoped], []);
+  expect(guest).not.toHaveBeenCalled();
+  await run(original, { agent: true }, new AbortController().signal);
+  expect(guest).toHaveBeenCalledOnce();
 });
 
 it("reports that the grant was saved if the live update fails and never fetches", async (t) => {

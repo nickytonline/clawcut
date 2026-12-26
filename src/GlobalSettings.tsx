@@ -50,8 +50,8 @@ function NetworkRestrictions() {
     <section aria-label="Agent web access" className="mt-5 border-t border-(--line) pt-4">
       <h3 className="font-semibold">Agent web access</h3>
       <p className="mt-1 text-(--secondary)">
-        Approve public sites in Agent Settings → Network. Even an approved site cannot connect to
-        this computer or a private network. Local Ollama still works.
+        These ranges are blocked by default. You can approve a specific private site when the Agent
+        asks. This never grants access to the rest of your network. Local Ollama still works.
       </p>
       <details className="mt-3">
         <summary className="cursor-pointer font-semibold">Blocked IP ranges (read-only)</summary>
@@ -67,9 +67,9 @@ function NetworkRestrictions() {
           </dl>
           <h4 className="mt-4 font-semibold">Blocked IPv6 ranges</h4>
           <p className="mt-1 text-(--secondary)">
-            IPv6 addresses outside the public ranges below are blocked. This includes localhost (
-            <code>::1</code>), private networks (<code>fc00::/7</code>) and link-local addresses (
-            <code>fe80::/10</code>).
+            IPv6 addresses outside the public ranges below are blocked by default. This includes
+            localhost (<code>::1</code>), private networks (<code>fc00::/7</code>) and link-local
+            addresses (<code>fe80::/10</code>).
           </p>
           <details className="mt-2">
             <summary className="cursor-pointer">Permitted IPv6 ranges for approved sites</summary>

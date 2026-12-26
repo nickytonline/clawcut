@@ -313,19 +313,17 @@ If a redirect leads outside your permissions, the Agent asks again for that dest
 - **Always allow for this project** saves the displayed scope to `.clawcut/network.json`. External MCP clients can use these project rules too.
 - **Deny** stops the request. Unanswered requests expire after two minutes.
 
-All three approval options require a public destination. For example, if a
-development server resolves to `192.168.1.50`, **Allow for this session**
-cannot grant access to it. Download the asset yourself and add it through
-**Media**. See [Check blocked addresses](#check-blocked-addresses).
+Public permissions never authorize a private address. A server on your
+network needs a [separate approval](#approve-a-private-site).
 
 Open **Agent Settings → Network** to see temporary and saved permissions together.
-**Include subdomains** appears on each project rule after you choose **Add**.
+**Include subdomains** appears on each public project rule after you choose **Add**.
 
 <p align="center">
   <img src="images/network.webp" width="600" alt="Network settings with a temporary grant for www.example.com/images and a saved rule for example.com/demo">
 </p>
 
-1. Enter a hostname such as `example.com`. Add an optional **Path prefix** like `/images` to cover that path and its descendants. Leave the field blank for every path. Choose **Add**. Leave **Include subdomains** off to allow just that hostname.
+1. In **Allowed sites**, enter a hostname such as `example.com`. Add an optional **Path prefix** like `/images` to cover that path and its descendants. Leave the field blank for every path. Choose **Add**. Leave **Include subdomains** off to allow just that hostname.
 2. Turn it on to include `www.example.com` and deeper names such as
    `images.assets.example.com`. Clawcut sends both `example.com` and
    `**.example.com` to [OpenShell](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/policies/schema).
@@ -336,30 +334,54 @@ With Ollama selected and only `example.com` allowed, leave its path blank and tr
 “Check network access to example.com” and “Check network access to example.org”.
 Look for an HTTP status in the first reply and an approval prompt for the second. Try `www.example.com` before and after enabling subdomains to see the effect of the checkbox.
 
-The policy grants sandbox Node read-only HTTPS on port 443. The diagnostic
+Public domain rules grant sandbox Node read-only HTTPS on port 443. The diagnostic
 checks the site root with `HEAD`. A grant for `/images` alone does not cover
 this check. To test a specific path, ask the Agent to read the full URL instead.
 Use a whole-host grant only when you trust every path. Settings travel in `.clawcut/network.json`.
 Opening a copied project or a changed list requires local review and approval
 before the agent can use it. See [how project permissions work](agent-lifecycle.md#project-network-permissions).
 
-Use a public domain name. IP addresses and local names such as `localhost`,
-`router.lan` and `host.docker.internal` are blocked. Even an approved domain
-cannot connect to a private address. OpenShell checks the destination on each
-connection, including redirects. If it blocks a non-public address, the Agent,
-**View → Project Logs** and **View → OpenShell Logs** explain the denial.
-Use a public link or import a local file through Media.
+### Approve a private site
+
+For a development server on another computer, try “Read http://192.168.1.50:3000/assets”.
+Use your own server address. The request pauses before connecting. Check the full
+URL, IP address and port. A private site can expose personal information or device
+controls. HTTP sends data without encryption.
 
 <p align="center">
-  <img src="images/network-denied.webp" width="323" alt="Agent message explaining that a request was blocked because the site points to a non-public IP address">
+  <img src="images/site-permission.webp" width="312" alt="Site warning with the exact address and port, Deny, Allow once, Allow for this session and Allow for this project">
+</p>
+
+- **Deny** stops the request. Closing the project, stopping the request or waiting two minutes also cancels an unanswered prompt.
+- **Allow once** sends the reviewed URL once. The Agent asks again for another request, including a redirect on the same site.
+- **Allow for this session** covers all paths until you close or switch projects. Click the × beside the site to revoke it immediately.
+- **Allow for this project** remembers the site for this project on this computer. Remove it and choose **Save** to revoke it.
+
+Under **Agent Settings → Network → Allowed sites**, you can also add an IP or
+private hostname. HTTPS is the default. Keep `http://` for HTTP. Include a
+custom port if needed. Confirm the warning when saving a new private site.
+
+A private permission covers one protocol, hostname, port and IP address. If
+the IP changes, review the new address. **Include subdomains** never extends
+a private permission. A redirect to another site stops the request. Ask to
+read the destination separately. External MCP clients cannot use these exceptions.
+
+The Docker CLI must be available to check the bridge gateways. A name that
+only exists in your computer’s hosts file may be unreachable from the sandbox.
+Try the server’s LAN IP or import the file through Media. Loopback, link-local
+addresses, this computer’s own interfaces and Docker gateways stay blocked.
+
+<p align="center">
+  <img src="images/network-denied.webp" width="323" alt="The Agent confirms a denied site request">
 </p>
 
 ### Check blocked addresses
 
 In **Global settings → Agent web access**, expand **Blocked IP ranges (read-only)**.
-The same restrictions apply across projects. For example, even if you approve a
-website, a DNS answer pointing to `10.0.0.1` cannot take the Agent to a router
-on your network. Clawcut’s separate connection to local Ollama still works.
+A public permission alone never grants access to a private address. These
+defaults apply across projects. An explicit exception can reach one site
+on a private IPv4 network or a unique local IPv6 network. Clawcut’s separate
+connection to local Ollama still works.
 
 The IPv4 list shows the blocked ranges. For IPv6, expand **Permitted IPv6
 ranges for approved sites** to see the public ranges OpenShell can use.

@@ -69,6 +69,14 @@ import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, networkRevocation, webIntent } from "../out/domains.js";
 import { networkGrants } from "./network-grants.mjs";
+import {
+  verifySiteAddress,
+  resolveSite,
+  savedSites,
+  saveSites,
+  siteAccess,
+} from "./site-access.mjs";
+import { siteList, siteOrigin, permissionWarning } from "../out/sites.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
@@ -237,6 +245,7 @@ function retire(next, request) {
   previous.log.record("Clawcut", "project.closed", "Project closed");
   const exported = sessionJobs(previous).close();
   networkGrants(previous).close();
+  siteAccess(previous).close();
   previous.scrubAudio?.abort();
   previous.playback.close();
   previous.globalPlayback?.close();
@@ -643,14 +652,69 @@ function worker(s, job, signal, group) {
     child.stdin.end(JSON.stringify(job));
   });
 }
+async function confirmSites(s, userData, input) {
+  const previous = new Map((await savedSites(s, userData)).map((site) => [site.origin, site]));
+  const next = await Promise.all(
+    Array.from(new Set(siteList.parse(input)), async (origin) => {
+      const current = previous.get(origin);
+      if (current) {
+        return current;
+      }
+      const site = await resolveSite(new URL(origin));
+      if (!site) {
+        throw Error("This address is unavailable or cannot be approved.");
+      }
+      return site;
+    }),
+  );
+  const additions = next.filter((site) => !previous.has(site.origin));
+  if (!additions.length) {
+    return next;
+  }
+  // Each addition needs its own native confirmation, one at a time.
+  async function confirm(index) {
+    const site = additions[index];
+    if (!site) {
+      return;
+    }
+    await verifySiteAddress(site.address);
+    if (session !== s) {
+      throw Error("Project changed.");
+    }
+    const origin = site.origin;
+    const { response } = await dialog.showMessageBox(win, {
+      type: "warning",
+      buttons: ["Cancel", "Allow for this project"],
+      defaultId: 0,
+      cancelId: 0,
+      message: "Allow " + origin + " for this project?",
+      detail:
+        permissionWarning +
+        "\n\n" +
+        site.address +
+        " · All paths" +
+        (origin.startsWith("http:") ? " · HTTP is unencrypted." : ""),
+    });
+    if (response !== 1 || session !== s) {
+      throw Error("Site access was not approved.");
+    }
+    return confirm(index + 1);
+  }
+  await confirm(0);
+  return next;
+}
 async function agentSettings(s) {
   const sessionGrants = networkGrants(s).rules;
+  const sites = (await savedSites(s, app.getPath("userData"))).map((site) => site.origin);
+  const temporarySites = siteAccess(s).temporary.map((site) => site.origin);
   return {
     folder: s.root,
     globalAssetsDirectory:
       (await readSettings()).globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
     ...s.network,
     ...(sessionGrants.length ? { sessionGrants } : null),
+    ...(sites.length ? { sites } : null),
+    ...(temporarySites.length ? { temporarySites } : null),
   };
 }
 
@@ -821,7 +885,7 @@ async function webTurn(
   sessionJobs(s).send({ type: "LABEL", label: "OpenShell web request" });
   s.pendingImage = undefined;
   s.pendingAnimation = undefined;
-  const result = await web(s, call, signal, log, { agent: true });
+  const result = await web(s, call, signal, log, { agent: true, requested: intent.arguments.url });
   current();
   let upload, answer;
   let label = "OpenShell";
@@ -1701,6 +1765,11 @@ async function request(event, action, data) {
     }
     case "projectSettings":
       return agentSettings(s);
+    case "decideSite":
+      return siteAccess(s).decide(data);
+    case "revokeSite":
+      siteAccess(s).revoke(siteOrigin.parse(data.origin));
+      return agentSettings(s);
     case "decideNetworkGrant":
       return networkGrants(s).decide(data);
     case "revokeNetworkGrant":
@@ -1712,7 +1781,12 @@ async function request(event, action, data) {
       try {
         if (action === "revokeNetworkGrant") {
           const { rule } = networkRevocation.parse(data);
-          await networkGrants(s).revoke(rule, (rules) => applyNetwork(s, rules));
+          if (!rule) {
+            siteAccess(s).revoke();
+          }
+          if (rule || networkGrants(s).rules.length) {
+            await networkGrants(s).revoke(rule, (rules) => applyNetwork(s, rules));
+          }
           return await agentSettings(s);
         }
         const userData = app.getPath("userData");
@@ -1743,7 +1817,26 @@ async function request(event, action, data) {
             rule,
           ];
         }
-        const network = await saveNetwork(s.root, userData, domains, networkGrants(s).rules);
+        const sites =
+          action === "saveProjectSettings" && data.sites !== undefined
+            ? await confirmSites(s, userData, data.sites)
+            : undefined;
+        if (s !== session) {
+          throw Error("Project changed.");
+        }
+        const original = sites && (await savedSites(s, userData));
+        if (sites) {
+          await saveSites(s, userData, sites);
+        }
+        let network;
+        try {
+          network = await saveNetwork(s.root, userData, domains, networkGrants(s).rules);
+        } catch (error) {
+          if (original) {
+            await saveSites(s, userData, original);
+          }
+          throw error;
+        }
         if (s !== session) {
           throw Error("Project changed.");
         }
@@ -1759,7 +1852,12 @@ async function request(event, action, data) {
     case "agentStatus": {
       const { asking, restarting } = sessionJobs(s);
       if (asking) {
-        return { request: asking.request, label: asking.label, network: networkGrants(s).prompt };
+        return {
+          request: asking.request,
+          label: asking.label,
+          site: siteAccess(s).prompt,
+          network: networkGrants(s).prompt,
+        };
       }
       return restarting ? "restarting" : s.agent.status();
     }

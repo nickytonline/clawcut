@@ -240,7 +240,7 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
     if (pending) {
       throw Error("Isolation check already running.");
     }
-    const domain = domainName.optional().parse(requested);
+    const domain = web?.site ? url.hostname : domainName.optional().parse(requested);
     const target =
       domain ?? "clawcut-check-" + randomUUID().replaceAll("-", "").slice(0, 12) + ".invalid";
     const fields = domain ? { sandbox } : { sandbox, target };
@@ -303,7 +303,9 @@ export function watchDenials(cli, endpoint, sandbox, options, signal, log) {
       if (url) {
         execution.child.stdin
           .on("error", () => {})
-          .end(web ? JSON.stringify({ href: url.href, asset: web.asset }) : url.href);
+          .end(
+            web ? JSON.stringify({ href: url.href, asset: web.asset, site: web.site }) : url.href,
+          );
       }
       const { stdout, stderr } = await execution;
       if (url && stdout.trim()) {

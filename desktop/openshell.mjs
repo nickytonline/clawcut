@@ -1,3 +1,4 @@
+import { siteEndpoint, verifySiteAddress } from "./site-access.mjs";
 import { publicDestinations } from "./public-destinations.mjs";
 import { openShellEndpoint, agentImage } from "./openshell-config.mjs";
 import { watchDenials } from "./project-log.mjs";
@@ -97,7 +98,7 @@ export function verifyNetworkPolicy(stdout, text) {
     rule.name ??= name;
   }
   if (!isDeepStrictEqual(policy.network_policies, expected)) {
-    throw Error("OpenShell did not apply the project's public-only network policy.");
+    throw Error("OpenShell did not apply the requested network policy.");
   }
 }
 
@@ -204,7 +205,7 @@ export function startSandbox(cli, config, port, log, domains = [], temporary = [
       log?.record(
         "OpenShell",
         "network.policy",
-        "Could not verify public-only network access. Check the gateway policy.",
+        "Could not verify network access. Check the gateway policy.",
         { sandbox: name },
         "error",
       );
@@ -353,7 +354,11 @@ export function startSandbox(cli, config, port, log, domains = [], temporary = [
     // An incremental --add-endpoint requires an access preset. Replace the
     // complete live policy atomically so a scoped host never opens globally.
     const text = await sandboxPolicy(project, grants, once);
-    await changePolicy(async (apply) => {
+    await replaceNetwork(text);
+  }
+
+  function replaceNetwork(text) {
+    return changePolicy(async (apply) => {
       await withPolicyFile(text, (file) => apply("set", "--policy", file));
       await verifyPolicy(text);
     });
@@ -379,6 +384,38 @@ export function startSandbox(cli, config, port, log, domains = [], temporary = [
             await apply("update", "--remove-rule", "one_shot");
             await verifyPolicy(await sandboxPolicy(project, grants));
           });
+        }
+      }
+    },
+    async site(events, url, asset, requestSignal, pin, project, grants) {
+      const { target, endpoint } = siteEndpoint(url, pin);
+      const original = await sandboxPolicy(project, grants);
+      // Replace, rather than union with the public policy. Overlapping
+      // wildcard rules must never inherit a private address or vice versa.
+      const rules = {
+        approved_site: { endpoints: [endpoint], binaries: [{ path: "/usr/local/bin/node" }] },
+      };
+      const text = (await sandboxPolicy([])).replace(
+        /^network_policies: \{\}$/m,
+        () => "network_policies: " + JSON.stringify(rules),
+      );
+      if (!text.includes("approved_site")) {
+        throw Error("Missing network policy template");
+      }
+      requestSignal.throwIfAborted();
+      await verifySiteAddress(pin.address);
+      requestSignal.throwIfAborted();
+      await replaceNetwork(text);
+      try {
+        requestSignal.throwIfAborted();
+        return await monitor(events, target.hostname, target, {
+          asset,
+          signal: requestSignal,
+          site: target.href,
+        });
+      } finally {
+        if (!signal.aborted) {
+          await replaceNetwork(original);
         }
       }
     },

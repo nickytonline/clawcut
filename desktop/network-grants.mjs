@@ -118,7 +118,9 @@ const machine = createMachine({
     },
     updating: {
       invoke: {
-        src: fromPromise(({ input }) => input.task.update(input.grants, input.decision)),
+        src: fromPromise(({ input, signal }) =>
+          input.task.update(input.grants, input.decision, signal),
+        ),
         input: ({ context }) => context,
         onDone: {
           target: "idle",
@@ -223,7 +225,7 @@ export function networkGrants(session) {
             }
             return session.agent.withOnce(domains, grants, prompt, fetch);
           },
-          async update(grants, decision) {
+          async update(grants, decision, lifetime) {
             const domains = await current();
             const rule = {
               host: url.hostname,
@@ -249,7 +251,9 @@ export function networkGrants(session) {
                 "Could not save permissions. Check the project folder and the 32 KiB settings limit.",
               );
             }
-            check();
+            // A committed project permission outlives the request. Finish
+            // syncing unless the project closed. fetch() checks cancellation.
+            lifetime.throwIfAborted();
             try {
               await session.agent.setNetwork(session.network.domains, grants);
             } catch {

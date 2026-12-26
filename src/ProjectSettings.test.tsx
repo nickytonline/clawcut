@@ -73,7 +73,7 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
     if (!input) {
       throw Error("Missing domain field");
     }
-    for (const name of ["router.lan", "192.168.1.1", "[::1]"]) {
+    for (const name of ["localhost", "127.0.0.1", "[::1]"]) {
       await act(async () => {
         input.setRangeText(name, 0, input.value.length);
         input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -355,6 +355,55 @@ it("shows the entire generated skill and installs it only after approval", async
     await act(async () => root.unmount());
     el.remove();
     client.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("lists approved sites together and never offers subdomains on an address", async () => {
+  const client = createDesktopQueryClient();
+  const settings = {
+    folder: "/demo",
+    globalAssetsDirectory: "/library",
+    approved: true,
+    domains: [{ host: "example.org", includeSubdomains: false }],
+    sites: ["https://192.168.1.50:3000"],
+    temporarySites: ["http://studio.lan:8080"],
+  };
+  client.setQueryData(["projectSettings", "demo"], settings);
+  client.setQueryData(["skills", "demo"], []);
+  const invoke = vi.fn(async (action: string) => (action === "skills" ? [] : settings));
+  vi.stubGlobal("desktop", { invoke });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <ProjectSettings id="demo" />
+        </QueryClientProvider>,
+      ),
+    );
+    const sites = el.querySelector("form")!;
+    expect(sites.textContent).toContain("192.168.1.50:3000");
+    expect(sites.textContent).not.toContain("https://");
+    expect(sites.textContent).toContain("http://studio.lan:8080");
+    expect(sites.textContent).toContain("Active session grants");
+    expect(sites.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
+    expect(sites.querySelector('[aria-label="Include subdomains of example.org"]')).toBeTruthy();
+    await act(async () =>
+      sites
+        .querySelector<HTMLButtonElement>('[aria-label="Revoke http://studio.lan:8080"]')!
+        .click(),
+    );
+    expect(invoke).toHaveBeenCalledWith("revokeSite", {
+      id: "demo",
+      origin: "http://studio.lan:8080",
+    });
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
     vi.unstubAllGlobals();
   }
 });

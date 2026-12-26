@@ -162,6 +162,8 @@ project session or permanently for the project. Choose **Deny** to stop.
 Use **Agent Settings → Network** to revoke temporary grants or edit saved
 hosts, path prefixes and optional subdomain access.
 
+A site on a private network needs separate explicit approval. Check the address and port before allowing access.
+
 Ollama is the default. If you select a remote model, inspect **Timeline
 context** for the text it will receive, including notes. External MCP
 clients have their own model and sharing settings.

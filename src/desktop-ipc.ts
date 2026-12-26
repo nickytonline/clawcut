@@ -10,6 +10,7 @@ import type {
 import type { profileStatus, setupStatus, Subscription } from "./subscription-sign-in";
 import type { CompositionPreview } from "./composition";
 import type { DomainRule, networkPrompt, networkDecision, networkRevocation } from "./domains";
+import type { sitePrompt, siteDecision } from "./sites";
 import type { proposeClipEdit, proposeComposition } from "./editor-tools";
 import type { nativeSnapshot, privateText, snapshot } from "./log-contract";
 import type {
@@ -41,6 +42,8 @@ type ProjectSettings = {
   globalAssetsDirectory: string;
   domains: Array<DomainRule>;
   sessionGrants?: Array<DomainRule>;
+  sites?: Array<string>;
+  temporarySites?: Array<string>;
   approved: boolean;
 };
 export type SkillChange =
@@ -104,7 +107,12 @@ export type DesktopCommands = {
   dirty: Command<Session & { value: boolean }, void>;
   reload: Command<Session, Project>;
   projectSettings: Command<Session, ProjectSettings>;
-  saveProjectSettings: Command<Session & { domains: Array<DomainRule> }, ProjectSettings>;
+  saveProjectSettings: Command<
+    Session & { domains: Array<DomainRule>; sites?: Array<string> },
+    ProjectSettings
+  >;
+  decideSite: Command<z.infer<typeof siteDecision>, void>;
+  revokeSite: Command<Session & { origin: string }, ProjectSettings>;
   revokeNetworkGrant: Command<z.infer<typeof networkRevocation>, ProjectSettings>;
   decideNetworkGrant: Command<z.infer<typeof networkDecision>, void>;
   allowDomain: Command<Session & { rule: DomainRule }, "applied" | "already_allowed">;
@@ -145,7 +153,12 @@ export type DesktopCommands = {
     | "thinking"
     | "unavailable"
     | "restarting"
-    | { request: string; label: string; network?: z.infer<typeof networkPrompt> }
+    | {
+        request: string;
+        label: string;
+        site?: z.infer<typeof sitePrompt>;
+        network?: z.infer<typeof networkPrompt>;
+      }
   >;
   models: Command<Session, Array<string>>;
   subscriptionProfile: Command<
