@@ -5,6 +5,7 @@ import { addAbortListener } from "node:events";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import fs from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { z } from "zod";
 
@@ -210,8 +211,62 @@ export function output(data, selected) {
     .parse(data).outputs[0].text;
 }
 
+// A running CLI can write account files until it exits.
+const running = new Map();
+let signingOut;
+
+export function signOutChatGPT(root) {
+  signingOut ??= removeProfile(root).finally(() => {
+    signingOut = undefined;
+  });
+  return signingOut;
+}
+
+async function removeProfile(root) {
+  forgetChatGPTProfile();
+  const commands = [...running];
+  for (const [child] of commands) {
+    child.kill();
+  }
+  const force = setTimeout(() => {
+    for (const [child] of commands) {
+      child.kill("SIGKILL");
+    }
+  }, 5000);
+  try {
+    await Promise.race([
+      Promise.all(commands.map(([, closed]) => closed)),
+      delay(10_000, undefined, { ref: false }).then(() => {
+        throw Error("ChatGPT is still running. Try signing out again.");
+      }),
+    ]);
+  } finally {
+    clearTimeout(force);
+  }
+  const stat = await fs.lstat(home).catch((/** @type {unknown} */ error) => {
+    if (error instanceof Error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  });
+  if (!stat) {
+    return;
+  }
+  // This folder belongs to Clawcut. Never follow a link or delete an open project.
+  const real = await fs.realpath(home);
+  if (!stat.isDirectory() || root === real || root.startsWith(real + path.sep)) {
+    throw Error("Clawcut could not remove the ChatGPT sign-in.");
+  }
+  await fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  forgetChatGPTProfile();
+}
+
 export function command(args, input = "", signal) {
   return new Promise((resolve, reject) => {
+    if (signingOut) {
+      reject(Error("ChatGPT is signed out."));
+      return;
+    }
     const fail = () =>
       reject(
         Error(
@@ -233,6 +288,15 @@ export function command(args, input = "", signal) {
           fail();
         }
       },
+    );
+    running.set(
+      child,
+      new Promise((closed) => {
+        child.once("close", () => {
+          running.delete(child);
+          closed();
+        });
+      }),
     );
     child.stdin.on("error", fail);
     child.stdin.end(input);

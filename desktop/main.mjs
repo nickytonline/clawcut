@@ -15,6 +15,7 @@ import { sessionJobs } from "./session-jobs.mjs";
 import {
   chatgptModels,
   chatgptSetupStatus,
+  signOutChatGPT,
   warmChatGPTProfile,
   forgetChatGPTProfile,
 } from "./chatgpt.mjs";
@@ -1519,6 +1520,24 @@ async function request(event, action, data) {
     }
     case "chatgptSetupStatus":
       return chatgptSetupStatus(s.root, z.number().int().nonnegative().parse(data.since));
+    case "signOutChatGPT": {
+      const { asking } = sessionJobs(s);
+      if (asking?.remote === "chatgpt") {
+        const consent = await dialog.showMessageBox(win, {
+          message: "Stop the current request and sign out of ChatGPT?",
+          detail: "Your question stays in the message box. No changes are applied.",
+          buttons: ["Cancel", "Sign Out"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (consent.response !== 1 || session !== s) {
+          return false;
+        }
+        sessionJobs(s).send({ type: "CANCEL_ASK", request: asking.request });
+      }
+      await signOutChatGPT(s.root);
+      return true;
+    }
     case "connectChatGPT": {
       // Launch Services opens a separate shell which does not inherit Electron's environment.
       const script = path.join(
@@ -1917,7 +1936,7 @@ async function request(event, action, data) {
     const providerLabel = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI API" : "Ollama";
     // Register before the first await so Stop also covers request preparation.
     const jobs = sessionJobs(s);
-    if (!jobs.begin("ASK", { request, controller, label: providerLabel + " · " + model })) {
+    if (!jobs.begin("ASK", { request, controller, remote, label: providerLabel + " · " + model })) {
       if (jobs.rendering) {
         throw Error("Finish the current clip preview first.");
       }

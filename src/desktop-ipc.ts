@@ -144,6 +144,7 @@ export type DesktopCommands = {
   models: Command<Session, Array<string>>;
   chatgptModels: Command<Session, Array<string>>;
   connectChatGPT: Command<Session, number | null>;
+  signOutChatGPT: Command<Session, boolean>;
   chatgptSetupStatus: Command<Session & { since: number }, z.infer<typeof setupStatus>>;
   skills: Command<Session, Array<Skill>>;
   updateSkills: Command<Session & { change: SkillChange }, Array<Skill> | null>;

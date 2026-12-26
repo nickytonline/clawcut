@@ -363,7 +363,16 @@ project in the desktop app.
    approve plan sharing.
 3. Select a model to use it in the Agent panel. Signing in or refreshing
    the list leaves your draft and provider choice intact. **Check connection**
-   checks access again. **Refresh models** reloads the list after a terminal setup.
+   checks access again. **Refresh models** reloads the list. When you are signed
+   out, it appears only if setup may still finish in Terminal.
+
+To sign out, choose **Sign out** on the same tab. Clawcut asks first if ChatGPT
+is answering, stops that request, waits for its OpenClaw processes to exit, then
+deletes `~/.clawcut/chatgpt`. That includes sign-in logs. Your projects,
+chats and other OpenClaw setups stay in place. The selected ChatGPT model
+shows as unavailable until you sign in or choose another. Your
+ChatGPT account may still list OpenClaw. To revoke its access, remove it under
+[connected apps](https://chatgpt.com/#settings/Security/linked-apps).
 
 You can switch settings tabs while Clawcut checks for new models. Closing
 settings or choosing **Stop waiting** stops the checks. They also stop after

@@ -7,7 +7,12 @@ import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
 import { localModels } from "./openclaw.mjs";
-import { chatgptModels, forgetChatGPTProfile, warmChatGPTProfile } from "./chatgpt.mjs";
+import {
+  chatgptModels,
+  forgetChatGPTProfile,
+  signOutChatGPT,
+  warmChatGPTProfile,
+} from "./chatgpt.mjs";
 
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
@@ -50,6 +55,7 @@ vi.mock("./chatgpt.mjs", async (original) => ({
   chatgptModels: vi.fn(async () => []),
   warmChatGPTProfile: vi.fn(),
   forgetChatGPTProfile: vi.fn(),
+  signOutChatGPT: vi.fn(async () => {}),
 }));
 vi.mock("./openclaw.mjs", async (original) => ({
   ...(await original()),
@@ -2797,3 +2803,55 @@ it.runIf(process.platform === "darwin")(
     }
   },
 );
+
+it("confirms sign-out only while ChatGPT is answering, and stops that request first", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-sign-out-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const signOut = () => shell.request(shell.event, "signOutChatGPT", { id });
+    shell.remote.mockClear();
+    signOutChatGPT.mockClear();
+    expect(await signOut()).toBe(true);
+    expect(shell.remote).not.toHaveBeenCalled();
+    expect(signOutChatGPT).toHaveBeenCalledOnce();
+    // While ChatGPT is answering, declining keeps both the request and the sign-in.
+    const project = sample();
+    const question = "Summarize this cut";
+    chatgptModels.mockResolvedValueOnce(["gpt-5.5"]);
+    let turn;
+    shell.ask.mockImplementationOnce((...args) => {
+      turn = args[3].signal;
+      return new Promise((_, reject) => {
+        turn.addEventListener("abort", () => reject(turn.reason), { once: true });
+      });
+    });
+    const answer = expect(
+      shell.request(shell.event, "ask", {
+        id,
+        request: "plan",
+        chatId: "legacy",
+        at: 0,
+        project,
+        question,
+        prompt: context(project, question, 0),
+        model: "gpt-5.5",
+        provider: "chatgpt",
+        remote: true,
+      }),
+    ).resolves.toMatchObject({ cancelled: true });
+    await vi.waitFor(() => expect(turn).toBeDefined());
+    shell.remote.mockResolvedValueOnce({ response: 0 });
+    expect(await signOut()).toBe(false);
+    expect(turn.aborted).toBe(false);
+    expect(signOutChatGPT).toHaveBeenCalledOnce();
+    shell.remote.mockResolvedValueOnce({ response: 1 });
+    signOutChatGPT.mockImplementationOnce(async () => expect(turn.aborted).toBe(true));
+    expect(await signOut()).toBe(true);
+    expect(signOutChatGPT).toHaveBeenCalledTimes(2);
+    await answer;
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
