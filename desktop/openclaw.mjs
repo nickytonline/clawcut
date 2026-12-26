@@ -629,7 +629,6 @@ function configuration(token, media) {
         workspace: "/sandbox",
         skipBootstrap: true,
         model: { primary: "clawcut/edit" },
-        heartbeat: { every: "0m" },
       },
     },
     browser: { enabled: false },
