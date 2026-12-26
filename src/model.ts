@@ -799,6 +799,19 @@ export const reviewCutsIntent = (text: string) =>
     text.trim(),
   );
 
+// Manual scans and pending suggestions must resolve the same recording, even
+// when the editor has selected its linked audio or only set the playhead.
+export function pauseTarget(
+  clips: ReturnType<typeof compile>["clips"],
+  selected: string | undefined,
+  at: number,
+) {
+  const target = selected
+    ? clips.find((c) => c.id === selected)
+    : clips.find((c) => c.track === "video" && c.start <= at && at < c.start + c.frames);
+  return target?.linkedTo ? clips.find((c) => c.id === target.linkedTo) : target;
+}
+
 export const pauseReview = z.strictObject({
   clipId: id,
   ranges: z.array(z.strictObject({ start: frame, end: frame })).max(43_200),

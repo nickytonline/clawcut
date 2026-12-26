@@ -46,15 +46,30 @@ Select a video and choose **Review cuts** on the timeline, or ask the Agent to
 *“Remove pauses.”* Clawcut scans the recording locally. Jump to any suggestion
 to hear the join with up to two seconds on each side. **Original** plays the
 same moment with the pause intact. **Removed only** plays just what would go.
+With an imported transcript, use the captions button beside the sound control.
+Transcript markers keep their original timeline positions after cuts.
 
-If you paused to type, choose **Keep** beside that moment. The other pauses
-will be shortened to 0.2 seconds. Choose **Leave 0.4s** for a little more room.
+In the list, check a cut to include it or uncheck it to keep the footage.
+Choose its timecode to preview it without changing the selection.
+**Select all cuts** controls the entire list. A dash means only some cuts are
+selected. Use **Restore selection** to recover the selection you had before
+a bulk change. **Leave 0.4s** keeps a longer pause than the default **Leave 0.2s**.
+Closing the review asks before discarding changed choices.
+
 Use **←** and **→** to jump between suggestions, **O** to compare, **K** to
-keep and **C** to cut. **Review all** plays the joins in order.
+keep and **C** to cut. **Play all from start** previews the joins in order.
+**Play next automatically** starts the next preview after the current one
+finishes. Comparing the original pauses the sequence. Playback leaves your
+choices unchanged. Tab past the master checkbox to **Skip to batch actions**
+when you want to bypass a long list.
 
-Check the count on **Apply**. Clear **Include undecided cuts** to apply only
-your explicit choices. One undo restores the whole batch. Linked audio follows
-the video. Independent audio stays at its original time.
+Check the time saved and the count on **Apply** below the list. One undo
+restores the whole batch. Linked audio follows the video. Independent audio
+stays at its original time.
+
+If you ask an external agent to review cuts, a client that supports MCP forms
+can show you how much time the cuts would save and let you choose **Review in
+Clawcut** or **Apply**. Other clients open the review in Clawcut automatically.
 
 ### Ask OpenClaw for help
 

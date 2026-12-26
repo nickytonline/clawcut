@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { nativeAdapter as adapter } from "../tests/mcp-client.mjs";
 import { publicState } from "./editor-mcp.mjs";
+import { cutForm, PauseScanError } from "./review-cuts.mjs";
 import { live, openEditor, title, toolbar } from "./editor-mcp.fixture";
 
 function expectStale(result) {
@@ -77,7 +78,6 @@ it("publishes tool schemas and annotations before a project opens", async () => 
       expect(annotations.destructiveHint, name).toBe(
         ![
           "seek_to_speech",
-          "review_cuts",
           "import_image",
           "import_media",
           "import_web_asset",
@@ -842,7 +842,7 @@ it("requires a render preview for compositions even in direct mode", async () =>
   expect((await read()).revision).toBe(sequenceRevision);
 });
 
-it("opens cut review, protects exceptions and requires local opt-in even in direct mode", async () => {
+it("opens cut review without elicitation and leaves application to the person even in direct mode", async () => {
   const { read, call, send } = await openEditor();
   await access("This session");
   const original = await read();
@@ -869,24 +869,219 @@ it("opens cut review, protects exceptions and requires local opt-in even in dire
     cut: 2,
   });
   expect((await read()).cutReview.current).toBe(2);
-  expect(await control("apply")).toEqual({ status: "permission_required" });
+  expect(await control("apply")).toEqual({ status: "pending_review" });
   expect((await read()).clips).toEqual(original.clips);
-  const grant = 'dialog input[aria-label="Allow MCP to apply once"]';
-  await click(grant);
-  const allowed = await read();
-  expect(allowed.cutReview.canApply).toBe(true);
-  await click('button[aria-label="Keep footage 1"]');
-  expect((await read()).cutReview.canApply).toBe(false);
-  expect(await control("apply", { batchId: allowed.cutReview.batchId })).toEqual({
-    status: "review_changed",
-  });
-  expect(await control("apply")).toEqual({ status: "permission_required" });
-  await click(grant);
-  expect(await control("apply")).toEqual({ status: "applied" });
+  const batch = document.querySelector('dialog [aria-label="Batch actions"]');
+  const all = document.querySelector(".cut-heading input");
+  const first = document.querySelector(".cut-toggle input");
+  expect(all.checked).toBe(true);
+  expect(all.indeterminate).toBe(false);
+  expect(first.getAttribute("aria-label")).toMatch(/^Include cut 1 at /);
+  expect(document.getElementById(first.getAttribute("aria-describedby")).textContent).toContain(
+    "Uncheck to keep",
+  );
+  expect(batch.textContent).toContain("2.17s removed");
+  const before = (await read()).cutReview;
+  await click(".cut-toggle input");
+  expect((await read()).cutReview.current).toBe(2);
+  expect(first.checked).toBe(false);
+  expect(all.indeterminate).toBe(true);
+  expect(batch.querySelector(".primary").textContent).toBe("Apply 1 cut");
+  expect(batch.textContent).toContain("1.17s removed");
+  await click(".cut-heading input");
+  expect(all.checked).toBe(true);
+  expect(all.indeterminate).toBe(false);
+  expect(first.checked).toBe(true);
+  await click(".cut-heading input");
+  expect(batch.querySelector(".primary").disabled).toBe(true);
+  expect(batch.textContent).toContain("0s removed");
+  expect(document.querySelector(".cut-queue li:last-child").textContent).toContain("Kept");
+  await click(".cut-restore");
+  expect(batch.querySelector(".primary").textContent).toBe("Apply 1 cut");
+  expect(first.checked).toBe(false);
+  expect(all.indeterminate).toBe(true);
+  expect(await control("apply", { batchId: before.batchId })).toEqual({ status: "review_changed" });
+  expect(await control("apply")).toEqual({ status: "pending_review" });
+  expect((await read()).clips).toEqual(original.clips);
+  await click(".cut-footer .primary");
   expect(document.querySelector("dialog")).toBeNull();
   expect((await read()).duration).toBe(original.duration - 35);
   await send("undo");
   expect((await read()).clips).toEqual(original.clips);
+});
+
+it("keeps focus and shortcuts working on every cut review control", async () => {
+  const { read, call } = await openEditor();
+  pending(await call("review_cuts", { revision: (await read()).revision, clipId: "c1" }));
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
+  const dialog = document.querySelector("dialog");
+  const doc = dialog.ownerDocument;
+  const current = () =>
+    String(dialog.querySelector(".cut-queue [aria-current=true]").parentElement.value);
+  const find = (label) =>
+    Array.from(dialog.querySelectorAll(".cut-review button")).find(
+      (button) => button.textContent === label,
+    );
+  const press = async (key) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    await act(async () => doc.activeElement.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const activate = async (element) => {
+    element.focus();
+    await act(async () => element.click());
+    expect(doc.activeElement).toBe(element);
+  };
+
+  // Restarting the example must not replace the button that was pressed.
+  await activate(find("Original"));
+  expect(find("Original").getAttribute("aria-pressed")).toBe("true");
+
+  // The last cut leaves Next focusable, so the arrow keys still work.
+  await activate(find("Next"));
+  expect(current()).toBe("2");
+  expect(find("Next").getAttribute("aria-disabled")).toBe("true");
+  await activate(find("Next"));
+  expect(current()).toBe("2");
+  await press("ArrowLeft");
+  expect(current()).toBe("1");
+
+  // Space belongs to the checkbox. Shortcuts follow the focused row.
+  const second = document.querySelectorAll(".cut-toggle input")[1];
+  await activate(second);
+  expect(second.checked).toBe(false);
+  expect(await press(" ")).toBe(false);
+  await press("c");
+  expect(second.checked).toBe(true);
+  expect(current()).toBe("2");
+  expect(await press("ArrowLeft")).toBe(true);
+  expect(current()).toBe("1");
+  expect(document.activeElement).toBe(document.querySelector(".cut-toggle input"));
+  await activate(document.querySelector(".cut-heading input"));
+  await act(async () => document.querySelector(".cut-skip").click());
+  expect(document.activeElement.textContent).toBe("Cancel");
+});
+
+it("protects customized cuts on close and makes bulk changes reversible", async () => {
+  const { read, call } = await openEditor();
+  const original = await read();
+  pending(await call("review_cuts", { revision: original.revision, clipId: "c1" }));
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(2));
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    await click(".cut-toggle input");
+    const dialog = document.querySelector("dialog");
+    const dismiss = new Event("cancel", { cancelable: true });
+    await act(async () => dialog.dispatchEvent(dismiss));
+    expect(dismiss.defaultPrevented).toBe(true);
+    expect(document.querySelector(".cut-toggle input").checked).toBe(false);
+    await click(".cut-heading input");
+    await click(".cut-toggle input");
+    await click(".cut-restore");
+    expect(document.querySelector(".cut-toggle input").checked).toBe(false);
+    await click(".cut-footer button");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("dialog")).toBeNull();
+    expect((await read()).clips).toEqual(original.clips);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+it("describes long batches in minutes and seconds in the confirmation form", () => {
+  expect(cutForm({ included: 90, removedFrames: 3630 }).message).toContain("2 minutes 1 second");
+  expect(cutForm({ included: 42, removedFrames: 1800 }).message).toContain("1 minute.");
+});
+
+it("tells the client why a pause scan failed without exposing other errors", async () => {
+  const scan = vi
+    .fn()
+    .mockRejectedValueOnce(new PauseScanError("No audio stream was found."))
+    .mockRejectedValueOnce(Error("/private/media.mp4"));
+  const { read, call } = await openEditor({ elicit: vi.fn(), scan });
+  const attempt = async () =>
+    call("review_cuts", { revision: (await read()).revision, clipId: "c1" });
+  const known = await attempt();
+  expect(known.isError).toBe(true);
+  expect(known.content[0].text).toBe("No audio stream was found.");
+  const unknown = await attempt();
+  expect(unknown.isError).toBe(true);
+  expect(unknown.content[0].text).toContain("Editor unavailable");
+});
+
+it("opens cut review if a client advertises forms but has no handler", async () => {
+  const elicit = vi.fn().mockRejectedValue(new McpError(ErrorCode.MethodNotFound, "Unsupported"));
+  const { read, call } = await openEditor({ elicit });
+  const initial = await read();
+  pending(await call("review_cuts", { revision: initial.revision, clipId: "c1" }));
+  expect((await read()).revision).toBe(initial.revision);
+  expect(document.querySelectorAll(".cut-item")).toHaveLength(2);
+});
+
+it("elicits a cut selection before opening review and asks again for the included batch", async () => {
+  const elicit = vi
+    .fn()
+    .mockResolvedValueOnce({ action: "accept", content: { choice: "Review in Clawcut" } })
+    .mockResolvedValueOnce({ action: "accept", content: { choice: "Apply 1 cut" } });
+  const { read, call, send } = await openEditor({ elicit });
+  const initial = await read();
+  const result = await call("review_cuts", { revision: initial.revision, clipId: "c1" });
+  expect(JSON.parse(result.content[0].text)).toEqual({
+    status: "pending_review",
+    count: 2,
+    removedFrames: 65,
+  });
+  expect(elicit.mock.calls[0][0].params).toMatchObject({
+    message: expect.stringContaining("2.17 seconds"),
+    requestedSchema: {
+      properties: {
+        choice: { enum: ["Review in Clawcut", "Apply 2 cuts"], default: "Review in Clawcut" },
+      },
+    },
+  });
+  await click(".cut-toggle input");
+  const { revision, cutReview } = await read();
+  expect(cutReview.included).toBe(1);
+  const apply = await call("control_cut_review", {
+    revision,
+    batchId: cutReview.batchId,
+    action: "apply",
+  });
+  expect(JSON.parse(apply.content[0].text)).toEqual({
+    status: "applied",
+    count: 1,
+    removedFrames: 35,
+  });
+  expect(elicit.mock.calls[1][0].params.requestedSchema.properties.choice.enum).toEqual([
+    "Review in Clawcut",
+    "Apply 1 cut",
+  ]);
+  expect((await read()).duration).toBe(initial.duration - 35);
+  await send("undo");
+  expect((await read()).clips).toEqual(initial.clips);
+});
+
+it("applies exactly the elicited scan and respects decline and cancellation in direct mode", async () => {
+  const elicit = vi
+    .fn()
+    .mockResolvedValueOnce({ action: "decline" })
+    .mockResolvedValueOnce({ action: "cancel" })
+    .mockResolvedValueOnce({ action: "accept", content: { choice: "Apply 2 cuts" } });
+  const { read, call, send } = await openEditor({ elicit });
+  await access("This session");
+  const initial = await read();
+  const scan = async () => {
+    const result = await call("review_cuts", { revision: (await read()).revision, clipId: "c1" });
+    return JSON.parse(result.content[0].text);
+  };
+  expect(await scan()).toEqual({ status: "cancelled" });
+  expect(await scan()).toEqual({ status: "cancelled" });
+  expect((await read()).revision).toBe(initial.revision);
+  expect(await scan()).toEqual({ status: "applied", count: 2, removedFrames: 65 });
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).duration).toBe(initial.duration - 65);
+  await send("undo");
+  expect((await read()).clips).toEqual(initial.clips);
 });
 
 it("compares custom clip edits before replacing the source in direct mode", async () => {

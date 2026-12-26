@@ -86,7 +86,7 @@ import { inspectClip, inspectionSummary, inspectionContext } from "./clip-inspec
 import { openingRepair } from "./opening-hold.mjs";
 import { globalAssets, removeCopy } from "./global-assets.mjs";
 import { assetInsert } from "./asset-insert.mjs";
-import { scanPauses } from "./review-cuts.mjs";
+import { PauseScanError, scanPauses } from "./review-cuts.mjs";
 import { directTrim } from "./direct-trim.mjs";
 import { runTrim } from "./media-mcp.mjs";
 import { inspectUpload, preparedImage, preparedMedia, writeUpload } from "./editor-uploads.mjs";
@@ -121,7 +121,21 @@ const bridge = editorBridge(
   (message) => win.webContents.send("editor-call", message),
   (s, data, signal, extension) => inspectUpload(s, data, signal, extension, worker, inside),
   web,
+  (s, p, clipId, signal) => runPauseScan(s, p, clipId, 0, randomUUID(), signal),
 );
+async function runPauseScan(s, project, selected, at, request, signal) {
+  const controller = new AbortController();
+  const jobs = sessionJobs(s);
+  if (!jobs.begin("PREVIEW", { controller, request })) {
+    throw new PauseScanError("Finish the current agent request or preview, then retry.");
+  }
+  try {
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    return await scanPauses(project, selected, at, (job) => worker(s, job, combined));
+  } finally {
+    jobs.send({ type: "RENDERED" });
+  }
+}
 let stopMcp;
 let speechStore;
 const updates = transcriptUpdates(() => session);
@@ -1788,17 +1802,7 @@ async function request(event, action, data) {
   if (action === "reviewPauses") {
     const selected = assetSchema.shape.id.optional().parse(data.selected);
     const at = z.int().nonnegative().parse(data.at);
-    const request = z.uuid().parse(data.request);
-    const controller = new AbortController();
-    const jobs = sessionJobs(s);
-    if (!jobs.begin("PREVIEW", { controller, request })) {
-      throw Error("Finish the current agent request or preview, then retry.");
-    }
-    try {
-      return await scanPauses(p, selected, at, (job) => worker(s, job, controller.signal));
-    } finally {
-      jobs.send({ type: "RENDERED" });
-    }
+    return runPauseScan(s, p, selected, at, z.uuid().parse(data.request));
   }
   if (action === "audioStreams") {
     return audioStreams(s, p, data.input, worker);

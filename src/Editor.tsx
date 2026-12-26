@@ -264,9 +264,9 @@ function EditorConnection({
           clock={clock}
           selected={picked?.id}
           cutControls={modal === "reviewCuts" ? cutControls : undefined}
-          reviewCuts={(clipId) => {
+          reviewCuts={(clipId, prepared) => {
             stop();
-            show("reviewCuts", clipId);
+            show("reviewCuts", clipId, prepared);
           }}
           revision={revision}
           busy={
@@ -480,6 +480,7 @@ function WorkspaceAgent({
   modelPreference,
   composer,
   selected,
+  select,
   batch,
   preview,
   files,
@@ -508,7 +509,11 @@ function WorkspaceAgent({
       review={review}
       updatingHistory={updatingHistory}
       dismissed={(request) => record(request, "dismissed")}
-      reviewCuts={() => command("reviewCuts")}
+      reviewCuts={() => {
+        // Select the scanned recording in case the selection changed since the request.
+        select(preview.pending?.cuts?.clipId ?? selected);
+        command("reviewCuts");
+      }}
       togglePreview={togglePreview}
       pausePlayback={stop}
       key={id}

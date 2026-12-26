@@ -1798,18 +1798,22 @@ dialog:has(.cut-review) {
   width: min(1160px, 96vw);
   max-height: 96vh;
 }
-.cut-review:focus {
-  outline: none;
-}
 .cut-review input[type="checkbox"] {
   accent-color: var(--focus);
   width: 15px;
   height: 15px;
 }
+/* Previous and Next keep keyboard focus at either end of the list. */
+.cut-review button[aria-disabled="true"] {
+  color: var(--dim);
+  border-color: var(--line);
+  background: transparent;
+  cursor: default;
+}
 .cut-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(240px, 25vw, 310px);
-  gap: 22px;
+  grid-template-columns: minmax(0, 1fr) clamp(282px, 28vw, 332px);
+  gap: 18px;
 }
 .cut-stage {
   position: relative;
@@ -1817,7 +1821,7 @@ dialog:has(.cut-review) {
   place-items: center;
   container-type: size;
   width: 100%;
-  height: clamp(180px, min(46vh, 36vw), 435px);
+  height: clamp(180px, calc(94vh - 302px), 516px);
   overflow: hidden;
   background: #080b10;
   border-radius: 8px;
@@ -1851,47 +1855,107 @@ dialog:has(.cut-review) {
 .cut-options button[aria-pressed="true"] {
   background: var(--panel);
   box-shadow: 0 1px 4px var(--shadow);
-  outline: 1px solid var(--border);
+  border: 1px solid var(--border);
   font-weight: 600;
 }
+.cut-options button[aria-pressed="false"] {
+  border: 1px solid transparent;
+}
+.cut-review :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.cut-review .cut-item:focus-visible {
+  outline-offset: -3px;
+}
 .cut-queue {
+  position: relative;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--panel);
 }
+.cut-heading,
+.cut-footer {
+  background: var(--card);
+  padding: 12px 14px;
+}
+.cut-heading {
+  border-bottom: 1px solid var(--line);
+  padding-top: 6px;
+}
+.cut-heading .row {
+  min-height: 34px;
+}
+.cut-heading label,
+.cut-toggle {
+  cursor: pointer;
+  min-height: 34px;
+}
+.cut-queue input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.cut-heading input {
+  margin-right: 12px;
+}
+.cut-heading > div:nth-child(2) {
+  font-size: 12px;
+  color: var(--dim);
+}
+.cut-restore {
+  min-height: 28px;
+  padding: 2px;
+  font-size: 12px;
+  text-decoration: underline;
+}
+.cut-skip:focus-visible {
+  min-height: 28px;
+  margin-top: 4px;
+}
 .cut-queue ol {
+  position: relative;
   overflow-y: auto;
   height: 0;
   min-height: 100%;
   scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 .cut-queue li {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   border-bottom: 1px solid var(--line);
-  border-left: 3px solid transparent;
-  padding-right: 8px;
 }
 .cut-queue li[data-current="true"] {
-  border-left-color: var(--focus);
+  box-shadow: inset 3px 0 var(--focus);
   background: var(--selected);
 }
-.cut-queue li[data-kept="true"] :is(small, .cut-keep) {
+.cut-queue li[data-kept="true"] small {
   color: var(--local);
+  font-weight: 600;
+}
+.cut-queue .cut-toggle {
+  width: 45px;
+  display: grid;
+  place-items: center;
+}
+.cut-toggle:hover {
+  background: var(--hover);
 }
 .cut-queue .cut-item {
+  position: relative;
   border-radius: 0;
   display: grid;
-  justify-content: start;
-  grid-template-columns: 2em 1fr auto;
-  padding: 10px;
+  grid-template-columns: 2em 1fr auto auto;
+  padding: 8px 10px 8px 0;
   flex: 1;
   text-align: left;
-  outline-offset: -2px;
+  font-variant-numeric: tabular-nums;
 }
 .cut-item b {
   font-family: ui-monospace, monospace;
@@ -1907,22 +1971,69 @@ dialog:has(.cut-review) {
   height: 14px;
   color: var(--dim);
 }
-.cut-keep {
-  font-size: 12px;
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-}
 .cut-footer {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-top: 16px;
-  padding-top: 14px;
   border-top: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
 }
-@media (max-height: 760px) {
+.cut-footer button {
+  height: 36px;
+}
+.cut-footer .primary:not(:disabled) {
+  color: var(--panel);
+  background: var(--focus);
+  border-color: var(--focus);
+}
+.cut-footer .primary:hover:not(:disabled) {
+  background: var(--secondary);
+}
+@media (max-width: 950px) {
+  .cut-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .cut-stage {
-    height: max(170px, calc(94vh - 368px));
+    height: min(35vh, 50vw);
+  }
+  .cut-queue {
+    height: min(65vh, 460px);
+    min-height: 320px;
+  }
+}
+@media (max-width: 620px) {
+  dialog:has(.cut-review) {
+    padding: 12px;
+  }
+  .cut-viewer > .row,
+  .cut-heading .row {
+    flex-wrap: wrap;
+  }
+  .cut-viewer > .row:first-child {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .cut-viewer > .row:first-child > div {
+    max-width: 100%;
+  }
+  .cut-options button {
+    padding-inline: 6px;
+  }
+  .cut-navigation .soft svg {
+    display: none;
+  }
+}
+@media (max-width: 490px) {
+  .cut-navigation {
+    display: grid;
+    justify-items: center;
+    grid-template-columns: 1fr 1fr;
+  }
+  .cut-navigation .cut-options {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+  .cut-queue .cut-item {
+    gap: 3px;
+    padding-right: 5px;
   }
 }

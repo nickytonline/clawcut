@@ -15,6 +15,7 @@ import {
   targetFor,
   videoFormat,
 } from "./asset-format.mjs";
+import { cutForm, cutChoice, PauseScanError } from "./review-cuts.mjs";
 import { editorClient } from "./editor-client.mjs";
 import { LineBuffer } from "./line-buffer.mjs";
 import { editorRequest } from "./editor-request.mjs";
@@ -163,16 +164,16 @@ export function catalog(local = false) {
       {
         name: "review_cuts",
         description:
-          "Open Review cuts for a timeline video clip. Read the current revision first. Clawcut finds pauses locally. Returns pending_review. Read get_editor_state again for cutReview. The person controls application even with direct access.",
+          "Scan a timeline video for pauses locally. Read get_editor_state first. Clawcut asks the person to review or apply the batch via MCP form, or opens review directly when forms are unavailable. Stop on cancelled. For pending_review, read get_editor_state for cutReview.",
         inputSchema: z.toJSONSchema(reviewCuts.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: additive,
+        annotations: update,
       },
       {
         name: "control_cut_review",
         description:
-          "Read get_editor_state for revision and cutReview.batchId before each call. Inspect or play a one-based cut in the open review. The start and exclusive end are original timeline frames. Play defaults to Proposed. Apply the exact included cuts only after the person enables one-time MCP permission in the dialog. Omit cut and mode for apply. No access mode grants this automatically.",
+          "Read get_editor_state for revision and cutReview.batchId before each call. Inspect or play a one-based cut in the open review. The start and exclusive end are original timeline frames. Play defaults to Proposed. For apply, omit cut and mode. Clawcut asks for a new MCP form confirmation of the included cuts, or leaves the review open for manual application. Stop on cancelled.",
         inputSchema: z.toJSONSchema(controlCutReview.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
         }),
@@ -379,7 +380,7 @@ class EditorError extends Error {}
 class TranscriptAccessError extends EditorError {}
 
 // Only an explicit project switch can complete in a new renderer session.
-export function editorBridge(active, send, inspect, web) {
+export function editorBridge(active, send, inspect, web, scan) {
   const pending = new Map();
   const uploads = approvalSlot(active, "Media proposal expired.");
   const destinations = approvalSlot(active, "Export request expired. Request another export.");
@@ -548,7 +549,9 @@ export function editorBridge(active, send, inspect, web) {
         pending.set(request, actor);
         const result = toPromise(actor.start());
         signal?.addEventListener("abort", cancel, { once: true });
-        send({ session: session.id, request, revision: version, call });
+        // This private read keeps the live project and source paths inside the broker.
+        const wire = call.name === "scan_cuts" ? { name: "get_editor_state", arguments: {} } : call;
+        send({ session: session.id, request, revision: version, call: wire });
         const { error, value: response } = await result;
         if (error) {
           throw new EditorError(error);
@@ -613,6 +616,31 @@ export function editorBridge(active, send, inspect, web) {
             "Invalid target, conflicting edits or no change to review. Read the current editor state and retry.",
           );
         }
+        if (call.name === "scan_cuts") {
+          const current = state.parse(response);
+          if (current.revision !== version || current.cutReview) {
+            throw new EditorError("The timeline or review changed. Read the editor state again.");
+          }
+          const { project } = current;
+          const { clipId } = call.arguments;
+          let cuts;
+          try {
+            cuts = await scan(session, project, clipId, signal);
+          } catch (error) {
+            throw error instanceof PauseScanError ? new EditorError(error.message) : error;
+          }
+          if (active() !== session) {
+            throw new EditorError("The open project changed.");
+          }
+          const linked = project.clips.some((c) => c.linkedTo === clipId);
+          return {
+            cuts,
+            included: cuts.ranges.length,
+            removedFrames: cuts.ranges.reduce((sum, r) => sum + r.end - r.start, 0),
+            withinLimit: project.clips.length + cuts.ranges.length * (linked ? 2 : 1) <= 500,
+            independent: project.clips.some((c) => c.track !== "video" && !c.linkedTo),
+          };
+        }
         if (call.name === "get_editor_state") {
           const state = publicState(response);
           const transcript = session.speech?.status();
@@ -661,11 +689,10 @@ export function editorBridge(active, send, inspect, web) {
         if (call.name === "control_cut_review") {
           return cutResult.parse(response);
         }
-        if (
-          call.name === "review_cuts" ||
-          call.name === "propose_clip_edit" ||
-          call.name === "propose_composition"
-        ) {
+        if (call.name === "review_cuts") {
+          return z.strictObject({ status: z.enum(["applied", "pending_review"]) }).parse(response);
+        }
+        if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
           return z.strictObject({ status: z.literal("pending_review") }).parse(response);
         }
         if (call.name === "allow_domain") {
@@ -913,6 +940,112 @@ async function prepareVideo({
   return confirmed({ ...choices, ...response.data.content });
 }
 
+async function reviewBatch({
+  call,
+  version,
+  client,
+  server,
+  modern,
+  supportsForm,
+  params,
+  retry,
+  dispatch,
+  options,
+}) {
+  const { signal } = options;
+  const opening = call.name === "review_cuts";
+  let id, answer;
+  if (retry) {
+    if (!modern) {
+      throw new EditorError("Invalid cut review response.");
+    }
+    id = params.requestState;
+    answer = params.inputResponses?.cuts;
+  } else {
+    if (!client.command(version)) {
+      throw new EditorError("Read the current editor state first.");
+    }
+    // The UI already owns this path, including scan progress and cancellation.
+    if (opening && !supportsForm) {
+      return toolResult(await dispatch(call, version, signal));
+    }
+    let batch;
+    if (opening) {
+      batch = await dispatch({ name: "scan_cuts", arguments: call.arguments }, version, signal);
+      if (!batch.included) {
+        return toolResult({ status: "no_pauses", count: 0 });
+      }
+    } else {
+      const current = await dispatch(
+        { name: "get_editor_state", arguments: {} },
+        undefined,
+        signal,
+      );
+      if (current.revision !== version || current.cutReview?.batchId !== call.arguments.batchId) {
+        return toolResult({ status: "review_changed" });
+      }
+      batch = {
+        ...current.cutReview,
+        independent: current.clips.some((c) => c.track !== "video" && !c.linkedTo),
+      };
+    }
+    signal.throwIfAborted();
+    if (!supportsForm || !batch.withinLimit || !batch.included) {
+      if (!opening) {
+        return toolResult({ status: "pending_review" });
+      }
+      return toolResult(
+        await dispatch(
+          { ...call, prepared: { cuts: batch.cuts, choice: "review" } },
+          version,
+          signal,
+        ),
+      );
+    }
+    const form = cutForm(batch);
+    id = client.promptCuts(version, call, batch);
+    if (modern) {
+      return inputRequired("cuts", form, id);
+    }
+    try {
+      answer = await server.elicitInput(form, { ...options, timeout: 300_000 });
+    } catch (error) {
+      // Some clients advertise forms but have no elicitation handler.
+      const fallback = client.takeCuts(id, version, call);
+      if (!fallback || !(error instanceof McpError) || error.code !== ErrorCode.MethodNotFound) {
+        throw error;
+      }
+      signal.throwIfAborted();
+      if (!opening) {
+        return toolResult({ status: "pending_review" });
+      }
+      return toolResult(
+        await dispatch(
+          { ...call, prepared: { cuts: fallback.cuts, choice: "review" } },
+          version,
+          signal,
+        ),
+      );
+    }
+  }
+  signal.throwIfAborted();
+  const batch = client.takeCuts(id, version, call);
+  if (!batch) {
+    throw new EditorError("The cut prompt expired or changed. Read the editor state again.");
+  }
+  const choice = cutChoice(answer, batch);
+  if (!choice) {
+    return toolResult({ status: "cancelled" });
+  }
+  if (!opening && choice === "review") {
+    return toolResult({ status: "pending_review" });
+  }
+  // Neither the ranges nor the decision are accepted as public tool arguments.
+  const command = opening ? { ...call, prepared: { cuts: batch.cuts, choice } } : call;
+  const result = await dispatch(command, version, signal);
+  return toolResult({ ...result, count: batch.included, removedFrames: batch.removedFrames });
+}
+
 function serve(socket, dispatch, list, updates) {
   const server = new Server(identity, {
     capabilities: updates ? { ...capabilities, resources: { subscribe: true } } : capabilities,
@@ -936,12 +1069,31 @@ function serve(socket, dispatch, list, updates) {
       const modern = params._meta?.["io.modelcontextprotocol/protocolVersion"] !== undefined;
       const retry = params.requestState !== undefined || params.inputResponses !== undefined;
       const needsPath = parsed.data.name === "export_video" && !parsed.data.arguments.path;
-      const capability = params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation;
-      const supportsForm = modern
-        ? capability &&
-          typeof capability === "object" &&
-          (capability.form || !Object.keys(capability).length)
-        : server.getClientCapabilities()?.elicitation?.form;
+      const capability = modern
+        ? params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation
+        : server.getClientCapabilities()?.elicitation;
+      const supportsForm =
+        capability &&
+        typeof capability === "object" &&
+        !Array.isArray(capability) &&
+        (capability.form || !Object.keys(capability).length);
+      if (
+        parsed.data.name === "review_cuts" ||
+        (parsed.data.name === "control_cut_review" && parsed.data.arguments.action === "apply")
+      ) {
+        return await reviewBatch({
+          call: parsed.data,
+          version,
+          client,
+          server,
+          modern,
+          supportsForm,
+          params,
+          retry,
+          dispatch,
+          options: { signal, relatedRequestId: requestId },
+        });
+      }
       if (stateArgs?.data?.prepareVideo) {
         return await prepareVideo({
           choices: stateArgs.data.prepareVideo,

@@ -10,7 +10,8 @@ import { useEditorMcpBridge } from "./useEditorMcpBridge";
 import type { mcpReview, Review } from "./mcp-review";
 import { prepareMcpReview } from "./prepareMcpReview";
 import { projectSchema, applyRenderedClip, assetSchema } from "./model";
-import type { Project, EditorAction, ExportOptions, ExportResolution } from "./model";
+import { cutProject } from "./cut-review";
+import type { PauseReview, Project, EditorAction, ExportOptions, ExportResolution } from "./model";
 
 export type McpEditor = {
   session: string;
@@ -19,7 +20,7 @@ export type McpEditor = {
   clock: Playhead;
   selected?: string;
   cutControls?: RefObject<CutControls | null>;
-  reviewCuts?: (clipId: string) => void;
+  reviewCuts?: (clipId: string, prepared?: PauseReview) => void;
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
@@ -208,11 +209,24 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
             respond({ error: true });
             return;
           }
+          const { prepared } = call;
+          if (prepared && prepared.cuts.clipId !== clipId) {
+            respond({ error: true });
+            return;
+          }
+          const applyBatch = prepared?.choice === "apply";
+          if (applyBatch) {
+            if (!edit(cutProject(project, clipId, prepared.cuts.ranges))) {
+              respond({ error: true });
+              return;
+            }
+          } else {
+            editor.reviewCuts(clipId, prepared?.cuts);
+          }
           send({ type: "DIRECT" });
-          editor.reviewCuts(clipId);
           void afterCommit().then(() => {
             send({ type: "DONE" });
-            respond({ status: "pending_review" });
+            respond({ status: applyBatch ? "applied" : "pending_review" });
           });
           return;
         }

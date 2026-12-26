@@ -3,9 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
-  ChevronRight,
-  Circle,
+  Captions,
   ListVideo,
   Pause,
   Play,
@@ -14,9 +12,9 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { isElement } from "./dom";
 import {
   useImperativeHandle,
+  useId,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -25,10 +23,18 @@ import {
 } from "react";
 import type { KeyboardEvent } from "react";
 import { createStore, useStore } from "zustand";
-import type { ActorRefFrom } from "xstate";
-import { adjusted, chosenRanges, cutExample, cutProject, cutReview } from "./cut-review";
+import type { ActorRefFrom, SnapshotFrom } from "xstate";
+import {
+  decisionFor,
+  adjusted,
+  chosenRanges,
+  cutExample,
+  cutProject,
+  cutReview,
+} from "./cut-review";
 import type { Range } from "./cut-review";
-import { compile, fps, pauseReview, time, uid } from "./model";
+import { isElement } from "./dom";
+import { compile, fps, pauseReview, pauseTarget, time, uid } from "./model";
 import type { Project, PauseReview } from "./model";
 import { TimelinePreview } from "./TimelinePreview";
 import { Button } from "./ui";
@@ -46,15 +52,25 @@ const modes = ["Proposed", "Original", "Removed only"] as const;
 
 export function ReviewCuts({ workspace, session }: Props) {
   const { revision, preview, p, selected, clientClipId } = workspace;
-  const [source] = useState(() => ({
-    revision,
-    at: preview.clock.getState(),
-    selected: clientClipId ?? selected,
-    proposal:
-      !clientClipId && preview.pending?.revision === revision && preview.pending.cuts
-        ? preview.pending
-        : undefined,
-  }));
+  const [source] = useState(() => {
+    const at = preview.clock.getState();
+    const { clips } = compile(p);
+    const target = pauseTarget(clips, selected, at);
+    const pending = preview.pending;
+    return {
+      revision,
+      at,
+      selected: clientClipId ?? selected,
+      // An Agent suggestion for another recording must not replace this scan.
+      proposal:
+        !clientClipId &&
+        pending?.revision === revision &&
+        pending.cuts &&
+        pending.cuts.clipId === target?.id
+          ? pending
+          : undefined,
+    };
+  });
   const scan = useQuery({
     queryKey: [
       "reviewPauses",
@@ -67,7 +83,7 @@ export function ReviewCuts({ workspace, session }: Props) {
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
-    enabled: revision === source.revision && !source.proposal,
+    enabled: revision === source.revision && !source.proposal && !workspace.preparedCuts,
     queryFn: async ({ signal }) => {
       const request = uid();
       const cancel = () =>
@@ -91,7 +107,7 @@ export function ReviewCuts({ workspace, session }: Props) {
   if (revision !== source.revision) {
     return <p role="alert">The timeline changed. Close and reopen Review cuts.</p>;
   }
-  const cuts = source.proposal?.cuts ?? scan.data;
+  const cuts = workspace.preparedCuts ?? source.proposal?.cuts ?? scan.data;
   if (!cuts) {
     if (scan.error) {
       return (
@@ -131,37 +147,39 @@ function CutList({
   const { p, edit, history, show, preview, revision, projectStore, clientClipId } = workspace;
   const { ranges, clipId } = cuts;
   const [state, send, actor] = useMachine(cutReview, { input: { count: ranges.length } });
-  const { index, mode, choices, auto, includePending, playback } = state.context;
+  const { index, mode, choices, auto, playback } = state.context;
   const playing = state.matches({ transport: "playing" });
   const between = state.matches({ transport: "between" });
   const clip = useMemo(() => compile(p).clips.find((c) => c.id === clipId), [p, clipId]);
-  const active = useRef<HTMLButtonElement>(null);
   const region = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    region.current?.focus();
+    region.current?.querySelector<HTMLButtonElement>(".cut-play")?.focus({ preventScroll: true });
   }, []);
-  useLayoutEffect(() => {
-    active.current?.scrollIntoView?.({ block: "nearest" });
-  }, [index]);
-
   const asset = p.assets.find((a) => a.id === clip?.asset);
   const included = chosenRanges(ranges, state.context);
   const removed = included.reduce((total, r) => total + r.end - r.start, 0);
-  const pending = ranges.length - Object.keys(choices).length;
   const limit = Math.floor(
     (500 - p.clips.length) / (p.clips.some((c) => c.linkedTo === clipId) ? 2 : 1),
   );
   const independent = p.clips.some((c) => c.track !== "video" && !c.linkedTo);
-  const current = adjusted(ranges[index], choices[index]);
-  const allowed = state.matches({ access: "allowed" });
+  const current = adjusted(ranges[index], decisionFor(choices[index]));
+  const busy = !!workspace.files.busy;
+  function canDiscard() {
+    return (
+      !choices.some((choice) => choice && (!choice.included || choice.shorten)) ||
+      confirm("Discard your cut choices? The timeline will stay unchanged.")
+    );
+  }
   useImperativeHandle(workspace.cutControls, () => ({
+    canDiscard,
     status: {
       batchId: state.context.batchId,
       clipId,
       count: ranges.length,
       current: index + 1,
       included: included.length,
-      canApply: allowed,
+      removedFrames: removed,
+      withinLimit: included.length <= limit,
     },
     control(input) {
       const live = actor.getSnapshot();
@@ -174,17 +192,16 @@ function CutList({
         return { status: "review_changed" };
       }
       if (input.action === "apply") {
-        if (!live.can({ type: "CONSUME" })) {
-          return { status: "permission_required" };
+        if (busy) {
+          return { error: "busy" };
         }
-        send({ type: "CONSUME" });
         return { status: apply() ? "applied" : "review_changed" };
       }
       const i = (input.cut ?? 0) - 1;
       if (!ranges[i]) {
         return { status: "review_changed" };
       }
-      const decision = choices[i];
+      const decision = decisionFor(choices[i]);
       const range = adjusted(ranges[i], decision);
       if (input.action === "play") {
         send({ type: "GO", index: i, mode: input.mode ?? "Proposed" });
@@ -195,7 +212,7 @@ function CutList({
         start: clip.start + range.start,
         end: clip.start + range.end,
         decision: decision ?? "undecided",
-        included: decision ? decision !== "Keep" : includePending,
+        included: decision !== "Keep",
       };
     },
   }));
@@ -204,6 +221,7 @@ function CutList({
   }
   function apply() {
     if (
+      busy ||
       !included.length ||
       included.length > limit ||
       projectStore.getState().revision !== revision
@@ -220,34 +238,49 @@ function CutList({
     return true;
   }
   function shortcuts(event: KeyboardEvent) {
-    if (
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      (isElement(event.target) && event.target.matches("input"))
-    ) {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
       return;
+    }
+    const row = isElement(event.target)
+      ? event.target.closest<HTMLLIElement>(".cut-queue li")
+      : null;
+    const focused = row ? row.value - 1 : index;
+    function navigate(step: number) {
+      const target = focused + step;
+      if (row && ranges[target]) {
+        const sibling = step > 0 ? row.nextElementSibling : row.previousElementSibling;
+        const selector =
+          isElement(event.target) && event.target.matches("input") ? "input" : "button";
+        sibling?.querySelector<HTMLElement>(selector)?.focus();
+      }
+      send({ type: "GO", index: target });
     }
     switch (event.key.toLowerCase()) {
       case "arrowright":
       case "arrowdown":
-        send({ type: "GO", index: index + 1 });
+        navigate(1);
         break;
       case "arrowleft":
       case "arrowup":
-        send({ type: "GO", index: index - 1 });
+        navigate(-1);
         break;
       case "k":
-        send({ type: "DECIDE", choice: "Keep" });
+        send({ type: "DECIDE", index: focused, choice: "Keep" });
         break;
       case "c":
-        send({ type: "DECIDE", choice: "Cut" });
+        send({ type: "DECIDE", index: focused, choice: "Cut" });
         break;
-      case "o":
-        send({ type: "MODE", mode: mode === "Original" ? "Proposed" : "Original" });
+      case "o": {
+        const compare = mode === "Original" && focused === index ? "Proposed" : "Original";
+        send(
+          focused === index
+            ? { type: "MODE", mode: compare }
+            : { type: "GO", index: focused, mode: compare },
+        );
         break;
+      }
       case " ":
-        if (isElement(event.target) && event.target.closest("button")) {
+        if (isElement(event.target) && event.target.closest("button, input")) {
           return;
         }
         send({ type: "TOGGLE" });
@@ -265,28 +298,30 @@ function CutList({
       className="cut-review"
       role="group"
       aria-label="Cut review controls"
-      tabIndex={-1}
       ref={region}
       onKeyDown={shortcuts}
     >
-      <div className="row mb-4">
-        <div className="min-w-0 truncate text-(--dim)">
-          {clientClipId ? "MCP request · " : request ? "Agent suggestion · " : ""}
-          {asset?.name} · {ranges.length} {ranges.length === 1 ? "pause" : "pauses"} found
-        </div>
-        <div className="flex items-center gap-4">
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={auto} onChange={() => send({ type: "AUTO" })} />{" "}
-            Auto-advance
-          </label>
-          <button type="button" className="soft" onClick={() => send({ type: "ALL" })}>
-            <ListVideo />
-            Review all
-          </button>
-        </div>
-      </div>
       <div className="cut-body">
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="cut-viewer flex min-w-0 flex-col gap-3">
+          <div className="row">
+            <div className="min-w-0 truncate text-(--dim)">
+              {clientClipId ? "MCP request · " : request ? "Agent suggestion · " : ""}
+              {asset?.name} · {ranges.length} {ranges.length === 1 ? "pause" : "pauses"} found
+            </div>
+            <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-4">
+              <label
+                className="flex items-center gap-2"
+                title="Play the next preview when this one finishes. Original always pauses."
+              >
+                <input type="checkbox" checked={auto} onChange={() => send({ type: "AUTO" })} />{" "}
+                Play next automatically
+              </label>
+              <button type="button" className="soft" onClick={() => send({ type: "ALL" })}>
+                <ListVideo />
+                Play all from start
+              </button>
+            </div>
+          </div>
           <div className="row">
             <strong className="text-[15px]" aria-live="polite">
               Cut {index + 1} of {ranges.length}
@@ -296,19 +331,20 @@ function CutList({
             </span>
           </div>
           <Example
-            key={[playback, current.start, current.end].join("-")}
             {...{ session, mode, playing, between, send, playback, clipId, p }}
-            range={current}
+            from={current.start}
+            to={current.end}
             muted={preview.muted}
             mute={preview.mute}
             finished={state.matches({ transport: "finished" })}
           />
-          <div className="row">
+          <div className="row cut-navigation">
             <button
               type="button"
               className="soft"
               title="Previous cut (←)"
-              disabled={!index}
+              aria-keyshortcuts="ArrowLeft ArrowUp"
+              aria-disabled={!index}
               onClick={() => send({ type: "GO", index: index - 1 })}
             >
               <ArrowLeft />
@@ -326,14 +362,15 @@ function CutList({
                         ? "Leave 0.4s of the pause"
                         : "Leave 0.2s of the pause (C)"
                   }
-                  aria-pressed={choices[index] === choice}
+                  aria-keyshortcuts={choice === "Keep" ? "K" : choice === "Cut" ? "C" : undefined}
+                  aria-pressed={(decisionFor(choices[index]) ?? "Cut") === choice}
                   onClick={() => send({ type: "DECIDE", choice })}
                 >
                   {choice === "Keep"
                     ? "Keep footage"
                     : choice === "Shorten"
                       ? "Leave 0.4s"
-                      : "Cut to 0.2s"}
+                      : "Leave 0.2s"}
                 </button>
               ))}
             </div>
@@ -341,7 +378,8 @@ function CutList({
               type="button"
               className="soft"
               title="Next cut (→)"
-              disabled={!next}
+              aria-keyshortcuts="ArrowRight ArrowDown"
+              aria-disabled={!next}
               onClick={() => send({ type: "GO", index: index + 1 })}
             >
               Next
@@ -353,108 +391,202 @@ function CutList({
             <span>{next ? "Up next · " + time(clip.start + next.start) : "Last cut"}</span>
           </div>
         </div>
-        <div className="cut-queue">
-          <div className="row border-b border-(--line) px-3 py-2 text-xs font-semibold text-(--dim)">
-            <span>Original timeline</span>
-            <span>{pending} undecided</span>
-          </div>
-          <ol aria-label="Proposed cuts">
-            {ranges.map((range, i) => {
-              const choice = choices[i];
-              const keep = choice === "Keep";
-              const adjustedRange = adjusted(range, choice);
-              return (
-                <li key={range.start} data-current={i === index} data-kept={keep}>
-                  <button
-                    className="cut-item"
-                    ref={i === index ? active : undefined}
-                    type="button"
-                    aria-current={i === index ? "true" : undefined}
-                    onClick={() => send({ type: "GO", index: i })}
-                  >
-                    <span>{i + 1}</span>
-                    <span>
-                      <b>{time(clip.start + adjustedRange.start)}</b>
-                      <small>
-                        {keep
-                          ? "Kept"
-                          : choice === "Shorten"
-                            ? "Shortened"
-                            : choice
-                              ? "Cut"
-                              : "Pause"}{" "}
-                        · {duration(adjustedRange)}
-                      </small>
-                    </span>
-                    {i === index ? <ChevronRight /> : choice ? <Check /> : <Circle />}
-                  </button>
-                  <button
-                    type="button"
-                    className="cut-keep"
-                    aria-label={(keep ? "Restore cut " : "Keep footage ") + (i + 1)}
-                    onClick={() => send({ type: "EXCEPTION", index: i })}
-                  >
-                    {keep ? "Restore" : "Keep"}
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      </div>
-      {independent && (
-        <p className="mt-3 text-xs text-(--warning)">
-          Independent audio stays at its original time and may go out of sync.
-        </p>
-      )}
-      {included.length > limit && (
-        <p role="alert" className="mt-3 text-(--warning)">
-          This project has room for {limit} cuts. Exclude undecided cuts or keep more footage.
-        </p>
-      )}
-      <div className="cut-footer">
-        <div>
-          <strong className="flex items-center gap-2" aria-live="polite">
-            <Scissors />
-            {elapsed(removed)} removed · Clip {elapsed(clip.frames)} →{" "}
-            {elapsed(clip.frames - removed)}
-          </strong>
-          <label className="mt-1 flex items-center gap-2 text-(--dim)">
-            <input
-              type="checkbox"
-              checked={includePending}
-              disabled={!pending}
-              onChange={() => send({ type: "INCLUDE" })}
-            />
-            Include {pending} undecided {pending === 1 ? "cut" : "cuts"}
-          </label>
-        </div>
-        <label
-          className="ml-auto flex items-center gap-2 text-xs"
-          title="Any local MCP client may apply this exact selection once. Changing a decision revokes access."
-        >
-          <input
-            type="checkbox"
-            aria-label="Allow MCP to apply once"
-            checked={allowed}
-            disabled={!included.length || included.length > limit}
-            onChange={() => send({ type: allowed ? "REVOKE" : "GRANT" })}
-          />
-          Allow MCP to apply once
-        </label>
-        <button type="button" className="soft" onClick={() => show("")}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={!included.length || included.length > limit}
-          onClick={apply}
-        >
-          Apply {included.length} {included.length === 1 ? "cut" : "cuts"}
-        </button>
+        <CutSelection
+          ranges={ranges}
+          start={clip.start}
+          frames={clip.frames}
+          selected={included.length}
+          context={state.context}
+          {...{ send, removed, limit, independent, apply, busy }}
+          cancel={() => {
+            if (canDiscard()) {
+              show("");
+            }
+          }}
+        />
       </div>
     </div>
+  );
+}
+
+function CutSelection({
+  ranges,
+  start,
+  frames,
+  selected,
+  context,
+  send,
+  removed,
+  limit,
+  independent,
+  busy,
+  apply,
+  cancel,
+}: {
+  ranges: Array<Range>;
+  start: number;
+  frames: number;
+  selected: number;
+  context: SnapshotFrom<typeof cutReview>["context"];
+  send: Send;
+  removed: number;
+  limit: number;
+  independent: boolean;
+  busy: boolean;
+  apply: () => void;
+  cancel: () => void;
+}) {
+  const { index, choices, previous } = context;
+  const all = useRef<HTMLInputElement>(null);
+  const active = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const help = useId();
+  const summary = useId();
+  useLayoutEffect(() => {
+    if (all.current) {
+      all.current.indeterminate = selected > 0 && selected < ranges.length;
+    }
+  }, [selected, ranges.length]);
+  useLayoutEffect(() => {
+    // Keep the preview in place when zoom causes the panels to stack.
+    const options = { block: "nearest", container: "nearest" } as const;
+    const reveal = () => active.current?.scrollIntoView?.(options);
+    reveal();
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
+  }, [index]);
+  return (
+    <section className="cut-queue" aria-label="Cut selection">
+      <div className="cut-heading">
+        <div className="row">
+          <label className="flex items-center font-semibold">
+            <input
+              ref={all}
+              type="checkbox"
+              checked={selected === ranges.length}
+              aria-describedby={help}
+              onChange={(e) => send({ type: "SELECT_ALL", included: e.currentTarget.checked })}
+            />
+            Select all cuts
+          </label>
+          {previous ? (
+            <button
+              type="button"
+              className="cut-restore"
+              title="Restore your choices from before the bulk change"
+              onClick={() => {
+                send({ type: "RESTORE_SELECTION" });
+                all.current?.focus();
+              }}
+            >
+              Restore selection
+            </button>
+          ) : (
+            <span className="text-xs font-semibold text-(--dim)">
+              {selected} of {ranges.length}
+            </span>
+          )}
+        </div>
+        <div id={help}>Check to cut. Uncheck to keep the footage.</div>
+        <button
+          type="button"
+          className="cut-skip sr-only focus:not-sr-only"
+          onClick={() => cancelButton.current?.focus()}
+        >
+          Skip to batch actions
+        </button>
+      </div>
+      <ol aria-label="Proposed cuts on the original timeline">
+        {ranges.map((range, i) => {
+          const choice = decisionFor(choices[i]);
+          const keep = choice === "Keep";
+          const removal = adjusted(range, choice);
+          const at = time(start + removal.start);
+          const name = "cut " + (i + 1) + " at " + at;
+          const decision = keep ? "Kept" : choice === "Shorten" ? "Leave 0.4s" : "Leave 0.2s";
+          return (
+            <li key={range.start} value={i + 1} data-current={i === index} data-kept={keep}>
+              <label
+                className="cut-toggle"
+                title={keep ? "Check to include this cut" : "Uncheck to keep this footage"}
+              >
+                <input
+                  type="checkbox"
+                  checked={!keep}
+                  aria-label={"Include " + name}
+                  aria-describedby={help}
+                  onChange={(e) =>
+                    send({ type: "SELECT", index: i, included: e.currentTarget.checked })
+                  }
+                />
+              </label>
+              <button
+                className="cut-item"
+                ref={i === index ? active : undefined}
+                type="button"
+                aria-current={i === index ? "true" : undefined}
+                title={"Preview " + name}
+                onClick={() => send({ type: "GO", index: i })}
+              >
+                <span className="sr-only">Preview cut </span>
+                <span>{i + 1} </span>
+                <span>
+                  <b>{at} </b>
+                  <small>{decision} </small>
+                </span>
+                <span className="font-mono text-xs" title={keep ? "Time kept" : "Time removed"}>
+                  {!keep && "−"}
+                  {duration(removal)}
+                </span>
+                <Play aria-hidden="true" />
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="cut-footer" role="group" aria-label="Batch actions">
+        <div id={summary} role="status" aria-atomic="true">
+          <strong className="flex items-center gap-2">
+            <Scissors aria-hidden="true" />
+            {elapsed(removed)} removed
+          </strong>
+          <div className="mt-1 text-(--dim)">
+            <span className="sr-only">
+              {selected} of {ranges.length} cuts selected. Clip length changes from{" "}
+            </span>
+            {elapsed(frames)} <span aria-hidden="true">→</span>
+            <span className="sr-only">to</span> {elapsed(frames - removed)}
+          </div>
+        </div>
+        {busy && (
+          <div role="status">Waiting for the file operation to finish before applying cuts.</div>
+        )}
+        {independent && (
+          <div className="text-xs text-(--warning)">
+            Independent audio stays in place and may go out of sync.
+          </div>
+        )}
+        {selected > limit && (
+          <div role="alert" className="text-(--warning)">
+            This project has room for {limit} cuts. Uncheck more cuts to continue.
+          </div>
+        )}
+        <div className="flex gap-2">
+          <button ref={cancelButton} type="button" className="soft" onClick={cancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary flex-1"
+            disabled={busy || !selected || selected > limit}
+            aria-describedby={summary}
+            onClick={apply}
+          >
+            Apply {selected} {selected === 1 ? "cut" : "cuts"}
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -462,7 +594,8 @@ function Example({
   session,
   p,
   clipId,
-  range,
+  from,
+  to,
   mode,
   playing,
   between,
@@ -475,7 +608,8 @@ function Example({
   session: string;
   p: Project;
   clipId: string;
-  range: Range;
+  from: number;
+  to: number;
   mode: (typeof modes)[number];
   playing: boolean;
   between: boolean;
@@ -485,7 +619,83 @@ function Example({
   muted: boolean;
   mute: (value: boolean) => void;
 }) {
-  const [example] = useState(() => cutExample(p, clipId, range, mode));
+  const [showCaptions, setShowCaptions] = useState(false);
+  const hasCaptions = p.markers.some((m) => m.kind === "phrase" && m.text.trim());
+  const example = useMemo(
+    () => cutExample(p, clipId, { start: from, end: to }, mode),
+    [p, clipId, from, to, mode],
+  );
+  // Only the player restarts. Remounting the controls would drop keyboard focus.
+  return (
+    <>
+      <ExamplePlayer
+        key={[playback, from, to].join("-")}
+        markers={p.markers}
+        {...{ session, example, playing, between, playback, send, muted, showCaptions }}
+      />
+      <div className="row">
+        <div className="flex items-center">
+          <Button
+            className="cut-play"
+            label={playing || between ? "Pause review" : finished ? "Replay cut" : "Play cut"}
+            onClick={() => send({ type: "TOGGLE" })}
+          >
+            {playing || between ? <Pause /> : finished ? <RotateCcw /> : <Play />}
+          </Button>
+          <Button label={muted ? "Unmute review" : "Mute review"} onClick={() => mute(!muted)}>
+            {muted ? <VolumeX /> : <Volume2 />}
+          </Button>
+          {hasCaptions && (
+            <Button
+              label="Toggle review captions"
+              aria-pressed={showCaptions}
+              onClick={() => setShowCaptions(!showCaptions)}
+            >
+              <Captions />
+            </Button>
+          )}
+        </div>
+        <div className="cut-options" role="group" aria-label="Playback comparison">
+          {modes.map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={item === mode}
+              onClick={() => send({ type: "MODE", mode: item })}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+        <span className="min-w-16 text-right font-mono text-xs">
+          {seconds(example.plan.duration - example.start)}
+        </span>
+      </div>
+    </>
+  );
+}
+
+function ExamplePlayer({
+  markers,
+  showCaptions,
+  session,
+  example,
+  playing,
+  between,
+  playback,
+  send,
+  muted,
+}: {
+  session: string;
+  markers: Project["markers"];
+  showCaptions: boolean;
+  example: ReturnType<typeof cutExample>;
+  playing: boolean;
+  between: boolean;
+  playback: number;
+  send: Send;
+  muted: boolean;
+}) {
   const { plan, start, join, end } = example;
   const [clock] = useState(() => createStore(() => start));
   const at = useStore(clock);
@@ -498,6 +708,8 @@ function Example({
     <>
       <div className="cut-stage">
         <TimelinePreview
+          markers={markers}
+          showCaptions={showCaptions}
           id={session}
           playing={playing}
           plan={plan}
@@ -521,34 +733,6 @@ function Example({
           }}
         />
         <div className="absolute -inset-y-1 w-0.5 bg-(--text)" style={{ left: percent(at) }} />
-      </div>
-      <div className="row">
-        <div className="flex items-center">
-          <Button
-            label={playing || between ? "Pause review" : finished ? "Replay cut" : "Play cut"}
-            onClick={() => send({ type: "TOGGLE" })}
-          >
-            {playing || between ? <Pause /> : finished ? <RotateCcw /> : <Play />}
-          </Button>
-          <Button label={muted ? "Unmute review" : "Mute review"} onClick={() => mute(!muted)}>
-            {muted ? <VolumeX /> : <Volume2 />}
-          </Button>
-        </div>
-        <div className="cut-options" role="group" aria-label="Playback comparison">
-          {modes.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-pressed={item === mode}
-              onClick={() => send({ type: "MODE", mode: item })}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
-        <span className="min-w-16 text-right font-mono text-xs">
-          {seconds(plan.duration - start)}
-        </span>
       </div>
     </>
   );

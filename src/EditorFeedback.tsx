@@ -65,6 +65,9 @@ export function EditorFeedback(workspace: Workspace) {
       title={title}
       dismissible={!settingsSetup || mcp.dismissible}
       close={() => {
+        if (modal === "reviewCuts" && workspace.cutControls.current?.canDiscard() === false) {
+          return;
+        }
         streams?.cancel();
         if (settingsSetup) {
           mcp.close();

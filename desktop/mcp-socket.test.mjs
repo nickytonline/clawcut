@@ -402,3 +402,55 @@ it("binds a modern export form retry to one connection, revision and set of opti
     await close();
   }
 });
+
+it("binds cut form retries to one scan and opens review for URL-only clients", async () => {
+  const revision = crypto.randomUUID();
+  const args = { revision, clipId: "v" };
+  const cuts = { clipId: "v", ranges: [{ start: 15, end: 45 }] };
+  const scan = vi.fn(() => ({
+    cuts,
+    included: 1,
+    removedFrames: 30,
+    withinLimit: true,
+    independent: false,
+  }));
+  const open = vi.fn((call) => ({
+    status: call.prepared?.choice === "apply" ? "applied" : "pending_review",
+  }));
+  const { tool, close } = await modernClient((call) => {
+    if (call.name === "get_editor_state") {
+      return { revision };
+    }
+    if (call.name === "scan_cuts") {
+      return scan();
+    }
+    return open(call);
+  });
+  try {
+    await tool("get_editor_state");
+    const prompt = await tool("review_cuts", args);
+    expect(prompt.resultType).toBe("input_required");
+    expect(prompt.inputRequests.cuts.method).toBe("elicitation/create");
+    expect(open).not.toHaveBeenCalled();
+    const response = {
+      requestState: prompt.requestState,
+      inputResponses: { cuts: { action: "accept", content: { choice: "Apply 1 cut" } } },
+    };
+    expect((await tool("review_cuts", { ...args, clipId: "other" }, response)).isError).toBe(true);
+    const result = await tool("review_cuts", args, response);
+    expect(JSON.parse(result.content[0].text).status).toBe("applied");
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      name: "review_cuts",
+      arguments: { clipId: "v" },
+      prepared: { cuts, choice: "apply" },
+    });
+    expect((await tool("review_cuts", args, response)).isError).toBe(true);
+    await tool("get_editor_state");
+    const fallback = await tool("review_cuts", args, {}, { elicitation: { url: {} } });
+    expect(JSON.parse(fallback.content[0].text)).toEqual({ status: "pending_review" });
+    expect(open).toHaveBeenLastCalledWith({ name: "review_cuts", arguments: { clipId: "v" } });
+    expect(scan).toHaveBeenCalledTimes(1);
+  } finally {
+    await close();
+  }
+});

@@ -1,6 +1,6 @@
 import { assign, assertEvent, fromPromise, setup, stateIn } from "xstate";
 import { z } from "zod";
-import { assetSchema, imagePreview } from "./model";
+import { pauseReview, assetSchema, imagePreview } from "./model";
 import type { Project, ExportOptions } from "./model";
 import { compositionPreview } from "./composition";
 import type { CompositionPreview } from "./composition";
@@ -25,7 +25,12 @@ export const packet = z.strictObject({
     editorCall,
     proposeComposition,
     proposeClipEdit,
-    reviewCuts,
+    // Only the desktop can attach a previously scanned batch and a form result.
+    reviewCuts.extend({
+      prepared: z
+        .strictObject({ cuts: pauseReview, choice: z.enum(["review", "apply"]) })
+        .optional(),
+    }),
     controlCutReview,
     clearAnnotations,
     setTheme,

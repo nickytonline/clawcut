@@ -127,7 +127,8 @@ export const cutReviewStatus = z.strictObject({
   count: z.int().positive(),
   current: z.int().positive(),
   included: z.int().nonnegative(),
-  canApply: z.boolean(),
+  removedFrames: z.int().nonnegative(),
+  withinLimit: z.boolean(),
 });
 export const controlCutReview = z.strictObject({
   name: z.literal("control_cut_review"),
@@ -145,7 +146,7 @@ export const controlCutReview = z.strictObject({
     ),
 });
 export const cutResult = z.union([
-  z.strictObject({ status: z.enum(["applied", "permission_required", "review_changed"]) }),
+  z.strictObject({ status: z.enum(["applied", "review_changed"]) }),
   z.strictObject({
     status: z.enum(["inspected", "playing"]),
     cut: z.int().positive(),
@@ -156,8 +157,11 @@ export const cutResult = z.union([
   }),
 ]);
 export type CutControls = {
+  canDiscard: () => boolean;
   status: z.infer<typeof cutReviewStatus>;
-  control: (input: z.infer<typeof controlCutReview>["arguments"]) => z.infer<typeof cutResult>;
+  control: (
+    input: z.infer<typeof controlCutReview>["arguments"],
+  ) => z.infer<typeof cutResult> | { error: "busy" };
 };
 export const reviewCuts = z.strictObject({
   name: z.literal("review_cuts"),

@@ -5,24 +5,33 @@ import type { PauseReview, Project } from "./model";
 export type Range = PauseReview["ranges"][number];
 export type Mode = "Proposed" | "Original" | "Removed only";
 type Decision = "Cut" | "Keep" | "Shorten";
+type Choice = { included: boolean; shorten: boolean };
+type Choices = Array<Choice | undefined>;
+export function decisionFor(choice?: Choice): Decision | undefined {
+  if (!choice) {
+    return undefined;
+  }
+  return !choice.included ? "Keep" : choice.shorten ? "Shorten" : "Cut";
+}
 type Context = {
   batchId: string;
   count: number;
   index: number;
   mode: Mode;
-  choices: Record<number, Decision>;
-  includePending: boolean;
+  choices: Choices;
+  previous?: Choices;
   auto: boolean;
   playback: number;
 };
 type Event =
-  | { type: "GRANT" | "REVOKE" | "CONSUME" }
   | { type: "GO"; index: number; mode?: Mode }
-  | { type: "EXCEPTION"; index: number }
+  | { type: "SELECT"; index: number; included: boolean }
+  | { type: "SELECT_ALL"; included: boolean }
+  | { type: "RESTORE_SELECTION" }
   | { type: "MODE"; mode: Mode }
-  | { type: "DECIDE"; choice: Decision }
+  | { type: "DECIDE"; choice: Decision; index?: number }
   | { type: "STOP"; playback: number; ended: boolean }
-  | { type: "TOGGLE" | "ALL" | "AUTO" | "INCLUDE" | "REPLAY" };
+  | { type: "TOGGLE" | "ALL" | "AUTO" | "REPLAY" };
 
 // A completed example can advance, but comparing the original always waits.
 // A new playback ID discards callbacks from a previous example or comparison.
@@ -34,30 +43,17 @@ export const cutReview = setup({
     toggleAuto: assign({ auto: ({ context }) => !context.auto }),
   },
 }).createMachine({
-  type: "parallel",
+  initial: "transport",
   context: ({ input }) => ({
     batchId: uid(),
     count: input.count,
     index: 0,
-    choices: {},
+    choices: Array.from({ length: input.count }, () => undefined),
     mode: "Proposed",
     auto: false,
-    includePending: true,
     playback: 0,
   }),
   states: {
-    access: {
-      initial: "locked",
-      on: {
-        DECIDE: { target: ".locked", actions: assign({ batchId: () => uid() }) },
-        EXCEPTION: { target: ".locked", actions: assign({ batchId: () => uid() }) },
-        INCLUDE: { target: ".locked", actions: assign({ batchId: () => uid() }) },
-      },
-      states: {
-        locked: { on: { GRANT: { target: "allowed", actions: assign({ batchId: () => uid() }) } } },
-        allowed: { on: { REVOKE: "locked", CONSUME: "locked" } },
-      },
-    },
     transport: {
       initial: "paused",
       on: {
@@ -65,15 +61,33 @@ export const cutReview = setup({
           target: ".playing",
           actions: [assign({ index: 0, auto: true, mode: "Proposed" }), "restart"],
         },
-        EXCEPTION: {
+        SELECT: {
           guard: ({ context, event }) =>
             Number.isInteger(event.index) && event.index >= 0 && event.index < context.count,
           actions: assign(({ context, event }) => ({
-            choices: {
-              ...context.choices,
-              [event.index]:
-                context.choices[event.index] === "Keep" ? ("Cut" as const) : ("Keep" as const),
-            },
+            batchId: uid(),
+            choices: context.choices.with(event.index, {
+              included: event.included,
+              shorten: !!context.choices[event.index]?.shorten,
+            }),
+          })),
+        },
+        SELECT_ALL: {
+          actions: assign(({ context, event }) => ({
+            batchId: uid(),
+            previous: context.previous ?? context.choices,
+            choices: context.choices.map((choice) => ({
+              included: event.included,
+              shorten: !!choice?.shorten,
+            })),
+          })),
+        },
+        RESTORE_SELECTION: {
+          guard: ({ context }) => !!context.previous,
+          actions: assign(({ context }) => ({
+            batchId: uid(),
+            choices: context.previous ?? context.choices,
+            previous: undefined,
           })),
         },
         GO: {
@@ -94,16 +108,26 @@ export const cutReview = setup({
           actions: [assign({ mode: ({ event }) => event.mode }), "restart"],
         },
         DECIDE: {
+          guard: ({ context, event }) =>
+            event.index === undefined ||
+            (Number.isInteger(event.index) && event.index >= 0 && event.index < context.count),
           target: ".playing",
           actions: [
             assign(({ context, event }) => ({
-              choices: { ...context.choices, [context.index]: event.choice },
+              batchId: uid(),
+              index: event.index ?? context.index,
+              choices: context.choices.with(event.index ?? context.index, {
+                included: event.choice !== "Keep",
+                shorten:
+                  event.choice === "Keep"
+                    ? !!context.choices[event.index ?? context.index]?.shorten
+                    : event.choice === "Shorten",
+              }),
               mode: event.choice === "Keep" ? ("Original" as const) : ("Proposed" as const),
             })),
             "restart",
           ],
         },
-        INCLUDE: { actions: assign({ includePending: ({ context }) => !context.includePending }) },
         AUTO: { actions: "toggleAuto" },
         REPLAY: { target: ".playing", actions: "restart" },
       },
@@ -154,10 +178,10 @@ export function adjusted(range: Range, choice?: Decision): Range {
   return choice === "Shorten" ? { start: range.start + 3, end: range.end - 3 } : range;
 }
 
-export function chosenRanges(ranges: Array<Range>, { choices, includePending }: Context) {
+export function chosenRanges(ranges: Array<Range>, { choices }: Context) {
   return ranges.flatMap((range, index) => {
-    const choice = choices[index];
-    return choice === "Keep" || (!choice && !includePending) ? [] : [adjusted(range, choice)];
+    const choice = decisionFor(choices[index]);
+    return choice === "Keep" ? [] : [adjusted(range, choice)];
   });
 }
 

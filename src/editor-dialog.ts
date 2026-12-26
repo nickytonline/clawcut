@@ -1,4 +1,5 @@
 import { assign, setup } from "xstate";
+import type { PauseReview } from "./model";
 import { z } from "zod";
 
 // Desktop commands share the same dispatch path as buttons. An unknown
@@ -23,13 +24,13 @@ const standard = z.enum([
 ]);
 const asset = z.enum(["renameAsset", "editCard", "moveAsset", "removeAsset"]);
 type Open =
-  | { type: "CUTS"; name: "reviewCuts"; clientClipId?: string }
+  | { type: "CUTS"; name: "reviewCuts"; clientClipId?: string; prepared?: PauseReview }
   | { type: "OPEN"; name: z.infer<typeof standard> }
   | { type: "ASSET"; name: z.infer<typeof asset>; id: string };
 
-export function dialogEvent(name: string, id?: string): Open | undefined {
+export function dialogEvent(name: string, id?: string, prepared?: PauseReview): Open | undefined {
   if (name === "reviewCuts") {
-    return { type: "CUTS", name, clientClipId: id };
+    return { type: "CUTS", name, clientClipId: id, prepared };
   }
   const target = asset.safeParse(name);
   if (target.success && id) {

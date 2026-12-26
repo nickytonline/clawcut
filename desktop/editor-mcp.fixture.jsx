@@ -38,7 +38,7 @@ const model = modelName.parse((live && process.env.CLAWCUT_EVAL_MODEL) || "qwen3
 
 // Only the native window/IPC and unrelated desktop services are simulated.
 // The real SDK client spawns the adapter and talks to the React editor.
-export async function openEditor({ withAgent = false, mount = true, elicit } = {}) {
+export async function openEditor({ withAgent = false, mount = true, elicit, scan } = {}) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
   const project = sample();
   project.assets[1].audio = true;
@@ -63,7 +63,10 @@ export async function openEditor({ withAgent = false, mount = true, elicit } = {
     () => session,
     (packet) => {
       receive(packet);
-      delivered?.resolve();
+      // A form may read the timeline internally before delivering the actual command.
+      if (packet.call.name !== "get_editor_state") {
+        delivered?.resolve();
+      }
     },
     (s, data, signal, extension) =>
       inspectUpload(
@@ -81,6 +84,14 @@ export async function openEditor({ withAgent = false, mount = true, elicit } = {
         path.join,
       ),
     web,
+    scan ??
+      (async (_session, _project, clipId) => ({
+        clipId,
+        ranges: [
+          { start: 40, end: 70 },
+          { start: 130, end: 165 },
+        ],
+      })),
   );
   const stop = await listenEditor((...args) => bridge.call(...args), home);
   const client = new Client(

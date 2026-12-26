@@ -12,7 +12,7 @@ import {
   split,
 } from "./model";
 import type { CutControls } from "./editor-tools";
-import type { Project, EditorAction } from "./model";
+import type { Project, EditorAction, PauseReview } from "./model";
 import { useSidebar } from "./components/ui/sidebar";
 import type { NoteSelection } from "./Library";
 import { useMcpSetup } from "./EditorMcp";
@@ -196,13 +196,13 @@ export function useEditorWorkspace() {
   const openDialog = dialogs.context.dialog;
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
-  function show(name: string, target?: string) {
+  function show(name: string, target?: string, prepared?: PauseReview) {
     if (name === "export") {
       sendDialog({ type: "CLOSE" });
       sendExport({ type: "CONFIGURE" });
       return;
     }
-    const event = name ? dialogEvent(name, target) : ({ type: "CLOSE" } as const);
+    const event = name ? dialogEvent(name, target, prepared) : ({ type: "CLOSE" } as const);
     if (event) {
       sendExport({ type: "CLOSE" });
       sendDialog(event);
@@ -465,6 +465,7 @@ export function useEditorWorkspace() {
     files,
     modal,
     cutControls,
+    preparedCuts: openDialog?.type === "CUTS" ? openDialog.prepared : undefined,
     clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,
     show,
     library,

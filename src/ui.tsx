@@ -138,10 +138,11 @@ export function Modal({
       aria-label={title}
       ref={ref}
       onCancel={(event) => {
+        // The owner may decline dismissal, e.g. while reviewing changed cuts.
+        // The layout cleanup closes the dialog when the owner unmounts it.
+        event.preventDefault();
         if (dismissible) {
           close();
-        } else {
-          event.preventDefault();
         }
       }}
     >

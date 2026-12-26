@@ -218,7 +218,7 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 #### Timeline and preview
 
 - Arrange, reorder, trim, and preview clips on a visual timeline.
-- Prototype **Review cuts** for interior pauses in one recording. Offer the same review from the timeline, Agent and local MCP. Let people jump to any proposed join, compare the original or play only the removal, keep exceptions and apply the remaining suggestions in one undoable edit. Make continuous review optional. Allow MCP inspection and playback while the review is open. Require a separate one-time human grant for MCP application of that exact selection, even with direct access.
+- Prototype **Review cuts** for interior pauses in one recording. Offer the same review from the timeline, Agent and local MCP. Let people jump to any proposed join, compare the original or play only the removal, keep exceptions and apply the remaining suggestions in one undoable edit. Start with all cuts checked. Let people restore their selection after bulk changes. Keep the time saved and batch actions visible as the list scrolls. Make continuous review optional. Allow MCP inspection and playback while the review is open. When a client supports MCP form elicitation, show the cut count and duration saved, default to review and offer one explicit application of that selection. Otherwise open the review directly. Cancel without changes. Require confirmation even with direct access.
 - Keep voice and optional music on separate audio tracks from the video clips; allow embedded clip audio to be muted or retained.
 - Support transcript phrase markers and story beats.
 - Provide a small set of reliable layouts for common demo recordings and aspect ratios.

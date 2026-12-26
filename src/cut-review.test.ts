@@ -1,6 +1,6 @@
 import { createActor, SimulatedClock } from "xstate";
 import { it, expect } from "vite-plus/test";
-import { empty, projectSchema, compile } from "./model";
+import { empty, projectSchema, compile, pauseTarget } from "./model";
 import { adjusted, chosenRanges, cutExample, cutProject, cutReview } from "./cut-review";
 
 const asset = {
@@ -47,6 +47,15 @@ const ranges = [
   { start: 107_900, end: 107_990 },
 ];
 
+it("resolves a linked selection or playhead to the right recording before reusing a scan", () => {
+  const { clips } = compile({ ...p, clips: [...p.clips, { ...p.clips[0], id: "other" }] });
+  expect(pauseTarget(clips, "linked", 108_200)?.id).toBe("v");
+  expect(pauseTarget(clips, "other", 0)?.id).toBe("other");
+  expect(pauseTarget(clips, undefined, 108_000)?.id).toBe("other");
+  expect(pauseTarget(clips, undefined, 107_999)?.id).toBe("v");
+  expect(pauseTarget(clips, "gone", 0)).toBeUndefined();
+});
+
 it("applies multiple ranges in original frames, retaining links", () => {
   const edited = projectSchema.parse(cutProject(p, "v", ranges));
   const plan = compile(edited);
@@ -90,7 +99,7 @@ it("keeps decisions distinct from navigation, blocks stale completions and waits
   expect(actor.getSnapshot().context.mode).toBe("Proposed");
   actor.send({ type: "STOP", playback: 0, ended: true });
   expect(actor.getSnapshot().value.transport).toBe("playing");
-  actor.send({ type: "INCLUDE" });
+  actor.send({ type: "SELECT_ALL", included: false });
   expect(selected()).toEqual([]);
   actor.send({ type: "DECIDE", choice: "Shorten" });
   expect(selected()).toEqual([adjusted(ranges[1], "Shorten")]);
@@ -124,22 +133,45 @@ it("auto-advances after a gap, waits on failure and original, cancels between cu
   actor.stop();
 });
 
-it("revokes one-time permission on changes and never grants access from playback", () => {
+it("keeps the batch stable during playback and changes it on every decision", () => {
   const actor = createActor(cutReview, { input: { count: 120 } }).start();
-  const allowed = () => actor.getSnapshot().can({ type: "CONSUME" });
+  const id = () => actor.getSnapshot().context.batchId;
+  const start = id();
   actor.send({ type: "GO", index: 86, mode: "Removed only" });
-  expect(allowed()).toBe(false);
-  actor.send({ type: "GRANT" });
-  expect(allowed()).toBe(true);
-  const before = actor.getSnapshot().context.batchId;
-  actor.send({ type: "EXCEPTION", index: 86 });
-  expect(actor.getSnapshot().context.batchId).not.toBe(before);
-  expect(allowed()).toBe(false);
-  actor.send({ type: "GRANT" });
-  actor.send({ type: "INCLUDE" });
-  expect(allowed()).toBe(false);
-  actor.send({ type: "GRANT" });
-  actor.send({ type: "CONSUME" });
-  expect(allowed()).toBe(false);
+  expect(id()).toBe(start);
+  actor.send({ type: "SELECT", index: 86, included: false });
+  const kept = id();
+  expect(kept).not.toBe(start);
+  actor.send({ type: "SELECT_ALL", included: false });
+  const excluded = id();
+  expect(excluded).not.toBe(kept);
+  actor.send({ type: "DECIDE", choice: "Shorten" });
+  expect(id()).not.toBe(excluded);
+  actor.stop();
+});
+
+it("restores a mixed selection and retains padding when toggling checkboxes", () => {
+  const actor = createActor(cutReview, { input: { count: 2 } }).start();
+  const selected = () => chosenRanges(ranges, actor.getSnapshot().context);
+  expect(actor.getSnapshot().can({ type: "RESTORE_SELECTION" })).toBe(false);
+  actor.send({ type: "DECIDE", choice: "Shorten" });
+  actor.send({ type: "SELECT", index: 1, included: false });
+  const partial = [adjusted(ranges[0], "Shorten")];
+  expect(selected()).toEqual(partial);
+  actor.send({ type: "SELECT_ALL", included: true });
+  expect(selected()).toEqual([...partial, ranges[1]]);
+  actor.send({ type: "SELECT_ALL", included: false });
+  expect(selected()).toEqual([]);
+  actor.send({ type: "SELECT", index: 1, included: true });
+  expect(selected()).toEqual([ranges[1]]);
+  actor.send({ type: "DECIDE", index: 2, choice: "Keep" });
+  expect(selected()).toEqual([ranges[1]]);
+  actor.send({ type: "RESTORE_SELECTION" });
+  expect(selected()).toEqual(partial);
+  actor.send({ type: "SELECT", index: 0, included: false });
+  expect(selected()).toEqual([]);
+  actor.send({ type: "SELECT", index: 0, included: true });
+  expect(selected()).toEqual(partial);
+  expect(actor.getSnapshot().context.index).toBe(0);
   actor.stop();
 });

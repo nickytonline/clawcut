@@ -61,26 +61,34 @@ On macOS and Linux the adapter checks ownership and permissions on `~/.clawcut-m
 ## Review pauses
 
 Call `get_editor_state`, then `review_cuts` with the current `revision` and a video
-`clipId`. This opens the review in Clawcut. The response `pending_review` means
-the scan was requested. The editor displays errors and empty results locally.
+`clipId`. If the client supports MCP form elicitation, Clawcut scans the clip
+locally and offers **Review in Clawcut** (the default) or **Apply** with the
+number of cuts and time saved. Declining or cancelling leaves the project
+unchanged. A scan with no matches returns `no_pauses`. Batches above the
+project clip limit open in Clawcut so the person can narrow the selection.
+
+Clients without form support open the review directly. This also applies to
+URL-only clients. The response `pending_review` means the person can review the
+suggestions in Clawcut. The scan may still be running. Check the editor for
+errors and empty results.
 
 Read `get_editor_state` again before each control request. When the list is
 ready, `cutReview` includes the current one-based cut number, count, included
-count, `batchId` and `canApply`. Send the current `revision` and `batchId` to
+count, `batchId`, `removedFrames` and `withinLimit`. Send the current `revision` and `batchId` to
 `control_cut_review` with one of these actions.
 
 | Action | Other arguments | Result |
 | --- | --- | --- |
 | `inspect` | `cut` | Returns the decision, inclusion and original timeline frames with an exclusive end. |
 | `play` | `cut`, optional `mode` | Plays `Proposed` (default), `Original` or `Removed only` in the editor. |
-| `apply` | None | Applies the included cuts in one undoable edit if the person has granted permission. |
+| `apply` | None | Prompts for the current batch or leaves it open for manual approval. |
 
-Only **Allow MCP to apply once** in the review enables `apply`, even in direct
-mode. This grants any connected local client one application of that selection.
-Changing a decision or the inclusion setting invalidates the batch ID and
-revokes the grant. Closing the review discards the selection and the grant.
-On `permission_required` leave the decision to the person. On `review_changed`
-read the current state again.
+Each application requires an explicit **Apply** response or a click in Clawcut,
+including in direct mode. A form response is valid once on the same connection
+for five minutes. A different revision or selection invalidates the request.
+On `cancelled`, stop. On `review_changed`, read the current state again.
+Clawcut relies on the MCP client to present the form and return the person's
+choice. Connect clients you trust to collect that decision.
 
 ## Browse tools and hints
 
