@@ -42,6 +42,11 @@ project, try *“Keep the first five seconds of Overview.mp4.”*
 
 ### Ask OpenClaw for help
 
+The Agent starts with local Ollama. In **Agent Settings → Models** you can
+connect [GitHub Copilot](docs/openclaw.md#optional-github-copilot-plan) or
+[ChatGPT](docs/openclaw.md#optional-chatgpt-plan). Choose a model to use it
+and review the text you’ll share in the composer.
+
 For an edit that needs judgment, select a voiceover and ask *“Trim the dead
 air from this clip.”* The local media worker measures quiet sections at
 both ends. Check the suggested boundaries against the narration before

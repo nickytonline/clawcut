@@ -131,7 +131,7 @@ async function setupAgent() {
   notice("OpenShell sandbox ready.");
 }
 
-if (!process.argv.includes("--chatgpt-only")) {
+if (!process.argv.includes("--chatgpt-only") && !process.argv.includes("--copilot-only")) {
   try {
     await setupAgent();
   } catch (error) {
@@ -141,7 +141,15 @@ if (!process.argv.includes("--chatgpt-only")) {
   }
 }
 
-if (process.argv.includes("--chatgpt-only") || process.argv.includes("--chatgpt")) {
-  const { setupChatGPT } = await import("./setup-chatgpt.mjs");
-  await setupChatGPT();
+const chatgpt = process.argv.includes("--chatgpt-only") || process.argv.includes("--chatgpt");
+const copilot = process.argv.includes("--copilot-only") || process.argv.includes("--copilot");
+if (chatgpt || copilot) {
+  const { subscriptions } = await import("./subscriptions.mjs");
+  const { setupSubscription } = await import("./setup-subscription.mjs");
+  if (chatgpt) {
+    await setupSubscription(subscriptions.chatgpt);
+  }
+  if (copilot) {
+    await setupSubscription(subscriptions.copilot);
+  }
 }

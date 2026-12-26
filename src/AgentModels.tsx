@@ -4,7 +4,13 @@ import { sessionId } from "./desktop-ipc";
 import { Tabs } from "@base-ui/react/tabs";
 import { useState } from "react";
 import { useMachine } from "@xstate/react";
-import { chatGPTSignIn, setupStatus } from "./chatgpt-sign-in";
+import {
+  subscriptionSignIn,
+  setupStatus,
+  subscriptions,
+  selectedSubscription,
+} from "./subscription-sign-in";
+import type { Subscription } from "./subscription-sign-in";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, ExternalLink, LogOut, RefreshCw } from "lucide-react";
 import { z } from "zod";
@@ -48,13 +54,13 @@ export function useOllamaModels(id?: string) {
   });
 }
 
-export function useChatGPTModels(id?: string) {
+export function useSubscriptionModels(plan: Subscription, id?: string) {
   return useQuery({
-    queryKey: ["chatgptModels", id],
+    queryKey: [plan.models, id],
     enabled: Boolean(id),
     retry: false,
     queryFn: async () =>
-      modelName.array().parse(await window.desktop.invoke("chatgptModels", { id: sessionId(id) })),
+      modelName.array().parse(await window.desktop.invoke(plan.models, { id: sessionId(id) })),
   });
 }
 
@@ -102,15 +108,21 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
   const available = models.data ?? [];
   return (
     <Tabs.Root
-      defaultValue={choice?.startsWith("@") ? "openai" : "ollama"}
+      defaultValue={
+        selectedSubscription(choice)?.tab ?? (choice === "@openai" ? "openai" : "ollama")
+      }
       className="flex h-full min-h-0 flex-col gap-4"
     >
       <Tabs.List
         aria-label="Model providers"
-        className="model-providers grid grid-cols-2 gap-1 rounded-lg bg-(--field) p-1"
+        className="model-providers grid grid-cols-3 gap-1 rounded-lg bg-(--field) p-1"
       >
         <Tabs.Tab value="ollama">Ollama</Tabs.Tab>
-        <Tabs.Tab value="openai">OpenAI</Tabs.Tab>
+        {Object.values(subscriptions).map((plan) => (
+          <Tabs.Tab key={plan.key} value={plan.tab}>
+            {plan.label}
+          </Tabs.Tab>
+        ))}
       </Tabs.List>
       <Tabs.Panel value="ollama" keepMounted className="overflow-y-auto px-1 pb-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -137,41 +149,59 @@ export function AgentModels({ id, choice, onChoose }: ModelSettings) {
           <ModelList names={available} choice={choice || available[0]} onChoose={onChoose} />
         )}
       </Tabs.Panel>
-      <Tabs.Panel value="openai" keepMounted className="overflow-y-auto px-1 pb-1">
-        <section aria-label="ChatGPT subscription">
-          <h3>ChatGPT subscription</h3>
-          <ChatGPTSubscription key={id} id={id} choice={choice} onChoose={onChoose} />
-        </section>
-      </Tabs.Panel>
+      {Object.values(subscriptions).map((plan) => (
+        <Tabs.Panel
+          key={plan.key}
+          value={plan.tab}
+          keepMounted
+          className="overflow-y-auto px-1 pb-1"
+        >
+          <section aria-label={plan.name + " subscription"}>
+            <h3>{plan.name} subscription</h3>
+            {plan.key === "copilot" && (
+              <p className="mt-2 text-(--secondary)">
+                Use your GitHub account with Copilot access. Your plan and organization determine
+                available models and usage charges.
+              </p>
+            )}
+            <SubscriptionSettings
+              key={id}
+              plan={plan}
+              id={id}
+              choice={choice}
+              onChoose={onChoose}
+            />
+          </section>
+        </Tabs.Panel>
+      ))}
     </Tabs.Root>
   );
 }
 
-function useChatGPTSignIn(id: string) {
+function useSubscriptionSignIn(plan: Subscription, id: string) {
   const client = useQueryClient();
-  const models = useChatGPTModels(id);
+  const models = useSubscriptionModels(plan, id);
   const { mutateAsync: launch } = useLocalCommand({
     mutationFn: async () =>
       z
         .int()
         .nonnegative()
         .nullable()
-        .parse(await window.desktop.invoke("connectChatGPT", { id })),
+        .parse(await window.desktop.invoke(plan.connect, { id })),
   });
   const { mutateAsync: signOut } = useLocalCommand({
-    mutationFn: async () =>
-      z.boolean().parse(await window.desktop.invoke("signOutChatGPT", { id })),
+    mutationFn: async () => z.boolean().parse(await window.desktop.invoke(plan.signOut, { id })),
   });
-  const [state, send] = useMachine(chatGPTSignIn, {
+  const [state, send] = useMachine(subscriptionSignIn, {
     input: {
       launch: () => launch(),
       check: (since) =>
         client.fetchQuery({
-          queryKey: ["chatgptSetupStatus", id, since],
+          queryKey: [plan.status, id, since],
           retry: false,
           gcTime: 0,
           queryFn: async () =>
-            setupStatus.parse(await window.desktop.invoke("chatgptSetupStatus", { id, since })),
+            setupStatus.parse(await window.desktop.invoke(plan.status, { id, since })),
         }),
       refreshModels: () => void models.refetch(),
       signOut: () => signOut(),
@@ -180,8 +210,13 @@ function useChatGPTSignIn(id: string) {
   return { models, state, send };
 }
 
-function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
-  const { models, state, send } = useChatGPTSignIn(id);
+function SubscriptionSettings({
+  plan,
+  id,
+  choice,
+  onChoose,
+}: ModelSettings & { plan: Subscription }) {
+  const { models, state, send } = useSubscriptionSignIn(plan, id);
   const available = models.data ?? [];
   const waiting = state.matches("waiting");
   // Terminal can finish setup after Clawcut stops watching it.
@@ -195,11 +230,13 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
     if (waiting) {
       return {
         status:
-          "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically.",
+          plan.key === "copilot"
+            ? "Enter the one-time code from Terminal on GitHub. Keep Terminal open until your models appear."
+            : "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically.",
       };
     }
     if (state.matches("signingOut")) {
-      return { status: "Signing out of ChatGPT…" };
+      return { status: "Signing out of " + plan.name + "…" };
     }
     if (state.matches({ available: "signOutFailed" })) {
       return {
@@ -211,20 +248,22 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
       return {
         error: (
           <>
-            Couldn’t open Terminal. Run <code>npm run setup:chatgpt</code> in the Clawcut
+            Couldn’t open Terminal. Run <code>npm run setup:{plan.key}</code> in the Clawcut
             repository, then refresh models.
           </>
         ),
       };
     }
-    if (state.matches({ available: "certificate" })) {
+    if (plan.key === "chatgpt" && state.matches({ available: "certificate" })) {
       return {
         error:
           "Sign-in stopped because OpenClaw couldn’t verify the certificate for auth.openai.com. Check your network’s certificate settings before retrying.",
       };
     }
     if (state.matches({ available: "failed" })) {
-      return { error: "ChatGPT sign-in didn’t finish. Check Terminal for details and try again." };
+      return {
+        error: plan.name + " sign-in didn’t finish. Check Terminal for details and try again.",
+      };
     }
     if (state.matches({ available: "timedOut" })) {
       return {
@@ -236,7 +275,7 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
       return { error: "Couldn’t read the model list. Try refreshing." };
     }
     if (models.isFetching && !available.length) {
-      return { status: "Loading ChatGPT models…" };
+      return { status: "Loading " + plan.name + " models…" };
     }
     if (state.matches({ available: "signedOut" }) && !available.length) {
       return {
@@ -247,16 +286,16 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
       return {
         status: setupElsewhere
           ? "Clawcut stopped checking. Refresh models when sign-in finishes in Terminal."
-          : "You’re not signed in to ChatGPT.",
+          : "You’re not signed in to " + plan.name + ".",
       };
     }
     if (state.matches({ available: "connected" })) {
-      return { status: "ChatGPT is connected. Your model selection hasn’t changed." };
+      return { status: plan.name + " is connected. Your model selection hasn’t changed." };
     }
     return {
       status: onChoose
         ? "Choose a model for the Agent panel."
-        : "ChatGPT models are available in the Agent panel.",
+        : plan.name + " models are available in the Agent panel.",
     };
   }
   const { error, status } = feedback();
@@ -270,7 +309,7 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
           onClick={() => send({ type: "CONNECT" })}
         >
           <ExternalLink />
-          {available.length ? "Check connection" : "Connect to ChatGPT"}
+          {available.length ? "Check connection" : "Connect to " + plan.name}
         </button>
         {waiting && (
           <button type="button" className="soft" onClick={() => send({ type: "STOP_WAITING" })}>
@@ -302,7 +341,12 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
         {error ?? status}
       </p>
       {available.length > 0 && (
-        <ModelList names={available} prefix="@chatgpt/" choice={choice} onChoose={onChoose} />
+        <ModelList
+          names={available}
+          prefix={"@" + plan.key + "/"}
+          choice={choice}
+          onChoose={onChoose}
+        />
       )}
     </>
   );

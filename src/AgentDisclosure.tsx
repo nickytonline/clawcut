@@ -105,7 +105,7 @@ export function SharingOptions(chat: Chat) {
               </label>
               <div className="mt-2 text-[12px] text-(--dim)">
                 This covers all project assets. “Always” includes future additions and applies to
-                both remote providers on this device.
+                all remote providers on this device.
               </div>
               {sharing.error && (
                 <div role="alert">

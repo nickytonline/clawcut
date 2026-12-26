@@ -5,6 +5,7 @@ import { exportResolution, logLevel, modelName } from "./model.js";
 export const preferredModel = z.union([
   modelName,
   z.literal("@openai"),
+  z.string().regex(/^@copilot\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/),
   z.string().regex(/^@chatgpt\/gpt-[a-z0-9.-]{1,80}$/),
 ]);
 
@@ -13,6 +14,7 @@ export const transcriptRecipients = {
   shared: "Local MCP clients",
   chatgpt: "ChatGPT plan",
   openai: "OpenAI API",
+  copilot: "GitHub Copilot",
 } as const;
 
 const transcriptFlags = z.strictObject({
@@ -20,18 +22,21 @@ const transcriptFlags = z.strictObject({
   shared: z.boolean(),
   chatgpt: z.boolean(),
   openai: z.boolean(),
+  copilot: z.boolean(),
 });
 export const blockedTranscriptAccess = {
   local: false,
   shared: false,
   chatgpt: false,
   openai: false,
+  copilot: false,
 };
 export const transcriptAccess = z.strictObject({
   // Older installations store only local and shared. An absent override must still inherit.
   defaults: transcriptFlags.extend({
     chatgpt: z.boolean().default(false),
     openai: z.boolean().default(false),
+    copilot: z.boolean().default(false),
   }),
   overrides: transcriptFlags.partial(),
 });

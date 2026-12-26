@@ -4,15 +4,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vite-plus/test";
 
-it.runIf(process.platform === "darwin")(
-  "pins sign-in and its children to the mise Node even when another node is first",
-  async () => {
+it.runIf(process.platform === "darwin").each(["chatgpt", "copilot"])(
+  "pins %s sign-in and its children to the mise Node even when another node is first",
+  async (key) => {
     const directory = await mkdtemp(path.join(tmpdir(), "clawcut-launch-"));
     try {
       const desktop = path.join(directory, "desktop");
       await mkdir(desktop);
-      const launcher = path.join(desktop, "connect-chatgpt.command");
-      await copyFile(new URL("./connect-chatgpt.command", import.meta.url), launcher);
+      const script = "connect-" + key + ".command";
+      const launcher = path.join(desktop, script);
+      await copyFile(new URL("./" + script, import.meta.url), launcher);
+      await copyFile(
+        new URL("./connect-subscription.command", import.meta.url),
+        path.join(desktop, "connect-subscription.command"),
+      );
       await writeFile(
         path.join(directory, "mise"),
         '#!/bin/sh\n[ "$*" = "which node" ] && echo "$PINNED_NODE"\n',
@@ -33,7 +38,7 @@ it.runIf(process.platform === "darwin")(
       });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `${process.execPath} debug --chatgpt-only\n${process.execPath}`,
+        `${process.execPath} ${key === "chatgpt" ? "debug" : "info"} --${key}-only\n${process.execPath}`,
       );
     } finally {
       await rm(directory, { recursive: true, force: true });

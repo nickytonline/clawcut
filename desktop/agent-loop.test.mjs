@@ -328,7 +328,7 @@ it("offers a bounded audio batch only for an explicit extraction request", async
   }
 });
 
-it.each(["local", "chatgpt", "openai"])(
+it.each(["local", "chatgpt", "openai", "copilot"])(
   "checks permission for %s before sharing tool output",
   async (recipient) => {
     for (const available of [false, true]) {

@@ -1,6 +1,6 @@
 import { createActor, waitFor } from "xstate";
 import { expect, it, vi } from "vite-plus/test";
-import { chatGPTSignIn } from "./chatgpt-sign-in";
+import { subscriptionSignIn } from "./subscription-sign-in";
 
 function fixture() {
   const launch = vi.fn<() => Promise<number | null>>().mockResolvedValue(100);
@@ -9,7 +9,7 @@ function fixture() {
     .mockResolvedValue("waiting");
   const refreshModels = vi.fn();
   const signOut = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
-  const actor = createActor(chatGPTSignIn, {
+  const actor = createActor(subscriptionSignIn, {
     input: { launch, check, refreshModels, signOut },
   }).start();
   return { actor, launch, check, refreshModels, signOut };

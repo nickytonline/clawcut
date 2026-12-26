@@ -1,3 +1,4 @@
+import { subscriptions } from "./subscription-sign-in";
 import { useRef, useEffect } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
@@ -104,7 +105,7 @@ function ComposerStatus(chat: Chat) {
       {saveChoice.isError && <p role="alert">Couldn’t save the model preference on this device.</p>}
       {subscription && unavailable && (
         <button type="button" className="context" onClick={openSettings}>
-          ChatGPT unavailable · Reconnect
+          {subscription.name} unavailable · Reconnect
         </button>
       )}
       {id && !remote && (missingLocal || models.isError || models.data?.length === 0) && (
@@ -459,16 +460,8 @@ function ComposerTools(chat: Chat) {
 function ModelPicker(chat: Chat) {
   const { id, openSettings, modelPreference } = chat.panel;
   const { sending } = chat.session;
-  const {
-    remote,
-    model,
-    models,
-    chatGPTModels,
-    missingLocal,
-    available,
-    unavailable,
-    subscription,
-  } = chat.connection;
+  const { remote, model, models, catalogs, missingLocal, available, unavailable, subscription } =
+    chat.connection;
   const { choice, preference, selectModel } = modelPreference;
   return (
     <div className="provider">
@@ -479,7 +472,9 @@ function ModelPicker(chat: Chat) {
         onFocus={() => {
           if (id) {
             void models.refetch();
-            void chatGPTModels.refetch();
+            for (const catalog of Object.values(catalogs)) {
+              void catalog.refetch();
+            }
           }
         }}
         disabled={sending || (!!id && preference.isPending)}
@@ -496,14 +491,19 @@ function ModelPicker(chat: Chat) {
             Ollama · {m}
           </option>
         ))}
-        {chatGPTModels.data?.map((name) => (
-          <option key={"chatgpt/" + name} value={"@chatgpt/" + name}>
-            ChatGPT · {name}
-          </option>
-        ))}
+        {Object.values(subscriptions).map((plan) =>
+          catalogs[plan.key].data?.map((name) => {
+            const value = "@" + plan.key + "/" + name;
+            return (
+              <option key={value} value={value}>
+                {plan.name} · {name}
+              </option>
+            );
+          }),
+        )}
         {unavailable && (
           <option disabled value={choice}>
-            {subscription ? "ChatGPT" : "Ollama"} · {model} (unavailable)
+            {subscription?.name ?? "Ollama"} · {model} (unavailable)
           </option>
         )}
         <option value="@openai">OpenAI API · gpt-4.1-mini</option>

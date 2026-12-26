@@ -31,7 +31,8 @@ import { sendReview } from "./send-review";
 import type { AgentReview } from "./agent-review";
 import { useProjectSkills } from "./ProjectSkills";
 import { resolveSkill } from "./skills";
-import { useOllamaModels, useChatGPTModels } from "./AgentModels";
+import { useOllamaModels, useSubscriptionModels } from "./AgentModels";
+import { subscriptions, selectedSubscription } from "./subscription-sign-in";
 import type { useModelPreference } from "./AgentModels";
 import { useMediaNameSharing } from "./useMediaNameSharing";
 
@@ -40,7 +41,7 @@ export const directSendKey = "clawcut.sendWithoutAsking";
 
 export type AgentProps = {
   seekSpeech: (frame: number) => void;
-  transcriptAccess?: Pick<TranscriptStatus, "chatgpt" | "openai">;
+  transcriptAccess?: Pick<TranscriptStatus, "chatgpt" | "copilot" | "openai">;
   sidebarTrigger: ReactNode;
   layoutMenu: ReactNode;
   connectMcp?: () => void;
@@ -68,26 +69,27 @@ function useAgentProvider({ id, modelPreference, transcriptAccess }: AgentProps)
   const { choice } = modelPreference;
   const models = useOllamaModels(id);
   const available = models.data?.length ? models.data : ["qwen2.5:7b"];
-  const chatGPTModels = useChatGPTModels(id);
-  const subscription = choice.startsWith("@chatgpt/");
-  const provider: "chatgpt" | "openai" | undefined = subscription
-    ? "chatgpt"
-    : choice === "@openai"
-      ? "openai"
-      : undefined;
+  const catalogs = {
+    chatgpt: useSubscriptionModels(subscriptions.chatgpt, id),
+    copilot: useSubscriptionModels(subscriptions.copilot, id),
+  };
+  const subscription = selectedSubscription(choice);
+  const provider: "chatgpt" | "copilot" | "openai" | undefined =
+    subscription?.key ?? (choice === "@openai" ? "openai" : undefined);
   const remote = Boolean(provider);
-  const destination = subscription ? "ChatGPT (plan)" : "OpenAI (API billing)";
+  const destination = subscription ? subscription.name + " (plan)" : "OpenAI (API billing)";
   const model = subscription
-    ? choice.slice("@chatgpt/".length)
+    ? choice.slice(choice.indexOf("/") + 1)
     : remote
       ? "gpt-4.1-mini"
       : choice || available[0];
   const missingLocal = !remote && !!choice && !models.data?.includes(choice);
-  const unavailable = missingLocal || (subscription && !chatGPTModels.data?.includes(model));
+  const unavailable =
+    missingLocal || (!!subscription && !catalogs[subscription.key].data?.includes(model));
   return {
     models,
     available,
-    chatGPTModels,
+    catalogs,
     subscription,
     provider,
     remote,

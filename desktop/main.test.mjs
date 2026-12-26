@@ -7,13 +7,8 @@ import { addClip, apply, chatContext, context, reply } from "../out/model.js";
 import { resolveSkill } from "../out/skills.js";
 import { sample } from "../src/sample";
 import { localModels } from "./openclaw.mjs";
-import {
-  chatgptModels,
-  forgetChatGPTProfile,
-  signOutChatGPT,
-  warmChatGPTProfile,
-} from "./chatgpt.mjs";
-
+import { subscriptions } from "./subscriptions.mjs";
+const { chatgpt, copilot } = subscriptions;
 // Exercise the desktop broker with real folders and media, replacing Electron and the sandbox.
 const shell = vi.hoisted(() => ({
   event: { senderFrame: { url: "" } },
@@ -50,13 +45,24 @@ vi.mock("./editor-mcp.mjs", async (original) => {
     },
   };
 });
-vi.mock("./chatgpt.mjs", async (original) => ({
-  ...(await original()),
-  chatgptModels: vi.fn(async () => []),
-  warmChatGPTProfile: vi.fn(),
-  forgetChatGPTProfile: vi.fn(),
-  signOutChatGPT: vi.fn(async () => {}),
-}));
+vi.mock("./subscriptions.mjs", async (original) => {
+  const { subscriptions } = await original();
+  function mockPlan(key) {
+    return {
+      ...subscriptions[key],
+      models: vi.fn(async () => []),
+      warmProfile: vi.fn(),
+      forgetProfile: vi.fn(),
+      signOut: vi.fn(async () => {}),
+    };
+  }
+  return {
+    subscriptions: {
+      chatgpt: mockPlan("chatgpt"),
+      copilot: mockPlan("copilot"),
+    },
+  };
+});
 vi.mock("./openclaw.mjs", async (original) => ({
   ...(await original()),
   createProjectAgent: shell.start,
@@ -1415,45 +1421,55 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
   }
 });
 
-it("sends only matching timeline text to the chosen ChatGPT plan model without a dialog", async () => {
-  await import("./main.mjs");
-  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-chatgpt-"));
-  try {
-    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
-    const { id } = await shell.request(shell.event, "new");
-    const project = sample();
-    const question = "Summarize this cut";
-    const prompt = context(project, question, 0);
-    const model = "gpt-5.5";
-    const data = {
-      id,
-      request: "plan",
-      chatId: "legacy",
-      at: 0,
-      project,
-      question,
-      prompt,
-      model,
-      provider: "chatgpt",
-      remote: true,
-    };
-    chatgptModels.mockResolvedValueOnce([model]);
-    shell.ask.mockClear().mockResolvedValueOnce({ answer: "A demo", edits: [] });
-    shell.remote.mockClear();
-    await expect(shell.request(shell.event, "ask", { ...data, at: 1 })).rejects.toThrow(
-      "context changed",
-    );
-    await expect(shell.request(shell.event, "ask", { ...data, remote: false })).rejects.toThrow(
-      "provider",
-    );
-    expect(shell.ask).not.toHaveBeenCalled();
-    await shell.request(shell.event, "ask", data);
-    expect(shell.remote).not.toHaveBeenCalled();
-    expect(shell.ask).toHaveBeenCalledExactlyOnceWith(prompt, "chatgpt", model, expect.anything());
-  } finally {
-    await fs.rm(folder, { recursive: true, force: true });
-  }
-});
+it.each(["chatgpt", "copilot"])(
+  "sends only matching timeline text to the chosen %s plan model without a dialog",
+  async (provider) => {
+    const plan = subscriptions[provider];
+    await import("./main.mjs");
+    const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-chatgpt-"));
+    try {
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id } = await shell.request(shell.event, "new");
+      const project = sample();
+      const question = "Summarize this cut";
+      const prompt = context(project, question, 0);
+      const model = "gpt-5.5";
+      const data = {
+        id,
+        request: "plan",
+        chatId: "legacy",
+        at: 0,
+        project,
+        question,
+        prompt,
+        model,
+        provider,
+        remote: true,
+      };
+
+      shell.ask.mockClear().mockResolvedValueOnce({ answer: "A demo", edits: [] });
+      shell.remote.mockClear();
+      await expect(shell.request(shell.event, "ask", { ...data, at: 1 })).rejects.toThrow(
+        "context changed",
+      );
+      await expect(shell.request(shell.event, "ask", { ...data, remote: false })).rejects.toThrow(
+        "provider",
+      );
+      expect(shell.ask).not.toHaveBeenCalled();
+      await expect(shell.request(shell.event, "ask", data)).rejects.toThrow("Connect " + plan.name);
+      expect(shell.ask).not.toHaveBeenCalled();
+      plan.models.mockResolvedValueOnce([model]);
+      await shell.request(shell.event, "ask", data);
+      expect(shell.remote).not.toHaveBeenCalled();
+      expect(shell.ask).toHaveBeenCalledExactlyOnceWith(prompt, provider, model, expect.anything());
+      expect((await shell.request(shell.event, "conversation", { id })).at(-1).model).toBe(
+        plan.name + " · " + model,
+      );
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  },
+);
 
 it("answers direct transcript searches locally even after an earlier incorrect answer", async () => {
   await import("./main.mjs");
@@ -1642,8 +1658,8 @@ it("routes transcript requests by the selected provider and omits the reply on l
     const question = "Which recording discusses deployment?";
     const ask = async (provider, model, answer) => {
       const history = await request("conversation");
-      if (provider === "chatgpt") {
-        chatgptModels.mockResolvedValueOnce([model]);
+      if (subscriptions[provider]) {
+        subscriptions[provider].models.mockResolvedValueOnce([model]);
       }
       shell.ask.mockResolvedValueOnce({
         agentCall: { tool: "media__get_transcript", arguments: { search: "deployment" } },
@@ -1671,13 +1687,15 @@ it("routes transcript requests by the selected provider and omits the reply on l
         allow: recipient !== "openai",
       });
     }
+    expect((await ask("copilot", "claude-sonnet-5")).answer).toContain("GitHub Copilot → Allow");
     expect((await ask("openai", "gpt-4.1-mini")).answer).toContain("OpenAI API → Allow");
     for (const [provider, model] of [
       [undefined, "test"],
       ["chatgpt", "gpt-5.5"],
       ["openai", "gpt-4.1-mini"],
+      ["copilot", "claude-sonnet-5"],
     ]) {
-      if (provider === "openai") {
+      if (provider === "openai" || provider === "copilot") {
         await request("setTranscriptAccess", {
           scope: "project",
           recipient: provider,
@@ -1844,7 +1862,7 @@ it("applies transcript defaults immediately and keeps project overrides on this 
     ]);
     expect(latest()).toMatchObject({ local: true, shared: false });
     expect(await request("transcriptAccess", { id })).toEqual({
-      defaults: { local: false, shared: true, chatgpt: false, openai: false },
+      defaults: { local: false, shared: true, chatgpt: false, openai: false, copilot: false },
       overrides: { local: true, shared: false },
     });
     expect(await request("settings")).not.toHaveProperty("transcriptPermissions");
@@ -1952,13 +1970,17 @@ it("remembers explicit provider choices independently of the project and project
     await expect(request("setMcpAlways", { id, allow: "true" })).rejects.toThrow();
     await expect(request("setMcpAlways", { id: "other", allow: true })).rejects.toThrow();
     expect(await request("setMcpAlways", { id, allow: true })).toBe(true);
-    warmChatGPTProfile.mockClear();
-    chatgptModels.mockResolvedValueOnce(["gpt-5.5"]);
-    for (const choice of ["qwen3:14b", "@openai", "@chatgpt/gpt-5.5"]) {
+    chatgpt.warmProfile.mockClear();
+    chatgpt.models.mockResolvedValueOnce(["gpt-5.5"]);
+    copilot.models.mockResolvedValueOnce(["claude-sonnet-5"]);
+    copilot.warmProfile.mockClear();
+    for (const choice of ["qwen3:14b", "@openai", "@copilot/claude-sonnet-5", "@chatgpt/gpt-5.5"]) {
       await expect(request("chooseModel", { id, choice })).resolves.toBe(choice);
       expect((await request("settings")).modelChoice).toBe(choice);
-      expect(warmChatGPTProfile).toHaveBeenCalledTimes(choice.startsWith("@chatgpt/") ? 1 : 0);
+      expect(chatgpt.warmProfile).toHaveBeenCalledTimes(choice.startsWith("@chatgpt/") ? 1 : 0);
     }
+    expect(copilot.warmProfile).toHaveBeenCalledOnce();
+    await expect(request("chooseModel", { id, choice: "@copilot/../gpt" })).rejects.toThrow();
     await expect(request("chooseModel", { id, choice: "@subscription" })).rejects.toThrow();
     shell.dialog.mockResolvedValueOnce({ filePaths: [dir] });
     await request("chooseProjectsDirectory");
@@ -2384,7 +2406,7 @@ it.each([false, "chatgpt"])(
       const question = "grab all the images from the main page of nickyt.co";
       const model = remote ? "gpt-5.5" : "test";
       if (remote) {
-        chatgptModels.mockResolvedValueOnce([model]);
+        chatgpt.models.mockResolvedValueOnce([model]);
       }
       await shell.request(shell.event, "saveProjectSettings", {
         id,
@@ -2469,7 +2491,7 @@ it("denies unapproved web access locally and sends only reviewed web text on Cha
       ).toString("base64"),
     });
     shell.remote.mockReset();
-    chatgptModels.mockResolvedValue([model]);
+    chatgpt.models.mockResolvedValue([model]);
     shell.ask
       .mockReset()
       .mockResolvedValueOnce({ webTool: "fetch_webpage" })
@@ -2498,7 +2520,7 @@ it("denies unapproved web access locally and sends only reviewed web text on Cha
     });
     expect(JSON.stringify(await request("conversation"))).not.toContain("signature");
   } finally {
-    chatgptModels.mockReset();
+    chatgpt.models.mockReset();
     await fs.rm(folder, { recursive: true, force: true });
   }
 });
@@ -2773,85 +2795,93 @@ it("reviews /extract-audio locally, creates a single WAV, persists links and reu
   }
 });
 
-it.runIf(process.platform === "darwin")(
-  "starts watching ChatGPT setup only after consent and a successful Terminal launch",
-  async () => {
+it.runIf(process.platform === "darwin").each(["chatgpt", "copilot"])(
+  "starts watching %s setup only after consent and a successful Terminal launch",
+  async (key) => {
+    const plan = subscriptions[key];
+    const action = key === "copilot" ? "connectCopilot" : "connectChatGPT";
     await import("./main.mjs");
     const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-sign-in-"));
     try {
       shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
       const { id } = await shell.request(shell.event, "new");
-      const connect = () => shell.request(shell.event, "connectChatGPT", { id });
-      forgetChatGPTProfile.mockClear();
+      const connect = () => shell.request(shell.event, action, { id });
+      plan.forgetProfile.mockClear();
       shell.openPath.mockClear();
       shell.remote.mockResolvedValueOnce({ response: 0 });
       expect(await connect()).toBeNull();
-      expect(forgetChatGPTProfile).not.toHaveBeenCalled();
+      expect(plan.forgetProfile).not.toHaveBeenCalled();
       expect(shell.openPath).not.toHaveBeenCalled();
       shell.remote.mockResolvedValueOnce({ response: 1 });
       shell.openPath.mockResolvedValueOnce("launch failed");
-      await expect(connect()).rejects.toThrow("setup:chatgpt");
+      await expect(connect()).rejects.toThrow("setup:" + key);
       shell.remote.mockResolvedValueOnce({ response: 1 });
       shell.openPath.mockResolvedValueOnce("");
       const start = Date.now();
       expect(await connect()).toBeGreaterThanOrEqual(start);
       expect(shell.openPath).toHaveBeenCalledTimes(2);
-      expect(forgetChatGPTProfile).toHaveBeenCalledTimes(2);
-      expect(forgetChatGPTProfile).toHaveBeenCalledBefore(shell.openPath);
+      expect(path.basename(shell.openPath.mock.lastCall[0])).toBe("connect-" + key + ".command");
+      expect(plan.forgetProfile).toHaveBeenCalledTimes(2);
+      expect(plan.forgetProfile).toHaveBeenCalledBefore(shell.openPath);
     } finally {
       await fs.rm(folder, { recursive: true, force: true });
     }
   },
 );
 
-it("confirms sign-out only while ChatGPT is answering, and stops that request first", async () => {
-  await import("./main.mjs");
-  const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-sign-out-"));
-  try {
-    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
-    const { id } = await shell.request(shell.event, "new");
-    const signOut = () => shell.request(shell.event, "signOutChatGPT", { id });
-    shell.remote.mockClear();
-    signOutChatGPT.mockClear();
-    expect(await signOut()).toBe(true);
-    expect(shell.remote).not.toHaveBeenCalled();
-    expect(signOutChatGPT).toHaveBeenCalledOnce();
-    // While ChatGPT is answering, declining keeps both the request and the sign-in.
-    const project = sample();
-    const question = "Summarize this cut";
-    chatgptModels.mockResolvedValueOnce(["gpt-5.5"]);
-    let turn;
-    shell.ask.mockImplementationOnce((...args) => {
-      turn = args[3].signal;
-      return new Promise((_, reject) => {
-        turn.addEventListener("abort", () => reject(turn.reason), { once: true });
+it.each(["chatgpt", "copilot"])(
+  "confirms sign-out only while %s is answering, and stops that request first",
+  async (provider) => {
+    const plan = subscriptions[provider];
+    const action = provider === "copilot" ? "signOutCopilot" : "signOutChatGPT";
+    await import("./main.mjs");
+    const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-sign-out-"));
+    try {
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id } = await shell.request(shell.event, "new");
+      const signOut = () => shell.request(shell.event, action, { id });
+      shell.remote.mockClear();
+      plan.signOut.mockClear();
+      expect(await signOut()).toBe(true);
+      expect(shell.remote).not.toHaveBeenCalled();
+      expect(plan.signOut).toHaveBeenCalledOnce();
+      // While this plan is answering, declining keeps both the request and the sign-in.
+      const project = sample();
+      const question = "Summarize this cut";
+      plan.models.mockResolvedValueOnce(["gpt-5.5"]);
+      let turn;
+      shell.ask.mockImplementationOnce((...args) => {
+        turn = args[3].signal;
+        return new Promise((_, reject) => {
+          turn.addEventListener("abort", () => reject(turn.reason), { once: true });
+        });
       });
-    });
-    const answer = expect(
-      shell.request(shell.event, "ask", {
-        id,
-        request: "plan",
-        chatId: "legacy",
-        at: 0,
-        project,
-        question,
-        prompt: context(project, question, 0),
-        model: "gpt-5.5",
-        provider: "chatgpt",
-        remote: true,
-      }),
-    ).resolves.toMatchObject({ cancelled: true });
-    await vi.waitFor(() => expect(turn).toBeDefined());
-    shell.remote.mockResolvedValueOnce({ response: 0 });
-    expect(await signOut()).toBe(false);
-    expect(turn.aborted).toBe(false);
-    expect(signOutChatGPT).toHaveBeenCalledOnce();
-    shell.remote.mockResolvedValueOnce({ response: 1 });
-    signOutChatGPT.mockImplementationOnce(async () => expect(turn.aborted).toBe(true));
-    expect(await signOut()).toBe(true);
-    expect(signOutChatGPT).toHaveBeenCalledTimes(2);
-    await answer;
-  } finally {
-    await fs.rm(folder, { recursive: true, force: true });
-  }
-});
+      const answer = expect(
+        shell.request(shell.event, "ask", {
+          id,
+          request: "plan",
+          chatId: "legacy",
+          at: 0,
+          project,
+          question,
+          prompt: context(project, question, 0),
+          model: "gpt-5.5",
+          provider,
+          remote: true,
+        }),
+      ).resolves.toMatchObject({ cancelled: true });
+      await vi.waitFor(() => expect(turn).toBeDefined());
+      shell.remote.mockResolvedValueOnce({ response: 0 });
+      expect(await signOut()).toBe(false);
+      expect(turn.aborted).toBe(false);
+      expect(plan.signOut).toHaveBeenCalledOnce();
+      shell.remote.mockResolvedValueOnce({ response: 1 });
+      plan.signOut.mockImplementationOnce(async () => expect(turn.aborted).toBe(true));
+      expect(await signOut()).toBe(true);
+      expect(plan.signOut).toHaveBeenCalledTimes(2);
+      await answer;
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  },
+);

@@ -27,6 +27,7 @@ const update = z.object({
     local: z.boolean(),
     chatgpt: z.boolean().default(false),
     openai: z.boolean().default(false),
+    copilot: z.boolean().default(false),
     done: z.int(),
     total: z.int(),
     sources: z.int(),

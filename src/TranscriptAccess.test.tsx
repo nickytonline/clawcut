@@ -15,7 +15,7 @@ const wait = () =>
 
 it("shows independent defaults, applies project choices and restores inheritance", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const defaults = { local: true, shared: false, chatgpt: false, openai: false };
+  const defaults = { local: true, shared: false, chatgpt: false, openai: false, copilot: false };
   let override: boolean | null = null;
   const invoke = vi.fn(
     async (action: string, value: DesktopCommands["setTranscriptAccess"]["input"]) => {
@@ -68,7 +68,9 @@ it("shows independent defaults, applies project choices and restores inheritance
       "block",
       "block",
       "block",
+      "block",
     ]);
+    expect(controls[4].getAttribute("aria-label")).toBe("GitHub Copilot");
     for (const control of controls) {
       expect([...control.options].map((option) => option.text)).toEqual(["Allow", "Block"]);
     }

@@ -1,19 +1,20 @@
 import { it, expect, vi, describe, afterEach } from "vite-plus/test";
 import fs from "node:fs/promises";
-import {
+import { subscriptions } from "./subscriptions.mjs";
+const {
   catalog,
-  forgetChatGPTProfile,
-  hasChatGPTProfile,
-  warmChatGPTProfile,
-  verifyChatGPTProfile,
-  chatgpt,
-  chatgptSetupStatus,
+  forgetProfile: forgetChatGPTProfile,
+  hasProfile: hasChatGPTProfile,
+  warmProfile: warmChatGPTProfile,
+  verifyProfile: verifyChatGPTProfile,
+  infer: chatgpt,
+  setupStatus: chatgptSetupStatus,
   inventory,
   setupFailure,
   output,
   profile,
   signedIn,
-} from "./chatgpt.mjs";
+} = subscriptions.chatgpt;
 import { execFile } from "node:child_process";
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 

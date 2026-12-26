@@ -14,6 +14,7 @@
     "prepare": "vp config --no-agent",
     "predev": "node desktop/prerequisites.mjs",
     "prebuild": "node desktop/prerequisites.mjs",
+    "setup:copilot": "node desktop/install-openclaw.mjs --copilot-only",
     "setup:chatgpt": "node desktop/install-openclaw.mjs --chatgpt-only",
     "setup:openclaw": "node desktop/install-openclaw.mjs",
     "dev": "npm run build:desktop && node desktop/dev.mjs",

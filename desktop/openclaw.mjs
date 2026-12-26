@@ -1,7 +1,7 @@
 import { videoEditIntent } from "../out/model.js";
 import { plannerGuidance, plannerPrompt } from "./agent-tools.mjs";
 import { videoPrompt, videoDecision, videoResponse, inspectionHint } from "./visual-edit.mjs";
-import { chatgpt, hasChatGPTProfile } from "./chatgpt.mjs";
+import { subscriptions } from "./subscriptions.mjs";
 import {
   compositionPrompt,
   programGuide,
@@ -208,7 +208,7 @@ function buildRequest({ prompt, input }, model, remote, planner) {
       stream: false,
       // Qwen3 can still spend hundreds of tokens reasoning despite /no_think.
       ...(!remote && model.startsWith("qwen3:") ? { reasoning_effort: "none" } : null),
-      ...(remote === "chatgpt"
+      ...(subscriptions[remote]
         ? null
         : { response_format: { type: "json_object" }, temperature: 0 }),
     };
@@ -224,7 +224,7 @@ function buildRequest({ prompt, input }, model, remote, planner) {
         { role: "user", content: prompt },
       ],
       stream: false,
-      ...(remote !== "chatgpt"
+      ...(!subscriptions[remote]
         ? {
             response_format: {
               type: "json_schema",
@@ -359,7 +359,8 @@ function relay(request, remote, token, localModel, broker, signal, log) {
   const choosingWeb = input?.webChoice;
   const media =
     !broker.planner && !choosingWeb && (remote || contextOnly(input)) ? undefined : broker;
-  const provider = remote === "chatgpt" ? "ChatGPT" : remote ? "OpenAI" : "Ollama";
+  const plan = subscriptions[remote];
+  const provider = plan?.name ?? (remote ? "OpenAI" : "Ollama");
   async function validate(req) {
     if (media) {
       const request = await readJson(req, 1_000_000);
@@ -393,8 +394,8 @@ function relay(request, remote, token, localModel, broker, signal, log) {
       system,
       prompt,
     });
-    if (remote === "chatgpt") {
-      return chatgpt(body.model, system, prompt, providerSignal);
+    if (plan) {
+      return plan.infer(body.model, system, prompt, providerSignal);
     }
     const upstream = await fetch(
       remote
@@ -512,8 +513,11 @@ function relay(request, remote, token, localModel, broker, signal, log) {
         " did not respond within " +
         timeout / 1000 +
         " seconds. Retry or choose another model."
-      : remote === "chatgpt"
-        ? "ChatGPT could not complete the request. Check your connection or sign in again in Agent Settings → Models → OpenAI."
+      : plan
+        ? provider +
+          " could not complete the request. Check your connection or sign in again in Agent Settings → Models → " +
+          plan.tab +
+          "."
         : provider +
           " could not complete the request. Check the connection or choose another model.";
     log?.record(provider, "model.failed", message, { durationMs }, "error");
@@ -849,8 +853,14 @@ export function createProjectAgent(root, log, domains = []) {
       send("ask");
       try {
         // The cached model list can outlive the login or a change in billing method.
-        if (remote === "chatgpt" && !(await hasChatGPTProfile(signal))) {
-          throw Error("Sign in with ChatGPT again in Agent Settings → Models → OpenAI.");
+        const plan = subscriptions[remote];
+        if (remote && remote !== true && !plan) {
+          throw Error("Choose an available provider.");
+        }
+        if (plan && !(await plan.hasProfile(signal))) {
+          throw Error(
+            "Sign in with " + plan.name + " again in Agent Settings → Models → " + plan.tab + ".",
+          );
         }
         if (remote === true && !process.env.OPENAI_API_KEY) {
           throw Error("Set OPENAI_API_KEY before choosing OpenAI");

@@ -1,6 +1,6 @@
 # Using OpenClaw in Clawcut
 
-[Setup](#openshell-setup) · [First trim](#quick-trims-in-the-agent-panel) · [Models](#optional-chatgpt-plan) · [Skills](#skills) · [Network](#network) · [Privacy](#what-the-agent-can-access)
+[Setup](#openshell-setup) · [First trim](#quick-trims-in-the-agent-panel) · [ChatGPT](#optional-chatgpt-plan) · [GitHub Copilot](#optional-github-copilot-plan) · [Skills](#skills) · [Network](#network) · [Privacy](#what-the-agent-can-access)
 
 Open a saved project and use the **Agent** panel on the right. Clawcut starts
 a project-specific OpenClaw Gateway in NVIDIA OpenShell. The built-in Agent
@@ -38,7 +38,7 @@ Setup leaves existing gateway configurations alone.
 
 For local models, start [Ollama](https://ollama.com/) and run
 `ollama pull qwen2.5:7b` or choose another installed model. You can
-skip Ollama if you use a [ChatGPT plan](#optional-chatgpt-plan).
+skip Ollama if you use [ChatGPT](#optional-chatgpt-plan) or [GitHub Copilot](#optional-github-copilot-plan).
 Start Clawcut with `npm run dev` and open a saved project.
 
 ### Reduce Ollama memory
@@ -137,7 +137,7 @@ Agent preserves the draft, conversation and pending review.
 ## Sharing Media names
 
 Local Ollama can use project asset names to find clips. Clawcut filters out
-Ollama Cloud models. For ChatGPT or the OpenAI API, click the cloud row
+Ollama Cloud models. For ChatGPT, GitHub Copilot or the OpenAI API, click the cloud row
 above the prompt to open **Sharing & send options**. **Timeline context**
 still lets you inspect the request text in the panel.
 
@@ -145,7 +145,7 @@ still lets you inspect the request text in the panel.
 | --- | --- |
 | **Off** (default) | The Media tool returns IDs and technical metadata without asset names. |
 | **This request only** | The tool can include project asset names for the next request. The option resets after sending or switching chats or models. |
-| **Always for this project** | Both remote providers can receive names for current and future assets in this project on this device. Select **Off** to revoke the permission. |
+| **Always for this project** | All remote providers can receive names for current and future assets in this project on this device. Select **Off** to revoke the permission. |
 
 Review the list in the dialog before sending. **Media names included**
 appears above the prompt when sharing is on. The choice covers all project
@@ -311,7 +311,7 @@ before the agent can use it. See [how project permissions work](agent-lifecycle.
 
 ## Read a website or search from the Agent
 
-Start with **Agent Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with either Ollama or a ChatGPT plan.
+Start with **Agent Settings → Network**. Add the site hostname, choose whether to include subdomains, and save. Wait for **Ready**. Try these prompts with Ollama, ChatGPT or GitHub Copilot.
 
 - “Read https://example.com/”
 - “Find images on example.com”
@@ -419,6 +419,41 @@ credentials. Reconnecting or a failed inference clears the check. If your
 session expired, sign in again in Agent Settings → Models → OpenAI and
 resend your request.
 
+## Optional GitHub Copilot plan
+
+After [OpenShell setup](#openshell-setup), open a saved project and go to
+**Agent Settings → Models → GitHub Copilot**. Clawcut uses
+[OpenClaw’s built-in Copilot provider](https://docs.openclaw.ai/providers/github-copilot).
+You need a GitHub.com account with Copilot access. Your plan and organization
+policies determine which models you can use and what usage costs.
+
+1. On macOS choose **Connect to GitHub Copilot** and confirm **Open Terminal**.
+   On Windows or Linux run `npm run setup:copilot` from the Clawcut checkout.
+   The same command works on macOS.
+2. Open the GitHub device page shown in the terminal and enter the one-time
+   code there. Keep the terminal open until setup finishes.
+3. Select a model under **GitHub Copilot** or in the Agent panel. Signing in
+   leaves your draft and model selection unchanged. Look for **GitHub Copilot
+   (plan)** in the composer before sending. Review **Sharing & send options**
+   and **Timeline context** to see what the model can receive.
+
+**Check connection** on macOS or another run of `npm run setup:copilot`
+refreshes model access with GitHub. **Refresh models** reloads the saved list.
+Closing settings or choosing **Stop waiting** stops polling. Terminal can still
+finish setup. Reopen settings to load the results.
+
+Clawcut keeps the `github-copilot:github` profile and its local secret store
+in `~/.clawcut/copilot`. Protect that directory as private account data.
+The desktop helper sends approved text through stateless inference. Agent
+tools stay in OpenShell. Copilot [transcript access](editing.md#transcript-access)
+starts blocked, even when another provider has access.
+
+Choose **Sign out** to remove Clawcut’s local Copilot sign-in. If Copilot is
+answering, Clawcut asks before stopping that request. ChatGPT stays connected.
+The selected Copilot model remains unavailable until you reconnect or choose
+another model. Clawcut never switches to another subscription or an API key
+after a failure.
+
 ## What the agent can access
 
 - Each open project gets its own local OpenShell sandbox.
@@ -442,12 +477,12 @@ resend your request.
   model receives. It includes the question, timeline IDs, frame timings,
   selected clip, playhead, layout, mute and fade settings, beat times and
   review notes. Keep sensitive information out of requests and notes.
-- Choosing a ChatGPT plan model or **OpenAI API** opts into that provider.
+- Choosing ChatGPT, GitHub Copilot or **OpenAI API** opts into that provider.
   Send or Enter submits your message and timeline text directly. Expand
   **Timeline context** in the composer to inspect the text. In **Sharing &
   send options**, uncheck **Send without asking** to see **Send once** and
   **Cancel** before each remote request. This preference applies across
-  projects and both remote providers on this device.
+  projects and all remote providers on this device.
 - Clawcut remembers the last model you explicitly picked on this device
   across projects and restarts. An unavailable choice stays visible until
   you reconnect or select another model.

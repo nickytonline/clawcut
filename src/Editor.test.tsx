@@ -1464,12 +1464,13 @@ it("exports offline from the toolbar and File menu and refreshes local history",
   }
 });
 
-it("manages Ollama and ChatGPT in Agent Settings without switching or sending until chosen", async () => {
+it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or sending until chosen", async () => {
   const { sample } = await import("./sample");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   const local = ["test:local"];
   let catalog: Array<string> = [];
+  let copilotModels: Array<string> = [];
   const setup = vi.fn<() => string>().mockReturnValue("waiting");
   const signOut = vi.fn(async () => true);
   const connect = vi
@@ -1500,6 +1501,15 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
         return local.slice();
       case "projectSettings":
         return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
+      case "copilotModels":
+        return copilotModels;
+      case "connectCopilot":
+        return 400;
+      case "copilotSetupStatus":
+        return copilotModels.length ? "connected" : "waiting";
+      case "signOutCopilot":
+        copilotModels = [];
+        return true;
       case "chatgptModels":
         return catalog;
       case "chatgptSetupStatus":
@@ -1786,6 +1796,60 @@ it("manages Ollama and ChatGPT in Agent Settings without switching or sending un
     expect(picker.value).toBe("added:4b");
     expect(draft.value).toBe("Again");
     expect(send().disabled).toBe(false);
+
+    // The same model ID can exist on both plans. A connection never selects it.
+    catalog = ["gpt-5.6"];
+    await choose("@models");
+    await settle();
+    await click("GitHub Copilot");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await click("Connect to GitHub Copilot");
+    await advance(25);
+    expect(invoke).toHaveBeenCalledWith("copilotSetupStatus", { id: "saved", since: 400 });
+    expect(el.querySelector("dialog")?.textContent).toContain("one-time code");
+    await click("OpenAI");
+    copilotModels = ["gpt-5.6", "claude-sonnet-5"];
+    await advance(1500);
+    await advance(25);
+    vi.useRealTimers();
+    await click("GitHub Copilot");
+    expect(picker.value).toBe("added:4b");
+    expect(picker.textContent).toContain("GitHub Copilot · gpt-5.6");
+    expect(picker.textContent).toContain("ChatGPT · gpt-5.6");
+    const copilotButton = (label: string) =>
+      Array.from(
+        el.querySelectorAll<HTMLButtonElement>(
+          'dialog [aria-label="GitHub Copilot subscription"] button',
+        ),
+      ).find((item) => item.textContent?.trim() === label)!;
+    await act(async () => copilotButton("gpt-5.6").click());
+    await settle();
+    expect(picker.value).toBe("@copilot/gpt-5.6");
+    expect(draft.value).toBe("Again");
+    expect(sharing().textContent).toContain("GitHub Copilot (plan)");
+    expect(sharing().textContent).not.toContain("Transcript allowed");
+    await enter();
+    await act(async () => el.querySelector<HTMLButtonElement>(".composer button.primary")!.click());
+    await settle();
+    expect(invoke).toHaveBeenCalledWith(
+      "ask",
+      expect.objectContaining({
+        provider: "copilot",
+        model: "gpt-5.6",
+        remote: true,
+        question: "Again",
+      }),
+    );
+    await choose("@models");
+    await settle();
+    expect(button("GitHub Copilot").getAttribute("aria-selected")).toBe("true");
+    await act(async () => copilotButton("Sign out").click());
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("signOutCopilot", { id: "saved" });
+    expect(picker.value).toBe("@copilot/gpt-5.6");
+    expect(picker.textContent).toContain("GitHub Copilot · gpt-5.6 (unavailable)");
+    expect(picker.textContent).toContain("ChatGPT · gpt-5.6");
+    expect(el.querySelector(".composer")?.textContent).toContain("GitHub Copilot unavailable");
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

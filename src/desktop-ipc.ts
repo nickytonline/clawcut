@@ -7,7 +7,7 @@ import type {
   transcriptAccess,
   transcriptChange,
 } from "./device-settings";
-import type { setupStatus } from "./chatgpt-sign-in";
+import type { setupStatus } from "./subscription-sign-in";
 import type { CompositionPreview } from "./composition";
 import type { DomainRule } from "./domains";
 import type { proposeClipEdit, proposeComposition } from "./editor-tools";
@@ -61,7 +61,7 @@ type Ask = Request &
     prompt: string;
     names?: Array<string>;
     remote: boolean;
-    provider?: "chatgpt" | "openai";
+    provider?: "chatgpt" | "copilot" | "openai";
     model: string;
   };
 
@@ -142,6 +142,10 @@ export type DesktopCommands = {
     | { request: string; label: string }
   >;
   models: Command<Session, Array<string>>;
+  copilotModels: Command<Session, Array<string>>;
+  connectCopilot: Command<Session, number | null>;
+  signOutCopilot: Command<Session, boolean>;
+  copilotSetupStatus: Command<Session & { since: number }, z.infer<typeof setupStatus>>;
   chatgptModels: Command<Session, Array<string>>;
   connectChatGPT: Command<Session, number | null>;
   signOutChatGPT: Command<Session, boolean>;

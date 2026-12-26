@@ -1,6 +1,34 @@
 import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
 
+export const subscriptions = {
+  chatgpt: {
+    key: "chatgpt",
+    name: "ChatGPT",
+    tab: "openai",
+    label: "OpenAI",
+    models: "chatgptModels",
+    connect: "connectChatGPT",
+    signOut: "signOutChatGPT",
+    status: "chatgptSetupStatus",
+  },
+  copilot: {
+    key: "copilot",
+    name: "GitHub Copilot",
+    tab: "copilot",
+    label: "GitHub Copilot",
+    models: "copilotModels",
+    connect: "connectCopilot",
+    signOut: "signOutCopilot",
+    status: "copilotSetupStatus",
+  },
+} as const;
+export type Subscription = (typeof subscriptions)[keyof typeof subscriptions];
+
+export function selectedSubscription(choice?: string) {
+  return Object.values(subscriptions).find((plan) => choice?.startsWith("@" + plan.key + "/"));
+}
+
 export const setupStatus = z.enum(["waiting", "connected", "certificate", "failed"]);
 type Services = {
   launch: () => Promise<number | null>;
@@ -11,7 +39,7 @@ type Services = {
 type Context = Services & { since: number };
 type Event = { type: "CONNECT" | "STOP_WAITING" | "REFRESH" | "SIGN_OUT" };
 
-export const chatGPTSignIn = setup({
+export const subscriptionSignIn = setup({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-assertion
   types: {} as { context: Context; input: Services; events: Event },
   actors: {
@@ -22,7 +50,7 @@ export const chatGPTSignIn = setup({
   delays: { timeout: 10 * 60_000, poll: 1500 },
   actions: { refreshModels: ({ context }) => context.refreshModels() },
 }).createMachine({
-  id: "chatGPTSignIn",
+  id: "subscriptionSignIn",
   context: ({ input }) => ({ ...input, since: 0 }),
   initial: "available",
   states: {
@@ -83,15 +111,15 @@ export const chatGPTSignIn = setup({
               { guard: ({ event }) => event.output === "waiting", target: "delay" },
               {
                 guard: ({ event }) => event.output === "connected",
-                target: "#chatGPTSignIn.available.connected",
+                target: "#subscriptionSignIn.available.connected",
               },
               {
                 guard: ({ event }) => event.output === "certificate",
-                target: "#chatGPTSignIn.available.certificate",
+                target: "#subscriptionSignIn.available.certificate",
               },
-              { target: "#chatGPTSignIn.available.failed" },
+              { target: "#subscriptionSignIn.available.failed" },
             ],
-            onError: "#chatGPTSignIn.available.failed",
+            onError: "#subscriptionSignIn.available.failed",
           },
         },
         delay: { after: { poll: "checking" } },
