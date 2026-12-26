@@ -8,8 +8,11 @@ function fixture() {
     .fn<(since: number) => Promise<"connected" | "waiting" | "failed">>()
     .mockResolvedValue("waiting");
   const refreshModels = vi.fn();
-  const actor = createActor(chatGPTSignIn, { input: { launch, check, refreshModels } }).start();
-  return { actor, launch, check, refreshModels };
+  const signOut = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+  const actor = createActor(chatGPTSignIn, {
+    input: { launch, check, refreshModels, signOut },
+  }).start();
+  return { actor, launch, check, refreshModels, signOut };
 }
 
 it("blocks duplicate launches and lets the user retry a failed or declined launch", async () => {
@@ -40,6 +43,7 @@ it("ignores a stopped check even after another attempt starts", async () => {
   actor.send({ type: "CONNECT" });
   expect(launch).toHaveBeenCalledOnce();
   actor.send({ type: "STOP_WAITING" });
+  expect(actor.getSnapshot().matches({ available: "stopped" })).toBe(true);
   launch.mockResolvedValueOnce(200);
   actor.send({ type: "CONNECT" });
   await waitFor(actor, (s) => s.matches("waiting"));
@@ -71,4 +75,26 @@ it("times out stalled checks and cancels the next poll when settings unmount", a
     actor.stop();
     vi.useRealTimers();
   }
+});
+
+it("signs out once, reloads the models and allows a retry after a failure", async () => {
+  const { actor, launch, refreshModels, signOut } = fixture();
+  signOut.mockRejectedValueOnce(Error("busy")).mockResolvedValueOnce(false);
+  actor.send({ type: "SIGN_OUT" });
+  actor.send({ type: "SIGN_OUT" });
+  actor.send({ type: "CONNECT" });
+  await waitFor(actor, (s) => s.matches({ available: "signOutFailed" }));
+  expect(signOut).toHaveBeenCalledOnce();
+  expect(launch).not.toHaveBeenCalled();
+  expect(refreshModels).toHaveBeenCalledOnce();
+  // Declining the confirmation leaves the account connected.
+  actor.send({ type: "SIGN_OUT" });
+  await waitFor(actor, (s) => s.matches({ available: "idle" }));
+  actor.send({ type: "SIGN_OUT" });
+  await waitFor(actor, (s) => s.matches({ available: "signedOut" }));
+  actor.send({ type: "CONNECT" });
+  await waitFor(actor, (s) => s.matches("waiting"));
+  actor.send({ type: "SIGN_OUT" });
+  expect(signOut).toHaveBeenCalledTimes(3);
+  actor.stop();
 });

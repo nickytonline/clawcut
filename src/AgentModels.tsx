@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useMachine } from "@xstate/react";
 import { chatGPTSignIn, setupStatus } from "./chatgpt-sign-in";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, ExternalLink, RefreshCw } from "lucide-react";
+import { ArrowRight, Check, ExternalLink, LogOut, RefreshCw } from "lucide-react";
 import { z } from "zod";
 import { modelName } from "./model";
 
@@ -158,6 +158,10 @@ function useChatGPTSignIn(id: string) {
         .nullable()
         .parse(await window.desktop.invoke("connectChatGPT", { id })),
   });
+  const { mutateAsync: signOut } = useLocalCommand({
+    mutationFn: async () =>
+      z.boolean().parse(await window.desktop.invoke("signOutChatGPT", { id })),
+  });
   const [state, send] = useMachine(chatGPTSignIn, {
     input: {
       launch: () => launch(),
@@ -170,6 +174,7 @@ function useChatGPTSignIn(id: string) {
             setupStatus.parse(await window.desktop.invoke("chatgptSetupStatus", { id, since })),
         }),
       refreshModels: () => void models.refetch(),
+      signOut: () => signOut(),
     },
   });
   return { models, state, send };
@@ -179,6 +184,10 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
   const { models, state, send } = useChatGPTSignIn(id);
   const available = models.data ?? [];
   const waiting = state.matches("waiting");
+  // Terminal can finish setup after Clawcut stops watching it.
+  const setupElsewhere = (["launchFailed", "timedOut", "stopped"] as const).some((available) =>
+    state.matches({ available }),
+  );
   function feedback() {
     if (state.matches("opening")) {
       return { status: "Choose Open Terminal to continue." };
@@ -187,6 +196,15 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
       return {
         status:
           "Finish sign-in in Terminal and approve plan sharing in your browser. Models will appear here automatically.",
+      };
+    }
+    if (state.matches("signingOut")) {
+      return { status: "Signing out of ChatGPT…" };
+    }
+    if (state.matches({ available: "signOutFailed" })) {
+      return {
+        error:
+          "Couldn’t finish signing out. Your sign-in may still be on this computer. Try again.",
       };
     }
     if (state.matches({ available: "launchFailed" })) {
@@ -220,8 +238,17 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
     if (models.isFetching && !available.length) {
       return { status: "Loading ChatGPT models…" };
     }
+    if (state.matches({ available: "signedOut" }) && !available.length) {
+      return {
+        status: "Signed out. The sign-in was removed from this computer.",
+      };
+    }
     if (!available.length) {
-      return { status: "Signing in won’t change your selected model." };
+      return {
+        status: setupElsewhere
+          ? "Clawcut stopped checking. Refresh models when sign-in finishes in Terminal."
+          : "You’re not signed in to ChatGPT.",
+      };
     }
     if (state.matches({ available: "connected" })) {
       return { status: "ChatGPT is connected. Your model selection hasn’t changed." };
@@ -245,11 +272,12 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
           <ExternalLink />
           {available.length ? "Check connection" : "Connect to ChatGPT"}
         </button>
-        {waiting ? (
+        {waiting && (
           <button type="button" className="soft" onClick={() => send({ type: "STOP_WAITING" })}>
             Stop waiting
           </button>
-        ) : (
+        )}
+        {!waiting && (available.length > 0 || setupElsewhere || models.isError) && (
           <button
             type="button"
             className="soft"
@@ -257,6 +285,16 @@ function ChatGPTSubscription({ id, choice, onChoose }: ModelSettings) {
             onClick={() => send({ type: "REFRESH" })}
           >
             <RefreshCw /> Refresh models
+          </button>
+        )}
+        {(available.length > 0 || state.matches({ available: "signOutFailed" })) && (
+          <button
+            type="button"
+            className="soft ml-auto"
+            disabled={!state.can({ type: "SIGN_OUT" })}
+            onClick={() => send({ type: "SIGN_OUT" })}
+          >
+            <LogOut /> Sign out
           </button>
         )}
       </div>
