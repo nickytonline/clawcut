@@ -1,3 +1,4 @@
+import { renderInput } from "./bloodshot-protocol.mjs";
 import { spokenTrims } from "./edit-intent.mjs";
 import {
   transcriptQuery,
@@ -44,10 +45,13 @@ const inputs = {
   propose_sequence: assembly,
   get_transcript: transcriptQuery,
   seek_to_speech: speechTarget,
+  render_bloodshot: renderInput,
 };
 const descriptions = {
   get_transcript: transcriptDescription,
   seek_to_speech: seekSpeechDescription,
+  render_bloodshot:
+    "Render a named, approved Bloodshot film for Media review. Omit frames for a still.",
   list_media: "List project Media in pages of 40. No paths or bytes.",
   list_global_assets: "List the shared device library in pages of 40. No paths or bytes.",
   propose_global_import: "Request review of a project copy of one listed global asset.",

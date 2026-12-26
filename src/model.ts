@@ -1041,6 +1041,15 @@ export function namedClips(p: Project, question: string) {
   const assets = namedAssets(p, question);
   return p.clips.filter((c) => assets.some((a) => c.asset === a.id)).map((c) => c.id);
 }
+export function bloodshotIntent(question: string) {
+  return (
+    /\bbloodshot\b/i.test(question) &&
+    /^(?:(?:can|could|would) you |please )*(?:render|preview|generate|create|make)\b/i.test(
+      question.trim(),
+    )
+  );
+}
+
 export function context(
   p: Project,
   question: string,
@@ -1051,7 +1060,11 @@ export function context(
   referenceId?: string,
 ) {
   const brief =
-    !skill && !referenceId && !videoEditIntent(question) && !inspectClipIntent(question)
+    !skill &&
+    !referenceId &&
+    !bloodshotIntent(question) &&
+    !videoEditIntent(question) &&
+    !inspectClipIntent(question)
       ? (memory?.brief ?? compositionBrief(question, []))
       : undefined;
   if (brief) {

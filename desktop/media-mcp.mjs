@@ -93,11 +93,10 @@ export const toolDecision = z.discriminatedUnion("tool", [
   z.strictObject({ tool: z.literal(networkToolName), arguments: networkArguments }),
 ]);
 
-const tools = [tool, network, imageTool, ...catalog(), ...agentWebTools, ...agentTools];
+const builtins = [tool, network, imageTool, ...catalog(), ...agentWebTools];
 export const silenceRequest = (question) =>
   /\b(dead air|dead sound|silence|silent|quiet edges)\b/i.test(question);
 export const planningDecision = z.union([agentCall, toolDecision]);
-export const allowedTools = tools.map(({ name }) => "media__" + name);
 
 // The one-shot Gateway receives only the timeline fields already approved for
 // this turn. In particular, the trim history's "revision" is not a cut revision.
@@ -340,7 +339,14 @@ export async function readJson(req, limit) {
 // Discovery works in every turn. A web choice has no project context or
 // access to editor commands, even if the provider emits a valid editor call.
 // No GET event stream, server-initiated requests, resources or write tools.
-export function mediaServer(options, token = randomUUID(), log) {
+export function mediaServer(options, token = randomUUID(), log, servers = []) {
+  const tools = [
+    ...builtins,
+    ...agentTools.filter(
+      ({ name }) => name !== "render_bloodshot" || servers.includes("bloodshot"),
+    ),
+  ];
+  const allowedTools = tools.map(({ name }) => "media__" + name);
   const { project, question, selected, memory } = options ?? {};
   const decisionSchema = options?.webChoice
     ? agentWebDecision
@@ -456,6 +462,7 @@ export function mediaServer(options, token = randomUUID(), log) {
     input: { enabled: !!options, signal: options?.signal, execute },
   }).start();
   return {
+    allowedTools,
     planner: options?.planner === true,
     config: (port) => ({
       servers: {
@@ -477,6 +484,9 @@ export function mediaServer(options, token = randomUUID(), log) {
       actor.send({ type: "CANCEL" });
     },
     authorize(decision) {
+      if (!allowedTools.includes(decision.tool)) {
+        throw Error("Tool unavailable for this project.");
+      }
       if (
         options?.planner &&
         options.context?.composition &&

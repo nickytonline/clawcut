@@ -26,7 +26,6 @@ import {
   mediaServer,
   readJson,
   toolName,
-  allowedTools,
   editsToolName,
   actionToolName,
   stateToolName,
@@ -186,7 +185,7 @@ export function modelRequest(prompt, model, remote = false, planner = false) {
   return buildRequest(parsePrompt(prompt), model, remote, planner);
 }
 
-function buildRequest({ prompt, input }, model, remote, planner) {
+function buildRequest({ prompt, input }, model, remote, planner, allowedTools = []) {
   if (planner) {
     const content = [
       plannerPrompt,
@@ -197,6 +196,9 @@ function buildRequest({ prompt, input }, model, remote, planner) {
       commandInstruction,
       remote ? "" : networkInstruction,
       ...plannerGuidance(input),
+      allowedTools.includes("media__render_bloodshot") && /\bbloodshot\b/i.test(input.question)
+        ? 'For an explicit Bloodshot render, copy the film ID from the question. Use {"tool":"media__render_bloodshot","arguments":{"film":"example","start":0,"frames":60}}. Use 30 fps. For a still omit frames. Only include controls when requested, e.g. "controls":[{"name":"glaze","value":0.4}]. Do not use a composition.'
+        : "",
       !remote && model.startsWith("qwen3:") ? "/no_think" : "",
     ].join("\n");
     return {
@@ -365,7 +367,7 @@ function relay(request, remote, token, localModel, broker, signal, log) {
       const request = await readJson(req, 1_000_000);
       if (
         !media.discovered ||
-        !allowedTools.every((name) => request.tools?.some((t) => t.function?.name === name))
+        !media.allowedTools.every((name) => request.tools?.some((t) => t.function?.name === name))
       ) {
         throw Error("Missing Clawcut MCP tool");
       }
@@ -376,7 +378,7 @@ function relay(request, remote, token, localModel, broker, signal, log) {
     if (prompt === undefined) {
       return;
     }
-    const body = buildRequest(request, localModel, remote, broker.planner);
+    const body = buildRequest(request, localModel, remote, broker.planner, broker.allowedTools);
     const timeout =
       !remote && (broker.planner || body.response_format === compositionFormat)
         ? 270_000
@@ -630,7 +632,7 @@ function configuration(token, media) {
     cron: { enabled: false },
     discovery: { mdns: { mode: "off" } },
     mcp: media.config(guestPort),
-    tools: { allow: allowedTools, toolSearch: false },
+    tools: { allow: media.allowedTools, toolSearch: false },
     plugins: { enabled: false, slots: { memory: "none" } },
     update: { checkOnStart: false },
     models: {
@@ -731,7 +733,7 @@ const lifecycle = createMachine({
   },
 });
 
-export function createProjectAgent(root, log, domains = []) {
+export function createProjectAgent(root, log, domains = [], servers = []) {
   const actor = createActor(lifecycle).start();
   const status = () => actor.getSnapshot().value;
   const send = (type) => {
@@ -750,7 +752,7 @@ export function createProjectAgent(root, log, domains = []) {
     if (status() === "closed") {
       return;
     }
-    const media = mediaServer(undefined, current.mediaToken, log);
+    const media = mediaServer(undefined, current.mediaToken, log, servers);
     const sandbox = startSandbox(cli, configuration(current.token, media), guestPort, log, domains);
     current.sandbox = sandbox;
     sandbox.setSkills(skills);
@@ -866,6 +868,7 @@ export function createProjectAgent(root, log, domains = []) {
                 },
           current.mediaToken,
           events,
+          servers,
         );
         return await turn(current, media, signal, request, remote, localModel, events);
       } finally {

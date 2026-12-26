@@ -49,6 +49,7 @@ import {
   empty,
   projectSchema,
   videoEditIntent,
+  bloodshotIntent,
   inspectClipIntent,
   transcriptSearch,
   visualRecipe,
@@ -72,6 +73,7 @@ import { loadSkills, updateSkills } from "./project-skills.mjs";
 import { resolveSkill, requestsSkill, skillDraft } from "../out/skills.js";
 import { agentWebTools, projectWeb } from "./web.mjs";
 import { domainRule, webIntent } from "../out/domains.js";
+import { chooseFilms, projectServers, renderBloodshot, saveServer } from "./project-mcp.mjs";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
@@ -242,7 +244,12 @@ function startAgent(s) {
         ? "Applying read-only HTTPS access to " + domains.length + " project domain(s)"
         : "External network access blocked by default",
   );
-  s.agent = createProjectAgent(s.root, s.log, approved ? domains : []);
+  s.agent = createProjectAgent(
+    s.root,
+    s.log,
+    approved ? domains : [],
+    s.servers.filter((server) => server.allowed).map((server) => server.id),
+  );
   s.agent.setSkills(s.skills);
 }
 
@@ -263,6 +270,7 @@ function createPlayback(root) {
   );
 }
 async function activate(next, expected, request) {
+  next.servers = await projectServers(next.root, app.getPath("userData"));
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   next.accessKey = (await projectIdentity(next.root)).key;
@@ -599,6 +607,7 @@ async function agentSettings(s) {
     folder: s.root,
     globalAssetsDirectory:
       (await readSettings()).globalAssetsDirectory ?? defaultGlobalAssetsDirectory(),
+    servers: s.servers,
     ...s.network,
   };
 }
@@ -1565,6 +1574,7 @@ async function request(event, action, data) {
     }
     case "projectSettings":
       return agentSettings(s);
+    case "setProjectServer":
     case "allowDomain":
     case "saveProjectSettings": {
       if (!sessionJobs(s).begin("RESTART")) {
@@ -1572,39 +1582,88 @@ async function request(event, action, data) {
       }
       try {
         const userData = app.getPath("userData");
-        let domains = data.domains;
-        if (action === "allowDomain") {
-          const rule = domainRule.parse(data.rule);
-          const current = await projectNetwork(s.root, userData);
-          if (
-            session !== s ||
-            !s.network.approved ||
-            !current.approved ||
-            JSON.stringify(current.domains) !== JSON.stringify(s.network.domains)
-          ) {
-            throw Error("Review changed network permissions in Project Settings.");
+        if (action === "setProjectServer") {
+          const { allowed } = z
+            .strictObject({ id: z.string(), server: z.literal("bloodshot"), allowed: z.boolean() })
+            .parse(data);
+          let approval;
+          if (allowed) {
+            const server = await dialog.showOpenDialog(win, {
+              title: "Choose the trusted bloodshot-mcp executable",
+              buttonLabel: "Choose MCP server",
+              properties: ["openFile"],
+            });
+            if (server.canceled || s !== session) {
+              return null;
+            }
+            const picked = await dialog.showOpenDialog(win, {
+              title: "Choose trusted compiled Bloodshot films",
+              buttonLabel: "Review films",
+              properties: ["openFile", "multiSelections"],
+              ...(process.platform === "win32"
+                ? { filters: [{ name: "Film executable", extensions: ["exe"] }] }
+                : null),
+            });
+            if (picked.canceled || s !== session) {
+              return null;
+            }
+            approval = await chooseFilms(s.root, server.filePaths[0], picked.filePaths);
+            const confirm = await dialog.showMessageBox(win, {
+              type: "warning",
+              message: "Allow Bloodshot to run these programs for this project?",
+              detail:
+                "Only choose an MCP server and films you trust. They run as native programs on this computer outside OpenShell and can access your files and network.\n\n" +
+                [approval.program, ...approval.films].map((f) => f.file).join("\n"),
+              buttons: ["Cancel", "Allow Bloodshot"],
+              defaultId: 0,
+              cancelId: 0,
+            });
+            if (confirm.response !== 1 || s !== session) {
+              return null;
+            }
           }
-          const covered = current.domains.some((entry) =>
-            entry.host === rule.host
-              ? entry.includeSubdomains || !rule.includeSubdomains
-              : entry.includeSubdomains && rule.host.endsWith("." + entry.host),
-          );
-          if (covered) {
-            return "already_allowed";
+          await saveServer(s.root, userData, approval);
+          s.servers = await projectServers(s.root, userData);
+        } else {
+          let domains = data.domains;
+          if (action === "allowDomain") {
+            const rule = domainRule.parse(data.rule);
+            const current = await projectNetwork(s.root, userData);
+            if (
+              session !== s ||
+              !s.network.approved ||
+              !current.approved ||
+              JSON.stringify(current.domains) !== JSON.stringify(s.network.domains)
+            ) {
+              throw Error("Review changed network permissions in Project Settings.");
+            }
+            const covered = current.domains.some((entry) =>
+              entry.host === rule.host
+                ? entry.includeSubdomains || !rule.includeSubdomains
+                : entry.includeSubdomains && rule.host.endsWith("." + entry.host),
+            );
+            if (covered) {
+              return "already_allowed";
+            }
+            domains = [...current.domains.filter((entry) => entry.host !== rule.host), rule];
           }
-          domains = [...current.domains.filter((entry) => entry.host !== rule.host), rule];
+          const network = await saveNetwork(s.root, userData, domains);
+          if (s !== session) {
+            throw Error("Project changed.");
+          }
+          s.network = network;
         }
-        const network = await saveNetwork(s.root, userData, domains);
         if (s !== session) {
           throw Error("Project changed.");
         }
         s.pendingImage = undefined;
         s.pendingAnimation = undefined;
-        s.network = network;
         s.log.record(
           "Clawcut",
           "agent.restarting",
-          "Restarting the project sandbox with saved network permissions",
+          action === "setProjectServer"
+            ? "Restarting the project sandbox with saved MCP permissions"
+            : "Restarting the project sandbox with saved network permissions",
         );
         await s.agent.close();
         if (s !== session) {
@@ -2193,6 +2252,7 @@ async function request(event, action, data) {
               inspection: inspectionContext(question, inspection),
             })
           : (research?.authorPrompt ?? requestPrompt);
+      const bloodshot = s.servers.find((server) => server.id === "bloodshot" && server.allowed);
       const planner = !drafting && !still && (!composing || !!p.assets.length);
       const status = (label) => {
         controller.signal.throwIfAborted();
@@ -2221,6 +2281,24 @@ async function request(event, action, data) {
           return result;
         },
         listGlobals: () => globals.list(),
+        bloodshot,
+        async stageBloodshot(args) {
+          const { signal } = controller;
+          const { name, data, extension } = await renderBloodshot(
+            s.root,
+            app.getPath("userData"),
+            args,
+            p.portrait,
+            signal,
+          );
+          signal.throwIfAborted();
+          const meta = await inspectUpload(s, data, signal, extension, worker, inside);
+          signal.throwIfAborted();
+          const upload = extension
+            ? preparedMedia(meta, data, name, extension, log)
+            : preparedImage(meta, data, args.film, log);
+          image = { request, ...upload };
+        },
         ask: (step) => s.agent.ask(step, remote, model, { ...options, planner: true }),
         inspect: (clip, terms) =>
           inspectClip(p, clip, terms, (job, signal) => worker(s, job, signal), controller.signal),
@@ -2279,6 +2357,12 @@ async function request(event, action, data) {
       };
       const result =
         audio ||
+        (!bloodshot &&
+          bloodshotIntent(question) && {
+            answer:
+              "Allow Bloodshot in Agent Settings → Network and choose a trusted compiled film.",
+            edits: [],
+          }) ||
         (inspecting && { answer: inspectionSummary(inspection), edits: [] }) ||
         repair ||
         placement ||
@@ -2434,7 +2518,10 @@ async function request(event, action, data) {
         });
       }
       if (image) {
-        changes.push({ description: "Add image to assets" });
+        changes.push({
+          description:
+            image.preview.kind === "video" ? "Add video to assets" : "Add image to assets",
+        });
       }
       const appendReply = (history) => [
         ...history.slice(-99),
