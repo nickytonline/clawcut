@@ -16,6 +16,7 @@ import {
   videoFormat,
 } from "./asset-format.mjs";
 import { editorClient } from "./editor-client.mjs";
+import { LineBuffer } from "./line-buffer.mjs";
 import { editorRequest } from "./editor-request.mjs";
 import {
   capabilities,
@@ -689,6 +690,9 @@ class EditorTransport extends StdioServerTransport {
   pending = new Map();
   constructor(socket, options) {
     super(socket, socket, options);
+    // The SDK has no option for the buffer, so replace its private field. If an
+    // update renames it, imports only get slower and line-buffer.test.mjs fails.
+    this._readBuffer = new LineBuffer(options);
     this.socket = socket;
     // A Unix half-close means no more input. Flush queued replies, but
     // never wait indefinitely for a prompt or a cancelled request.
