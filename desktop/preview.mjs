@@ -1,5 +1,6 @@
 import { openAsBlob } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
+import { proxyCache, proxySource } from "./proxy-cache.mjs";
 
 // Chromium needs a partial response even for its initial "bytes=0-" request
 // to treat a cut:// preview as seekable. Keep the response backed by the file.
@@ -58,19 +59,75 @@ const types = {
   png: "image/png",
 };
 
-// One cache per open project. Concurrent range requests and split clips share
-// a conversion. No clip order, cut points or layout enter the cache key.
-export function playbackMedia(root, inside, convert) {
+// Concurrent range requests and split clips share a conversion. No clip order,
+// cut points or layout enter the cache key.
+export function playbackMedia(root, inside, convert, limit) {
   const proxies = new Map();
+  const cache = proxyCache(root, inside, limit);
   const controller = new AbortController();
-  async function prepare(relative) {
+  async function copy(relative, source) {
+    const { signal } = controller;
+    const checksum = await source.checksum(signal);
+    const cached = await cache.find(source.key, checksum, signal).catch(() => {});
+    if (cached) {
+      return cached;
+    }
+    signal.throwIfAborted();
     await inside(root, ".clawcut/tmp");
-    controller.signal.throwIfAborted();
-    const result = await convert(relative, controller.signal);
+    const result = await convert(relative, signal);
     if (typeof result !== "string" || !/^[a-f0-9]{32}\.mp4$/.test(result)) {
       throw Error("Invalid proxy");
     }
-    return ".clawcut/tmp/" + result;
+    const temporary = ".clawcut/tmp/" + result;
+    try {
+      return await cache.publish(source.key, checksum, await inside(root, temporary), signal);
+    } catch {
+      // Without a usable cache folder, keep the copy until the project closes.
+      return temporary;
+    }
+  }
+  async function discardTemporary(file) {
+    if (file?.startsWith(".clawcut/tmp/")) {
+      await unlink(await inside(root, file));
+    }
+  }
+  async function prepare(relative, source) {
+    const file = await copy(relative, source);
+    // A conversion can take minutes. Recheck even if the cache cannot
+    // publish or evict this copy, so stale scratch files cannot play.
+    const current = await inside(root, relative)
+      .then(proxySource)
+      .catch(() => {});
+    if (current?.key === source.key) {
+      return file;
+    }
+    await discardTemporary(file);
+  }
+  async function respondProxy(relative, request, retry = true) {
+    const source = await proxySource(await inside(root, relative));
+    const { key } = source;
+    if (!proxies.has(key)) {
+      const job = prepare(relative, source);
+      proxies.set(key, job);
+      void job.catch(() => proxies.delete(key));
+    }
+    const job = proxies.get(key);
+    const proxy = await job;
+    controller.signal.throwIfAborted();
+    if (proxy) {
+      try {
+        return await previewResponse(await inside(root, proxy), request);
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          throw error;
+        }
+      }
+    }
+    // The copy was removed, or its source changed during the conversion.
+    if (proxies.get(key) === job) {
+      proxies.delete(key);
+    }
+    return retry ? respondProxy(relative, request, false) : new Response(null, { status: 404 });
   }
   return {
     root,
@@ -89,14 +146,7 @@ export function playbackMedia(root, inside, convert) {
         if (mode === "media") {
           return await previewResponse(source, request, types[extension]);
         }
-        if (!proxies.has(filename)) {
-          const job = prepare(relative);
-          proxies.set(filename, job);
-          void job.catch(() => proxies.delete(filename));
-        }
-        const proxy = await proxies.get(filename);
-        controller.signal.throwIfAborted();
-        return await previewResponse(await inside(root, proxy), request);
+        return await respondProxy(relative, request);
       } catch {
         return new Response(null, { status: 404 });
       }
@@ -104,7 +154,7 @@ export function playbackMedia(root, inside, convert) {
     close() {
       controller.abort();
       for (const job of proxies.values()) {
-        void job.then(async (file) => unlink(await inside(root, file))).catch(() => {});
+        void job.then(discardTemporary).catch(() => {});
       }
     },
   };

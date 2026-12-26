@@ -596,7 +596,11 @@ def inspect(path, plan, fps=30):
 
 
 def playback_proxy(root, relative):
-    """Prepare a seekable copy only when the desktop cannot decode a source."""
+    """Prepare a seekable copy only when the desktop cannot decode a source.
+
+    Projects keep these copies. When the output changes, raise the recipe
+    number in desktop/proxy-cache.mjs so old copies are converted again.
+    """
     import uuid
     path = source(root, relative)
     meta = probe(path)

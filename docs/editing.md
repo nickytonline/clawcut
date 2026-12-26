@@ -145,10 +145,18 @@ Press Play after a trim or reorder to review the new cut immediately. The
 viewer cues the next clip on each track and holds images and title cards
 for their timeline duration. If the desktop cannot decode a source, FFmpeg
 prepares a local playback copy of that asset. The first playback may take
-longer. Later edits reuse the copy for the rest of the project session.
+longer. Clawcut keeps the copy in `.clawcut/proxies/` and reuses it when you
+reopen the project. It prepares a new one if the source file changes.
+On Windows and drives with less precise file timestamps, Clawcut also
+checks the original recording’s contents before reusing the copy.
 
-Temporary playback copies and render files live in `.clawcut/tmp/`.
-With Clawcut closed you can remove the scratch directory.
+A video copy may take around 40 MB a minute, depending on the footage
+and encoder. Above 5 GB, Clawcut removes the least recently played copies.
+Copies used in the current session can temporarily exceed this limit.
+
+Render files and other scratch data live in `.clawcut/tmp/`. With Clawcut
+closed you can remove both directories. Clawcut prepares playback copies
+again when they are needed.
 Keep the other project files together when moving a project.
 
 ## Captions and transcripts

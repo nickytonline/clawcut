@@ -184,7 +184,9 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     const fallback = assets[0].path.replace("media/", "proxy/");
     const proxies = await Promise.all([readMedia(fallback), readMedia(fallback)]);
     expect(proxies.every((response) => response.ok)).toBe(true);
-    expect(await fs.readdir(path.join(folder, ".clawcut/tmp"))).toHaveLength(1);
+    expect(await fs.readdir(path.join(folder, ".clawcut/tmp"))).toEqual([]);
+    const converted = await fs.readdir(path.join(folder, ".clawcut/proxies"));
+    expect(converted).toHaveLength(1);
     await Promise.all(proxies.map((response) => response.arrayBuffer()));
     const range = (value) => shell.media(new Request(url, { headers: { Range: value } }));
     const initialRange = await range("bytes=0-");
@@ -212,6 +214,10 @@ it("creates a folder, imports media, saves, previews and detects conflicting ext
     expect(agent.close).toHaveBeenCalledOnce();
     expect(shell.start).toHaveBeenCalledTimes(2);
     expect(reopened.project).toEqual(project);
+    const kept = await shell.media(new Request(`cut://${reopened.id}/${fallback}`));
+    expect(kept.ok).toBe(true);
+    await kept.arrayBuffer();
+    expect(await fs.readdir(path.join(folder, ".clawcut/proxies"))).toEqual(converted);
     await request("showLogs", { id: reopened.id });
     await expect(shell.request(shell.logs, "projectLogs", { id })).rejects.toThrow();
     await expect(shell.request(shell.logs, "new")).rejects.toThrow();
