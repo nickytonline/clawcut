@@ -15,7 +15,12 @@ import {
   signedIn,
 } from "./chatgpt.mjs";
 import { execFile } from "node:child_process";
+import { planOnly, savedSignIn } from "./chatgpt-signin.mjs";
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
+vi.mock("./chatgpt-signin.mjs", () => ({
+  planOnly: vi.fn(() => true),
+  savedSignIn: vi.fn(() => "saved"),
+}));
 
 const selected = "gpt-5.5";
 const reply = {
@@ -122,6 +127,12 @@ describe("ChatGPT profile verification", () => {
       return { stdin };
     });
   }
+  function busy(output) {
+    execFile.mockImplementationOnce((node, args, options, done) => {
+      done(Error("exit 1"), "", output);
+      return { stdin };
+    });
+  }
   afterEach(() => {
     forgetChatGPTProfile();
     execFile.mockReset();
@@ -160,6 +171,48 @@ describe("ChatGPT profile verification", () => {
     respond({ profiles: [] });
     await expect(hasChatGPTProfile()).resolves.toBe(true);
     await expect(hasChatGPTProfile()).resolves.toBe(false);
+  });
+  it("refuses a ChatGPT sign-in when the config can route it to the paid API", async () => {
+    files();
+    planOnly.mockReturnValueOnce(false);
+    respond();
+    await expect(hasChatGPTProfile()).resolves.toBe(false);
+  });
+  it("checks every time when the saved sign-in cannot be read", async () => {
+    files();
+    savedSignIn.mockImplementation(() => {
+      throw Error("database is locked");
+    });
+    try {
+      respond();
+      respond({ profiles: [] });
+      await expect(hasChatGPTProfile()).resolves.toBe(true);
+      await expect(hasChatGPTProfile()).resolves.toBe(false);
+    } finally {
+      savedSignIn.mockImplementation(() => "saved");
+    }
+  });
+  it("retries only the check, once, while another OpenClaw process holds its database", async () => {
+    const held = "OpenClaw state is undergoing offline maintenance by sqlite-maintenance";
+    busy(held);
+    respond();
+    await expect(verifyChatGPTProfile()).resolves.toBe(true);
+    busy(held);
+    busy(held);
+    await expect(verifyChatGPTProfile()).rejects.toThrow("could not access ChatGPT");
+    expect(execFile).toHaveBeenCalledTimes(4);
+    busy("session expired");
+    await expect(verifyChatGPTProfile()).rejects.toThrow("sign in again");
+    busy(held);
+    // A prompt is never sent twice.
+    await expect(chatgpt(selected, "instructions", "question")).rejects.toThrow("sign in again");
+    expect(execFile).toHaveBeenCalledTimes(6);
+    busy(held);
+    const stop = new AbortController();
+    const stopped = verifyChatGPTProfile(stop.signal);
+    stop.abort();
+    await expect(stopped).rejects.toMatchObject({ name: "AbortError" });
+    expect(execFile).toHaveBeenCalledTimes(7);
   });
   it("shares a warmup and lets one caller cancel while another waits", async () => {
     files();
