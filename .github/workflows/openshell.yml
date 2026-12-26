@@ -66,6 +66,7 @@ jobs:
           echo "83d3bdc5ef140ccfa4cdbca02a0777b8754ebf560d44645b626022db975f97d8  $installer" | sha256sum -c -
           OPENSHELL_VERSION=v0.1.12 OPENSHELL_INSTALL_METHOD=deb sh "$installer"
           openshell --gateway-endpoint "$CLAWCUT_OPENSHELL_GATEWAY" sandbox list
+      - uses: ./.github/actions/npm-downloads
       - run: npm ci --ignore-scripts
       - run: npm run setup:openclaw
       - name: Install host rendering dependencies

@@ -45,6 +45,7 @@ jobs:
         if: steps.scope.outputs.changed == 'true'
       - run: mise run mcp:snapshot
         if: steps.scope.outputs.changed == 'true'
+      - uses: ./.github/actions/npm-downloads
       - run: npm ci --ignore-scripts
       - run: npm run build:desktop
       - run: npm run build:mcp -- --production
