@@ -42,7 +42,7 @@ Each scene, still animation or custom clip edit runs in its own offline OpenShel
 | CPU | Two cores shared across all processes. The kernel throttles extra work. Python also limits CPU time to 90 seconds per process. |
 | Memory | 2 GiB including scratch files, with swap disabled. Set `CLAWCUT_RENDER_MEMORY_MIB` to an integer from 256 through 2048 to lower it. |
 | Processes | Up to 64 tasks including child processes and threads. A lower gateway limit stays in effect. |
-| Temporary storage | `/sandbox` and `/tmp` share Docker’s `/dev/shm` tmpfs. The mount must provide at least 64 MiB, Docker’s usual default. Total writes cannot exceed the mount capacity or the remaining memory budget. Individual files are limited to 64 MiB during execution. |
+| Temporary storage | `/sandbox` and `/tmp` share Docker’s `/dev/shm` tmpfs. The mount must provide at least 64 MiB, Docker’s usual default. Space in use is limited by the smaller of the mount capacity and the remaining memory budget. Individual files are limited to 64 MiB during execution. |
 | Time | 120 seconds for script execution and 180 seconds overall including sandbox creation and transfer. Set `CLAWCUT_RENDER_TIMEOUT_SECONDS` to an integer from 5 through 120 to shorten the script deadline. |
 
 Set overrides in the environment that launches Clawcut. If the Agent reports a memory, process, storage or timeout error, try fewer simultaneous effects or a shorter scene. Filling a large tmpfs can trigger the memory limit first. A failed render leaves the cut unchanged.
@@ -50,6 +50,12 @@ Set overrides in the environment that launches Clawcut. If the Agent reports a m
 Generate one frame at a time and avoid saving sequences of raw frames. Plan for less than 64 MiB of temporary files in total. Clawcut discards the render if the kernel kills a process for running out of memory or refuses a new process at the task limit, even if the script catches the error. It also withholds the result if it cannot confirm cleanup. Check **View → Project Logs** for the sandbox name in that case.
 
 <img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the render hit its temporary storage or file size limit and suggests a simpler scene.">
+
+### How much disk space does a render need?
+
+Sandbox limits apply to each render independently of free space in the project folder. Your existing project media does not count against them. For a video edit, Clawcut can also stage up to 1 GiB of compressed input in a separate sandbox file. Only the transfer step gets this larger file limit.
+
+Clawcut writes raw frames to your computer’s **system temporary directory**, which may be on a different drive from the project. A ten-second clip edit at 720p and 30 fps can hold two sets of 300 RGB frames there at once. That takes about **1.66 GB** (`2 × 300 × 1280 × 720 × 3` bytes) before audio, encoding and other temporary files. Leave extra space on that drive. Clawcut does not reserve or check that space in advance.
 
 ### Tests and evals
 
@@ -64,6 +70,6 @@ Generate one frame at a time and avoid saving sequences of raw frames. Plan for 
 3. The broker starts a separate OpenShell sandbox with no project mount, provider credentials or project network grants. It verifies the effective sandbox policy and a denied file read before sending pixels or code. A global policy override or failed probe stops the job. The script receives normalized pixels and numeric canvas settings. It has no access to the project agent's workspace. Temporary files and caches default to `/sandbox/work`.
 4. OpenShell sets CPU and memory limits. The broker uses the sandbox ID and workload labels to set the Docker PID and swap limits, then checks the effective kernel controls and scratch mounts inside OpenShell. A fixed writer can stage up to 1 GiB of compressed source frames in the single precreated file `/clip.z` outside tmpfs. Its parent directory stays unwritable. The broker requests deletion on every exit, retries cleanup and checks that both containers disappear. If the broker exits unexpectedly, the sandbox’s main process expires after 185 seconds.
 5. The host accepts a fixed byte count of RGB frames or camera coordinates and optional mono 48 kHz PCM. It validates camera ranges, constructs its own encoder arguments and decodes the finished MP4. No guest command, path or container format controls a host tool. Only fixed failure codes select local messages. Raw guest errors are discarded and the broker never forwards render data back to a provider. The original provider response can include code in private project log details.
-6. The trusted host worker uses a private temporary directory for the source copy and raw data, removed at the end of the job. Allow about 1.2 GB of free scratch space for a ten-second render. Pending MP4s up to 32 MiB stay in memory. Approval consumes the pending result once. No generated script is saved as an executable project tool.
+6. The trusted host worker removes its private temporary directory at the end of the job. Clawcut keeps pending MP4s in memory, up to 32 MiB per scene and 96 MiB per composition. Approval consumes the pending result once. No generated script is saved as an executable project tool.
 
 Generated code and output are untrusted. Keep the local gateway, Docker engine and both images under your control. Resource limits reduce the impact of runaway work. They do not guarantee availability, visual quality or safe audio levels. Preview at a comfortable volume.
