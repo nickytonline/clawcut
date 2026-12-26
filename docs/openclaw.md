@@ -20,6 +20,12 @@ needs no external MCP client. For an agent running in another app, see
   and [offline media image](../desktop/media-sandbox/Dockerfile). Use the same
   Docker engine as the gateway. No host OpenClaw installation is needed.
 
+Clawcut builds a [custom sandbox image](https://docs.nvidia.com/openshell/v0.1.12/how-it-works/sandboxes/overview#sandbox-images)
+with a pinned OpenClaw release, the bridge to the editor, built-in skills and
+a file for the [isolation check](#what-the-agent-can-access). This lets the
+agent work without mounting your project folder. After an image update, run
+`npm run setup:openclaw` again and restart Clawcut.
+
 Check `docker info`, `openshell status` and `openshell sandbox list` if setup
 fails. Set `CLAWCUT_OPENSHELL` in the environment or the app's ignored
 `.env.local` for a custom CLI. The gateway defaults to `https://localhost:17670`.
