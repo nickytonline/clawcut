@@ -223,11 +223,11 @@ function retire(next, request) {
   updates.changed();
   bridge.retire(previous, next, request);
   previous.log.record("Clawcut", "project.closed", "Project closed");
-  sessionJobs(previous).close();
+  const exported = sessionJobs(previous).close();
   previous.scrubAudio?.abort();
   previous.playback.close();
   previous.globalPlayback?.close();
-  const cleanup = previous.agent.close();
+  const cleanup = Promise.allSettled([previous.agent.close(), exported]);
   retiring.add(cleanup);
   void cleanup.finally(() => retiring.delete(cleanup));
 }
@@ -569,7 +569,14 @@ function worker(s, job, signal, group) {
       if (group) {
         group.delete(child);
       } else {
-        cancelGroup(child);
+        // Exports render into a folder that the broker removes. Without
+        // SIGKILL, FFmpeg would first finish writing a video nobody will see.
+        cancelGroup(child, job.op === "export" ? "SIGKILL" : undefined);
+        if (job.op === "export") {
+          // Quitting waits for this job. Do not hold the app open if the
+          // operating system fails to stop it.
+          setTimeout(() => reject(Error("The export did not stop.")), 10_000).unref();
+        }
       }
     };
     signal?.addEventListener("abort", cancel, { once: true });
@@ -1126,19 +1133,32 @@ async function exportVideo(s, project, plan, options, destination) {
   if (session !== s) {
     return null;
   }
+  const controller = new AbortController();
+  const { signal } = controller;
+  const { promise: done, resolve: finish } = Promise.withResolvers();
+  if (!sessionJobs(s).begin("EXPORT_RENDER", { controller, done })) {
+    return null;
+  }
   const started = performance.now();
   s.log.record("Clawcut", "export.started", "Export started");
+  let scratch;
   try {
+    scratch = await fs.mkdtemp(path.join(await inside(s.root, ".clawcut/tmp"), "export-"));
     const speech =
       options.formats.length && options.source === "audio"
         ? await s.speech?.export(plan).catch(() => undefined)
         : undefined;
     const report = reportSchema.parse(
-      await worker(s, { op: "export", plan, project, options, speech }),
+      await worker(
+        s,
+        { op: "export", plan, project, options, speech, scratch: path.basename(scratch) },
+        signal,
+      ),
     );
     if (session !== s) {
       throw Error("The project changed during export.");
     }
+    sessionJobs(s).send({ type: "EXPORT_DELIVER" });
     const outputs = targets.filter(({ format }) => format === "mp4" || !report.captionError);
     // Check each project path just before copying. Stop on failure so
     // subsequent destinations remain untouched.
@@ -1163,8 +1183,21 @@ async function exportVideo(s, project, plan, options, destination) {
     });
     return destination ? { ...report, filename: path.basename(filePath) } : report;
   } catch (error) {
-    s.log.record("Clawcut", "export.failed", "Export failed", {}, "error");
+    if (signal.aborted) {
+      s.log.record("Clawcut", "export.cancelled", "Export cancelled");
+    } else {
+      s.log.record("Clawcut", "export.failed", "Export failed", {}, "error");
+    }
     throw error;
+  } finally {
+    // The worker cannot clean up after itself when its process tree is killed.
+    // Windows can briefly hold files open after that.
+    if (scratch) {
+      await fs.rm(scratch, { recursive: true, force: true, maxRetries: 10 }).catch(() => {
+        s.log.record("Clawcut", "export.cleanup", "Unfinished export files remain", {}, "warn");
+      });
+    }
+    finish();
   }
 }
 
@@ -2635,13 +2668,29 @@ app
         window.destroy();
       }
     });
-    const canClose = () =>
-      !dirty ||
-      dialog.showMessageBoxSync(win, {
-        message: "Discard unsaved changes?",
-        buttons: ["Keep editing", "Discard"],
-        cancelId: 0,
-      }) === 1;
+    const canClose = () => {
+      if (session && sessionJobs(session).exporting) {
+        return (
+          dialog.showMessageBoxSync(win, {
+            type: "warning",
+            message: "Cancel the export and quit?",
+            detail:
+              "The video is not finished." + (dirty ? " Your unsaved changes will be lost." : ""),
+            buttons: ["Keep exporting", "Cancel export and quit"],
+            cancelId: 0,
+            defaultId: 0,
+          }) === 1
+        );
+      }
+      return (
+        !dirty ||
+        dialog.showMessageBoxSync(win, {
+          message: "Discard unsaved changes?",
+          buttons: ["Keep editing", "Discard"],
+          cancelId: 0,
+        }) === 1
+      );
+    };
     win.on("close", (event) => {
       if (!canClose()) {
         event.preventDefault();

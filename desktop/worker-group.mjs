@@ -49,10 +49,11 @@ export function suspension() {
   };
 }
 
-// Other cancellable jobs use a single process group.
-export function cancelGroup(child) {
+// Other cancellable jobs use a single process group. Use SIGKILL only when the
+// caller removes the scratch files itself.
+export function cancelGroup(child, signal = "SIGTERM") {
   if (process.platform !== "win32") {
-    signalGroup(child, "SIGTERM");
+    signalGroup(child, signal);
     return;
   }
   if (!child.pid || child.exitCode !== null) {

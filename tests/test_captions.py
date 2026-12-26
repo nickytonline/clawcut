@@ -134,6 +134,26 @@ class CaptionTests(TestCase):
         dest = self.root / "exports" / report["version"]
         self.assertEqual(sorted(p.name for p in dest.iterdir()), ["report.json", "video.mp4"])
 
+    def test_publishes_a_complete_version_or_nothing(self):
+        self.options.update(source="markers", formats=[])
+        exports = self.root / "exports"
+        (exports / "v001").mkdir(parents=True, exist_ok=True)
+        (exports / "v001/video.mp4").write_text("previous")
+        rename = Path.rename
+
+        def interrupted(path, target):
+            # Everything must be in place before the version becomes visible.
+            if Path(target).parent == exports:
+                self.assertEqual(sorted(p.name for p in path.iterdir()), ["report.json", "video.mp4"])
+                raise KeyboardInterrupt
+            return rename(path, target)
+
+        with patch.object(Path, "rename", interrupted), self.assertRaises(KeyboardInterrupt):
+            process(self.root, self.job)
+        self.assertEqual([p.name for p in exports.iterdir()], ["v001"])
+        self.assertEqual(process(self.root, self.job)["version"], "v002")
+        self.assertEqual((exports / "v001/video.mp4").read_text(), "previous")
+
     def test_rejects_invalid_requests_or_missing_tools_before_render(self):
         with patch("backend.media.render") as render:
             with self.assertRaisesRegex(ValueError, "unmute"):

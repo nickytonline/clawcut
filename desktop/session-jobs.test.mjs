@@ -41,6 +41,39 @@ it("keeps saves and exports independent and blocks permission changes during web
   jobs.close();
 });
 
+it("cancels an export only once it renders and reports when its cleanup ends", async () => {
+  const jobs = sessionJobs({});
+  const active = { controller: new AbortController(), done: Promise.resolve("cleaned") };
+  expect(jobs.begin("EXPORT_RENDER", active)).toBe(false);
+  expect(jobs.begin("EXPORT")).toBe(true);
+  expect(jobs.exporting).toBe(false);
+  expect(jobs.begin("EXPORT_RENDER", active)).toBe(true);
+  expect(jobs.exporting).toBe(true);
+  expect(jobs.blocksSwitch).toBe(true);
+  expect(jobs.begin("EXPORT")).toBe(false);
+  expect(await jobs.close()).toBe("cleaned");
+  expect(active.controller.signal.aborted).toBe(true);
+
+  const copying = sessionJobs({});
+  const copies = { controller: new AbortController(), done: Promise.resolve("copied") };
+  copying.begin("EXPORT");
+  copying.begin("EXPORT_RENDER", copies);
+  copying.send({ type: "EXPORT_DELIVER" });
+  expect(copying.exporting).toBe(false);
+  expect(copying.blocksSwitch).toBe(true);
+  expect(await copying.close()).toBe("copied");
+  expect(copies.controller.signal.aborted).toBe(false);
+
+  const later = sessionJobs({});
+  const finished = { controller: new AbortController(), done: Promise.resolve() };
+  later.begin("EXPORT");
+  later.begin("EXPORT_RENDER", finished);
+  later.send({ type: "EXPORTED" });
+  expect(later.exporting).toBe(false);
+  expect(later.close()).toBeUndefined();
+  expect(finished.controller.signal.aborted).toBe(false);
+});
+
 it("cancels only a turn that has read speech for a revoked recipient", () => {
   const jobs = sessionJobs({});
   const controller = new AbortController();

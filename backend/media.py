@@ -857,7 +857,11 @@ def process(root, job, *, control=None):
     if job["op"] not in ("preview", "export"):
         raise ValueError("Unknown media operation")
     plan = job["plan"]
-    with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp") as scratch:
+    # The desktop owns this folder for an export so it can clean up after a cancellation.
+    parent = job.get("scratch", "")
+    if not re.fullmatch(r"[a-zA-Z0-9-]*", parent):
+        raise ValueError("Invalid scratch folder")
+    with tempfile.TemporaryDirectory(dir=root/".clawcut/tmp"/parent) as scratch:
         folder = Path(scratch)
         preview = job["op"] == "preview"
         options = None if preview else job.get("options")
@@ -888,20 +892,27 @@ def process(root, job, *, control=None):
             beats.append(m["at"])
         for png in folder.glob("card*.png"):
             png.unlink()
+        files = list(folder.iterdir())
+        ready = folder/"version"
+        ready.mkdir()
+        for item in files:
+            item.rename(ready/item.name)
+        report = dict(created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                      checks=checks, beats=beats, project=job["project"], **extra)
         version = 1
         while True:
             dest = root/"exports"/f"v{version:03}"
-            try:
-                dest.mkdir()
-                break
-            except FileExistsError:
-                version += 1
-        report = dict(version=dest.name, created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                      checks=checks, beats=beats, project=job["project"], **extra)
-        for item in folder.iterdir():
-            item.rename(dest/item.name)
-        (dest/"report.json").write_text(json.dumps(report, indent=2))
-        return report
+            if not os.path.lexists(dest):
+                report = {**report, "version": dest.name}
+                (ready/"report.json").write_text(json.dumps(report, indent=2))
+                try:
+                    # Publish in one step so a cancelled export never leaves part of a version.
+                    ready.rename(dest)
+                    return report
+                except OSError:
+                    if not os.path.lexists(dest):
+                        raise
+            version += 1
 
 
 if __name__ == "__main__":
