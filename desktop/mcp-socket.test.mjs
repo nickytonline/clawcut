@@ -480,6 +480,61 @@ it("binds the settings prompt to a failed preview and asks in chat without forms
   }
 });
 
+it("accepts one offered increase for the current file failure only", async () => {
+  const revision = crypto.randomUUID();
+  const failureId = crypto.randomUUID();
+  const args = { revision, failureId };
+  const renderLimit = {
+    id: failureId,
+    resource: "file",
+    limitMiB: 64,
+    nextFileMiB: 128,
+    adjustable: true,
+  };
+  const dispatched = vi.fn(() => ({ status: "retrying" }));
+  const { tool, close } = await modernClient((call) =>
+    call.name === "get_editor_state" ? { revision, name: "Studio", renderLimit } : dispatched(call),
+  );
+  try {
+    async function offer() {
+      await tool("get_editor_state");
+      const prompt = await tool("open_render_limits", args);
+      const form = prompt.inputRequests.limits.params;
+      expect(form.message).toContain("Studio");
+      expect(form.requestedSchema.properties.choice.enum).toEqual([
+        "Increase to 128 MiB and retry",
+        "Custom limits",
+      ]);
+      return (choice) =>
+        tool("open_render_limits", args, {
+          requestState: prompt.requestState,
+          inputResponses: { limits: { action: "accept", content: { choice } } },
+        });
+    }
+    const wrong = await offer();
+    expect(JSON.parse((await wrong("Increase to 512 MiB and retry")).content[0].text).status).toBe(
+      "cancelled",
+    );
+    const stale = await offer();
+    renderLimit.id = crypto.randomUUID();
+    const approval = "Increase to 128 MiB and retry";
+    expect(JSON.parse((await stale(approval)).content[0].text).status).toBe("review_changed");
+    expect(dispatched).not.toHaveBeenCalled();
+    renderLimit.id = failureId;
+    const accept = await offer();
+    expect(JSON.parse((await accept(approval)).content[0].text).status).toBe("retrying");
+    expect((await accept(approval)).isError).toBe(true);
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(dispatched).toHaveBeenCalledWith({
+      name: "open_render_limits",
+      arguments: { failureId },
+      increase: { fromMiB: 64, toMiB: 128 },
+    });
+  } finally {
+    await close();
+  }
+});
+
 it("binds cut form retries to one scan and opens review for URL-only clients", async () => {
   const revision = crypto.randomUUID();
   const args = { revision, clipId: "v" };

@@ -42,6 +42,7 @@ it("offers settings only for project limits and never classifies errors by their
   expect(renderLimitReply(file)).toEqual({
     renderLimit: "file",
     limitMiB: 64,
+    nextFileMiB: 128,
     message: expect.stringContaining("64 MiB per file"),
   });
   expect(file.message).toContain("Docker");
@@ -79,6 +80,22 @@ it("only offers a setting that can help within launch and project ceilings", () 
     limitMiB: 512,
     message: expect.stringContaining("Increase render memory first"),
   });
+});
+
+const reply = (file, storage, memoryMiB = 2048) =>
+  renderLimitReply(
+    limitError(73, { fileBytes: file * 1024 ** 2, storageBytes: storage * 1024 ** 2, memoryMiB }),
+  );
+
+it("offers the next usable file preset and separates shared storage from per-file failures", () => {
+  expect(reply(64, 64).renderLimit).toBe("fixed");
+  expect(reply(64, 100).nextFileMiB).toBeUndefined();
+  expect(reply(65, 256).nextFileMiB).toBe(128);
+  expect(reply(128, 1024).nextFileMiB).toBe(256);
+  expect(reply(256, 2048, 256).nextFileMiB).toBeUndefined();
+  expect(reply(2048, 4096).nextFileMiB).toBeUndefined();
+  expect(limit(75, 4096, 8192).renderLimit).toBe("fixed");
+  expect(limit(76, 4096, 8192, 2048)).toMatchObject({ renderLimit: "memory", limitMiB: 4096 });
 });
 
 it("tightens only the OpenShell workload selected by exact identity and role", async () => {
@@ -191,7 +208,7 @@ it("reports fixed limit messages, discards arbitrary errors and surfaces cleanup
   for (const [code, limit] of [
     [71, "memory"],
     [72, "process"],
-    [73, "storage"],
+    [73, "file size"],
   ]) {
     const job = start({ render: () => Promise.reject(limitError(code)) });
     const message = (await job.result).message;

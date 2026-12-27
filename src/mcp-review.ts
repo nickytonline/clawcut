@@ -3,7 +3,8 @@ import { z } from "zod";
 import { pauseReview, assetSchema, imagePreview } from "./model";
 import type { Project, ExportOptions } from "./model";
 import { compositionPreview } from "./composition";
-import { renderLimitFailure } from "./render-limits";
+import type { FileIncrease } from "./render-limits";
+import { fileIncrease, suggestedIncrease, renderLimitFailure } from "./render-limits";
 import type { CompositionPreview } from "./composition";
 import type { renderLimitStatus } from "./editor-tools";
 import {
@@ -28,7 +29,8 @@ export const packet = z.strictObject({
     editorCall,
     proposeComposition,
     proposeClipEdit,
-    openRenderLimits,
+    // Only the desktop can attach an approved increase after elicitation.
+    openRenderLimits.extend({ increase: fileIncrease.optional() }),
     // Only the desktop can attach a previously scanned batch and a form result.
     reviewCuts.extend({
       prepared: z
@@ -121,6 +123,7 @@ type Event =
   | { type: "ACCESS"; mode: Access }
   | { type: "REVIEW"; item: Review }
   | { type: "PREVIEW"; project: Project }
+  | { type: "INCREASE"; project: Project; increase: FileIncrease }
   | { type: "FRAMES"; ready: boolean }
   | Approval;
 
@@ -132,34 +135,41 @@ export const mcpReview = setup({
     settings: fromPromise(async ({ input }: { input: AccessSettings }): Promise<Access> =>
       (await input.readAlways()) ? "always" : "review",
     ),
-    preview: fromPromise(async ({ input }: { input: Context & { project: Project } }) => {
-      const { pending, session, project } = input;
-      if (!pending) {
-        throw Error("Missing review");
-      }
-      const target = { id: session, project, request: pending.request };
-      if (pending.call.name === "propose_composition") {
-        return compositionPreview.or(renderLimitFailure).parse(
-          await window.desktop.invoke("previewComposition", {
-            ...target,
-            edit: pending.call.arguments,
-          }),
-        );
-      }
-      if (pending.call.name !== "propose_clip_edit") {
-        throw Error("This command has no media preview");
-      }
-      const result = z
-        .literal(true)
-        .or(renderLimitFailure)
-        .parse(
-          await window.desktop.invoke("previewClipEdit", {
-            ...target,
-            edit: pending.call.arguments,
-          }),
-        );
-      return result === true ? undefined : result;
-    }),
+    preview: fromPromise(
+      async ({ input }: { input: Context & { project: Project; increase?: FileIncrease } }) => {
+        const { pending, session, project } = input;
+        if (!pending) {
+          throw Error("Missing review");
+        }
+        const target = {
+          id: session,
+          project,
+          request: pending.request,
+          ...(input.increase && { increase: input.increase }),
+        };
+        if (pending.call.name === "propose_composition") {
+          return compositionPreview.or(renderLimitFailure).parse(
+            await window.desktop.invoke("previewComposition", {
+              ...target,
+              edit: pending.call.arguments,
+            }),
+          );
+        }
+        if (pending.call.name !== "propose_clip_edit") {
+          throw Error("This command has no media preview");
+        }
+        const result = z
+          .literal(true)
+          .or(renderLimitFailure)
+          .parse(
+            await window.desktop.invoke("previewClipEdit", {
+              ...target,
+              edit: pending.call.arguments,
+            }),
+          );
+        return result === true ? undefined : result;
+      },
+    ),
     apply: fromPromise(async ({ input }: { input: Approval }) => {
       await input.apply();
       return input.mode;
@@ -254,21 +264,42 @@ export const mcpReview = setup({
     },
     awaitingPreview: { on: { PREVIEW: "rendering" } },
     // A host limit can change between attempts even without a project setting.
-    limited: { on: { PREVIEW: "rendering" } },
+    limited: {
+      on: {
+        PREVIEW: "rendering",
+        INCREASE: {
+          target: "rendering",
+          guard: ({ context: { limit }, event }) => {
+            const offer = limit?.adjustable && suggestedIncrease(limit.resource, limit);
+            return (
+              !!offer &&
+              offer.fromMiB === event.increase.fromMiB &&
+              offer.toMiB === event.increase.toMiB
+            );
+          },
+        },
+      },
+    },
     rendering: {
       entry: assign({ error: undefined, limit: undefined }),
       invoke: {
         src: "preview",
         input: ({ event, context }) => {
-          assertEvent(event, "PREVIEW");
-          return { ...context, project: event.project };
+          assertEvent(event, ["PREVIEW", "INCREASE"]);
+          return {
+            ...context,
+            project: event.project,
+            increase: event.type === "INCREASE" ? event.increase : undefined,
+          };
         },
         onDone: [
           {
             guard: ({ event }) => !!event.output && "renderLimit" in event.output,
             target: "limited",
             actions: assign(({ event }) => {
-              const { message, renderLimit, limitMiB } = renderLimitFailure.parse(event.output);
+              const { message, renderLimit, limitMiB, nextFileMiB } = renderLimitFailure.parse(
+                event.output,
+              );
               return {
                 error: message,
                 limit:
@@ -279,6 +310,7 @@ export const mcpReview = setup({
                         id: crypto.randomUUID(),
                         resource: renderLimit,
                         limitMiB,
+                        nextFileMiB,
                       },
               };
             }),

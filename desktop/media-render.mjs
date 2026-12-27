@@ -1,6 +1,7 @@
 import { limitError, withOfflineSandbox } from "./media-sandbox.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
+import fs from "node:fs/promises";
 import { createDeflate } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
@@ -14,6 +15,20 @@ export const recipe = z.strictObject({
   frames: z.int().min(1).max(300),
   audio: z.boolean(),
 });
+
+export function checkRenderExit(exit, complete, events, verified) {
+  const counter = events?.trim();
+  const limit = limitError(Number(counter), verified);
+  if (limit) {
+    throw limit;
+  }
+  if (exit !== 0 || !complete) {
+    throw limitError(exit, verified) ?? Error("Render failed");
+  }
+  if (counter !== "0") {
+    throw Error("Could not verify render events");
+  }
+}
 
 export async function* exactBytes(input, size) {
   for await (const chunk of input) {
@@ -70,49 +85,26 @@ export async function renderOffline(cli, directory, pixels, job, signal, log, li
   ) {
     throw Error("Invalid render canvas");
   }
-  async function transfer(command, options) {
-    if (streaming) {
-      // OpenShell limits piped stdin to 4 MiB. Send lossless RGB chunks only
-      // after verification. No host path or generated code in the writer.
-      const compressed = createReadStream(path.join(directory, "source.rgb"), {
-        signal: options.signal,
-      })
-        .compose((input) => exactBytes(input, frameBytes * job.frames))
-        .compose(createDeflate({ level: 1 }));
-      const writer = [
-        ...command.slice(0, -1),
-        "-c",
-        "import resource,sys; resource.setrlimit(resource.RLIMIT_FSIZE, (2**30,)*2); open('/clip.z', 'ab').write(sys.stdin.buffer.read(4000000))",
-      ];
-      const limit = 3 * 1024 * 1024;
-      let chunks = [],
-        length = 0;
-      async function flush() {
-        const child = spawn(cli, writer, {
-          ...options,
-          stdio: ["pipe", "ignore", "ignore"],
-        });
-        const done = new Promise((resolve, reject) => {
-          child.once("error", reject);
-          child.once("close", (code) =>
-            code === 0 ? resolve() : reject(Error("Transfer failed")),
-          );
-        });
-        await Promise.all([done, pipeline(chunks, child.stdin)]);
-        chunks = [];
-        length = 0;
-      }
-      for await (const chunk of compressed) {
-        if (length + chunk.length > limit) {
-          await flush();
-        }
-        chunks.push(chunk);
-        length += chunk.length;
-      }
-      if (length) {
-        await flush();
-      }
+  async function transfer(signal, stage) {
+    if (!streaming) {
+      return;
     }
+    // Only the broker copies data into the verified workload. OpenShell never
+    // grants the render identity write access to the input, even during setup.
+    const file = path.join(directory, "clip.z");
+    await pipeline(
+      createReadStream(path.join(directory, "source.rgb")),
+      (input) => exactBytes(input, frameBytes * job.frames),
+      createDeflate({ level: 1 }),
+      createWriteStream(file, { flags: "wx", mode: 0o600 }),
+      { signal },
+    );
+    // The host scratch directory is private. Docker copies the regular file
+    // as root and the renderer only needs read permission.
+    await fs.chmod(file, 0o444);
+    await stage(file, (await fs.stat(file)).size);
+    // Release the host copy before allocating any output frames.
+    await fs.rm(file, { force: true });
   }
   async function render(command, options, verified) {
     const payload = streaming ? { ...job, script: withVideoSource(spec.script) } : job;
@@ -147,20 +139,21 @@ export async function renderOffline(cli, directory, pixels, job, signal, log, li
       }
     }
     const [exit, sent, received] = await Promise.allSettled([closed, writes, receive()]);
-    if (exit.value !== 0 || sent.status !== "fulfilled" || received.status !== "fulfilled") {
-      const limit = limitError(exit.value, verified);
-      if (limit && exit.value !== 137) {
-        throw limit;
-      }
-      // A cgroup OOM can kill the worker before it reports its own status.
-      const events = await execute(cli, [...command, "events"], {
-        ...options,
-        timeout: 2000,
-      }).catch(() => undefined);
-      const code = Number(events?.stdout);
-      // Without a specific cgroup event, SIGKILL alone cannot identify the cause.
-      throw limitError(code, verified) ?? limit ?? Error("Render failed");
+    if (exit.status === "rejected") {
+      throw exit.reason;
     }
+    // Even a complete stream can come from a worker that lost a child to a
+    // cgroup limit. Check independently, while this exact sandbox still exists.
+    const events = await execute(cli, [...command, "events"], {
+      ...options,
+      timeout: 5000,
+    }).catch(() => undefined);
+    checkRenderExit(
+      exit.value,
+      sent.status === "fulfilled" && received.status === "fulfilled",
+      events?.stdout,
+      verified,
+    );
   }
   return withOfflineSandbox(cli, signal, log, transfer, render, limits);
 }

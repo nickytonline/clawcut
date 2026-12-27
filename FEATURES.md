@@ -126,13 +126,16 @@ applying them. Pauses in the middle stay in place.
 - **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
 - **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
 
-If an offline render hits a project limit, choose **Adjust render limits** beside
-the error to open **Project Settings → Render limits**. Pick a temporary file
-preset, enter a size in MiB or adjust render memory. Choose **Save limits** or
-press Enter in the custom size field. Close settings and resend the restored
-prompt. For an MCP proposal, choose **Retry preview**
-in the same review. **Restore defaults** resets both values for this project on
-this device. [How render limits work →](docs/animation.md#render-limits)
+When a temporary file hits the default 64 MiB limit, choose **Increase to 128 MiB
+and retry** if the sandbox has room. Clawcut remembers your choice for this
+project on this device. If the render hits that limit too, you can approve the
+next increase. The Agent resends your prompt. MCP retries the same preview.
+
+Choose **Custom limits** or **Adjust render limits** to open **Project Settings →
+Render limits**. Pick a preset, enter a file size in MiB or adjust render memory.
+Choose **Save limits**, then resend your prompt or select **Retry preview**.
+**Restore defaults** resets both values for this project on this device.
+[How render limits work →](docs/animation.md#render-limits)
 
 [Set up OpenClaw](docs/openclaw.md) · [Compare opening frames](docs/openclaw.md#repair-a-clipped-opening) · [Write a skill](docs/openclaw.md#skills)
 

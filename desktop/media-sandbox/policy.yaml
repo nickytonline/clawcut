@@ -7,6 +7,7 @@ process:
 filesystem_policy:
   include_workdir: false
   read_only:
+    - /clip.z
     - /usr
     - /etc
     - /dev/urandom
@@ -17,5 +18,5 @@ filesystem_policy:
     - /sys/fs/cgroup/memory.stat
     - /sys/fs/cgroup/pids.max
     - /sys/fs/cgroup/pids.events
-  read_write: [/sandbox, /dev/null, /clip.z]
+  read_write: [/sandbox, /dev/null]
 network_policies: {}

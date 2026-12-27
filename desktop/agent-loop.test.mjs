@@ -14,6 +14,7 @@ import { planAudio, placeAudio } from "../out/audio.js";
 import { compositionPreview } from "../out/composition.js";
 import { startTranscription } from "./transcription.mjs";
 import { readSpeech } from "./transcript-view.mjs";
+import { limitError, renderLimitReply } from "./media-sandbox.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
 import { assembleSequence, previewSequence, installComposition } from "./composition.mjs";
 import { visualTarget } from "./visual-edit.mjs";
@@ -68,6 +69,21 @@ const edit = call("propose_clip_edit", {
   description: "Update lettering",
   script: "def edit(image, i): return image",
   replace: { from: "Projects", to: "Tutorials" },
+});
+it("propagates the first limit failure without asking the planner for a replacement", async () => {
+  const f = fixture(question, [inspect, edit, { answer: "Done", edits: [] }]);
+  f.render.mockRejectedValueOnce(limitError(73));
+  const result = await f.run().catch(renderLimitReply);
+  expect(result).toMatchObject({ renderLimit: "file", limitMiB: 64, nextFileMiB: 128 });
+  expect(f.ask).toHaveBeenCalledTimes(2);
+});
+it("includes the project ceiling only in local planner prompts", () => {
+  const prompt = JSON.stringify({ question });
+  for (const remote of [false, true]) {
+    const system = modelRequest(prompt, "qwen3:8b", remote, true, { fileMiB: 384 }).messages[0]
+      .content;
+    expect(system.includes("384 MiB")).toBe(!remote);
+  }
 });
 it("inspects and retries on a missed transition frame with only broker feedback", async () => {
   const f = fixture(question, [inspect, edit, edit]);

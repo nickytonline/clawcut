@@ -1,5 +1,6 @@
 import { currentAppearance, setAppearance } from "./appearance";
 import type { RefObject } from "react";
+import type { renderSettings } from "./render-limits";
 import type { CutControls } from "./editor-tools";
 import type { VideoFormat } from "./video-export";
 import type { Playhead } from "./TimelinePreview";
@@ -57,7 +58,20 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
 
   function currentLimit() {
     const { limit, pending } = actor.getSnapshot().context;
-    return !busy && pending?.revision === revision ? limit : undefined;
+    if (busy || pending?.revision !== revision) {
+      return;
+    }
+    // A custom save supersedes the shortcut even if the timeline hasn't moved.
+    if (limit?.adjustable && limit.nextFileMiB) {
+      const saved = client.getQueryData<z.infer<typeof renderSettings>>(["renderLimits", session]);
+      if (
+        saved &&
+        (saved.limits.fileMiB !== limit.limitMiB || saved.limits.memoryMiB < limit.nextFileMiB)
+      ) {
+        return;
+      }
+    }
+    return limit;
   }
 
   function dismiss() {
@@ -190,6 +204,16 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
         const limit = currentLimit();
         if (!limit?.adjustable || limit.id !== call.arguments.failureId) {
           respond({ status: "review_changed" });
+          return;
+        }
+        if (call.increase) {
+          const event = { type: "INCREASE", project, increase: call.increase } as const;
+          if (!current.can(event)) {
+            respond({ status: "review_changed" });
+            return;
+          }
+          send(event);
+          respond({ status: "retrying" });
           return;
         }
         editor.openRenderLimits();

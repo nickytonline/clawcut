@@ -1,3 +1,4 @@
+import { fileOperations, isFileAction } from "./project-files";
 import { useTranscript } from "./Transcript";
 import { useState, useCallback, useMemo, useRef } from "react";
 import { createStore, useStore } from "zustand";
@@ -201,7 +202,12 @@ export function useEditorWorkspace() {
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
   function show(name: string, target?: string, prepared?: PauseReview) {
-    if (limitGuard.current && !limitGuard.current.canLeave()) {
+    if (
+      name !== "projectSettings" &&
+      name !== "renderLimits" &&
+      limitGuard.current &&
+      !limitGuard.current.canLeave()
+    ) {
       return;
     }
     if (name === "export") {
@@ -394,6 +400,12 @@ export function useEditorWorkspace() {
       if (reviewing && !["shortcuts", "history"].includes(action)) {
         fail("Show the original or apply the proposed edit first.");
         return;
+      }
+      if (limitGuard.current && isFileAction(action) && fileOperations[action] === "OPEN") {
+        if (!limitGuard.current.canLeave()) {
+          return;
+        }
+        sendDialog({ type: "CLOSE" });
       }
       stop();
       if (handleFileCommand(action, picked)) {

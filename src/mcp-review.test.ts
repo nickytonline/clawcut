@@ -187,7 +187,12 @@ it.each(["file", "memory", "memoryOrCpu", "dockerMemory", "fixed"])(
 it("keeps the proposal retryable when a host cap replaces the project file limit", async () => {
   const invoke = vi
     .fn()
-    .mockResolvedValueOnce({ renderLimit: "file", message: "64 MiB per file" })
+    .mockResolvedValueOnce({
+      renderLimit: "file",
+      limitMiB: 64,
+      nextFileMiB: 128,
+      message: "64 MiB per file",
+    })
     .mockResolvedValueOnce({ renderLimit: "fixed", message: "Docker limited files to 64 MiB" })
     .mockResolvedValueOnce(true);
   vi.stubGlobal("window", { desktop: { invoke } });
@@ -201,12 +206,20 @@ it("keeps the proposal retryable when a host cap replaces the project file limit
     actor.send(preview);
     const first = await waitFor(actor, (s) => s.matches("limited"));
     expect(first.context.limit?.resource).toBe("file");
-    actor.send(preview);
+    const retry = { ...preview, type: "INCREASE", increase: { fromMiB: 64, toMiB: 128 } } as const;
+    expect(first.can({ ...retry, increase: { fromMiB: 64, toMiB: 256 } })).toBe(false);
+    actor.send(retry);
+    expect(actor.getSnapshot().can(retry)).toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "previewClipEdit",
+      expect.objectContaining({ increase: retry.increase }),
+    );
     const second = await waitFor(actor, (s) => s.matches("limited"));
     expect(second.context.limit).toEqual({ resource: "fixed", adjustable: false });
     expect(second.context.error).toContain("Docker");
     expect(second.can({ type: "APPROVE", mode: "review", apply: vi.fn() })).toBe(false);
     expect(second.can(preview)).toBe(true);
+    expect(second.can(retry)).toBe(false);
     actor.send(preview);
     const next = await waitFor(actor, (s) => s.matches("loadingFrames"));
     expect(next.context.pending).toBe(item);

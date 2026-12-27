@@ -128,6 +128,7 @@ export const renderLimitStatus = z.discriminatedUnion("adjustable", [
     id: z.uuid(),
     resource: adjustableLimit,
     limitMiB: renderLimitFailure.shape.limitMiB,
+    nextFileMiB: renderLimitFailure.shape.nextFileMiB,
   }),
   z.strictObject({ adjustable: z.literal(false), resource: z.literal("fixed") }),
 ]);

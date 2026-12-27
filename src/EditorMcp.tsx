@@ -15,6 +15,7 @@ import { CompositionReview } from "./CompositionReview";
 import { AudioReview } from "./AudioReview";
 import { Modal } from "./ui";
 import { McpSetup } from "./McpSetup";
+import { suggestedIncrease } from "./render-limits";
 import { AdjustRenderLimits } from "./ProjectRenderLimits";
 
 const scope = (
@@ -474,7 +475,7 @@ function ProgramReview({
   approve: (mode: Access, replace?: boolean) => void;
   dismiss: () => void;
 }) {
-  const { mode, session, sequence, error } = state.context;
+  const { mode, session, sequence, error, limit } = state.context;
   const dismissible = state.can({ type: "DISMISS" });
   const working = state.hasTag("working");
   const { rendering, rendered, ready, renderLabel } = previewControls(state);
@@ -514,7 +515,14 @@ function ProgramReview({
         />
       )}
       <ReviewStatus error={error} stale={stale} preview rendering={rendering} />
-      {state.context.limit?.adjustable && <AdjustRenderLimits open={openRenderLimits} />}
+      {limit?.adjustable && (
+        <AdjustRenderLimits
+          id={session}
+          open={openRenderLimits}
+          increase={stale ? undefined : suggestedIncrease(limit.resource, limit)}
+          retry={(increase) => send({ type: "INCREASE", project, increase })}
+        />
+      )}
       <div className="row mt-4 justify-end">
         <button type="button" className="soft" disabled={working} onClick={dismiss}>
           {rendering ? "Cancel render" : "Dismiss"}

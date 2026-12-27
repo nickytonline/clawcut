@@ -46,7 +46,7 @@ def events():
     if counter("memory.events", "oom_kill"):
         # A large tmpfs can exhaust the cgroup before its own block limit.
         if counter("memory.stat", "shmem") > int(cgroup("memory.max")) // 2:
-            return 73
+            return 76
         return 71
     if counter("pids.events", "max"):
         return 72
@@ -55,7 +55,7 @@ def events():
 
 if sys.argv[1:] == ["events"]:
     fs = os.statvfs("/dev/shm")
-    print(events() or (73 if fs.f_bavail == 0 or fs.f_favail == 0 else 0))
+    print(events() or (75 if fs.f_bavail == 0 or fs.f_favail == 0 else 0))
     sys.exit(0)
 
 
@@ -69,10 +69,17 @@ if sys.argv[1:2] not in (["probe"], ["render"]):
     sys.exit(1)
 # Only the trusted launcher chooses the hard limit, before reading the script.
 file_bytes = int(sys.argv[2])
-if not 1024**2 <= file_bytes <= 2 * 1024**3:
+minimum = 1024**2 if sys.argv[1] == "probe" else 1
+if not minimum <= file_bytes <= 2 * 1024**3:
     sys.exit(1)
 mount = os.statvfs("/dev/shm")
-file_bytes = min(file_bytes, mount.f_blocks * mount.f_frsize, int(cgroup("memory.max")))
+_, inherited = resource.getrlimit(resource.RLIMIT_FSIZE)
+storage = mount.f_blocks * mount.f_frsize
+if inherited != resource.RLIM_INFINITY:
+    storage = min(storage, inherited)
+file_bytes = min(file_bytes, storage, int(cgroup("memory.max")))
+if file_bytes < 1:
+    sys.exit(1)
 limit(resource.RLIMIT_CORE, 0)
 limit(resource.RLIMIT_FSIZE, file_bytes)
 limit(resource.RLIMIT_NOFILE, 128)
@@ -85,7 +92,14 @@ for key in ("HOME", "TMPDIR", "TEMP", "TMP", "XDG_CACHE_HOME", "MAGICK_TMPDIR",
             "MAGICK_TEMPORARY_PATH", "OPENCV_TEMP_PATH", "MPLCONFIGDIR"):
     os.environ[key] = scratch
 with open("check", "wb") as file:
-    file.write(b"ok")
+    file.write(b"x")
+try:
+    fd = os.open("/clip.z", os.O_WRONLY)
+except PermissionError:
+    pass
+else:
+    os.close(fd)
+    sys.exit(1)
 try:
     open("/clawcut-denied.txt", "rb")
 except PermissionError:
@@ -105,7 +119,7 @@ import cv2
 cv2.setNumThreads(1)
 if sys.argv[1:2] == ["probe"]:
     probe(int(sys.argv[3]), int(sys.argv[4]))
-    print(resource.getrlimit(resource.RLIMIT_FSIZE)[1])
+    print(resource.getrlimit(resource.RLIMIT_FSIZE)[1], storage)
     sys.exit(0)
 
 if resource.getrlimit(resource.RLIMIT_FSIZE)[1] != int(sys.argv[2]):
@@ -142,8 +156,10 @@ try:
             raise ValueError("Invalid sound")
         output.write((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
 except subprocess.CalledProcessError as exc:
+    if "No space left on device" in str(exc.stderr):
+        sys.exit(75)
     if (exc.returncode in (-signal.SIGXFSZ, 128 + signal.SIGXFSZ)
-            or any(reason in str(exc.stderr) for reason in ("File too large", "No space left on device"))):
+            or "File too large" in str(exc.stderr)):
         sys.exit(73)
     if exc.returncode in (-signal.SIGXCPU, 128 + signal.SIGXCPU):
         sys.exit(74)
@@ -155,7 +171,9 @@ except OSError as exc:
         sys.exit(71)
     if exc.errno == errno.EAGAIN:
         sys.exit(72)
-    if exc.errno in (errno.EFBIG, errno.ENOSPC, errno.EDQUOT):
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        sys.exit(75)
+    if exc.errno == errno.EFBIG:
         sys.exit(73)
     raise
 sys.exit(events())

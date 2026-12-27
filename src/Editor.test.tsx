@@ -1894,6 +1894,12 @@ it("opens the project's render limits from a failed request and preserves the dr
   const ask = vi
     .fn<() => Promise<RenderLimitFailure>>()
     .mockResolvedValueOnce({ renderLimit: "memory", message })
+    .mockResolvedValueOnce({
+      renderLimit: "file",
+      limitMiB: 64,
+      nextFileMiB: 128,
+      message: "Up to 64 MiB per file",
+    })
     .mockRejectedValueOnce(Error(message));
   const invoke = vi.fn(async (action: string) => {
     switch (action) {
@@ -1918,7 +1924,13 @@ it("opens the project's render limits from a failed request and preserves the dr
     }
   });
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  let dispatch!: (action: string) => void;
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (fn: typeof dispatch) => {
+      dispatch = fn;
+    },
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
   document.body.append(el);
@@ -1956,14 +1968,20 @@ it("opens the project's render limits from a failed request and preserves the dr
     );
     expect(invoke).toHaveBeenCalledWith("renderLimits", { id: "demo" });
     expect(invoke).not.toHaveBeenCalledWith("setRenderLimits", expect.anything());
-    const confirm = vi
-      .fn()
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(true);
+    const confirm = vi.fn().mockReturnValue(false);
     vi.stubGlobal("confirm", confirm);
     await click('.render-limits button[aria-pressed="false"]');
     expect(modal.textContent).toContain("Unsaved changes");
+    await act(async () => dispatch("projectSettings"));
+    expect(confirm).not.toHaveBeenCalled();
+    for (const action of ["open", "new", "reload"]) {
+      confirm.mockReturnValueOnce(false);
+      await act(async () => dispatch(action));
+      expect(invoke.mock.calls.some(([name]) => name === action)).toBe(false);
+      expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
+    }
+    expect(confirm).toHaveBeenCalledTimes(3);
+    confirm.mockClear();
     const escape = () =>
       act(async () => {
         modal.dispatchEvent(
@@ -1975,6 +1993,7 @@ it("opens the project's render limits from a failed request and preserves the dr
     expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
     await click('dialog [aria-label="Close"]');
     expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockReturnValueOnce(true);
     expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
     await escape();
     expect(el.querySelector('dialog[aria-label="Project Settings"]')).toBeNull();
@@ -1983,6 +2002,16 @@ it("opens the project's render limits from a failed request and preserves the dr
     expect(ask).toHaveBeenCalledOnce();
     await click(".composer .send");
     await settle();
+    expect(el.querySelector(".agent .error")?.textContent).toContain(
+      "Increase to 128 MiB and retry",
+    );
+    expect(el.querySelector(".agent .error")?.textContent).toContain("Custom limits");
+    await click(".agent .error .primary");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith(
+      "ask",
+      expect.objectContaining({ question: prompt, increase: { fromMiB: 64, toMiB: 128 } }),
+    );
     expect(el.querySelector(".agent [role=alert]")?.textContent).toBe(message);
     expect(el.querySelector(".agent .error button")).toBeNull();
   } finally {

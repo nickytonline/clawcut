@@ -197,6 +197,7 @@ function buildRequest({ prompt, input, renderOverrides }, model, remote, planner
       editorInstruction,
       commandInstruction,
       remote ? "" : networkInstruction,
+      renderGuidance(renderOverrides ?? {}, remote),
       ...plannerGuidance(input),
       !remote && model.startsWith("qwen3:") ? "/no_think" : "",
     ].join("\n");

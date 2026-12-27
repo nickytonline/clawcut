@@ -36,7 +36,8 @@ import { useOllamaModels, useSubscriptionModels } from "./AgentModels";
 import { subscriptions, selectedSubscription } from "./subscription-sign-in";
 import type { useModelPreference } from "./AgentModels";
 import { useMediaNameSharing } from "./useMediaNameSharing";
-import type { RenderLimitFailure } from "./render-limits";
+import { suggestedIncrease } from "./render-limits";
+import type { FileIncrease, RenderLimitFailure } from "./render-limits";
 
 export const promptLimit = 1500;
 export const directSendKey = "clawcut.sendWithoutAsking";
@@ -361,6 +362,44 @@ function providerPending(
   return !localOnly && (unavailable || (remote && sharingPending));
 }
 
+type SentQuestion = NonNullable<ReturnType<typeof useAgentSession>["sentQuestion"]>;
+const retryFields = [
+  "question",
+  "revision",
+  "model",
+  "provider",
+  "remote",
+  "referenceId",
+  "selected",
+  "at",
+  "prompt",
+  "id",
+  "chatId",
+] as const;
+type RetryContext = Pick<
+  SentQuestion,
+  Exclude<(typeof retryFields)[number], "id" | "chatId"> | "batch"
+> & { id?: string; chatId?: string };
+
+function retryOffer(
+  problem: string | RenderLimitFailure,
+  previous: SentQuestion | undefined,
+  current: RetryContext,
+  waiting: boolean,
+  directSend: boolean,
+) {
+  if (typeof problem === "string" || !previous || waiting || (current.remote && !directSend)) {
+    return;
+  }
+  if (!retryFields.every((key) => previous[key] === current[key])) {
+    return;
+  }
+  if (JSON.stringify(current.batch) !== JSON.stringify(previous.batch)) {
+    return;
+  }
+  return suggestedIncrease(problem.renderLimit, problem);
+}
+
 function describeProblem(problem: string | RenderLimitFailure) {
   return typeof problem === "string"
     ? { error: problem, canAdjustLimits: false }
@@ -492,7 +531,24 @@ export function useAgentChat(panel: AgentProps) {
     status === "restarting" ||
     updatingHistory ||
     (!!id && (loading || preference.isPending || skills.isPending));
-  function send(confirmed = false) {
+  const draft = {
+    model,
+    provider,
+    remote,
+    question: text.trim(),
+    revision,
+    selected,
+    batch,
+    referenceId,
+  };
+  const increase = retryOffer(
+    problem,
+    session.sentQuestion,
+    { ...draft, id, chatId: activeChat, at, prompt },
+    waiting,
+    directSend,
+  );
+  function send(confirmed = false, approved?: FileIncrease) {
     if (!id) {
       save();
       return;
@@ -537,18 +593,12 @@ export function useAgentChat(panel: AgentProps) {
     ask({
       input: {
         id,
-        model,
-        provider,
-        remote,
+        ...draft,
+        increase: approved,
         request,
         chatId,
-        question: text.trim(),
         project,
-        revision,
         at: requestFrame,
-        selected,
-        batch,
-        referenceId,
         prompt:
           requestFrame === at
             ? prompt
@@ -583,6 +633,7 @@ export function useAgentChat(panel: AgentProps) {
     sources,
     error,
     canAdjustLimits,
+    increase,
     setError,
     list,
     readingHistory,

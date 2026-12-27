@@ -815,17 +815,26 @@ it("reviews uploaded video and imports the decoded duration", async () => {
   expect((await read()).assets).toEqual(initial.assets);
 }, 15_000);
 
-it("offers render settings from the CLI and keeps the same proposal for a manual retry", async () => {
+it("offers a one-click increase or custom settings in real stdio elicitation and keeps the proposal", async () => {
   const elicit = vi
     .fn()
     .mockResolvedValueOnce({ action: "decline" })
-    .mockResolvedValueOnce({ action: "accept", content: { open: true } });
+    .mockResolvedValueOnce({ action: "accept", content: { choice: "Custom limits" } })
+    .mockResolvedValueOnce({
+      action: "accept",
+      content: { choice: "Increase to 128 MiB and retry" },
+    });
   const { read, call } = await openEditor({ elicit });
   await access("This session");
   const invoke = window.desktop.invoke;
   const preview = vi
     .fn()
-    .mockResolvedValueOnce({ renderLimit: "file", limitMiB: 64, message: "Up to 64 MiB per file." })
+    .mockResolvedValueOnce({
+      renderLimit: "file",
+      limitMiB: 64,
+      nextFileMiB: 128,
+      message: "Up to 64 MiB per file.",
+    })
     .mockResolvedValueOnce({ renderLimit: "fixed", message: "Docker limited files to 64 MiB." })
     .mockImplementation((input) => invoke("previewComposition", input));
   const ipc = vi.spyOn(window.desktop, "invoke").mockImplementation(async (action, input) => {
@@ -849,13 +858,14 @@ it("offers render settings from the CLI and keeps the same proposal for a manual
   await click("dialog .primary");
   const review = 'dialog[aria-label="Review sequence"]';
   expect(document.querySelector(review).textContent).toContain("64 MiB per file");
-  expect(document.querySelector(review).textContent).toContain("Adjust render limits");
+  expect(document.querySelector(review).textContent).toContain("Custom limits");
   const { renderLimit } = await read();
   expect(renderLimit).toEqual({
     id: expect.any(String),
     adjustable: true,
     resource: "file",
     limitMiB: 64,
+    nextFileMiB: 128,
   });
   expect(elicit).not.toHaveBeenCalled();
   const open = async () =>
@@ -881,10 +891,16 @@ it("offers render settings from the CLI and keeps the same proposal for a manual
   expect(document.querySelector(settings + " #render-file")).toBeTruthy();
   await escapeDialog(settings);
   expect(preview).toHaveBeenCalledOnce();
-  expect(document.querySelector(review + " .primary").textContent).toBe("Retry preview");
-  await click(review + " .primary");
+  expect(document.querySelector(review + " .primary").textContent).toBe(
+    "Increase to 128 MiB and retry",
+  );
+  await read();
+  expect(await open()).toMatchObject({ status: "retrying" });
   expect(preview).toHaveBeenCalledTimes(2);
-  expect(preview.mock.calls[1]).toEqual(preview.mock.calls[0]);
+  expect(preview.mock.calls[1][0]).toEqual({
+    ...preview.mock.calls[0][0],
+    increase: { fromMiB: 64, toMiB: 128 },
+  });
   expect((await read()).renderLimit).toEqual({ adjustable: false, resource: "fixed" });
   expect(document.querySelector(review + ' button[aria-haspopup="dialog"]')).toBeNull();
   expect(await open()).toEqual({ status: "review_changed" });
@@ -896,7 +912,7 @@ it("offers render settings from the CLI and keeps the same proposal for a manual
   expect(after.renderLimit).toBeUndefined();
   expect(after.revision).toBe(revision);
   expect(await open()).toEqual({ status: "review_changed" });
-  expect(elicit).toHaveBeenCalledTimes(2);
+  expect(elicit).toHaveBeenCalledTimes(3);
 });
 
 it("requires a render preview for compositions even in direct mode", async () => {

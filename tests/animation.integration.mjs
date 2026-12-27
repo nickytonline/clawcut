@@ -355,7 +355,7 @@ children = [sp.Popen(["/usr/bin/sleep", "3"], stdin=sp.DEVNULL, stdout=sp.DEVNUL
 assert os.path.samefile("/tmp", "/sandbox") and os.path.samefile("/tmp", "/dev/shm")
 with open("/tmp/test", "wb") as f:
     f.truncate(65 * 1024**2)`,
-      /storage or file size limit/,
+      /file size limit/,
     ],
     [
       "caught process limit",
@@ -383,7 +383,7 @@ for i in range(18):
     with open(path + "/frame" + str(i), "wb") as f:
         for _ in range(16):
             f.write(data)`,
-      /storage or file size limit/,
+      /shared temporary storage|together hit the memory limit/,
     ],
     [
       "FFmpeg file",
@@ -393,7 +393,7 @@ subprocess.run(["ffmpeg", "-v", "error", "-cpucount", "1", "-filter_threads", "1
                 "-threads", "1", "-f", "lavfi", "-i", "color=size=1280x720",
                 "-frames:v", "52", "-threads", "1", "-f", "rawvideo", "/tmp/clip.raw"],
                 check=True, stderr=subprocess.PIPE)`,
-      /storage or file size limit/,
+      /file size limit/,
     ],
     ["cancel creation", "pass", /cancelled/],
     [
@@ -470,6 +470,11 @@ test("the project file ceiling reaches the guest and expires with that render", 
   await render(
     { fileMiB: 384, memoryMiB: 512 },
     `import os, resource
+try:
+    with open("/clip.z", "ab") as f:
+        raise AssertionError("Render can write its input")
+except PermissionError:
+    pass
 assert int(open("/sys/fs/cgroup/memory.max").read()) == 512 * 1024**2
 fs = os.statvfs("/tmp")
 cap = min(384 * 1024**2, fs.f_blocks * fs.f_frsize)
@@ -483,7 +488,7 @@ with open("/tmp/preset", "wb") as f:
         f.truncate(cap)`,
   );
   const write = 'with open("/tmp/small", "wb") as f: f.truncate(4 * 1024**2)';
-  await assert.rejects(render({ fileMiB: 3 }, write), /storage or file size limit.*3 MiB per file/);
+  await assert.rejects(render({ fileMiB: 3 }, write), /file size limit.*3 MiB/);
   await render(
     undefined,
     write +

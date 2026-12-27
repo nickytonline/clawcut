@@ -19,10 +19,9 @@ USER render
 RUN test -r /clawcut-denied.txt && python3 -c 'import PIL, numpy, cv2; cv2.FaceDetectorYN.create("/usr/local/share/yunet.onnx", "", (320, 320))' \
     && ffmpeg -version && ffprobe -version && convert -version && espeak-ng --version
 # The OCI working directory must be a real directory. Landlock excludes it.
-# Keep both scratch paths on Docker's memory-backed mount. The only writable
-# regular file on the image is the bounded video input, never its parent.
+# Only the broker stages video. The render identity can only read the input.
 USER root
 RUN rmdir /tmp && ln -s /dev/shm /tmp && ln -s /dev/shm /sandbox \
-    && install -m 0600 -o render /dev/null /clip.z
+    && install -m 0444 /dev/null /clip.z
 USER render
 COPY render.py speech.py /usr/local/lib/

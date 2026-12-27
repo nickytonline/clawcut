@@ -175,13 +175,20 @@ function Conversation(chat: Chat) {
         {error && (
           <div className="error my-2 flex flex-col items-start gap-2">
             <span role="alert">{error}</span>
-            {chat.canAdjustLimits && (
+            {chat.canAdjustLimits && chat.panel.id && (
               <>
-                <AdjustRenderLimits open={chat.panel.openRenderLimits} />
-                <span>
-                  Your prompt is back in the composer. Save the limits, then send it again for a new
-                  render.
-                </span>
+                <AdjustRenderLimits
+                  id={chat.panel.id}
+                  open={chat.panel.openRenderLimits}
+                  increase={chat.increase}
+                  retry={(increase) => chat.send(false, increase)}
+                />
+                {!chat.increase && (
+                  <span>
+                    Your prompt is back in the composer. Save the limits, then send it again for a
+                    new render.
+                  </span>
+                )}
               </>
             )}
           </div>

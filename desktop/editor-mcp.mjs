@@ -1,3 +1,4 @@
+import { suggestedIncrease } from "../out/render-limits.js";
 import { findTimelineSpeech } from "./transcript-access.mjs";
 import {
   transcriptQuery,
@@ -211,7 +212,7 @@ export function catalog(local = false) {
       {
         name: "open_render_limits",
         description:
-          "Ask whether to open Project Settings → Render limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched, relay nextStep. Only the person in Clawcut can save changes and retry.",
+          "Offer the next file limit and retry, when available through a form, or open custom limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched or retrying, relay nextStep. Never approve a preview for the person.",
         inputSchema: z.toJSONSchema(limitInput.extend({ revision }), { target: "draft-7" }),
         annotations: additive,
       },
@@ -709,7 +710,7 @@ export function editorBridge(active, send, inspect, web, scan) {
         }
         if (call.name === "open_render_limits") {
           return z
-            .strictObject({ status: z.enum(["dispatched", "review_changed"]) })
+            .strictObject({ status: z.enum(["dispatched", "retrying", "review_changed"]) })
             .parse(response);
         }
         if (call.name === "review_cuts") {
@@ -969,7 +970,7 @@ const limitNextStep =
 function limitQuestion({ name, renderLimit: { resource, limitMiB } }) {
   const amount = limitMiB ? " (" + limitMiB + " MiB)" : "";
   const reason = {
-    file: "The preview hit its temporary storage or file size limit" + amount + ".",
+    file: "The preview hit its temporary file size limit" + amount + ".",
     memory: "The preview hit its memory limit" + amount + ".",
     memoryOrCpu:
       "The preview hit its memory" + amount + " or CPU time limit. More memory may help.",
@@ -981,6 +982,37 @@ function limitQuestion({ name, renderLimit: { resource, limitMiB } }) {
     JSON.stringify(name) +
     " in Clawcut? You choose what to save."
   );
+}
+
+function limitChoices({ name, renderLimit }) {
+  const increase = suggestedIncrease(renderLimit.resource, renderLimit);
+  if (!increase) {
+    return;
+  }
+  const { fromMiB, toMiB } = increase;
+  const label = "Increase to " + toMiB + " MiB and retry";
+  return {
+    increase,
+    label,
+    form: {
+      mode: "form",
+      message:
+        "The preview hit the " +
+        fromMiB +
+        " MiB temporary file size limit. Save " +
+        toMiB +
+        " MiB per file for " +
+        JSON.stringify(name) +
+        " on this device and retry? You’ll still review the result in Clawcut.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          choice: { type: "string", title: "Render limits", enum: [label, "Custom limits"] },
+        },
+        required: ["choice"],
+      },
+    },
+  };
 }
 
 async function offerRenderLimits({
@@ -997,14 +1029,31 @@ async function offerRenderLimits({
 }) {
   const { signal } = options;
   const { failureId, confirmedInChat } = call.arguments;
-  const command = { name: call.name, arguments: { failureId } };
-  async function openSettings() {
+  async function recover(increase) {
+    const command = { name: call.name, arguments: { failureId }, ...(increase && { increase }) };
     const result = await dispatch(command, version, signal);
     return toolResult(
-      result.status === "dispatched" ? { ...result, nextStep: limitNextStep } : result,
+      result.status === "retrying"
+        ? {
+            ...result,
+            nextStep:
+              "Clawcut is retrying the preview. Review the result in Clawcut before applying it. If blocked again, read get_editor_state.",
+          }
+        : result.status === "dispatched"
+          ? { ...result, nextStep: limitNextStep }
+          : result,
     );
   }
   const expired = "The render limits prompt expired or changed. Read the editor state again.";
+  async function readFailure() {
+    const current = await dispatch({ name: "get_editor_state", arguments: {} }, undefined, signal);
+    signal.throwIfAborted();
+    return current.revision === version &&
+      current.renderLimit?.adjustable &&
+      current.renderLimit.id === failureId
+      ? current
+      : undefined;
+  }
   let id, answer;
   if (retry) {
     if (!modern || confirmedInChat) {
@@ -1020,15 +1069,10 @@ async function offerRenderLimits({
       if (!client.answerLimits(version, failureId, "chat")) {
         throw new EditorError(expired);
       }
-      return openSettings();
+      return recover();
     }
-    const current = await dispatch({ name: "get_editor_state", arguments: {} }, undefined, signal);
-    signal.throwIfAborted();
-    if (
-      current.revision !== version ||
-      !current.renderLimit?.adjustable ||
-      current.renderLimit.id !== failureId
-    ) {
+    const current = await readFailure();
+    if (!current) {
       return toolResult({ status: "review_changed" });
     }
     const question = limitQuestion(current);
@@ -1039,7 +1083,7 @@ async function offerRenderLimits({
     if (!supportsForm) {
       return askInChat();
     }
-    const form = {
+    const form = limitChoices(current)?.form ?? {
       mode: "form",
       message: question + " Select “Open render limits” to confirm.",
       requestedSchema: {
@@ -1070,10 +1114,21 @@ async function offerRenderLimits({
   if (!client.answerLimits(version, failureId, "form", id)) {
     throw new EditorError(expired);
   }
-  if (answer?.action !== "accept" || answer.content?.open !== true) {
+  if (answer?.action !== "accept") {
     return toolResult({ status: "cancelled" });
   }
-  return openSettings();
+  const current = await readFailure();
+  if (!current) {
+    return toolResult({ status: "review_changed" });
+  }
+  const offer = limitChoices(current);
+  if (offer && answer.content?.choice === offer.label) {
+    return recover(offer.increase);
+  }
+  if (offer ? answer.content?.choice === "Custom limits" : answer.content?.open === true) {
+    return recover();
+  }
+  return toolResult({ status: "cancelled" });
 }
 
 async function reviewBatch({

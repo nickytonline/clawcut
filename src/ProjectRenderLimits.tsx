@@ -8,23 +8,59 @@ import type { z } from "zod";
 import {
   defaultLimits,
   fileMaxMiB,
+  filePresets,
   memoryMaxMiB,
   renderLimits,
   renderSettings,
 } from "./render-limits";
-import type { RenderLimits } from "./render-limits";
+import type { FileIncrease, RenderLimits } from "./render-limits";
 
-const presets = [64, 128, 256, 512, 1024, 2048];
 const memorySizes = [256, 512, 1024, 2048, 4096, 8192];
 const size = (value: number) => (value % 1024 === 0 ? value / 1024 + " GiB" : value + " MiB");
 
 export type LimitFormGuard = { canLeave: () => boolean };
 
-export function AdjustRenderLimits({ open }: { open: () => void }) {
+function settingsQuery(id: string) {
+  return {
+    queryKey: ["renderLimits", id],
+    queryFn: async () => renderSettings.parse(await window.desktop.invoke("renderLimits", { id })),
+    retry: false,
+    gcTime: 0,
+  };
+}
+
+export function AdjustRenderLimits({
+  id,
+  open,
+  increase,
+  retry,
+}: {
+  id: string;
+  open: () => void;
+  increase?: FileIncrease;
+  retry: (increase: FileIncrease) => void;
+}) {
+  const { data } = useQuery({ ...settingsQuery(id), enabled: !!increase });
+  const offer =
+    increase && data?.limits.fileMiB === increase.fromMiB && data.limits.memoryMiB >= increase.toMiB
+      ? increase
+      : undefined;
   return (
-    <button className="soft" type="button" aria-haspopup="dialog" onClick={open}>
-      <Settings aria-hidden="true" /> Adjust render limits
-    </button>
+    <div className="flex flex-wrap items-center gap-2">
+      {offer && (
+        <>
+          <span className="w-full text-xs">
+            Saves the new limit for this project on this device.
+          </span>
+          <button className="primary" type="button" onClick={() => retry(offer)}>
+            Increase to {size(offer.toMiB)} and retry
+          </button>
+        </>
+      )}
+      <button className="soft" type="button" aria-haspopup="dialog" onClick={open}>
+        <Settings aria-hidden="true" /> {offer ? "Custom limits" : "Adjust render limits"}
+      </button>
+    </div>
   );
 }
 
@@ -38,12 +74,7 @@ export function ProjectRenderLimits({
   guard?: Ref<LimitFormGuard>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const settings = useQuery({
-    queryKey: ["renderLimits", id],
-    queryFn: async () => renderSettings.parse(await window.desktop.invoke("renderLimits", { id })),
-    retry: false,
-    gcTime: 0,
-  });
+  const settings = useQuery(settingsQuery(id));
   const current = settings.data?.limits;
   useEffect(() => {
     if (defaultOpen && !settings.isPending) {
@@ -168,7 +199,7 @@ function LimitsForm({
             aria-label="Temporary file presets"
             className="my-2 flex flex-wrap gap-1.5"
           >
-            {presets.map((value) => (
+            {filePresets.map((value) => (
               <button
                 type="button"
                 key={value}

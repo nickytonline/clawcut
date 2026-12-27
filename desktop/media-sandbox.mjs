@@ -7,7 +7,13 @@ import { promisify } from "node:util";
 import { assign, createActor, createMachine, fromPromise, toPromise } from "xstate";
 import { z } from "zod";
 import { mediaImage, openShellEndpoint } from "./openshell-config.mjs";
-import { fileMaxMiB, renderDefaults, renderLimits, memoryMaxMiB } from "../out/render-limits.js";
+import {
+  fileMaxMiB,
+  nextFileLimit,
+  renderDefaults,
+  renderLimits,
+  memoryMaxMiB,
+} from "../out/render-limits.js";
 
 const execute = promisify(execFile);
 const policy = path.join(import.meta.dirname, "media-sandbox/policy.yaml");
@@ -57,6 +63,7 @@ export const effective = z.object({
       read_only: z.array(
         z.enum([
           "/usr",
+          "/clip.z",
           "/etc",
           "/dev/urandom",
           "/lib",
@@ -72,7 +79,7 @@ export const effective = z.object({
           ].map((name) => "/sys/fs/cgroup/" + name),
         ]),
       ),
-      read_write: z.array(z.enum(["/sandbox", "/dev/null", "/tmp", "/clip.z"])),
+      read_write: z.array(z.enum(["/sandbox", "/dev/null", "/tmp"])),
     }),
   }),
 });
@@ -179,11 +186,12 @@ export const renderJob = createMachine(
   { delays: { deadline: ({ context }) => context.seconds * 1000 } },
 );
 
-class RenderLimitError extends Error {
-  constructor(message, resource = "fixed", limitMiB) {
+export class RenderLimitError extends Error {
+  constructor(message, resource = "fixed", limitMiB, nextFileMiB) {
     super(message);
     this.resource = resource;
     this.limitMiB = limitMiB;
+    this.nextFileMiB = nextFileMiB;
   }
 }
 
@@ -193,12 +201,19 @@ export function renderLimitReply(error) {
   if (!(error instanceof RenderLimitError)) {
     throw error;
   }
-  return { renderLimit: error.resource, message: error.message, limitMiB: error.limitMiB };
+  return {
+    renderLimit: error.resource,
+    message: error.message,
+    limitMiB: error.limitMiB,
+    nextFileMiB: error.nextFileMiB,
+  };
 }
 
-function memoryFailure(ambiguous, { memoryMiB, maxMemoryMiB }) {
+function memoryFailure(ambiguous, { memoryMiB, maxMemoryMiB }, storage = false) {
   const reason = ambiguous ? "memory or CPU time" : "memory";
-  const lead = "The render hit its " + reason + " limit. ";
+  const lead = storage
+    ? "Temporary files and the renderer together hit the memory limit. "
+    : "The render hit its " + reason + " limit. ";
   if (memoryMiB >= maxMemoryMiB) {
     const source = maxMemoryMiB < memoryMaxMiB ? "launch" : "project";
     return new RenderLimitError(
@@ -223,10 +238,10 @@ function memoryFailure(ambiguous, { memoryMiB, maxMemoryMiB }) {
   );
 }
 
-function fileFailure({ fileBytes, reduced, memoryMiB, maxMemoryMiB }) {
+function fileFailure({ fileBytes, reduced, storageBytes, memoryMiB, maxMemoryMiB }) {
   const fileMiB = fileBytes / 1024 ** 2;
-  const lead = "The render hit its temporary storage or file size limit. ";
-  if (reduced) {
+  const lead = "The render hit its temporary file size limit. ";
+  if (reduced || storageBytes <= fileBytes) {
     return new RenderLimitError(
       lead +
         "Docker or your system limited files to " +
@@ -254,6 +269,7 @@ function fileFailure({ fileBytes, reduced, memoryMiB, maxMemoryMiB }) {
       "Docker’s shared memory may also limit file size.",
     "file",
     fileMiB,
+    nextFileLimit(fileMiB, Math.min(memoryMiB, storageBytes / 1024 ** 2)),
   );
 }
 
@@ -261,12 +277,21 @@ function fileFailure({ fileBytes, reduced, memoryMiB, maxMemoryMiB }) {
 // of status codes to local strings. Never send diagnostics to the provider.
 export function limitError(code, verified) {
   const limits = {
+    storageBytes: fileMaxMiB * 1024 ** 2,
     fileBytes: renderDefaults.fileMiB * 1024 ** 2,
     memoryMiB: renderDefaults.memoryMiB,
     maxMemoryMiB: memoryMaxMiB,
     ...verified,
   };
-  if (code === 73) {
+  if (code === 75) {
+    return new RenderLimitError(
+      "The sandbox ran out of shared temporary storage. Try a simpler scene or check Docker’s shared memory.",
+    );
+  }
+  if (code === 76) {
+    return memoryFailure(false, limits, true);
+  }
+  if (code === 73 || code === 153) {
     return fileFailure(limits);
   }
   if (code === 71 || code === 137) {
@@ -348,7 +373,7 @@ export async function constrainWorkload(name, sandbox, memory, docker) {
   const existing = z.int().nullable().parse(JSON.parse(current.stdout));
   const cap = existing > 0 ? Math.min(existing, pids) : pids;
   await docker("update", "--memory-swap", String(memory), "--pids-limit", String(cap), container);
-  return id;
+  return { id, container };
 }
 
 export async function removeSandbox(remove, remaining, verified) {
@@ -468,7 +493,9 @@ export async function withOfflineSandbox(
       [...command, "probe", String(fileBytes), String(memory), String(pids)],
       options,
     );
-    const effectiveBytes = z.coerce.number().int().min(1).max(fileBytes).parse(probe.stdout.trim());
+    const [effectiveBytes, storageBytes] = z
+      .tuple([z.coerce.number().int().min(1).max(fileBytes), z.coerce.number().int().positive()])
+      .parse(probe.stdout.trim().split(/\s+/));
     const reduced = effectiveBytes < fileBytes;
     log?.record(
       "Broker",
@@ -482,7 +509,7 @@ export async function withOfflineSandbox(
       { sandbox: name },
       reduced ? "warn" : "info",
     );
-    const verified = { fileBytes: effectiveBytes, reduced, memoryMiB, maxMemoryMiB };
+    const verified = { fileBytes: effectiveBytes, storageBytes, reduced, memoryMiB, maxMemoryMiB };
     onVerified?.(verified);
     return verified;
   }
@@ -490,7 +517,21 @@ export async function withOfflineSandbox(
     input: {
       seconds,
       prepare,
-      transfer: (signal) => transfer(command, { ...base, signal, killSignal: "SIGKILL" }),
+      transfer: (signal) =>
+        transfer(signal, async (file, bytes) => {
+          // No container command or host mount. Only copy the broker's bounded
+          // compressed RGB file into the workload verified during preparation.
+          z.int()
+            .positive()
+            .max(1024 ** 3)
+            .parse(bytes);
+          await execute(docker, ["cp", file, workload.container + ":/clip.z"], {
+            ...base,
+            env: dockerEnv,
+            signal,
+            killSignal: "SIGKILL",
+          });
+        }),
       render: (signal, verified) =>
         render(command, { ...base, signal, killSignal: "SIGKILL" }, verified),
       async cleanup() {
@@ -499,7 +540,7 @@ export async function withOfflineSandbox(
         }
         try {
           const options = { ...base, timeout: 5000, killSignal: "SIGKILL" };
-          const label = workload ? "sandbox-id=" + workload : "sandbox-name=" + name;
+          const label = workload ? "sandbox-id=" + workload.id : "sandbox-name=" + name;
           await removeSandbox(
             () => execute(cli, [...args, "sandbox", "delete", name], options),
             () =>

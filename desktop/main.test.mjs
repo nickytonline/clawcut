@@ -1898,7 +1898,16 @@ it("stores render limits on this device, isolates copies and removes project ove
     await expect(save(id, null)).rejects.toThrow();
     const file = path.join(dir, "userData", "settings.json");
     const settings = JSON.parse(await fs.readFile(file, "utf8"));
-    settings.projectRenders["0".repeat(64)] = { fileMiB: 1024, memoryMiB: 256 };
+    expect(settings).not.toHaveProperty("projectRenders");
+    const policy = path.join(dir, "userData", "render-limits.json");
+    const map = JSON.parse(await fs.readFile(policy, "utf8"));
+    // Simulate upgrade from the preview build, then a settings rewrite on rollback.
+    settings.projectRenders = { ...map, ["0".repeat(64)]: { fileMiB: 1024, memoryMiB: 256 } };
+    await fs.unlink(policy);
+    await fs.writeFile(file, JSON.stringify(settings));
+    expect((await read(await open(original))).limits).toEqual(limits);
+    expect(JSON.parse(await fs.readFile(policy, "utf8"))).toEqual(map);
+    delete settings.projectRenders;
     await fs.writeFile(file, JSON.stringify(settings));
     const reopened = await open(original);
     expect((await read(reopened)).limits).toEqual(limits);
@@ -2459,13 +2468,34 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     expect(await request("previewClipEdit", external)).toEqual({
       renderLimit: "file",
       limitMiB: 256,
+      nextFileMiB: 512,
       message: expect.stringContaining("256 MiB per file"),
     });
     await expect(request("addAnimation", external)).rejects.toThrow("expired");
+    const retry = { ...external, increase: { fromMiB: 256, toMiB: 512 } };
+    await expect(
+      request("previewClipEdit", { ...external, increase: { fromMiB: 256, toMiB: 1024 } }),
+    ).rejects.toThrow();
+    render.mockRejectedValueOnce(limitError(73, { fileBytes: 512 * 1024 ** 2 }));
+    expect(await request("previewClipEdit", retry)).toMatchObject({
+      renderLimit: "file",
+      limitMiB: 512,
+      nextFileMiB: 1024,
+    });
+    expect(render.mock.calls.at(-1)[7].overrides).toEqual({ ...limits, fileMiB: 512 });
+    expect(await request("previewClipEdit", retry)).toMatchObject({
+      renderLimit: "fixed",
+      message: expect.stringContaining("limits changed"),
+    });
+    expect((await shell.request(shell.event, "renderLimits", { id })).limits).toEqual({
+      ...limits,
+      fileMiB: 512,
+    });
     render.mockRejectedValueOnce(limitError(71));
     shell.ask.mockResolvedValueOnce({ videoEdit: { script: "def edit(image,i): return image" } });
     expect(
       await request("ask", {
+        increase: { fromMiB: 512, toMiB: 1024 },
         question,
         selected: "c1",
         at: 0,
@@ -2474,6 +2504,7 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
         prompt: context(p, question, 0, "c1"),
       }),
     ).toMatchObject({ renderLimit: "memory" });
+    expect(render.mock.calls.at(-1)[7].overrides).toEqual({ ...limits, fileMiB: 1024 });
   } finally {
     render.mockRestore();
     vi.unstubAllEnvs();

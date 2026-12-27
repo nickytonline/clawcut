@@ -148,7 +148,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
 | `propose_composition` | Propose original scenes with optional embedded audio. A person starts the offline render and reviews the assembled video before applying it. |
 | `propose_clip_edit` | Propose a custom offline transformation of one clip. The person reviews the program and the result. |
-| `open_render_limits` | Ask to open [render limits](#retry-a-preview-after-a-render-limit) for a failed preview. Pass the current `revision` and `renderLimit.id` as `failureId`. |
+| `open_render_limits` | Offer a [file limit increase or custom limits](#retry-a-preview-after-a-render-limit) for a failed preview. Pass the current `revision` and `renderLimit.id` as `failureId`. |
 | `propose_skill` | Replay a shared recipe against one clip after checking the current URI, digest and revision. |
 | `export_video` | Export the current cut, including unsaved changes. See [Export a video](#export-a-video) for destinations, defaults and optional files. |
 | `set_theme` | Send `theme` as `light` (default), `dark` or `system` with the current revision. Changes the shared Appearance preference in Global settings and Project Settings for all projects on this device. Returns `pending_review` or `applied`. The cut, undo history and exports stay unchanged. |
@@ -330,10 +330,11 @@ The response is `pending_review`, even in direct mode. The editor shows the desc
 Both kinds of preview use the project's [offline render limits](animation.md#render-limits). The initial tool call returns before rendering starts. If a preview fails, the person can choose **Adjust render limits** in the review when a project setting could help. If Docker or the system enforces a lower limit, keep the review open while correcting it and choose **Retry preview** to run the same proposal again.
 
 1. Read `get_editor_state` again. If `renderLimit.adjustable` is false, the limit is fixed. Follow the explanation in Clawcut. There is no settings action or failure ID. An adjustable failure includes an `id`, a `resource` and the limit in MiB when known. A `file` or `memory` failure may benefit from a higher limit. For `memoryOrCpu`, more memory may help, but CPU time is fixed. For `dockerMemory`, lower the requested memory.
-2. When `renderLimit.adjustable` is true, call `open_render_limits` with the current `revision` and `renderLimit.id` as `failureId`. Clawcut names the project and asks whether to open Project Settings. In a form, select **Open render limits** and confirm. An unchecked box leaves settings closed. If the client lacks forms, ask the returned `needs_confirmation` question in chat. Only after a yes, read again and repeat with `confirmedInChat: true` if the failure ID still matches. Answer on the same connection within five minutes. Stop on `cancelled` or `review_changed`.
-3. On `dispatched`, relay `nextStep` to the person. Choose **Save limits**, close Project Settings and select **Retry preview**. The proposal stays open. The client cannot change limits, retry or approve the preview.
+2. When `renderLimit.adjustable` is true, call `open_render_limits` with the current `revision` and `renderLimit.id` as `failureId`. If `nextFileMiB` is available, the form offers **Increase to 128 MiB and retry** (or the next usable preset) and **Custom limits**. The first choice saves that per-file limit for this project on this device and retries the same proposal once. Other adjustable failures offer **Open render limits**. Each new failure needs a fresh decision.
+3. If the client lacks forms, ask the returned `needs_confirmation` question in chat. Only after a yes, read again and repeat with `confirmedInChat: true` if the failure ID still matches. This opens settings only. Answer on the same connection within five minutes. Stop on `cancelled` or `review_changed`.
+4. Relay `nextStep`. On `retrying`, review the result in Clawcut. On `dispatched`, choose **Save limits**, close Project Settings and select **Retry preview**. The client cannot supply its own limit or approve the preview.
 
-<img src="images/mcp-render-limit.webp" width="425" alt="MCP sequence review shows a file size error, Adjust render limits and Retry preview.">
+<img src="images/mcp-render-limit.webp" width="425" alt="MCP sequence review shows a file size error, Increase to 128 MiB and retry, and Custom limits.">
 
 ### Import without the file picker
 

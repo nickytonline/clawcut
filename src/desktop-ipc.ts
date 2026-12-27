@@ -27,7 +27,12 @@ import type {
   Report,
 } from "./model";
 import type { Skill, SkillDraft } from "./skills";
-import type { renderChange, RenderLimitFailure, renderSettings } from "./render-limits";
+import type {
+  FileIncrease,
+  renderChange,
+  RenderLimitFailure,
+  renderSettings,
+} from "./render-limits";
 
 type Command<Input, Result> = { input: Input; result: Result };
 type Session = { id: string };
@@ -57,6 +62,7 @@ export type SkillChange =
 
 type Ask = Request &
   Cut & {
+    increase?: FileIncrease;
     chatId: string;
     revision: string;
     question: string;
@@ -186,11 +192,12 @@ export type DesktopCommands = {
   addAnimation: Command<Request & Cut & { replace?: boolean }, Project | Asset>;
 
   previewClipEdit: Command<
-    Request & Cut & { edit: z.infer<typeof proposeClipEdit>["arguments"] },
+    Request & Cut & { increase?: FileIncrease; edit: z.infer<typeof proposeClipEdit>["arguments"] },
     true | RenderLimitFailure
   >;
   previewComposition: Command<
-    Request & Cut & { edit: z.infer<typeof proposeComposition>["arguments"] },
+    Request &
+      Cut & { increase?: FileIncrease; edit: z.infer<typeof proposeComposition>["arguments"] },
     CompositionPreview | RenderLimitFailure
   >;
   dismissClipEdit: Command<Request, void>;
