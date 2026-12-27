@@ -2006,6 +2006,12 @@ it("opens the project's render limits from a failed request and preserves the dr
       "Increase to 128 MiB and retry",
     );
     expect(el.querySelector(".agent .error")?.textContent).toContain("Custom limits");
+    // Stepping away invalidates the offer even with Timeline context closed.
+    await act(async () => dispatch("forward"));
+    expect(el.querySelector(".agent .error .primary")).toBeNull();
+    expect(ask).toHaveBeenCalledTimes(2);
+    await act(async () => dispatch("back"));
+    await settle();
     await click(".agent .error .primary");
     await settle();
     expect(invoke).toHaveBeenCalledWith(

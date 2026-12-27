@@ -381,14 +381,25 @@ type RetryContext = Pick<
   Exclude<(typeof retryFields)[number], "id" | "chatId"> | "batch"
 > & { id?: string; chatId?: string };
 
-function retryOffer(
+function useRetryOffer(
+  clock: Playhead,
   problem: string | RenderLimitFailure,
   previous: SentQuestion | undefined,
   current: RetryContext,
   waiting: boolean,
   directSend: boolean,
 ) {
-  if (typeof problem === "string" || !previous || waiting || (current.remote && !directSend)) {
+  // During playback the prompt normally follows the clock only while inspected.
+  // Subscribe to crossing the failed frame, without re-rendering on every tick.
+  const failedFrame = typeof problem !== "string" && problem.nextFileMiB ? previous?.at : undefined;
+  const onFailedFrame = useStore(clock, (frame) => frame === failedFrame);
+  if (
+    !onFailedFrame ||
+    typeof problem === "string" ||
+    !previous ||
+    waiting ||
+    (current.remote && !directSend)
+  ) {
     return;
   }
   if (!retryFields.every((key) => previous[key] === current[key])) {
@@ -541,7 +552,8 @@ export function useAgentChat(panel: AgentProps) {
     batch,
     referenceId,
   };
-  const increase = retryOffer(
+  const increase = useRetryOffer(
+    clock,
     problem,
     session.sentQuestion,
     { ...draft, id, chatId: activeChat, at, prompt },
@@ -578,6 +590,9 @@ export function useAgentChat(panel: AgentProps) {
       return;
     }
     const requestFrame = clock.getState();
+    if (approved && requestFrame !== at) {
+      return;
+    }
     notify({ type: "SENT" });
     setError("");
     // The previous proposal stays in history as unapplied. Only the new

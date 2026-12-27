@@ -387,7 +387,8 @@ for i in range(18):
     ],
     [
       "FFmpeg file",
-      `import subprocess
+      `import subprocess, resource
+assert resource.getrlimit(resource.RLIMIT_FSIZE)[1] == 16 * 1024**2
 # Limit decoder, filter and encoder threads independently of the VM CPU count.
 subprocess.run(["ffmpeg", "-v", "error", "-cpucount", "1", "-filter_threads", "1",
                 "-threads", "1", "-f", "lavfi", "-i", "color=size=1280x720",
@@ -438,17 +439,29 @@ def frame(t): return source`,
           job,
           AbortSignal.any([controller.signal, test.signal]),
           log,
+          undefined,
+          // Leave room on the smallest supported (64 MiB) tmpfs so FFmpeg
+          // encounters the per-file cap before shared storage fills.
+          label === "FFmpeg file" ? { overrides: { fileMiB: 16 } } : undefined,
         ),
         message,
       );
       assert.ok(name, "expected the disposable sandbox identity");
       assert.deepEqual(cleanupFailures, [], "cleanup was confirmed");
-      const remaining = execFileSync(
-        "docker",
-        ["ps", "--all", "--quiet", "--filter", "label=openshell.ai/sandbox-name=" + name],
-        { encoding: "utf8" },
-      );
-      assert.equal(remaining.trim(), "", "workload and supervisor removed");
+      const checkRemoved = () => {
+        const remaining = execFileSync(
+          "docker",
+          ["ps", "--all", "--quiet", "--filter", "label=openshell.ai/sandbox-name=" + name],
+          { encoding: "utf8" },
+        );
+        assert.equal(remaining.trim(), "", "workload and supervisor removed");
+      };
+      checkRemoved();
+      if (label === "cancel creation") {
+        // Recheck after the following timeout case has given a late creation
+        // at least five more seconds to appear on the gateway.
+        t.after(checkRemoved);
+      }
       assert.deepEqual(await fs.readdir(scratch), [], "no partial host frames");
     });
   }
