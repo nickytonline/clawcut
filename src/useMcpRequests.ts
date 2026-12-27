@@ -1,5 +1,6 @@
 import { currentAppearance, setAppearance } from "./appearance";
 import type { RefObject } from "react";
+import type { renderSettings } from "./render-limits";
 import type { CutControls } from "./editor-tools";
 import type { VideoFormat } from "./video-export";
 import type { Playhead } from "./TimelinePreview";
@@ -21,6 +22,7 @@ export type McpEditor = {
   selected?: string;
   cutControls?: RefObject<CutControls | null>;
   reviewCuts?: (clipId: string, prepared?: PauseReview) => void;
+  openRenderLimits: () => void;
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
@@ -53,6 +55,24 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
   } = editor;
   const { send } = actor;
   const client = useQueryClient();
+
+  function currentLimit() {
+    const { limit, pending } = actor.getSnapshot().context;
+    if (busy || pending?.revision !== revision) {
+      return;
+    }
+    // A custom save supersedes the shortcut even if the timeline hasn't moved.
+    if (limit?.adjustable && limit.nextFileMiB) {
+      const saved = client.getQueryData<z.infer<typeof renderSettings>>(["renderLimits", session]);
+      if (
+        saved &&
+        (saved.limits.fileMiB !== limit.limitMiB || saved.limits.memoryMiB < limit.nextFileMiB)
+      ) {
+        return;
+      }
+    }
+    return limit;
+  }
 
   function dismiss() {
     const state = actor.getSnapshot();
@@ -170,6 +190,7 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
       at: clock.getState(),
       selected,
       cutReview: editor.cutControls?.current?.status,
+      renderLimit: currentLimit(),
       direct: actor.getSnapshot().context.mode !== "review",
       unsaved,
       theme: currentAppearance(),
@@ -179,6 +200,26 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
     }),
     dispatch(call, request, respond) {
       const current = actor.getSnapshot();
+      if (call.name === "open_render_limits") {
+        const limit = currentLimit();
+        if (!limit?.adjustable || limit.id !== call.arguments.failureId) {
+          respond({ status: "review_changed" });
+          return;
+        }
+        if (call.increase) {
+          const event = { type: "INCREASE", project, increase: call.increase } as const;
+          if (!current.can(event)) {
+            respond({ status: "review_changed" });
+            return;
+          }
+          send(event);
+          respond({ status: "retrying" });
+          return;
+        }
+        editor.openRenderLimits();
+        respond({ status: "dispatched" });
+        return;
+      }
       if (!current.matches("idle")) {
         respond({ error: "busy" });
         return;

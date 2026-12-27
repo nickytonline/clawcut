@@ -49,6 +49,7 @@ it("rejects a completed MCP extraction if the editor revision changed while it r
         clock,
         unsaved: false,
         preferredResolution: "4K",
+        openRenderLimits: vi.fn(),
         run: vi.fn(),
         exportVideo: vi.fn(),
         switchByPath: vi.fn(),

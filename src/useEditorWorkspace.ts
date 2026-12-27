@@ -1,3 +1,4 @@
+import { fileOperations, isFileAction } from "./project-files";
 import { useTranscript } from "./Transcript";
 import { useState, useCallback, useMemo, useRef } from "react";
 import { createStore, useStore } from "zustand";
@@ -12,6 +13,7 @@ import {
   split,
 } from "./model";
 import type { CutControls } from "./editor-tools";
+import type { LimitFormGuard } from "./ProjectRenderLimits";
 import type { Project, EditorAction, PauseReview } from "./model";
 import { useSidebar } from "./components/ui/sidebar";
 import type { NoteSelection } from "./Library";
@@ -166,6 +168,7 @@ export function useEditorWorkspace() {
   const [id, setId] = useState<string>();
   const mcp = useMcpSetup();
   const cutControls = useRef<CutControls | null>(null);
+  const limitGuard = useRef<LimitFormGuard>(null);
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<string | undefined>("c0");
@@ -199,6 +202,14 @@ export function useEditorWorkspace() {
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
   function show(name: string, target?: string, prepared?: PauseReview) {
+    if (
+      name !== "projectSettings" &&
+      name !== "renderLimits" &&
+      limitGuard.current &&
+      !limitGuard.current.canLeave()
+    ) {
+      return;
+    }
     if (name === "export") {
       sendDialog({ type: "CLOSE" });
       sendExport({ type: "CONFIGURE" });
@@ -390,6 +401,12 @@ export function useEditorWorkspace() {
         fail("Show the original or apply the proposed edit first.");
         return;
       }
+      if (limitGuard.current && isFileAction(action) && fileOperations[action] === "OPEN") {
+        if (!limitGuard.current.canLeave()) {
+          return;
+        }
+        sendDialog({ type: "CLOSE" });
+      }
       stop();
       if (handleFileCommand(action, picked)) {
         return;
@@ -489,6 +506,7 @@ export function useEditorWorkspace() {
     lastScan: lastScan.data,
     pauseSuggestions: pending?.cuts ?? lastScan.data,
     cutControls,
+    limitGuard,
     preparedCuts: openDialog?.type === "CUTS" ? openDialog.prepared : undefined,
     clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,
     show,

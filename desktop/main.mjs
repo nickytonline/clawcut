@@ -78,6 +78,14 @@ import {
 } from "./site-access.mjs";
 import { siteList, siteOrigin, permissionWarning } from "../out/sites.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
+import { RenderLimitError, projectLimits, renderLimitReply } from "./media-sandbox.mjs";
+import {
+  fileIncrease,
+  suggestedIncrease,
+  renderChange,
+  renderOverrides,
+  defaultLimits,
+} from "../out/render-limits.js";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
@@ -184,6 +192,7 @@ async function showLogDirectory() {
 const defaultProjectsDirectory = () => path.join(app.getPath("documents"), "Clawcut");
 const defaultGlobalAssetsDirectory = () => path.join(defaultProjectsDirectory(), "global-assets");
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
+const limitsFile = () => path.join(app.getPath("userData"), "render-limits.json");
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "cut",
@@ -317,7 +326,10 @@ async function activate(next, expected, request) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   next.accessKey = (await projectIdentity(next.root)).key;
-  next.access = await withSettings((settings) => accessFor(settings, next.accessKey));
+  next.access = await withSettings(async (settings) => {
+    next.renderOverrides = (await readProjectRenders(settings))[next.accessKey];
+    return accessFor(settings, next.accessKey);
+  });
   checkSwitch(expected);
   retire(next, request);
   next.playback = createPlayback(next.root);
@@ -410,6 +422,7 @@ async function readSettings() {
         .parse(settings.exportResolution),
       mcpAlways: settings.mcpAlways === true,
       transcriptPermissions: permissions.safeParse(settings.transcriptPermissions).data,
+      projectRenders: settings.projectRenders,
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
       logLevel: logLevel.safeParse(settings.logLevel).data,
     };
@@ -437,11 +450,42 @@ function withSettings(operation) {
   );
   return pending;
 }
-async function writeSettings(settings) {
-  await fs.mkdir(path.dirname(settingsFile()), { recursive: true });
-  const temp = settingsFile() + "." + randomUUID() + ".tmp";
+// Older versions rewrite settings.json with known keys only. Migrate the
+// preview builds' map once and keep project limits independent on rollback.
+async function readProjectRenders(settings) {
+  let values;
+  let migrate = false;
+  try {
+    values = JSON.parse(await fs.readFile(limitsFile(), "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+    values = settings.projectRenders;
+    migrate = values !== undefined;
+  }
+  const projects = Object.fromEntries(
+    Object.entries(values ?? {}).filter(
+      ([key, value]) => /^[0-9a-f]{64}$/.test(key) && renderOverrides.safeParse(value).success,
+    ),
+  );
+  if (migrate) {
+    await writeDeviceFile(limitsFile(), projects);
+  }
+  return projects;
+}
+
+async function writeSettings({ projectRenders, ...settings }) {
+  if (projectRenders !== undefined) {
+    await readProjectRenders({ projectRenders });
+  }
+  await writeDeviceFile(settingsFile(), settings);
+}
+async function writeDeviceFile(file, settings) {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temp = file + "." + randomUUID() + ".tmp";
   await fs.writeFile(temp, JSON.stringify(settings, null, 2) + "\n", { flag: "wx" });
-  await fs.rename(temp, settingsFile());
+  await fs.rename(temp, file);
 }
 function runMediaCommand(args) {
   return new Promise((resolve, reject) => {
@@ -703,6 +747,91 @@ async function confirmSites(s, userData, input) {
   await confirm(0);
   return next;
 }
+function renderBudget(s) {
+  return {
+    overrides: s.renderOverrides,
+    onVerified: ({ fileBytes, reduced }) => {
+      s.reducedFileMiB = reduced ? fileBytes / 1024 ** 2 : undefined;
+    },
+  };
+}
+async function saveRenderLimits(s, data) {
+  const { limits } = renderChange.parse(data);
+  const { maxMemoryMiB } = projectLimits();
+  if (limits && limits.memoryMiB > maxMemoryMiB) {
+    throw Error("The selected memory exceeds the launch limit.");
+  }
+  const jobs = sessionJobs(s);
+  if (!jobs.begin("SAVE_LIMITS")) {
+    throw Error("Wait for the current request to finish before changing render limits.");
+  }
+  try {
+    return await updateRenderLimits(s, () => limits);
+  } finally {
+    jobs.send({ type: "LIMITS_SETTLED" });
+  }
+}
+
+// Run in the requesting job. A stale retry must never overwrite a custom limit.
+function approvedIncrease(input, offer) {
+  if (input === undefined) {
+    return;
+  }
+  const increase = fileIncrease.parse(input);
+  if (increase.fromMiB !== offer?.fromMiB || increase.toMiB !== offer.toMiB) {
+    throw Error("Render limits changed. Retry with the current settings.");
+  }
+  return increase;
+}
+
+async function increaseForRetry(s, increase, signal) {
+  await updateRenderLimits(s, (current) => {
+    signal.throwIfAborted();
+    if (current.fileMiB !== increase.fromMiB || increase.toMiB > current.memoryMiB) {
+      throw new RenderLimitError("Render limits changed. Retry with the current settings.");
+    }
+    return { ...current, fileMiB: increase.toMiB };
+  });
+  signal.throwIfAborted();
+  if (s !== session) {
+    throw Error("Project changed.");
+  }
+}
+
+function updateRenderLimits(s, change) {
+  return withSettings(async (settings) => {
+    const projects = await readProjectRenders(settings);
+    if (s !== session) {
+      throw Error("Project changed.");
+    }
+    const defaults = defaultLimits(projectLimits().maxMemoryMiB);
+    // Editing one field under a temporary launch cap must not overwrite
+    // the uncapped project preference for the other field.
+    const stored = projects[s.accessKey];
+    const current = projectLimits(stored).limits;
+    const limits = change(current);
+    const overrides = {};
+    if (limits) {
+      for (const key of ["fileMiB", "memoryMiB"]) {
+        if (limits[key] === current[key] && stored?.[key] !== undefined) {
+          overrides[key] = stored[key];
+        } else if (limits[key] !== defaults[key]) {
+          overrides[key] = limits[key];
+        }
+      }
+      renderOverrides.parse(overrides);
+    }
+    if (Object.keys(overrides).length) {
+      projects[s.accessKey] = overrides;
+    } else {
+      delete projects[s.accessKey];
+    }
+    await writeDeviceFile(limitsFile(), projects);
+    s.renderOverrides = overrides;
+    return { ...projectLimits(overrides), reducedFileMiB: s.reducedFileMiB };
+  });
+}
+
 async function agentSettings(s) {
   const sessionGrants = networkGrants(s).rules;
   const sites = (await savedSites(s, app.getPath("userData"))).map((site) => site.origin);
@@ -791,6 +920,7 @@ async function renderPicture(s, p, request, video, still, program, signal, log) 
     signal,
     log,
     video ? { ...video, audio: p.assets.find((a) => a.id === video.asset)?.audio } : undefined,
+    renderBudget(s),
   );
 
   return {
@@ -1763,6 +1893,10 @@ async function request(event, action, data) {
         sessionJobs(s).send({ type: "SKILLS_DONE" });
       }
     }
+    case "renderLimits":
+      return { ...projectLimits(s.renderOverrides), reducedFileMiB: s.reducedFileMiB };
+    case "setRenderLimits":
+      return saveRenderLimits(s, data);
     case "projectSettings":
       return agentSettings(s);
     case "decideSite":
@@ -2004,6 +2138,12 @@ async function request(event, action, data) {
     const { clipId, script } = composing ? {} : proposeClipEdit.shape.arguments.parse(data.edit);
     const request = z.uuid().parse(data.request);
     const clip = compile(p).clips.find((c) => c.id === clipId);
+    const previous = sessionJobs(s).previewOffer;
+    const increase = approvedIncrease(
+      data.increase,
+      previous?.request === request ? previous : undefined,
+    );
+    let offer;
     const controller = new AbortController();
     if (
       (!composing && (!clip || !["image", "video"].includes(clip.kind) || clip.frames > 300)) ||
@@ -2013,6 +2153,9 @@ async function request(event, action, data) {
     }
     s.mcpPreview = undefined;
     try {
+      if (increase) {
+        await increaseForRetry(s, increase, controller.signal);
+      }
       const result = composing
         ? await renderComposition(
             await resolveOpenShell(s.root),
@@ -2022,7 +2165,7 @@ async function request(event, action, data) {
             controller.signal,
             s.log,
             worker,
-            { resolveAsset: (asset) => inside(s.root, asset.path) },
+            { resolveAsset: (asset) => inside(s.root, asset.path), limits: renderBudget(s) },
           )
         : await renderPicture(s, p, request, clip, undefined, { script }, controller.signal, s.log);
       controller.signal.throwIfAborted();
@@ -2031,8 +2174,16 @@ async function request(event, action, data) {
       }
       s.mcpPreview = result;
       return composing ? result.preview : true;
+    } catch (error) {
+      controller.signal.throwIfAborted();
+      const failure = renderLimitReply(error);
+      const suggestion = suggestedIncrease(failure.renderLimit, failure);
+      if (suggestion) {
+        offer = { ...suggestion, request };
+      }
+      return failure;
     } finally {
-      sessionJobs(s).send({ type: "RENDERED" });
+      sessionJobs(s).send({ type: "RENDERED", offer });
     }
   }
   if (action === "compareClip") {
@@ -2130,6 +2281,8 @@ async function request(event, action, data) {
     const providerLabel = providerName(remote);
     // Register before the first await so Stop also covers request preparation.
     const jobs = sessionJobs(s);
+    const increase = approvedIncrease(data.increase, jobs.agentOffer);
+    let offer;
     if (!jobs.begin("ASK", { request, controller, remote, label: providerLabel + " · " + model })) {
       if (jobs.rendering) {
         throw Error("Finish the current clip preview first.");
@@ -2158,6 +2311,9 @@ async function request(event, action, data) {
       const requestPrompt = z.string().max(100_000).parse(data.prompt);
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
+      }
+      if (increase) {
+        await increaseForRetry(s, increase, controller.signal);
       }
       const recipient = provider ?? "local";
       async function locate(search) {
@@ -2360,6 +2516,7 @@ async function request(event, action, data) {
       let jobStarted, image;
       const options = {
         log,
+        renderOverrides: s.renderOverrides,
         webDeclined: webCall?.name === "choose_web_tool" && !research,
         networkRequest: (url, method, fetch) =>
           web(
@@ -2547,6 +2704,7 @@ async function request(event, action, data) {
             log,
             worker,
             {
+              limits: renderBudget(s),
               progress: (scene, count) =>
                 status("Step · Rendering scene " + scene + " of " + count),
               resolveAsset: (asset) => inside(s.root, asset.path),
@@ -2603,6 +2761,7 @@ async function request(event, action, data) {
                 log,
                 worker,
                 {
+                  limits: renderBudget(s),
                   progress: (scene, count) =>
                     options.publish({ ...job, phase: "running", scene, count }),
                 },
@@ -2787,10 +2946,12 @@ async function request(event, action, data) {
         return { cancelled: true };
       }
       log.record("Clawcut", "request.failed", "Request failed", {}, "error");
-      throw error;
+      const failure = renderLimitReply(error);
+      offer = suggestedIncrease(failure.renderLimit, failure);
+      return failure;
     } finally {
       controller.abort();
-      jobs.send({ type: "ANSWERED" });
+      jobs.send({ type: "ANSWERED", offer });
     }
   }
   if (action === "export") {
@@ -2885,7 +3046,21 @@ app
     });
     if (process.versions.electron) {
       void listenEditor(
-        bridge.call,
+        async (call, version, signal) => {
+          const result = await bridge.call(call, version, signal);
+          if (
+            call.name === "open_render_limits" &&
+            result.status === "dispatched" &&
+            !win.isDestroyed()
+          ) {
+            if (win.isMinimized()) {
+              win.restore();
+            }
+            win.show();
+            win.focus();
+          }
+          return result;
+        },
         undefined,
         skillCatalog(() => session, app.getPath("userData")),
         updates,

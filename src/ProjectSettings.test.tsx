@@ -116,7 +116,9 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
       });
     });
     expect(el.querySelector('[role="alert"]')).toBeNull();
-    expect(el.querySelector('[role="status"]')?.textContent).toBe("Settings saved.");
+    expect(el.querySelector('[role="tabpanel"] [role="status"]')?.textContent).toBe(
+      "Settings saved.",
+    );
     await click('form button.soft[type="button"]');
     await click("button.primary");
     expect(invoke).toHaveBeenLastCalledWith("saveProjectSettings", { id: "demo", domains: [] });
@@ -136,6 +138,10 @@ it("edits path prefixes without persisting temporary grants or losing drafts on 
   client.setQueryDefaults([], { staleTime: Infinity });
   const rule = { host: "cdn.example.org", includeSubdomains: false };
   const sessionGrants = [rule, { ...rule, host: "images.example.org", pathPrefix: "/icons" }];
+  client.setQueryData(["renderLimits", "demo"], {
+    limits: { fileMiB: 64, memoryMiB: 2048 },
+    maxMemoryMiB: 8192,
+  });
   const initial = {
     folder: "/demo",
     globalAssetsDirectory: "/library",

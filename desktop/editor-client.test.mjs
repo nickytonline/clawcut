@@ -24,6 +24,27 @@ it("keeps format and destination forms independent and expires old choices", () 
   }
 });
 
+it("expires render offers and binds each answer to its client, failure and channel", () => {
+  vi.useFakeTimers();
+  const client = editorClient();
+  const other = editorClient();
+  try {
+    const id = client.promptLimits("v1", "first", "form");
+    expect(other.answerLimits("v1", "first", "form", id)).toBe(false);
+    expect(client.answerLimits("v1", "first", "chat")).toBe(false);
+    expect(client.answerLimits("v1", "second", "form", id)).toBe(false);
+    expect(client.answerLimits("v2", "first", "form", id)).toBe(false);
+    client.promptLimits("v1", "second", "chat");
+    expect(client.answerLimits("v1", "first", "form", id)).toBe(false);
+    vi.advanceTimersByTime(300_001);
+    expect(client.answerLimits("v1", "second", "chat")).toBe(false);
+  } finally {
+    client.close();
+    other.close();
+    vi.useRealTimers();
+  }
+});
+
 it("consumes each connection's latest read exactly once", () => {
   const client = editorClient();
   const other = editorClient();

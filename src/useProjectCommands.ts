@@ -36,7 +36,7 @@ export function useProjectCommands({ id, operations, runFileCommand, stop, show,
 
   // These windows remain available while previewing a proposed edit.
   function openProjectWindow(action: string) {
-    if (action === "projectSettings" || action === "agentSettings") {
+    if (action === "projectSettings" || action === "agentSettings" || action === "renderLimits") {
       stop();
       show(!desktop ? "desktop" : id ? action : "folder");
       return true;

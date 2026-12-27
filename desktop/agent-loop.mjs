@@ -1,3 +1,4 @@
+import { RenderLimitError } from "./media-sandbox.mjs";
 import { audioProposal } from "../out/audio.js";
 import { transcriptDenied } from "./transcript-access.mjs";
 import { compile, namedClips, prepareReply, time, validAction } from "../out/model.js";
@@ -533,7 +534,10 @@ export async function runEditorAgent(
       pending = await render(name, args, target);
     } catch (error) {
       signal.throwIfAborted();
-      if (/isolation|verify the offline|OpenShell|sandbox policy/i.test(error.message)) {
+      if (
+        error instanceof RenderLimitError ||
+        /isolation|verify the offline|OpenShell|sandbox policy/i.test(error.message)
+      ) {
         throw error;
       }
       if (attempts === 2) {

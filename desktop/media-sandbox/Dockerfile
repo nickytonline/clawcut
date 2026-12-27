@@ -9,13 +9,19 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg imagemagick python3 python3-pil python3-numpy python3-opencv fonts-dejavu-core espeak-ng \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd -u 1000 -d /sandbox -m render \
+    && useradd -u 1000 -d /render -m render \
     && printf 'synthetic test fixture\n' > /clawcut-denied.txt \
     && chmod 0444 /clawcut-denied.txt
 COPY --from=detector /yunet.* /usr/local/share/
 ENV HOME=/sandbox TMPDIR=/sandbox OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-WORKDIR /sandbox
+WORKDIR /render
 USER render
 RUN test -r /clawcut-denied.txt && python3 -c 'import PIL, numpy, cv2; cv2.FaceDetectorYN.create("/usr/local/share/yunet.onnx", "", (320, 320))' \
     && ffmpeg -version && ffprobe -version && convert -version && espeak-ng --version
+# The OCI working directory must be a real directory. Landlock excludes it.
+# Only the broker stages video. The render identity can only read the input.
+USER root
+RUN rmdir /tmp && ln -s /dev/shm /tmp && ln -s /dev/shm /sandbox \
+    && install -m 0444 /dev/null /clip.z
+USER render
 COPY render.py speech.py /usr/local/lib/

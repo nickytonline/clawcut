@@ -1,4 +1,6 @@
 import { TranscriptAccess } from "./TranscriptAccess";
+import { ProjectRenderLimits } from "./ProjectRenderLimits";
+import type { LimitFormGuard } from "./ProjectRenderLimits";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { AppearanceSetting } from "./AppearanceSetting";
@@ -29,15 +31,17 @@ export default function ProjectSettings({
   view = "projectSettings",
   connectMcp,
   settingsTrigger,
+  limitGuard,
   editCardDefaults,
   cardDefaults = systemCardStyle,
   choice,
   onChoose,
 }: {
   id: string;
-  view?: "agentSettings" | "projectSettings";
+  view?: "agentSettings" | "projectSettings" | "renderLimits";
   connectMcp?: () => void;
   settingsTrigger?: Ref<HTMLButtonElement>;
+  limitGuard?: Ref<LimitFormGuard>;
   editCardDefaults?: () => void;
   cardDefaults?: CardStyle;
   choice?: string;
@@ -56,8 +60,8 @@ export default function ProjectSettings({
   }
   const { folder } = current.data;
   return (
-    <section className="project-settings">
-      {view === "projectSettings" && (
+    <section className="project-settings overflow-y-auto">
+      {view !== "agentSettings" && (
         <>
           <label>
             Project folder
@@ -74,6 +78,12 @@ export default function ProjectSettings({
               </span>
             </div>
           )}
+          <ProjectRenderLimits
+            id={id}
+            key={id}
+            defaultOpen={view === "renderLimits"}
+            guard={limitGuard}
+          />
           {window.desktop?.onTranscript && <TranscriptAccess id={id} />}
           <h3 className="mt-5 mb-2 border-t border-(--line) pt-4">Agent</h3>
         </>

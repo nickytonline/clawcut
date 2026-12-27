@@ -10,6 +10,7 @@ const standard = z.enum([
   "folder",
   "settings",
   "projectSettings",
+  "renderLimits",
   "agentSettings",
   "cardDefaults",
   "removeAllAssets",

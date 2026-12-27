@@ -246,6 +246,7 @@ function EditorConnection({
   picked,
   cutControls,
   show,
+  command,
   revision,
   modal,
   preview,
@@ -263,6 +264,7 @@ function EditorConnection({
         <EditorMcp
           key={id}
           ref={mcp.ref}
+          openRenderLimits={() => command("renderLimits")}
           session={id}
           project={p}
           clock={clock}
@@ -509,6 +511,7 @@ function WorkspaceAgent({
       layoutMenu={layoutMenu}
       sidebarTrigger={trigger}
       openSettings={() => command("agentSettings")}
+      openRenderLimits={() => command("renderLimits")}
       modelPreference={modelPreference}
       composer={composer}
       review={review}

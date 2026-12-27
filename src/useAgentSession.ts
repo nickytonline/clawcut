@@ -17,18 +17,25 @@ import {
 } from "./model";
 import type { EditorReply, Project } from "./model";
 import { useRequestCancellation } from "./useRequestCancellation";
+import { renderLimitFailure } from "./render-limits";
+import type { RenderLimitFailure } from "./render-limits";
 
 type Question = {
   input: DesktopCommands["ask"]["input"];
   historyRevision?: Parameters<typeof apply>[2];
 };
 
-const answer = editorReply.or(z.strictObject({ cancelled: z.literal(true) }));
+const answer = editorReply
+  .or(z.strictObject({ cancelled: z.literal(true) }))
+  .or(renderLimitFailure);
 async function ask({ input, historyRevision }: Question) {
   // History is local edit context. Only send the explicitly prepared IPC payload.
   const response = answer.parse(await window.desktop.invoke("ask", input));
   if ("cancelled" in response) {
     return null;
+  }
+  if ("renderLimit" in response) {
+    return response;
   }
   const { edits, cuts, extraction, image, globalAsset, animation, composition, command, web } =
     response;
@@ -68,7 +75,7 @@ type Options = {
   pausePlayback: () => void;
   restoreDraft: (question: string, focus: boolean) => void;
   onReply: (sources: EditorReply["web"]) => void;
-  setError: (message: string) => void;
+  setError: (message: string | RenderLimitFailure) => void;
 };
 
 export function useAgentSession({
@@ -134,9 +141,12 @@ export function useAgentSession({
       if (review.getSnapshot().context.request !== input.request) {
         return;
       }
-      if (!result) {
+      if (!result || "renderLimit" in result) {
         review.send({ type: "FINISH", request: input.request });
-        restoreDraft(input.question, true);
+        if (result) {
+          setError(result);
+        }
+        restoreDraft(input.question, !result);
         return;
       }
       await prior.refetch();

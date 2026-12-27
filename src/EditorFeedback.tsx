@@ -85,7 +85,9 @@ export function EditorFeedback(workspace: Workspace) {
   const dialog = (title: string, content: ReactNode) => (
     <Modal
       title={title}
-      guardEscape={modal === "reviewCuts"}
+      guardEscape={
+        modal === "reviewCuts" || modal === "projectSettings" || modal === "renderLimits"
+      }
       dismissible={!settingsSetup || mcp.dismissible}
       close={() => {
         if (modal === "reviewCuts" && workspace.cutControls.current) {
@@ -165,6 +167,7 @@ function SettingsDialogs({
   mcp,
   modal,
   modelPreference,
+  limitGuard,
   composer,
   preview,
   files,
@@ -196,14 +199,14 @@ function SettingsDialogs({
           {mcp.panel}
         </Modal>
       )}
-      {(modal === "projectSettings" || modal === "agentSettings") &&
+      {(modal === "projectSettings" || modal === "agentSettings" || modal === "renderLimits") &&
         id &&
         dialog(
           settingsSetup
             ? "Model Context Protocol"
-            : modal === "projectSettings"
-              ? "Project Settings"
-              : "Agent Settings",
+            : modal === "agentSettings"
+              ? "Agent Settings"
+              : "Project Settings",
           <>
             <div hidden={settingsSetup}>
               <Suspense fallback={<p role="status">Loading settings…</p>}>
@@ -213,6 +216,7 @@ function SettingsDialogs({
                   view={modal}
                   connectMcp={mcp.connect}
                   settingsTrigger={settingsTrigger}
+                  limitGuard={limitGuard}
                   editCardDefaults={() => show("cardDefaults")}
                   cardDefaults={p.cardDefaults}
                   choice={modelPreference.choice}

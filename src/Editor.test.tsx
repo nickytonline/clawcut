@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { createDesktopQueryClient } from "./desktop-query";
 import type { DeviceSettings } from "./device-settings";
+import type { RenderLimitFailure } from "./render-limits";
 import type { Extraction } from "./model";
 import { Editor } from "./Editor";
 // Load the lazy settings dialog up front so opening it never waits on a module import.
@@ -1886,6 +1887,147 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
   }
 });
 
+it("opens the project's render limits from a failed request and preserves the draft for retry", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const message = "The render hit its memory limit.";
+  const ask = vi
+    .fn<() => Promise<RenderLimitFailure>>()
+    .mockResolvedValueOnce({ renderLimit: "memory", message })
+    .mockResolvedValueOnce({
+      renderLimit: "file",
+      limitMiB: 64,
+      nextFileMiB: 128,
+      message: "Up to 64 MiB per file",
+    })
+    .mockRejectedValueOnce(Error(message));
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "agentStatus":
+        return "ready";
+      case "models":
+        return ["test:local"];
+      case "settings":
+        return preferences;
+      case "changed":
+        return false;
+      case "ask":
+        return ask();
+      case "projectSettings":
+        return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
+      case "renderLimits":
+        return { limits: { fileMiB: 64, memoryMiB: 2048 }, maxMemoryMiB: 8192 };
+      default:
+        return [];
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  let dispatch!: (action: string) => void;
+  vi.stubGlobal("desktop", {
+    invoke,
+    listen: (fn: typeof dispatch) => {
+      dispatch = fn;
+    },
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createDesktopQueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    const draft = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    const prompt = "Create a video about the ocean";
+    await act(async () => {
+      draft.setRangeText(prompt);
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(".composer .send");
+    await settle();
+    expect(el.querySelector(".agent [role=alert]")?.textContent).toBe(message);
+    expect(el.querySelector(".agent .error button")?.textContent).toContain("Adjust render limits");
+    expect(el.querySelector(".agent .error")?.textContent).toContain(
+      "send it again for a new render",
+    );
+    await click(".agent .error button");
+    await settle();
+    const modal = el.querySelector('dialog[aria-label="Project Settings"]')!;
+    expect(modal.querySelector("#render-memory")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      modal.querySelector('.render-limits button[aria-expanded="true"]'),
+    );
+    expect(invoke).toHaveBeenCalledWith("renderLimits", { id: "demo" });
+    expect(invoke).not.toHaveBeenCalledWith("setRenderLimits", expect.anything());
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    await click('.render-limits button[aria-pressed="false"]');
+    expect(modal.textContent).toContain("Unsaved changes");
+    await act(async () => dispatch("projectSettings"));
+    expect(confirm).not.toHaveBeenCalled();
+    for (const action of ["open", "new", "reload"]) {
+      confirm.mockReturnValueOnce(false);
+      await act(async () => dispatch(action));
+      expect(invoke.mock.calls.some(([name]) => name === action)).toBe(false);
+      expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
+    }
+    expect(confirm).toHaveBeenCalledTimes(3);
+    confirm.mockClear();
+    const escape = () =>
+      act(async () => {
+        modal.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+    await escape();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Discard unsaved render limits"));
+    expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
+    await click('dialog [aria-label="Close"]');
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockReturnValueOnce(true);
+    expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
+    await escape();
+    expect(el.querySelector('dialog[aria-label="Project Settings"]')).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("setRenderLimits", expect.anything());
+    expect(draft.value).toBe(prompt);
+    expect(ask).toHaveBeenCalledOnce();
+    await click(".composer .send");
+    await settle();
+    expect(el.querySelector(".agent .error")?.textContent).toContain(
+      "Increase to 128 MiB and retry",
+    );
+    expect(el.querySelector(".agent .error")?.textContent).toContain("Custom limits");
+    // Stepping away invalidates the offer even with Timeline context closed.
+    await act(async () => dispatch("forward"));
+    expect(el.querySelector(".agent .error .primary")).toBeNull();
+    expect(ask).toHaveBeenCalledTimes(2);
+    await act(async () => dispatch("back"));
+    await settle();
+    await click(".agent .error .primary");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith(
+      "ask",
+      expect.objectContaining({ question: prompt, increase: { fromMiB: 64, toMiB: 128 } }),
+    );
+    expect(el.querySelector(".agent [role=alert]")?.textContent).toBe(message);
+    expect(el.querySelector(".agent .error button")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows agent proposals for review and makes applied edits undoable", async () => {
   const { sample } = await import("./sample");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -1995,6 +2137,9 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     await settle();
     const projectSettings = el.querySelector('dialog[aria-label="Project Settings"]')!;
     expect(projectSettings.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe("/demo");
+    expect(
+      projectSettings.querySelector(".render-limits button")?.getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(
       projectSettings.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim(),
     ).toBe("Network");
@@ -2450,6 +2595,20 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
     await settle();
     expect(invoke).toHaveBeenCalledWith("cancelAsk", { id: "saved", request: "pending" });
     expect(el.querySelector<HTMLButtonElement>(".send")!.disabled).toBe(false);
+    // Only an existing project asset is a reference. File bytes in the
+    // clipboard or an OS drop must never become an Agent attachment.
+    const file = new File(["bytes"], "outside.png", { type: "image/png" });
+    for (const type of ["paste", "drop"]) {
+      const transfer = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(transfer, type === "paste" ? "clipboardData" : "dataTransfer", {
+        value: { types: ["Files"], files: [file], getData: () => "" },
+      });
+      await act(async () => {
+        draft.dispatchEvent(transfer);
+      });
+      expect(el.querySelector('[aria-label="Remove asset reference"]')).toBeNull();
+      expect(nextRequest).toBe(0);
+    }
     const drop = new Event("drop", { bubbles: true, cancelable: true });
     Object.defineProperty(drop, "dataTransfer", {
       value: { types: ["asset"], getData: () => "still" },
@@ -2739,7 +2898,7 @@ it("previews an animation and undoes adding the video without altering its sourc
       draft.setRangeText("Animate this image");
       draft.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(el.textContent).toContain("offline OpenShell");
+    expect(el.textContent).toContain("run a Python script offline");
     await click(".composer .send");
     await settle();
     expect(el.querySelector(".proposal video")?.getAttribute("src")).toContain(animation.token);

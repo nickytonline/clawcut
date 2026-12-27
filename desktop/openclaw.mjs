@@ -11,6 +11,7 @@ import {
 } from "./composition.mjs";
 import { animationPrompt, renderResponse, animationDecision, mediaCatalog } from "./animation.mjs";
 import { createMachine, createActor, waitFor } from "xstate";
+import { projectLimits } from "./media-sandbox.mjs";
 import { modelRelay } from "./model-relay.mjs";
 import { startSandbox } from "./openshell.mjs";
 import { asksForEdit, refersToSelection } from "./edit-intent.mjs";
@@ -182,11 +183,11 @@ function parsePrompt(prompt) {
 }
 
 // Shared with the local conversation eval so it exercises the production prompt.
-export function modelRequest(prompt, model, remote = false, planner = false) {
-  return buildRequest(parsePrompt(prompt), model, remote, planner);
+export function modelRequest(prompt, model, remote = false, planner = false, renderOverrides) {
+  return buildRequest({ ...parsePrompt(prompt), renderOverrides }, model, remote, planner);
 }
 
-function buildRequest({ prompt, input }, model, remote, planner) {
+function buildRequest({ prompt, input, renderOverrides }, model, remote, planner) {
   if (planner) {
     const content = [
       plannerPrompt,
@@ -196,6 +197,7 @@ function buildRequest({ prompt, input }, model, remote, planner) {
       editorInstruction,
       commandInstruction,
       remote ? "" : networkInstruction,
+      renderGuidance(renderOverrides ?? {}, remote),
       ...plannerGuidance(input),
       !remote && model.startsWith("qwen3:") ? "/no_think" : "",
     ].join("\n");
@@ -263,6 +265,7 @@ function buildRequest({ prompt, input }, model, remote, planner) {
           role: "system",
           content:
             compositionPrompt +
+            renderGuidance(renderOverrides, remote) +
             "\nScene lengths in order, in frames: " +
             JSON.stringify(
               sceneFrames(input.composition.proposal ?? input.question) ?? "compute from brief",
@@ -324,10 +327,13 @@ function buildRequest({ prompt, input }, model, remote, planner) {
           ? draftPrompt
           : video
             ? videoPrompt +
+              renderGuidance(renderOverrides, remote) +
               inspectionHint(input.inspection) +
               (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
             : intent
-              ? animationPrompt + (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
+              ? animationPrompt +
+                renderGuidance(renderOverrides, remote) +
+                (!remote && model.startsWith("qwen3:") ? "\n/no_think" : "")
               : system,
       },
       { role: "user", content: prompt },
@@ -352,6 +358,18 @@ function buildRequest({ prompt, input }, model, remote, planner) {
 function contextOnly(input) {
   return input?.webSource || input?.composition;
 }
+function renderGuidance(overrides, remote) {
+  if (remote || !overrides) {
+    return "";
+  }
+  const { limits } = projectLimits(overrides);
+  return (
+    "\nThe project caps individual files at " +
+    limits.fileMiB +
+    " MiB. Available space may be smaller."
+  );
+}
+
 function relay(request, remote, token, localModel, broker, signal, log) {
   const { prompt, input } = request ?? {};
   // The Gateway refreshes the tool catalog even on remote turns. Refusing
@@ -899,7 +917,7 @@ export function createProjectAgent(root, log, domains = [], sessionGrants = () =
           throw Error("Start Ollama and pick an installed local model.");
         }
         const events = options.log ?? log;
-        const request = parsePrompt(prompt);
+        const request = { ...parsePrompt(prompt), renderOverrides: options.renderOverrides };
         const { input } = request;
         const media = mediaServer(
           input.webChoice

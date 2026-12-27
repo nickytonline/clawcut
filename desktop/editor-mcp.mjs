@@ -1,3 +1,4 @@
+import { suggestedIncrease } from "../out/render-limits.js";
 import { findTimelineSpeech } from "./transcript-access.mjs";
 import {
   transcriptQuery,
@@ -56,6 +57,8 @@ import {
   cutResult,
   cutReviewStatus,
   proposeComposition,
+  openRenderLimits,
+  renderLimitStatus,
 } from "../out/editor-tools.js";
 import { programGuide } from "./composition.mjs";
 import {
@@ -78,7 +81,7 @@ import { connectSocket, socketPath, listenWindows } from "./mcp-socket.mjs";
 const revision = z.uuid();
 const videoSetup =
   "Before building a video, call get_editor_state with prepareVideo: {} in the intended project to confirm resolution and frame rate before generating any assets, including external renders. Put explicit choices in prepareVideo without asking again. If status is needs_confirmation, ask assetTarget.question in chat. Wait for their answer even in direct mode. Stop on cancelled. Use the confirmed assetTarget for this video. Omit prepareVideo on routine reads. Match generated visuals and export_video to the agreed format. Explain any tool limits before proceeding. Top-level fps is the timeline timebase.";
-const instructions = `Prefer Clawcut tools for project work. ${videoSetup} Read get_editor_state before each edit or command. Use propose_edits for ordinary timeline edits. Use propose_composition for new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut.`;
+const instructions = `Prefer Clawcut tools for project work. ${videoSetup} Read get_editor_state before each edit or command. Use propose_edits for ordinary timeline edits. Use propose_composition for new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut. If a preview fails, read get_editor_state. When renderLimit.adjustable is true, offer open_render_limits for that failure. When false, direct the person to the explanation in Clawcut. Keep the proposal open for Retry preview. Relay nextStep after confirmation.`;
 const filename = z
   .string()
   .min(1)
@@ -92,6 +95,12 @@ const mediaInput = imageInput.extend({
   name: filename.regex(/^.+\.(mp4|m4v|mov|m4a|webm|mkv|wav|mp3|aac|flac|ogg|avi)$/iu),
 });
 const localImage = z.strictObject({ name: z.literal("import_image"), arguments: imageInput });
+const limitInput = openRenderLimits.shape.arguments.extend({
+  confirmedInChat: z
+    .literal(true)
+    .optional()
+    .describe("Only after answering yes to needs_confirmation."),
+});
 const localCall = z.discriminatedUnion("name", [
   editorCall,
   reviewCuts,
@@ -100,6 +109,7 @@ const localCall = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("seek_to_speech"), arguments: speechTarget }),
   proposeClipEdit,
   proposeComposition,
+  openRenderLimits.extend({ arguments: limitInput }),
   replay,
   localImage,
   z.strictObject({ name: z.literal("import_media"), arguments: mediaInput }),
@@ -200,6 +210,13 @@ export function catalog(local = false) {
         annotations: update,
       },
       {
+        name: "open_render_limits",
+        description:
+          "Offer the suggested file limit and retry, when available through a form, or open custom limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched or retrying, relay nextStep. Never approve a preview for the person.",
+        inputSchema: z.toJSONSchema(limitInput.extend({ revision }), { target: "draft-7" }),
+        annotations: additive,
+      },
+      {
         name: "import_image",
         description:
           "Add one still PNG, JPEG or WebP to Media. Supply a display name and canonical base64 data (8 MiB decoded, 16 megapixels). No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
@@ -294,6 +311,7 @@ export function catalog(local = false) {
 const state = z.strictObject({
   revision,
   cutReview: cutReviewStatus.optional(),
+  renderLimit: renderLimitStatus.optional(),
   direct: z.boolean(),
   unsaved: z.boolean(),
   theme: setTheme.shape.arguments.shape.theme,
@@ -335,6 +353,7 @@ export function publicState(value) {
     revision: version,
     name: project.name,
     cutReview: current.cutReview,
+    renderLimit: current.renderLimit,
     direct,
     unsaved,
     theme,
@@ -689,6 +708,11 @@ export function editorBridge(active, send, inspect, web, scan) {
         if (call.name === "control_cut_review") {
           return cutResult.parse(response);
         }
+        if (call.name === "open_render_limits") {
+          return z
+            .strictObject({ status: z.enum(["dispatched", "retrying", "review_changed"]) })
+            .parse(response);
+        }
         if (call.name === "review_cuts") {
           return z.strictObject({ status: z.enum(["applied", "pending_review"]) }).parse(response);
         }
@@ -940,6 +964,173 @@ async function prepareVideo({
   return confirmed({ ...choices, ...response.data.content });
 }
 
+const limitNextStep =
+  "In Clawcut, choose a limit, select Save limits, close Project Settings, then select Retry preview.";
+
+function limitQuestion({ name, renderLimit: { resource, limitMiB } }) {
+  const amount = limitMiB ? " (" + limitMiB + " MiB)" : "";
+  const reason = {
+    file: "The preview hit its temporary file size limit" + amount + ".",
+    memory: "The preview hit its memory limit" + amount + ".",
+    memoryOrCpu:
+      "The preview hit its memory" + amount + " or CPU time limit. More memory may help.",
+    dockerMemory: "Docker has less memory than requested" + amount + ". Lower render memory.",
+  }[resource];
+  return (
+    reason +
+    " Open Render limits for " +
+    JSON.stringify(name) +
+    " in Clawcut? You choose what to save."
+  );
+}
+
+function limitChoices({ name, renderLimit }) {
+  const increase = suggestedIncrease(renderLimit.resource, renderLimit);
+  if (!increase) {
+    return;
+  }
+  const { fromMiB, toMiB } = increase;
+  const label = "Increase to " + toMiB + " MiB and retry";
+  return {
+    increase,
+    label,
+    form: {
+      mode: "form",
+      message:
+        "The preview hit the " +
+        fromMiB +
+        " MiB temporary file size limit. Save " +
+        toMiB +
+        " MiB per file for " +
+        JSON.stringify(name) +
+        " on this device and retry? You’ll still review the result in Clawcut.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          choice: { type: "string", title: "Render limits", enum: [label, "Custom limits"] },
+        },
+        required: ["choice"],
+      },
+    },
+  };
+}
+
+async function offerRenderLimits({
+  call,
+  version,
+  client,
+  server,
+  modern,
+  supportsForm,
+  retry,
+  params,
+  dispatch,
+  options,
+}) {
+  const { signal } = options;
+  const { failureId, confirmedInChat } = call.arguments;
+  async function recover(increase) {
+    const command = { name: call.name, arguments: { failureId }, ...(increase && { increase }) };
+    const result = await dispatch(command, version, signal);
+    return toolResult(
+      result.status === "retrying"
+        ? {
+            ...result,
+            nextStep:
+              "Clawcut is retrying the preview. Review the result in Clawcut before applying it. If blocked again, read get_editor_state.",
+          }
+        : result.status === "dispatched"
+          ? { ...result, nextStep: limitNextStep }
+          : result,
+    );
+  }
+  const expired = "The render limits prompt expired or changed. Read the editor state again.";
+  async function readFailure() {
+    const current = await dispatch({ name: "get_editor_state", arguments: {} }, undefined, signal);
+    signal.throwIfAborted();
+    return current.revision === version &&
+      current.renderLimit?.adjustable &&
+      current.renderLimit.id === failureId
+      ? current
+      : undefined;
+  }
+  let id, answer;
+  if (retry) {
+    if (!modern || confirmedInChat) {
+      throw new EditorError(expired);
+    }
+    id = params.requestState;
+    answer = params.inputResponses?.limits;
+  } else {
+    if (!client.command(version)) {
+      throw new EditorError("Read the current editor state first.");
+    }
+    if (confirmedInChat) {
+      if (!client.answerLimits(version, failureId, "chat")) {
+        throw new EditorError(expired);
+      }
+      return recover();
+    }
+    const current = await readFailure();
+    if (!current) {
+      return toolResult({ status: "review_changed" });
+    }
+    const question = limitQuestion(current);
+    function askInChat() {
+      client.promptLimits(version, failureId, "chat");
+      return toolResult({ status: "needs_confirmation", question });
+    }
+    if (!supportsForm) {
+      return askInChat();
+    }
+    const form = limitChoices(current)?.form ?? {
+      mode: "form",
+      message: question + " Select “Open render limits” to confirm.",
+      requestedSchema: {
+        type: "object",
+        properties: { open: { type: "boolean", title: "Open render limits" } },
+        required: ["open"],
+      },
+    };
+    id = client.promptLimits(version, failureId, "form");
+    if (modern) {
+      return inputRequired("limits", form, id);
+    }
+    try {
+      answer = await server.elicitInput(form, { ...options, timeout: 300_000 });
+    } catch (error) {
+      if (
+        error instanceof McpError &&
+        error.code === ErrorCode.MethodNotFound &&
+        client.answerLimits(version, failureId, "form", id)
+      ) {
+        signal.throwIfAborted();
+        return askInChat();
+      }
+      throw error;
+    }
+  }
+  signal.throwIfAborted();
+  if (!client.answerLimits(version, failureId, "form", id)) {
+    throw new EditorError(expired);
+  }
+  if (answer?.action !== "accept") {
+    return toolResult({ status: "cancelled" });
+  }
+  const current = await readFailure();
+  if (!current) {
+    return toolResult({ status: "review_changed" });
+  }
+  const offer = limitChoices(current);
+  if (offer && answer.content?.choice === offer.label) {
+    return recover(offer.increase);
+  }
+  if (offer ? answer.content?.choice === "Custom limits" : answer.content?.open === true) {
+    return recover();
+  }
+  return toolResult({ status: "cancelled" });
+}
+
 async function reviewBatch({
   call,
   version,
@@ -1077,22 +1268,26 @@ function serve(socket, dispatch, list, updates) {
         typeof capability === "object" &&
         !Array.isArray(capability) &&
         (capability.form || !Object.keys(capability).length);
+      const formRequest = {
+        call: parsed.data,
+        version,
+        client,
+        server,
+        modern,
+        supportsForm,
+        params,
+        retry,
+        dispatch,
+        options: { signal, relatedRequestId: requestId },
+      };
+      if (parsed.data.name === "open_render_limits") {
+        return await offerRenderLimits(formRequest);
+      }
       if (
         parsed.data.name === "review_cuts" ||
         (parsed.data.name === "control_cut_review" && parsed.data.arguments.action === "apply")
       ) {
-        return await reviewBatch({
-          call: parsed.data,
-          version,
-          client,
-          server,
-          modern,
-          supportsForm,
-          params,
-          retry,
-          dispatch,
-          options: { signal, relatedRequestId: requestId },
-        });
+        return await reviewBatch(formRequest);
       }
       if (stateArgs?.data?.prepareVideo) {
         return await prepareVideo({

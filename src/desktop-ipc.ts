@@ -27,6 +27,12 @@ import type {
   Report,
 } from "./model";
 import type { Skill, SkillDraft } from "./skills";
+import type {
+  FileIncrease,
+  renderChange,
+  RenderLimitFailure,
+  renderSettings,
+} from "./render-limits";
 
 type Command<Input, Result> = { input: Input; result: Result };
 type Session = { id: string };
@@ -56,6 +62,7 @@ export type SkillChange =
 
 type Ask = Request &
   Cut & {
+    increase?: FileIncrease;
     chatId: string;
     revision: string;
     question: string;
@@ -107,6 +114,8 @@ export type DesktopCommands = {
   dirty: Command<Session & { value: boolean }, void>;
   reload: Command<Session, Project>;
   projectSettings: Command<Session, ProjectSettings>;
+  renderLimits: Command<Session, z.infer<typeof renderSettings>>;
+  setRenderLimits: Command<z.infer<typeof renderChange>, z.infer<typeof renderSettings>>;
   saveProjectSettings: Command<
     Session & { domains: Array<DomainRule>; sites?: Array<string> },
     ProjectSettings
@@ -176,19 +185,20 @@ export type DesktopCommands = {
   skills: Command<Session, Array<Skill>>;
   updateSkills: Command<Session & { change: SkillChange }, Array<Skill> | null>;
   conversation: Command<Session, Conversation>;
-  ask: Command<Ask, EditorReply | { cancelled: true }>;
+  ask: Command<Ask, EditorReply | { cancelled: true } | RenderLimitFailure>;
   cancelAsk: Command<Request, void>;
   reviewOutcome: Command<Request & { outcome: "applied" | "undone" | "dismissed" }, void>;
   addImage: Command<Request, Asset>;
   addAnimation: Command<Request & Cut & { replace?: boolean }, Project | Asset>;
 
   previewClipEdit: Command<
-    Request & Cut & { edit: z.infer<typeof proposeClipEdit>["arguments"] },
-    true
+    Request & Cut & { increase?: FileIncrease; edit: z.infer<typeof proposeClipEdit>["arguments"] },
+    true | RenderLimitFailure
   >;
   previewComposition: Command<
-    Request & Cut & { edit: z.infer<typeof proposeComposition>["arguments"] },
-    CompositionPreview
+    Request &
+      Cut & { increase?: FileIncrease; edit: z.infer<typeof proposeComposition>["arguments"] },
+    CompositionPreview | RenderLimitFailure
   >;
   dismissClipEdit: Command<Request, void>;
   dismissMcpExport: Command<Request, void>;
