@@ -1,3 +1,4 @@
+import { fileThresholdBytes } from "../out/render-limits.js";
 import { limitError, withOfflineSandbox } from "./media-sandbox.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -125,7 +126,10 @@ export async function renderOffline(cli, directory, pixels, job, signal, log, li
     // A short stream often precedes the process exit status. Wait for both
     // before deciding which failure to report, but stop excess output now.
     const writes = pipeline(
-      [Buffer.from(JSON.stringify(payload) + "\n"), pixels ?? Buffer.alloc(frameBytes)],
+      [
+        Buffer.from(JSON.stringify({ ...payload, fileThresholdBytes }) + "\n"),
+        pixels ?? Buffer.alloc(frameBytes),
+      ],
       child.stdin,
     );
     async function receive() {

@@ -2595,6 +2595,20 @@ it("restores the chosen model, recovers a busy request and reviews an asset from
     await settle();
     expect(invoke).toHaveBeenCalledWith("cancelAsk", { id: "saved", request: "pending" });
     expect(el.querySelector<HTMLButtonElement>(".send")!.disabled).toBe(false);
+    // Only an existing project asset is a reference. File bytes in the
+    // clipboard or an OS drop must never become an Agent attachment.
+    const file = new File(["bytes"], "outside.png", { type: "image/png" });
+    for (const type of ["paste", "drop"]) {
+      const transfer = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(transfer, type === "paste" ? "clipboardData" : "dataTransfer", {
+        value: { types: ["Files"], files: [file], getData: () => "" },
+      });
+      await act(async () => {
+        draft.dispatchEvent(transfer);
+      });
+      expect(el.querySelector('[aria-label="Remove asset reference"]')).toBeNull();
+      expect(nextRequest).toBe(0);
+    }
     const drop = new Event("drop", { bubbles: true, cancelable: true });
     Object.defineProperty(drop, "dataTransfer", {
       value: { types: ["asset"], getData: () => "still" },

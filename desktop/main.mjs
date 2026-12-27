@@ -81,6 +81,7 @@ import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { RenderLimitError, projectLimits, renderLimitReply } from "./media-sandbox.mjs";
 import {
   fileIncrease,
+  suggestedIncrease,
   renderChange,
   renderOverrides,
   defaultLimits,
@@ -772,8 +773,18 @@ async function saveRenderLimits(s, data) {
 }
 
 // Run in the requesting job. A stale retry must never overwrite a custom limit.
-async function increaseForRetry(s, input, signal) {
+function approvedIncrease(input, offer) {
+  if (input === undefined) {
+    return;
+  }
   const increase = fileIncrease.parse(input);
+  if (increase.fromMiB !== offer?.fromMiB || increase.toMiB !== offer.toMiB) {
+    throw Error("Render limits changed. Retry with the current settings.");
+  }
+  return increase;
+}
+
+async function increaseForRetry(s, increase, signal) {
   await updateRenderLimits(s, (current) => {
     signal.throwIfAborted();
     if (current.fileMiB !== increase.fromMiB || increase.toMiB > current.memoryMiB) {
@@ -2127,6 +2138,12 @@ async function request(event, action, data) {
     const { clipId, script } = composing ? {} : proposeClipEdit.shape.arguments.parse(data.edit);
     const request = z.uuid().parse(data.request);
     const clip = compile(p).clips.find((c) => c.id === clipId);
+    const previous = sessionJobs(s).previewOffer;
+    const increase = approvedIncrease(
+      data.increase,
+      previous?.request === request ? previous : undefined,
+    );
+    let offer;
     const controller = new AbortController();
     if (
       (!composing && (!clip || !["image", "video"].includes(clip.kind) || clip.frames > 300)) ||
@@ -2136,8 +2153,8 @@ async function request(event, action, data) {
     }
     s.mcpPreview = undefined;
     try {
-      if (data.increase !== undefined) {
-        await increaseForRetry(s, data.increase, controller.signal);
+      if (increase) {
+        await increaseForRetry(s, increase, controller.signal);
       }
       const result = composing
         ? await renderComposition(
@@ -2159,9 +2176,14 @@ async function request(event, action, data) {
       return composing ? result.preview : true;
     } catch (error) {
       controller.signal.throwIfAborted();
-      return renderLimitReply(error);
+      const failure = renderLimitReply(error);
+      const suggestion = suggestedIncrease(failure.renderLimit, failure);
+      if (suggestion) {
+        offer = { ...suggestion, request };
+      }
+      return failure;
     } finally {
-      sessionJobs(s).send({ type: "RENDERED" });
+      sessionJobs(s).send({ type: "RENDERED", offer });
     }
   }
   if (action === "compareClip") {
@@ -2259,6 +2281,8 @@ async function request(event, action, data) {
     const providerLabel = providerName(remote);
     // Register before the first await so Stop also covers request preparation.
     const jobs = sessionJobs(s);
+    const increase = approvedIncrease(data.increase, jobs.agentOffer);
+    let offer;
     if (!jobs.begin("ASK", { request, controller, remote, label: providerLabel + " · " + model })) {
       if (jobs.rendering) {
         throw Error("Finish the current clip preview first.");
@@ -2288,8 +2312,8 @@ async function request(event, action, data) {
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
       }
-      if (data.increase !== undefined) {
-        await increaseForRetry(s, data.increase, controller.signal);
+      if (increase) {
+        await increaseForRetry(s, increase, controller.signal);
       }
       const recipient = provider ?? "local";
       async function locate(search) {
@@ -2922,10 +2946,12 @@ async function request(event, action, data) {
         return { cancelled: true };
       }
       log.record("Clawcut", "request.failed", "Request failed", {}, "error");
-      return renderLimitReply(error);
+      const failure = renderLimitReply(error);
+      offer = suggestedIncrease(failure.renderLimit, failure);
+      return failure;
     } finally {
       controller.abort();
-      jobs.send({ type: "ANSWERED" });
+      jobs.send({ type: "ANSWERED", offer });
     }
   }
   if (action === "export") {

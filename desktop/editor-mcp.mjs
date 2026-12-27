@@ -212,7 +212,7 @@ export function catalog(local = false) {
       {
         name: "open_render_limits",
         description:
-          "Offer the next file limit and retry, when available through a form, or open custom limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched or retrying, relay nextStep. Never approve a preview for the person.",
+          "Offer the suggested file limit and retry, when available through a form, or open custom limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched or retrying, relay nextStep. Never approve a preview for the person.",
         inputSchema: z.toJSONSchema(limitInput.extend({ revision }), { target: "draft-7" }),
         annotations: additive,
       },

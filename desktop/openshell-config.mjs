@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
 
-export const mediaImage = "clawcut-media:6";
+export const mediaImage = "clawcut-media:7";
 export const agentImage = "clawcut-agent:2026.12.21";
 
 // Only consult the application environment and its developer configuration.

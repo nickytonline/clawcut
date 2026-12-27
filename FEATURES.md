@@ -126,10 +126,12 @@ applying them. Pauses in the middle stay in place.
 - **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
 - **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
 
-When a temporary file hits the default 64 MiB limit, choose **Increase to 128 MiB
-and retry** if the sandbox has room. Clawcut remembers your choice for this
-project on this device. If the render hits that limit too, you can approve the
-next increase. The Agent resends your prompt. MCP retries the same preview.
+When a temporary file hits the default 64 MiB limit, Clawcut suggests a larger
+limit if the sandbox has room. A known 100 MiB write gets **Increase to 128 MiB
+and retry**. A 127 MiB write or a stream of unknown length gets **Increase to
+256 MiB and retry**. Clawcut remembers your choice for this project on this
+device. Each increase needs your approval. The Agent resends your prompt.
+MCP retries the same preview.
 
 Choose **Custom limits** or **Adjust render limits** to open **Project Settings →
 Render limits**. Pick a preset, enter a file size in MiB or adjust render memory.

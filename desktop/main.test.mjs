@@ -2464,7 +2464,7 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
     expect((await request("addAnimation")).frames).toBe(15);
     await expect(request("addAnimation")).rejects.toThrow("expired");
-    render.mockRejectedValueOnce(limitError(73, { fileBytes: 256 * 1024 ** 2 }));
+    render.mockRejectedValueOnce(limitError(83, { fileBytes: 256 * 1024 ** 2 }));
     expect(await request("previewClipEdit", external)).toEqual({
       renderLimit: "file",
       limitMiB: 256,
@@ -2476,33 +2476,42 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     await expect(
       request("previewClipEdit", { ...external, increase: { fromMiB: 256, toMiB: 1024 } }),
     ).rejects.toThrow();
+    await expect(
+      request("previewClipEdit", { ...retry, request: crypto.randomUUID() }),
+    ).rejects.toThrow("limits changed");
     render.mockRejectedValueOnce(limitError(73, { fileBytes: 512 * 1024 ** 2 }));
     expect(await request("previewClipEdit", retry)).toMatchObject({
       renderLimit: "file",
       limitMiB: 512,
-      nextFileMiB: 1024,
+      nextFileMiB: 2048,
     });
     expect(render.mock.calls.at(-1)[7].overrides).toEqual({ ...limits, fileMiB: 512 });
-    expect(await request("previewClipEdit", retry)).toMatchObject({
-      renderLimit: "fixed",
-      message: expect.stringContaining("limits changed"),
-    });
+    await expect(request("previewClipEdit", retry)).rejects.toThrow("limits changed");
     expect((await shell.request(shell.event, "renderLimits", { id })).limits).toEqual({
       ...limits,
       fileMiB: 512,
     });
+    const agentRequest = {
+      question,
+      selected: "c1",
+      at: 0,
+      chatId: crypto.randomUUID(),
+      model: "test",
+      prompt: context(p, question, 0, "c1"),
+    };
+    await expect(
+      request("ask", { ...agentRequest, increase: { fromMiB: 512, toMiB: 2048 } }),
+    ).rejects.toThrow("limits changed");
+    const editReply = { videoEdit: { script: "def edit(image,i): return image" } };
+    shell.ask.mockResolvedValueOnce(editReply).mockResolvedValueOnce(editReply);
+    render.mockRejectedValueOnce(limitError(84, { fileBytes: 512 * 1024 ** 2 }));
+    expect(await request("ask", agentRequest)).toMatchObject({
+      renderLimit: "file",
+      nextFileMiB: 1024,
+    });
     render.mockRejectedValueOnce(limitError(71));
-    shell.ask.mockResolvedValueOnce({ videoEdit: { script: "def edit(image,i): return image" } });
     expect(
-      await request("ask", {
-        increase: { fromMiB: 512, toMiB: 1024 },
-        question,
-        selected: "c1",
-        at: 0,
-        chatId: crypto.randomUUID(),
-        model: "test",
-        prompt: context(p, question, 0, "c1"),
-      }),
+      await request("ask", { ...agentRequest, increase: { fromMiB: 512, toMiB: 1024 } }),
     ).toMatchObject({ renderLimit: "memory" });
     expect(render.mock.calls.at(-1)[7].overrides).toEqual({ ...limits, fileMiB: 1024 });
   } finally {

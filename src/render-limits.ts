@@ -2,8 +2,15 @@ import { z } from "zod";
 
 export const fileMaxMiB = 2048;
 export const filePresets = [64, 128, 256, 512, 1024, fileMaxMiB];
-export function nextFileLimit(fileMiB: number, ceiling = fileMaxMiB) {
-  return filePresets.find((value) => value > fileMiB && value <= ceiling);
+// The guest reports only which preset fits a known request with 20% spare.
+// Unknown-length streams skip one preset, falling back to the last usable one.
+export const fileThresholdBytes = filePresets.map((mib) => Math.floor((mib * 1024 ** 2 * 4) / 5));
+export function nextFileLimit(fileMiB: number, ceiling = fileMaxMiB, band?: number) {
+  const available = filePresets.filter((value) => value > fileMiB && value <= ceiling);
+  if (band === undefined) {
+    return available[1] ?? available[0];
+  }
+  return available.find((value) => value === filePresets[band]);
 }
 export const memoryMaxMiB = 8192;
 export const renderDefaults = { fileMiB: 64, memoryMiB: 2048 };
@@ -29,7 +36,7 @@ export const renderLimitFailure = z.strictObject({
 });
 export const fileIncrease = z
   .strictObject({ fromMiB: sizes.shape.fileMiB, toMiB: sizes.shape.fileMiB })
-  .refine(({ fromMiB, toMiB }) => nextFileLimit(fromMiB) === toMiB);
+  .refine(({ fromMiB, toMiB }) => toMiB > fromMiB && filePresets.includes(toMiB));
 export type FileIncrease = z.infer<typeof fileIncrease>;
 export function suggestedIncrease(
   resource: string,

@@ -29,13 +29,19 @@ Every render uses the same contract. The program supplies camera coordinates or 
 
 ## Setup and verification
 
-Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:6`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
+Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:7`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
 
 On macOS, setup tries to compile the trusted Core Image helper with Swift. Camera moves use Metal when available and Pillow otherwise. Custom pixel effects run in the Linux sandbox. Host FFmpeg tests a hardware-only H.264 encode and retries failed hardware jobs with libx264. This applies to animations, timeline previews and exports. Set `CLAWCUT_VIDEO_ENCODER=software` in the launching environment to force CPU encoding. The animation preview identifies the renderer and encoder actually used.
 
 ### Render limits
 
-The defaults are **64 MiB per temporary file** and **2 GiB of memory**. When a file hits the limit and the next preset fits, choose **Increase to 128 MiB and retry** to save the new project limit on this device and try once more. Each further increase needs your approval. For other sizes or memory errors, choose **Custom limits** or **Adjust render limits**. You can also open **Project Settings → Render limits** at any time. These settings leave imports, exports and the size of your media library alone.
+The defaults are **64 MiB per temporary file** and **2 GiB of memory**. When a render hits the file limit, choose the suggested increase to save that limit for this project on this device and retry once. Each further increase needs your approval. For other sizes or memory errors, choose **Custom limits** or **Adjust render limits**. You can also open **Project Settings → Render limits** at any time.
+
+- For a known size, Clawcut suggests the smallest larger preset that the write fills to at most 80%. A 100 MiB write fits 128 MiB. Both 127 MiB and 129 MiB get 256 MiB.
+- For a stream of unknown length, Clawcut goes up two presets, for example from 64 to 256 MiB or 128 to 512 MiB. If only one larger preset is available, Clawcut offers that one.
+- Suggestions respect render memory and Docker storage. When no preset qualifies, there is no one-click increase.
+
+The sandbox can detect a requested length on an explicit file resize or a large initial binary write through the script’s default `open`. It reports only the matching preset. Later chunks, external encoders and other writers can hit the limit before the final size is known. A source file’s size, download length or decoded MCP upload size cannot predict the size of a temporary render file. Imports, exports and your media library keep their own limits.
 
 1. Pick a preset such as **128 MiB** or **512 MiB**, or type a whole number from **1 to 2048 MiB**. Each file must fit within the selected memory limit.
 2. Choose **Render memory** from **256 MiB to 8 GiB**. Leave room for the editor, playback and other apps. Higher limits can slow them down.

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 import { createActor, SimulatedClock, toPromise, waitFor } from "xstate";
+import { fileThresholdBytes } from "../out/render-limits.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -42,7 +43,7 @@ it("offers settings only for project limits and never classifies errors by their
   expect(renderLimitReply(file)).toEqual({
     renderLimit: "file",
     limitMiB: 64,
-    nextFileMiB: 128,
+    nextFileMiB: 256,
     message: expect.stringContaining("64 MiB per file"),
   });
   expect(file.message).toContain("Docker");
@@ -87,11 +88,37 @@ const reply = (file, storage, memoryMiB = 2048) =>
     limitError(73, { fileBytes: file * 1024 ** 2, storageBytes: storage * 1024 ** 2, memoryMiB }),
   );
 
-it("offers the next usable file preset and separates shared storage from per-file failures", () => {
+it("keeps 20% of the suggested preset free for a known write, subject to hard ceilings", () => {
+  const mib = 1024 ** 2;
+  const known = (bytes, memoryMiB = 2048) => {
+    const index = fileThresholdBytes.findIndex((threshold) => bytes <= threshold);
+    const code = 80 + (index < 0 ? fileThresholdBytes.length : index);
+    return limit(code, memoryMiB, 8192).nextFileMiB;
+  };
+  expect(known(100 * mib)).toBe(128);
+  const boundary = Math.floor(128 * mib * 0.8);
+  expect(known(boundary)).toBe(128);
+  expect(known(boundary + 1)).toBe(256);
+  expect(known(127 * mib)).toBe(256);
+  expect(known(129 * mib)).toBe(256);
+  expect(known(400 * mib)).toBe(512);
+  expect(known(400 * mib, 256)).toBeUndefined();
+  expect(known(2048 * mib)).toBeUndefined();
+  expect(limit(80, 2048, 8192).nextFileMiB).toBeUndefined();
+  expect(limitError(87)).toBeUndefined();
+});
+
+it("skips one preset for unknown streams unless memory or storage leaves only one", () => {
   expect(reply(64, 64).renderLimit).toBe("fixed");
   expect(reply(64, 100).nextFileMiB).toBeUndefined();
-  expect(reply(65, 256).nextFileMiB).toBe(128);
-  expect(reply(128, 1024).nextFileMiB).toBe(256);
+  expect(reply(64, 128).nextFileMiB).toBe(128);
+  expect(reply(64, 2048).nextFileMiB).toBe(256);
+  expect(reply(65, 256).nextFileMiB).toBe(256);
+  expect(reply(128, 1024).nextFileMiB).toBe(512);
+  expect(reply(129, 2048).nextFileMiB).toBe(512);
+  expect(reply(128, 2048, 256).nextFileMiB).toBe(256);
+  expect(reply(1024, 2048).nextFileMiB).toBe(2048);
+  expect(limit(153, 2048, 8192).nextFileMiB).toBe(256);
   expect(reply(256, 2048, 256).nextFileMiB).toBeUndefined();
   expect(reply(2048, 4096).nextFileMiB).toBeUndefined();
   expect(limit(75, 4096, 8192).renderLimit).toBe("fixed");

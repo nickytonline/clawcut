@@ -1,6 +1,7 @@
 """Run only in a disposable OpenShell instance. Treat ALL stdout as untrusted."""
 import ctypes
 import errno
+import io
 import json
 import math
 import os
@@ -136,7 +137,50 @@ def synthesize(text, voice="neutral", speed=165):
     return speech.synthesize(text, frames, voice, speed)
 
 
-scope = dict(source=source, width=width, height=height, frames=frames,
+# Record the requested length on the failing operation only. A failed later
+# chunk reveals nothing about how many more chunks the producer intended.
+class TemporaryWriter(io.BufferedWriter):
+    def truncate(self, size=None, /):
+        target = self.tell() if size is None else size
+        try:
+            return super().truncate(size)
+        except OSError as error:
+            error.requested_bytes = target
+            raise
+
+    def write(self, data, /):
+        # A large initial buffer gives an exact size for this write. Avoid
+        # tell() on non-seekable files and ordinary multi-chunk streams.
+        length = memoryview(data).nbytes
+        whole = length > file_bytes and self.seekable() and self.tell() == 0
+        try:
+            return super().write(data)
+        except OSError as error:
+            if whole:
+                error.requested_bytes = length
+            raise
+
+
+def render_open(file, mode="r", *args, **kwargs):
+    # Keep the native implementation for reads, text, append, special options
+    # and libraries. This helper is local to the generated script's scope.
+    if mode in ("wb", "xb", "bw", "bx") and not args and not kwargs:
+        return TemporaryWriter(io.FileIO(file, mode))
+    return open(file, mode, *args, **kwargs)
+
+
+def file_status(error):
+    length = getattr(error, "requested_bytes", None)
+    if type(length) is not int or length <= file_bytes:
+        return 73
+    thresholds = job["fileThresholdBytes"]
+    for band, maximum in enumerate(thresholds):
+        if length <= maximum:
+            return 80 + band
+    return 80 + len(thresholds)
+
+
+scope = dict(open=render_open, source=source, width=width, height=height, frames=frames,
              fps=30, np=np, Image=Image, math=math, cv2=cv2,
              synthesize=synthesize, mouth_motion=speech.mouth_motion)
 try:
@@ -174,6 +218,6 @@ except OSError as exc:
     if exc.errno in (errno.ENOSPC, errno.EDQUOT):
         sys.exit(75)
     if exc.errno == errno.EFBIG:
-        sys.exit(73)
+        sys.exit(file_status(exc))
     raise
 sys.exit(events())

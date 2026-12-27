@@ -74,7 +74,7 @@ it("propagates the first limit failure without asking the planner for a replacem
   const f = fixture(question, [inspect, edit, { answer: "Done", edits: [] }]);
   f.render.mockRejectedValueOnce(limitError(73));
   const result = await f.run().catch(renderLimitReply);
-  expect(result).toMatchObject({ renderLimit: "file", limitMiB: 64, nextFileMiB: 128 });
+  expect(result).toMatchObject({ renderLimit: "file", limitMiB: 64, nextFileMiB: 256 });
   expect(f.ask).toHaveBeenCalledTimes(2);
 });
 it("includes the project ceiling only in local planner prompts", () => {

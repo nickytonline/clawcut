@@ -9,6 +9,7 @@ import { z } from "zod";
 import { mediaImage, openShellEndpoint } from "./openshell-config.mjs";
 import {
   fileMaxMiB,
+  fileThresholdBytes,
   nextFileLimit,
   renderDefaults,
   renderLimits,
@@ -238,7 +239,7 @@ function memoryFailure(ambiguous, { memoryMiB, maxMemoryMiB }, storage = false) 
   );
 }
 
-function fileFailure({ fileBytes, reduced, storageBytes, memoryMiB, maxMemoryMiB }) {
+function fileFailure({ fileBytes, reduced, storageBytes, memoryMiB, maxMemoryMiB }, band) {
   const fileMiB = fileBytes / 1024 ** 2;
   const lead = "The render hit its temporary file size limit. ";
   if (reduced || storageBytes <= fileBytes) {
@@ -269,7 +270,7 @@ function fileFailure({ fileBytes, reduced, storageBytes, memoryMiB, maxMemoryMiB
       "Docker’s shared memory may also limit file size.",
     "file",
     fileMiB,
-    nextFileLimit(fileMiB, Math.min(memoryMiB, storageBytes / 1024 ** 2)),
+    nextFileLimit(fileMiB, Math.min(memoryMiB, storageBytes / 1024 ** 2), band),
   );
 }
 
@@ -290,6 +291,12 @@ export function limitError(code, verified) {
   }
   if (code === 76) {
     return memoryFailure(false, limits, true);
+  }
+  // Exit codes 80–85 identify the first preset with 20% headroom. 86
+  // means none fits. Never use a size from stderr, a source asset or the
+  // number of bytes written before the kernel stopped a stream.
+  if (Number.isInteger(code) && code >= 80 && code <= 80 + fileThresholdBytes.length) {
+    return fileFailure(limits, code - 80);
   }
   if (code === 73 || code === 153) {
     return fileFailure(limits);

@@ -468,7 +468,7 @@ def frame(t): return source`,
 });
 
 test("the project file ceiling reaches the guest and expires with that render", async (t) => {
-  const render = (limits, script) =>
+  const render = (limits, script, onVerified) =>
     makeAnimation(
       process.env.CLAWCUT_OPENSHELL ?? "openshell",
       null,
@@ -477,7 +477,7 @@ test("the project file ceiling reaches the guest and expires with that render", 
       t.signal,
       undefined,
       undefined,
-      { overrides: limits },
+      { overrides: limits, onVerified },
     );
   // CI may have a 64 MiB Docker mount. Check the effective ceiling there too.
   await render(
@@ -502,6 +502,31 @@ with open("/tmp/preset", "wb") as f:
   );
   const write = 'with open("/tmp/small", "wb") as f: f.truncate(4 * 1024**2)';
   await assert.rejects(render({ fileMiB: 3 }, write), /file size limit.*3 MiB/);
+
+  // Cross the real Linux per-file limit, including on CI's 64 MiB tmpfs.
+  const mib = 1024 ** 2;
+  const boundary = Math.floor(64 * mib * 0.8);
+  for (const [operation, expected] of [
+    [`f.truncate(${boundary})`, 64],
+    [`f.truncate(${boundary + 1})`, 128],
+    ["f.write(bytes(100 * 1024**2))", 128],
+    ["f.write(bytes(127 * 1024**2))", 256],
+    ["for _ in range(20): f.write(bytes(1024**2))", "stream"],
+  ]) {
+    let ceiling;
+    const guest = 'with open("/tmp/small", "wb") as f:\n    ' + operation;
+    const result = render({ fileMiB: 8 }, guest, ({ storageBytes, memoryMiB }) => {
+      ceiling = Math.min(storageBytes / mib, memoryMiB);
+    });
+    await assert.rejects(result, (error) => {
+      assert.equal(error.resource, "file", operation);
+      assert.equal(error.limitMiB, 8);
+      assert.ok(ceiling >= 64);
+      const suggestion = expected === "stream" ? (ceiling >= 128 ? 128 : 64) : expected;
+      assert.equal(error.nextFileMiB, suggestion <= ceiling ? suggestion : undefined, operation);
+      return true;
+    });
+  }
   await render(
     undefined,
     write +

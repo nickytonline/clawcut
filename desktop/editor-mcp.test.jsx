@@ -806,7 +806,11 @@ it("reviews uploaded video and imports the decoded duration", async () => {
   expect(document.querySelector("dialog figcaption").textContent).toContain("Demo.MP4");
   expect(document.querySelector("dialog img").src).toMatch(/^data:image\/jpeg;base64,/);
   await approveUpload();
-  expect((await read()).assets.at(-1)).toMatchObject({
+  const video = (await read()).assets.at(-1);
+  expect(await fs.readFile(path.join(home, "media", video.id + ".mp4"))).toEqual(
+    await fs.readFile(videoPath),
+  );
+  expect(video).toMatchObject({
     kind: "video",
     name: "Demo.MP4",
     frames: 30,
@@ -822,7 +826,7 @@ it("offers a one-click increase or custom settings in real stdio elicitation and
     .mockResolvedValueOnce({ action: "accept", content: { choice: "Custom limits" } })
     .mockResolvedValueOnce({
       action: "accept",
-      content: { choice: "Increase to 128 MiB and retry" },
+      content: { choice: "Increase to 256 MiB and retry" },
     });
   const { read, call } = await openEditor({ elicit });
   await access("This session");
@@ -832,7 +836,7 @@ it("offers a one-click increase or custom settings in real stdio elicitation and
     .mockResolvedValueOnce({
       renderLimit: "file",
       limitMiB: 64,
-      nextFileMiB: 128,
+      nextFileMiB: 256,
       message: "Up to 64 MiB per file.",
     })
     .mockResolvedValueOnce({ renderLimit: "fixed", message: "Docker limited files to 64 MiB." })
@@ -865,7 +869,7 @@ it("offers a one-click increase or custom settings in real stdio elicitation and
     adjustable: true,
     resource: "file",
     limitMiB: 64,
-    nextFileMiB: 128,
+    nextFileMiB: 256,
   });
   expect(elicit).not.toHaveBeenCalled();
   const open = async () =>
@@ -892,14 +896,14 @@ it("offers a one-click increase or custom settings in real stdio elicitation and
   await escapeDialog(settings);
   expect(preview).toHaveBeenCalledOnce();
   expect(document.querySelector(review + " .primary").textContent).toBe(
-    "Increase to 128 MiB and retry",
+    "Increase to 256 MiB and retry",
   );
   await read();
   expect(await open()).toMatchObject({ status: "retrying" });
   expect(preview).toHaveBeenCalledTimes(2);
   expect(preview.mock.calls[1][0]).toEqual({
     ...preview.mock.calls[0][0],
-    increase: { fromMiB: 64, toMiB: 128 },
+    increase: { fromMiB: 64, toMiB: 256 },
   });
   expect((await read()).renderLimit).toEqual({ adjustable: false, resource: "fixed" });
   expect(document.querySelector(review + ' button[aria-haspopup="dialog"]')).toBeNull();

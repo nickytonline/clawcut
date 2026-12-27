@@ -100,14 +100,20 @@ const lifecycle = createMachine(
                 actions: "abort",
               },
               CANCEL_ASK: { guard: "sameRequest", actions: "abort" },
-              ANSWERED: "idle",
+              ANSWERED: {
+                target: "idle",
+                actions: assign({ agentOffer: ({ event }) => event.offer }),
+              },
             },
           },
           rendering: {
             tags: switching,
             on: {
               CANCEL_PREVIEW: { guard: "sameRequest", actions: "abort" },
-              RENDERED: "idle",
+              RENDERED: {
+                target: "idle",
+                actions: assign({ previewOffer: ({ event }) => event.offer }),
+              },
             },
           },
         },
@@ -138,6 +144,12 @@ export function sessionJobs(session) {
         return true;
       },
       send: (event) => actor.send(event),
+      get previewOffer() {
+        return actor.getSnapshot().context.previewOffer;
+      },
+      get agentOffer() {
+        return actor.getSnapshot().context.agentOffer;
+      },
       get blocksSwitch() {
         return actor.getSnapshot().hasTag(switching);
       },
