@@ -7,14 +7,42 @@ import { promisify } from "node:util";
 import { assign, createActor, createMachine, fromPromise, toPromise } from "xstate";
 import { z } from "zod";
 import { mediaImage, openShellEndpoint } from "./openshell-config.mjs";
+import { renderDefaults, renderLimits, memoryMaxMiB } from "../out/render-limits.js";
 
 const execute = promisify(execFile);
 const policy = path.join(import.meta.dirname, "media-sandbox/policy.yaml");
 const pids = 64;
 const configuration = z.object({
-  CLAWCUT_RENDER_MEMORY_MIB: z.coerce.number().int().min(256).max(2048).default(2048),
+  CLAWCUT_RENDER_MEMORY_MIB: z.coerce
+    .number()
+    .int()
+    .min(256)
+    .max(renderDefaults.memoryMiB)
+    .optional(),
   CLAWCUT_RENDER_TIMEOUT_SECONDS: z.coerce.number().int().min(5).max(120).default(120),
 });
+
+function launchSettings(env) {
+  const settings = configuration.safeParse(env);
+  if (!settings.success) {
+    throw Error(
+      "Set CLAWCUT_RENDER_MEMORY_MIB to 256–2048 and CLAWCUT_RENDER_TIMEOUT_SECONDS to 5–120.",
+    );
+  }
+  return settings.data;
+}
+
+// A launch-time restriction can only lower a project's ceiling.
+export function projectLimits(overrides = {}, env = process.env) {
+  return resolveLimits(overrides, launchSettings(env));
+}
+
+function resolveLimits(overrides, settings) {
+  const maxMemoryMiB = settings.CLAWCUT_RENDER_MEMORY_MIB ?? memoryMaxMiB;
+  const requested = renderLimits.parse({ ...renderDefaults, ...overrides });
+  const memoryMiB = Math.min(requested.memoryMiB, maxMemoryMiB);
+  return { limits: { memoryMiB, fileMiB: Math.min(requested.fileMiB, memoryMiB) }, maxMemoryMiB };
+}
 
 export const effective = z.object({
   status: z.literal("effective"),
@@ -77,11 +105,16 @@ export const renderJob = createMachine(
             invoke: {
               src: fromPromise(({ input, signal }) => input.prepare(signal)),
               input: ({ context }) => context,
-              onDone: "transferring",
-              onError: fail(() =>
-                Error(
-                  "Could not verify the offline media sandbox. Check that the Docker CLI and OpenShell use the same local engine with cgroup v2 and swap accounting, then run npm run setup:openclaw.",
-                ),
+              onDone: {
+                target: "transferring",
+                actions: assign({ verified: ({ event }) => event.output }),
+              },
+              onError: fail(({ event }) =>
+                event.error instanceof RenderLimitError
+                  ? event.error
+                  : Error(
+                      "Could not verify the offline media sandbox. Check that the Docker CLI and OpenShell use the same local engine with cgroup v2 and swap accounting, then run npm run setup:openclaw.",
+                    ),
               ),
             },
           },
@@ -108,7 +141,7 @@ export const renderJob = createMachine(
               ),
             },
             invoke: {
-              src: fromPromise(({ input, signal }) => input.render(signal)),
+              src: fromPromise(({ input, signal }) => input.render(signal, input.verified)),
               input: ({ context }) => context,
               onDone: "#cleaning",
               onError: fail(({ event }) =>
@@ -150,7 +183,7 @@ class RenderLimitError extends Error {}
 
 // stdout, stderr and exit status are untrusted. Only translate a closed set
 // of status codes to local strings. Never send diagnostics to the provider.
-export function limitError(code) {
+export function limitError(code, { fileBytes, reduced } = {}) {
   const reason = {
     71: "memory",
     72: "process",
@@ -160,7 +193,20 @@ export function limitError(code) {
     152: "CPU time",
   }[code];
   if (reason) {
-    return new RenderLimitError("The render hit its " + reason + " limit. Try a simpler scene.");
+    if (code === 73 && reduced) {
+      return new RenderLimitError(
+        "The render hit its temporary storage or file size limit. Docker or your system limited files to " +
+          fileBytes / 1024 ** 2 +
+          " MiB each. Try a simpler scene or check Docker’s shared memory.",
+      );
+    }
+    const advice =
+      code === 73 && fileBytes
+        ? "This sandbox allows up to " +
+          fileBytes / 1024 ** 2 +
+          " MiB per file. Try a simpler scene or check Project Settings → Render limits."
+        : "Try a simpler scene.";
+    return new RenderLimitError("The render hit its " + reason + " limit. " + advice);
   }
 }
 
@@ -265,20 +311,24 @@ export async function removeSandbox(remove, remaining, verified) {
   throw Error("Sandbox deletion failed");
 }
 
-export async function withOfflineSandbox(cli, signal, log, transfer, render) {
+export async function withOfflineSandbox(
+  cli,
+  signal,
+  log,
+  transfer,
+  render,
+  { overrides, onVerified } = {},
+) {
   signal.throwIfAborted();
   const docker = await findDocker();
   signal.throwIfAborted();
   const { DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR } = process.env;
   const dockerEnv = { ...base.env, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR };
-  const settings = configuration.safeParse(process.env);
-  if (!settings.success) {
-    throw Error(
-      "Set CLAWCUT_RENDER_MEMORY_MIB to 256–2048 and CLAWCUT_RENDER_TIMEOUT_SECONDS to 5–120.",
-    );
-  }
-  const memory = settings.data.CLAWCUT_RENDER_MEMORY_MIB * 1024 ** 2;
-  const seconds = settings.data.CLAWCUT_RENDER_TIMEOUT_SECONDS;
+  const settings = launchSettings(process.env);
+  const { memoryMiB, fileMiB } = resolveLimits(overrides, settings).limits;
+  const memory = memoryMiB * 1024 ** 2;
+  const fileBytes = fileMiB * 1024 ** 2;
+  const seconds = settings.CLAWCUT_RENDER_TIMEOUT_SECONDS;
   const name = "cc-" + randomUUID().replaceAll("-", "").slice(0, 16);
   const args = ["--gateway-endpoint", openShellEndpoint()];
   const command = [
@@ -297,11 +347,23 @@ export async function withOfflineSandbox(cli, signal, log, transfer, render) {
     "/usr/local/lib/render.py",
   ];
   let workload;
+  let creation;
   async function prepare(signal) {
     log?.record("Broker", "render.starting", "Creating offline media sandbox", { sandbox: name });
     const options = { ...base, signal, killSignal: "SIGKILL" };
     const run = (...params) => execute(cli, [...args, ...params], options);
-    await run(
+    if (memoryMiB > renderDefaults.memoryMiB) {
+      const info = await execute(docker, ["info", "--format", "{{.MemTotal}}"], {
+        ...options,
+        env: dockerEnv,
+      });
+      if (z.coerce.number().int().positive().parse(info.stdout.trim()) < memory) {
+        throw new RenderLimitError(
+          "Docker has less memory than this project requests. Lower render memory in Project Settings.",
+        );
+      }
+    }
+    creation = run(
       "sandbox",
       "create",
       "--name",
@@ -321,25 +383,47 @@ export async function withOfflineSandbox(cli, signal, log, transfer, render) {
       "/usr/bin/sleep",
       "185",
     );
+    await creation;
     const { stdout } = await run("policy", "get", name, "--full", "-o", "json");
     effective.parse(JSON.parse(stdout));
     const sandbox = await run("sandbox", "get", name, "-o", "json");
     workload = await constrainWorkload(name, JSON.parse(sandbox.stdout), memory, (...params) =>
       execute(docker, params, { ...options, env: dockerEnv }),
     );
-    const probe = await execute(cli, [...command, "probe", String(memory), String(pids)], options);
-    if (probe.stdout.trim() !== "isolated") {
-      throw Error("Invalid probe");
-    }
-    log?.record("Broker", "render.ready", "Verified offline media sandbox", { sandbox: name });
+    const probe = await execute(
+      cli,
+      [...command, "probe", String(fileBytes), String(memory), String(pids)],
+      options,
+    );
+    const effectiveBytes = z.coerce.number().int().min(1).max(fileBytes).parse(probe.stdout.trim());
+    const reduced = effectiveBytes < fileBytes;
+    log?.record(
+      "Broker",
+      "render.ready",
+      "Verified offline media sandbox. " +
+        memoryMiB +
+        " MiB memory, " +
+        effectiveBytes / 1024 ** 2 +
+        " MiB per file" +
+        (reduced ? " (project requested " + fileMiB + " MiB)" : ""),
+      { sandbox: name },
+      reduced ? "warn" : "info",
+    );
+    const verified = { fileBytes: effectiveBytes, reduced };
+    onVerified?.(verified);
+    return verified;
   }
   const actor = createActor(renderJob, {
     input: {
       seconds,
       prepare,
       transfer: (signal) => transfer(command, { ...base, signal, killSignal: "SIGKILL" }),
-      render: (signal) => render(command, { ...base, signal, killSignal: "SIGKILL" }),
+      render: (signal, verified) =>
+        render(command, { ...base, signal, killSignal: "SIGKILL" }, verified),
       async cleanup() {
+        if (!creation) {
+          return;
+        }
         try {
           const options = { ...base, timeout: 5000, killSignal: "SIGKILL" };
           const label = workload ? "sandbox-id=" + workload : "sandbox-name=" + name;

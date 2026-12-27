@@ -58,7 +58,7 @@ def frame(t):
 
 // Never mount project paths, share the gateway agent's credentials or allow
 // project domains here. A disposable sandbox receives only raw RGB and code.
-export async function renderOffline(cli, directory, pixels, job, signal, log) {
+export async function renderOffline(cli, directory, pixels, job, signal, log, limits) {
   const { width, height, ...spec } = job;
   recipe.parse(spec);
   const frameBytes = width * height * 3;
@@ -114,9 +114,9 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
       }
     }
   }
-  return withOfflineSandbox(cli, signal, log, transfer, async (command, options) => {
+  async function render(command, options, verified) {
     const payload = streaming ? { ...job, script: withVideoSource(spec.script) } : job;
-    const child = spawn(cli, command, {
+    const child = spawn(cli, [...command, "render", String(verified.fileBytes)], {
       ...options,
       stdio: ["pipe", "pipe", "ignore"],
     });
@@ -148,7 +148,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
     }
     const [exit, sent, received] = await Promise.allSettled([closed, writes, receive()]);
     if (exit.value !== 0 || sent.status !== "fulfilled" || received.status !== "fulfilled") {
-      const limit = limitError(exit.value);
+      const limit = limitError(exit.value, verified);
       if (limit && exit.value !== 137) {
         throw limit;
       }
@@ -161,7 +161,8 @@ export async function renderOffline(cli, directory, pixels, job, signal, log) {
       if (code === 0 && exit.value === 137) {
         throw limitError(74);
       }
-      throw limitError(code) ?? limit ?? Error("Render failed");
+      throw limitError(code, verified) ?? limit ?? Error("Render failed");
     }
-  });
+  }
+  return withOfflineSandbox(cli, signal, log, transfer, render, limits);
 }

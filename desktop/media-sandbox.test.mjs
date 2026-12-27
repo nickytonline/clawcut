@@ -6,12 +6,34 @@ import {
   constrainWorkload,
   findDocker,
   limitError,
+  projectLimits,
   renderJob,
   removeSandbox,
 } from "./media-sandbox.mjs";
 
 const sandbox = { name: "test", id: "099290eb-4f12-42cc-a974-c84b67577c9a" };
 const container = "a".repeat(64);
+
+it("bounds custom limits, keeps defaults independent and honors stricter launch settings", () => {
+  expect(projectLimits({}, {}).limits).toEqual({ fileMiB: 64, memoryMiB: 2048 });
+  expect(projectLimits({ fileMiB: 2048, memoryMiB: 8192 }, {}).limits).toEqual({
+    fileMiB: 2048,
+    memoryMiB: 8192,
+  });
+  expect(
+    projectLimits({ fileMiB: 1536, memoryMiB: 4096 }, { CLAWCUT_RENDER_MEMORY_MIB: "512" }),
+  ).toEqual({
+    limits: { fileMiB: 512, memoryMiB: 512 },
+    maxMemoryMiB: 512,
+  });
+  expect(() => projectLimits({ fileMiB: 2049 }, {})).toThrow();
+  expect(() => projectLimits({ memoryMiB: 8193 }, {})).toThrow();
+  expect(() => projectLimits({ memoryMiB: 512, fileMiB: 513 }, {})).toThrow();
+  expect(() => projectLimits({}, { CLAWCUT_RENDER_MEMORY_MIB: "4096" })).toThrow("256–2048");
+  const reduced = limitError(73, { fileBytes: 64 * 1024 ** 2, reduced: true });
+  expect(reduced.message).toContain("Docker or your system limited files to 64 MiB");
+  expect(reduced.message).not.toContain("Project Settings");
+});
 
 it("tightens only the OpenShell workload selected by exact identity and role", async () => {
   const docker = vi

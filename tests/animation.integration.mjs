@@ -453,3 +453,40 @@ def frame(t): return source`,
     });
   }
 });
+
+test("the project file ceiling reaches the guest and expires with that render", async (t) => {
+  const render = (limits, script) =>
+    makeAnimation(
+      process.env.CLAWCUT_OPENSHELL ?? "openshell",
+      null,
+      false,
+      { mode: "pixels", frames: 1, audio: false, script: script + "\ndef frame(t): return source" },
+      t.signal,
+      undefined,
+      undefined,
+      { overrides: limits },
+    );
+  // CI may have a 64 MiB Docker mount. Check the effective ceiling there too.
+  await render(
+    { fileMiB: 384, memoryMiB: 512 },
+    `import os, resource
+assert int(open("/sys/fs/cgroup/memory.max").read()) == 512 * 1024**2
+fs = os.statvfs("/tmp")
+cap = min(384 * 1024**2, fs.f_blocks * fs.f_frsize)
+assert resource.getrlimit(resource.RLIMIT_FSIZE) == (cap, cap)
+with open("/tmp/preset", "wb") as f:
+    if cap >= 65 * 1024**2 and fs.f_bavail * fs.f_frsize > 65 * 1024**2:
+        for _ in range(65):
+            f.write(bytes(1024**2))
+        assert f.tell() > 64 * 1024**2
+    else:
+        f.truncate(cap)`,
+  );
+  const write = 'with open("/tmp/small", "wb") as f: f.truncate(4 * 1024**2)';
+  await assert.rejects(render({ fileMiB: 3 }, write), /storage or file size limit.*3 MiB per file/);
+  await render(
+    undefined,
+    write +
+      "\nimport resource\nassert resource.getrlimit(resource.RLIMIT_FSIZE)[1] == 64 * 1024**2",
+  );
+});

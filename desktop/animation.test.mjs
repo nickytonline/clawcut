@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { animationIntent, chatContext, context, conversation } from "../out/model.js";
 import { animationTarget, animationPrompt, animationDecision } from "./animation.mjs";
 import { videoDecision, videoPrompt } from "./visual-edit.mjs";
@@ -7,6 +7,27 @@ import { sample } from "../src/sample";
 
 const prompt = (question, selected = "c0", reference) =>
   JSON.stringify({ question, selected, reference });
+
+it("uses the project file limit only for local render prompts", () => {
+  const limits = { fileMiB: 384, memoryMiB: 4096 };
+  const request = (input, remote = false) =>
+    modelRequest(input, "test", remote, false, limits).messages[0].content;
+  const still = prompt("Animate this image with a slow zoom");
+  for (const input of [
+    still,
+    prompt("Edit: Cover the left side with red"),
+    JSON.stringify({ question: "Create a five-second video", composition: {} }),
+  ]) {
+    expect(request(input)).toContain("384 MiB");
+    expect(request(input, true)).not.toContain("384 MiB");
+  }
+  vi.stubEnv("CLAWCUT_RENDER_MEMORY_MIB", "4096");
+  try {
+    expect(() => request(still)).toThrow("256–2048");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("only allows an explicit animation request for an attached or selected still", () => {
   const project = sample();

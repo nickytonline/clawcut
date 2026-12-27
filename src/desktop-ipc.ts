@@ -27,6 +27,7 @@ import type {
   Report,
 } from "./model";
 import type { Skill, SkillDraft } from "./skills";
+import type { renderChange, renderSettings } from "./render-limits";
 
 type Command<Input, Result> = { input: Input; result: Result };
 type Session = { id: string };
@@ -107,6 +108,8 @@ export type DesktopCommands = {
   dirty: Command<Session & { value: boolean }, void>;
   reload: Command<Session, Project>;
   projectSettings: Command<Session, ProjectSettings>;
+  renderLimits: Command<Session, z.infer<typeof renderSettings>>;
+  setRenderLimits: Command<z.infer<typeof renderChange>, z.infer<typeof renderSettings>>;
   saveProjectSettings: Command<
     Session & { domains: Array<DomainRule>; sites?: Array<string> },
     ProjectSettings

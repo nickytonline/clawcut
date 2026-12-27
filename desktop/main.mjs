@@ -78,6 +78,8 @@ import {
 } from "./site-access.mjs";
 import { siteList, siteOrigin, permissionWarning } from "../out/sites.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
+import { projectLimits } from "./media-sandbox.mjs";
+import { renderChange, renderOverrides, defaultLimits } from "../out/render-limits.js";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
 import { logFiles } from "./log-files.mjs";
@@ -317,7 +319,10 @@ async function activate(next, expected, request) {
   next.network = await projectNetwork(next.root, app.getPath("userData"));
   next.skills = await loadSkills(next.root, app.getPath("userData")).catch(() => []);
   next.accessKey = (await projectIdentity(next.root)).key;
-  next.access = await withSettings((settings) => accessFor(settings, next.accessKey));
+  next.access = await withSettings((settings) => {
+    next.renderOverrides = settings.projectRenders?.[next.accessKey];
+    return accessFor(settings, next.accessKey);
+  });
   checkSwitch(expected);
   retire(next, request);
   next.playback = createPlayback(next.root);
@@ -410,6 +415,11 @@ async function readSettings() {
         .parse(settings.exportResolution),
       mcpAlways: settings.mcpAlways === true,
       transcriptPermissions: permissions.safeParse(settings.transcriptPermissions).data,
+      projectRenders: Object.fromEntries(
+        Object.entries(settings.projectRenders ?? {}).filter(
+          ([key, value]) => /^[0-9a-f]{64}$/.test(key) && renderOverrides.safeParse(value).success,
+        ),
+      ),
       modelChoice: preferredModel.safeParse(settings.modelChoice).data,
       logLevel: logLevel.safeParse(settings.logLevel).data,
     };
@@ -703,6 +713,60 @@ async function confirmSites(s, userData, input) {
   await confirm(0);
   return next;
 }
+function renderBudget(s) {
+  return {
+    overrides: s.renderOverrides,
+    onVerified: ({ fileBytes, reduced }) => {
+      s.reducedFileMiB = reduced ? fileBytes / 1024 ** 2 : undefined;
+    },
+  };
+}
+async function saveRenderLimits(s, data) {
+  const { limits } = renderChange.parse(data);
+  const { maxMemoryMiB } = projectLimits();
+  if (limits && limits.memoryMiB > maxMemoryMiB) {
+    throw Error("The selected memory exceeds the launch limit.");
+  }
+  const jobs = sessionJobs(s);
+  if (!jobs.begin("SAVE_LIMITS")) {
+    throw Error("Wait for the current request to finish before changing render limits.");
+  }
+  try {
+    return await withSettings(async (settings) => {
+      if (s !== session) {
+        throw Error("Project changed.");
+      }
+      const defaults = defaultLimits(maxMemoryMiB);
+      const projects = settings.projectRenders ?? {};
+      // Editing one field under a temporary launch cap must not overwrite
+      // the uncapped project preference for the other field.
+      const stored = projects[s.accessKey];
+      const current = projectLimits(stored).limits;
+      const overrides = {};
+      if (limits) {
+        for (const key of ["fileMiB", "memoryMiB"]) {
+          if (limits[key] === current[key] && stored?.[key] !== undefined) {
+            overrides[key] = stored[key];
+          } else if (limits[key] !== defaults[key]) {
+            overrides[key] = limits[key];
+          }
+        }
+        renderOverrides.parse(overrides);
+      }
+      if (Object.keys(overrides).length) {
+        projects[s.accessKey] = overrides;
+      } else {
+        delete projects[s.accessKey];
+      }
+      await writeSettings({ ...settings, projectRenders: projects });
+      s.renderOverrides = overrides;
+      return { ...projectLimits(overrides), reducedFileMiB: s.reducedFileMiB };
+    });
+  } finally {
+    jobs.send({ type: "LIMITS_SETTLED" });
+  }
+}
+
 async function agentSettings(s) {
   const sessionGrants = networkGrants(s).rules;
   const sites = (await savedSites(s, app.getPath("userData"))).map((site) => site.origin);
@@ -791,6 +855,7 @@ async function renderPicture(s, p, request, video, still, program, signal, log) 
     signal,
     log,
     video ? { ...video, audio: p.assets.find((a) => a.id === video.asset)?.audio } : undefined,
+    renderBudget(s),
   );
 
   return {
@@ -1763,6 +1828,10 @@ async function request(event, action, data) {
         sessionJobs(s).send({ type: "SKILLS_DONE" });
       }
     }
+    case "renderLimits":
+      return { ...projectLimits(s.renderOverrides), reducedFileMiB: s.reducedFileMiB };
+    case "setRenderLimits":
+      return saveRenderLimits(s, data);
     case "projectSettings":
       return agentSettings(s);
     case "decideSite":
@@ -2022,7 +2091,7 @@ async function request(event, action, data) {
             controller.signal,
             s.log,
             worker,
-            { resolveAsset: (asset) => inside(s.root, asset.path) },
+            { resolveAsset: (asset) => inside(s.root, asset.path), limits: renderBudget(s) },
           )
         : await renderPicture(s, p, request, clip, undefined, { script }, controller.signal, s.log);
       controller.signal.throwIfAborted();
@@ -2360,6 +2429,7 @@ async function request(event, action, data) {
       let jobStarted, image;
       const options = {
         log,
+        renderOverrides: s.renderOverrides,
         webDeclined: webCall?.name === "choose_web_tool" && !research,
         networkRequest: (url, method, fetch) =>
           web(
@@ -2547,6 +2617,7 @@ async function request(event, action, data) {
             log,
             worker,
             {
+              limits: renderBudget(s),
               progress: (scene, count) =>
                 status("Step · Rendering scene " + scene + " of " + count),
               resolveAsset: (asset) => inside(s.root, asset.path),
@@ -2603,6 +2674,7 @@ async function request(event, action, data) {
                 log,
                 worker,
                 {
+                  limits: renderBudget(s),
                   progress: (scene, count) =>
                     options.publish({ ...job, phase: "running", scene, count }),
                 },

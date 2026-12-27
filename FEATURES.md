@@ -126,6 +126,11 @@ applying them. Pauses in the middle stay in place.
 - **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
 - **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
 
+If an offline render runs out of room, open **Project Settings → Render limits**.
+Choose a larger temporary file preset or enter a size in MiB. You can also adjust
+render memory. Choose **Save limits** and retry the request. **Restore defaults**
+resets both values for this project on this device. [How render limits work →](docs/animation.md#render-limits)
+
 [Set up OpenClaw](docs/openclaw.md) · [Compare opening frames](docs/openclaw.md#repair-a-clipped-opening) · [Write a skill](docs/openclaw.md#skills)
 
 ## Bring your own agent

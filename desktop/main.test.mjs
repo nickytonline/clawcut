@@ -1857,6 +1857,69 @@ it("preserves the saved permissions if a change adds an undeclared field", async
   }
 });
 
+it("stores render limits on this device, isolates copies and removes project overrides", async () => {
+  const { app } = await import("electron");
+  await import("./main.mjs");
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "render-settings-"));
+  const paths = vi.spyOn(app, "getPath").mockImplementation((name) => path.join(dir, name));
+  const request = shell.request.bind(null, shell.event);
+  const original = path.join(dir, "original");
+  const copy = path.join(dir, "copy");
+  const open = async (folder, action = "open") => {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    return (await request(action)).id;
+  };
+  const read = (id) => request("renderLimits", { id });
+  const save = (id, limits) => request("setRenderLimits", { id, limits });
+  const limits = { fileMiB: 384, memoryMiB: 4096 };
+  try {
+    await fs.mkdir(original);
+    const id = await open(original, "new");
+    const initial = await read(id);
+    expect(initial.limits).toEqual({ fileMiB: 64, memoryMiB: 2048 });
+    const before = await fs.readFile(path.join(original, "project.json"), "utf8");
+    for (const invalid of [
+      { fileMiB: 0 },
+      { fileMiB: 2049 },
+      { fileMiB: 3.5 },
+      { memoryMiB: 8193 },
+      { memoryMiB: 256 },
+      { timeout: 1000 },
+    ]) {
+      await expect(save(id, { ...limits, ...invalid })).rejects.toThrow();
+    }
+    expect(await read(id)).toEqual(initial);
+    expect((await save(id, limits)).limits).toEqual(limits);
+    expect(await fs.readFile(path.join(original, "project.json"), "utf8")).toEqual(before);
+    expect(await request("settings")).not.toHaveProperty("projectRenders");
+    await fs.cp(original, copy, { recursive: true });
+    const other = await open(copy);
+    expect(await read(other)).toEqual(initial);
+    await expect(save(id, null)).rejects.toThrow();
+    const file = path.join(dir, "userData", "settings.json");
+    const settings = JSON.parse(await fs.readFile(file, "utf8"));
+    settings.projectRenders["0".repeat(64)] = { fileMiB: 1024, memoryMiB: 256 };
+    await fs.writeFile(file, JSON.stringify(settings));
+    const reopened = await open(original);
+    expect((await read(reopened)).limits).toEqual(limits);
+    vi.stubEnv("CLAWCUT_RENDER_MEMORY_MIB", "4096");
+    await expect(read(reopened)).rejects.toThrow("256–2048");
+    vi.stubEnv("CLAWCUT_RENDER_MEMORY_MIB", "512");
+    await expect(save(reopened, limits)).rejects.toThrow("launch limit");
+    const capped = { memoryMiB: 512, fileMiB: 128 };
+    expect((await save(reopened, capped)).limits).toEqual(capped);
+    vi.unstubAllEnvs();
+    const restored = await open(original);
+    expect((await read(restored)).limits).toEqual({ ...limits, fileMiB: 128 });
+    expect(await save(restored, null)).toEqual(initial);
+    expect(await read(await open(original))).toEqual(initial);
+  } finally {
+    vi.unstubAllEnvs();
+    paths.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("applies transcript defaults immediately and keeps project overrides on this device", async () => {
   const { app } = await import("electron");
   await import("./main.mjs");
@@ -2344,6 +2407,8 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
       },
     });
     const question = "Edit: Cover the left side with red";
+    const limits = { fileMiB: 256, memoryMiB: 4096 };
+    await shell.request(shell.event, "setRenderLimits", { id, limits });
     const request = (action, data = {}) =>
       shell.request(shell.event, action, { id, project: p, request: "effect", ...data });
     shell.ask.mockResolvedValueOnce({ videoEdit: { script: "def edit(image,i): return image" } });
@@ -2377,7 +2442,11 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     await request("dismissClipEdit", external);
     await expect(request("addAnimation", external)).rejects.toThrow("expired");
     expect(render.mock.calls[1][3]).toEqual({ script: external.edit.script });
-    expect(render.mock.calls[0].at(-1).id).toBe("c1");
+    expect(render.mock.calls[0][6].id).toBe("c1");
+    expect(render.mock.calls[0][7].overrides).toEqual(limits);
+    expect(render.mock.calls[1][7].overrides).toEqual(limits);
+    render.mock.calls[1][7].onVerified({ fileBytes: 64 * 1024 ** 2, reduced: true });
+    expect((await shell.request(shell.event, "renderLimits", { id })).reducedFileMiB).toBe(64);
     expect(await request("compareClip", { clipId: "c1", start: 0 })).toHaveLength(15);
     await expect(request("addAnimation", { project: { ...p, portrait: true } })).rejects.toThrow(
       "expired",

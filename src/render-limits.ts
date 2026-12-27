@@ -1,0 +1,31 @@
+import { z } from "zod";
+
+export const fileMaxMiB = 2048;
+export const memoryMaxMiB = 8192;
+export const renderDefaults = { fileMiB: 64, memoryMiB: 2048 };
+const memoryMiB = z.int().min(256).max(memoryMaxMiB);
+const sizes = z.strictObject({
+  fileMiB: z.int().min(1).max(fileMaxMiB),
+  memoryMiB,
+});
+
+export const renderLimits = sizes.refine((limits) => limits.fileMiB <= limits.memoryMiB, {
+  message: "The temporary file limit must fit within render memory.",
+});
+export const renderOverrides = sizes
+  .partial()
+  .refine((values) => renderLimits.safeParse({ ...renderDefaults, ...values }).success);
+export type RenderLimits = z.infer<typeof renderLimits>;
+export const renderSettings = z.strictObject({
+  limits: renderLimits,
+  maxMemoryMiB: memoryMiB,
+  reducedFileMiB: z.number().positive().max(fileMaxMiB).optional(),
+});
+export const renderChange = z.strictObject({
+  id: z.string().min(1),
+  limits: renderLimits.nullable(),
+});
+
+export function defaultLimits(maxMemoryMiB: number) {
+  return { ...renderDefaults, memoryMiB: Math.min(renderDefaults.memoryMiB, maxMemoryMiB) };
+}

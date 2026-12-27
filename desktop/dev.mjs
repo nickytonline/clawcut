@@ -54,6 +54,7 @@ const server = await createServer({
           name === "src/composition.ts" ||
           name === "src/editor-tools.ts" ||
           name === "src/device-settings.ts" ||
+          name === "src/render-limits.ts" ||
           name === "src/domains.ts" ||
           name === "src/network-ranges.ts" ||
           name === "src/sites.ts" ||

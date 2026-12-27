@@ -38,7 +38,7 @@ export function animationTarget(project, prompt) {
 // This is an inventory for the model. The broker only sees a bounded program
 // and a stream format, regardless of which libraries the model combines.
 export const mediaCatalog = `Offline OpenShell media workspace:
-- Generate one frame at a time. Keep temporary files below 64 MiB in total across /tmp and /sandbox. Stream frames instead of writing image sequences.
+- Generate one frame at a time. Stream frames instead of writing image sequences. Check free space before writing temporary files. /tmp and /sandbox share storage and may have only 64 MiB in total.
 - Python with Pillow (Image), NumPy (np), math, OpenCV (cv2), DejaVu fonts. FFmpeg, ffprobe, ImageMagick (convert) and eSpeak NG via subprocess argument lists in disposable scratch. No shell, network, host paths, environment access or printing.
 - source is a read-only RGB Pillow still fitted to the canvas. Globals width, height, frames, fps=30. Landscape 1280x720 or portrait 720x1280. You cannot see the image.
 - synthesize(text, voice="neutral", speed=165) returns (samples, poses). samples is a 48 kHz NumPy vector aligned to the whole clip. poses is a frames-by-2 array of mouth opening and rounding. Use plain user-supplied English up to 180 characters, voice neutral/low/high, speed 100-240. No cloning or recordings.
@@ -76,7 +76,7 @@ def frame(t):
 `,
   });
 }
-export async function makeAnimation(cli, file, portrait, value, signal, log, clip) {
+export async function makeAnimation(cli, file, portrait, value, signal, log, clip, limits) {
   const spec = clip && !value.mode ? clipProgram(value, clip) : recipe.parse(value);
   if (clip && (clip.frames !== spec.frames || (clip.audio && spec.audio))) {
     throw Error("Invalid clip duration or audio.");
@@ -129,7 +129,7 @@ export async function makeAnimation(cli, file, portrait, value, signal, log, cli
       });
       pixels = await fs.readFile(path.join(dir, "source.rgb"));
     }
-    await renderOffline(cli, dir, pixels, { ...spec, width, height }, signal, log);
+    await renderOffline(cli, dir, pixels, { ...spec, width, height }, signal, log, limits);
     const { stdout } = await run(
       "finish",
       String(spec.frames),

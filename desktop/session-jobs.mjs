@@ -63,7 +63,12 @@ const lifecycle = createMachine(
             on: {
               ASK: { target: "asking", guard: not(restarting), actions: "register" },
               PREVIEW: { target: "rendering", guard: not(restarting), actions: "register" },
+              SAVE_LIMITS: "savingLimits",
             },
+          },
+          savingLimits: {
+            tags: switching,
+            on: { LIMITS_SETTLED: "idle" },
           },
           asking: {
             tags: switching,

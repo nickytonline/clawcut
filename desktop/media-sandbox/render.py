@@ -28,7 +28,7 @@ def probe(memory, pids):
     # allocated page to this sandbox's verified, non-swappable cgroup.
     fs = os.statvfs("/dev/shm")
     capacity = min(memory, fs.f_blocks * fs.f_frsize)
-    if not 64 * 1024**2 <= capacity <= 2 * 1024**3:
+    if not 64 * 1024**2 <= capacity <= 8 * 1024**3:
         sys.exit(1)
     quota, period = map(int, cgroup("cpu.max").split())
     if (quota != 2 * period or int(cgroup("memory.max")) != memory
@@ -65,8 +65,16 @@ def limit(which, value):
         value = min(value, hard)
     resource.setrlimit(which, (value, value))
 
+if sys.argv[1:2] not in (["probe"], ["render"]):
+    sys.exit(1)
+# Only the trusted launcher chooses the hard limit, before reading the script.
+file_bytes = int(sys.argv[2])
+if not 1024**2 <= file_bytes <= 2 * 1024**3:
+    sys.exit(1)
+mount = os.statvfs("/dev/shm")
+file_bytes = min(file_bytes, mount.f_blocks * mount.f_frsize, int(cgroup("memory.max")))
 limit(resource.RLIMIT_CORE, 0)
-limit(resource.RLIMIT_FSIZE, 64 * 1024**2)
+limit(resource.RLIMIT_FSIZE, file_bytes)
 limit(resource.RLIMIT_NOFILE, 128)
 limit(resource.RLIMIT_CPU, 90)
 os.umask(0o077)
@@ -96,9 +104,12 @@ import speech
 import cv2
 cv2.setNumThreads(1)
 if sys.argv[1:2] == ["probe"]:
-    probe(int(sys.argv[2]), int(sys.argv[3]))
-    print("isolated")
+    probe(int(sys.argv[3]), int(sys.argv[4]))
+    print(resource.getrlimit(resource.RLIMIT_FSIZE)[1])
     sys.exit(0)
+
+if resource.getrlimit(resource.RLIMIT_FSIZE)[1] != int(sys.argv[2]):
+    sys.exit(1)
 
 job = json.loads(sys.stdin.buffer.readline(50000))
 width, height = job["width"], job["height"]

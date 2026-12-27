@@ -1,4 +1,5 @@
 import { TranscriptAccess } from "./TranscriptAccess";
+import { ProjectRenderLimits } from "./ProjectRenderLimits";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { AppearanceSetting } from "./AppearanceSetting";
@@ -74,6 +75,7 @@ export default function ProjectSettings({
               </span>
             </div>
           )}
+          <ProjectRenderLimits id={id} key={id} />
           {window.desktop?.onTranscript && <TranscriptAccess id={id} />}
           <h3 className="mt-5 mb-2 border-t border-(--line) pt-4">Agent</h3>
         </>

@@ -136,6 +136,10 @@ it("edits path prefixes without persisting temporary grants or losing drafts on 
   client.setQueryDefaults([], { staleTime: Infinity });
   const rule = { host: "cdn.example.org", includeSubdomains: false };
   const sessionGrants = [rule, { ...rule, host: "images.example.org", pathPrefix: "/icons" }];
+  client.setQueryData(["renderLimits", "demo"], {
+    limits: { fileMiB: 64, memoryMiB: 2048 },
+    maxMemoryMiB: 8192,
+  });
   const initial = {
     folder: "/demo",
     globalAssetsDirectory: "/library",

@@ -134,7 +134,7 @@ export async function renderComposition(
   signal,
   log,
   worker,
-  { progress, resolveAsset } = {},
+  { progress, resolveAsset, limits } = {},
 ) {
   const { scenes, audio, script } = (resolveAsset ? mediaComposition : composition).parse(value);
   if (!validSceneSources(scenes, project.assets)) {
@@ -180,6 +180,7 @@ export async function renderComposition(
         signal,
         log,
         video,
+        limits,
       );
       signal.throwIfAborted();
       start += scene.frames;

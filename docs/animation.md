@@ -29,38 +29,48 @@ Every render uses the same contract. The program supplies camera coordinates or 
 
 ## Setup and verification
 
-Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:4`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
+Run `./setup --no-launch` for the host tools, then follow the [OpenShell setup](../README.md#openshell-setup). Run `npm run setup:openclaw` after changing either image. It builds the agent image and a separate Debian media image with Python, Pillow, NumPy, OpenCV, ImageMagick, FFmpeg, FFprobe, DejaVu fonts, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) and the [YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The media image is now `clawcut-media:5`. Rebuild it and restart the editor after upgrading. Projects share the installed images. Each render gets a new sandbox.
 
 On macOS, setup tries to compile the trusted Core Image helper with Swift. Camera moves use Metal when available and Pillow otherwise. Custom pixel effects run in the Linux sandbox. Host FFmpeg tests a hardware-only H.264 encode and retries failed hardware jobs with libx264. This applies to animations, timeline previews and exports. Set `CLAWCUT_VIDEO_ENCODER=software` in the launching environment to force CPU encoding. The animation preview identifies the renderer and encoder actually used.
 
 ### Render limits
+
+Open **Project Settings → Render limits** to change the budget for offline renders. The defaults are **64 MiB per temporary file** and **2 GiB of memory**. These settings leave imports, exports and the size of your media library alone.
+
+1. Pick a preset such as **128 MiB** or **512 MiB**, or type a whole number from **1 to 2048 MiB**. Each file must fit within the selected memory limit.
+2. Choose **Render memory** from **256 MiB to 8 GiB**. Leave room for the editor, playback and other apps. Higher limits can slow them down.
+3. Choose **Save limits** and retry the request. Clawcut remembers the choice for this project folder on this device. A copy opened in another folder starts with the defaults. **Restore defaults** removes both overrides.
+
+<img src="images/project-render-limits.webp" width="530" alt="Project render limits with six temporary file presets, a custom 384 MiB limit and 4 GiB of render memory.">
 
 Each scene, still animation or custom clip edit runs in its own offline OpenShell sandbox. The local Docker engine must support Linux cgroup v2 controls. Clawcut looks for the Docker CLI on PATH and in standard installation directories. Configure it to use the same local engine as OpenShell. If a limit cannot be verified, Clawcut stops before sending pixels or the generated program.
 
 | Resource | Limit per sandbox |
 | --- | --- |
 | CPU | Two cores shared across all processes. The kernel throttles extra work. Python also limits CPU time to 90 seconds per process. |
-| Memory | 2 GiB including scratch files, with swap disabled. Set `CLAWCUT_RENDER_MEMORY_MIB` to an integer from 256 through 2048 to lower it. |
+| Memory | Includes scratch files, with swap disabled. Clawcut checks requests above 2 GiB against Docker’s total memory before creating a sandbox. Set `CLAWCUT_RENDER_MEMORY_MIB` to an integer from 256 through 2048 to impose a stricter launch ceiling. |
 | Processes | Up to 64 tasks including child processes and threads. A lower gateway limit stays in effect. |
-| Temporary storage | `/sandbox` and `/tmp` share Docker’s `/dev/shm` tmpfs. The mount must provide at least 64 MiB, Docker’s usual default. Space in use is limited by the smaller of the mount capacity and the remaining memory budget. Individual files are limited to 64 MiB during execution. |
+| Temporary storage | `/sandbox` and `/tmp` share Docker’s `/dev/shm` tmpfs. The mount must provide at least 64 MiB, Docker’s usual default. Space in use is limited by the smaller of the mount capacity and the remaining memory budget. The per-file limit also respects the mount size and any lower system file limit. |
 | Time | 120 seconds for script execution and 180 seconds overall including sandbox creation and transfer. Set `CLAWCUT_RENDER_TIMEOUT_SECONDS` to an integer from 5 through 120 to shorten the script deadline. |
 
-Set overrides in the environment that launches Clawcut. If the Agent reports a memory, process, storage or timeout error, try fewer simultaneous effects or a shorter scene. Filling a large tmpfs can trigger the memory limit first. A failed render leaves the cut unchanged.
+A larger preset cannot expand Docker’s shared memory. For example, a 512 MiB setting on a 64 MiB mount still allows at most 64 MiB per file. Clawcut shows a warning in **Render limits** if the last sandbox in this session enforced a lower limit than your selection. Open **View → Project Logs** to see the limits applied to each render. Set any environment variables before launching Clawcut.
 
-Generate one frame at a time and avoid saving sequences of raw frames. Plan for less than 64 MiB of temporary files in total. Clawcut discards the render if the kernel kills a process for running out of memory or refuses a new process at the task limit, even if the script catches the error. It also withholds the result if it cannot confirm cleanup. Check **View → Project Logs** for the sandbox name in that case.
+If the Agent reports a memory, process, storage or timeout error, try fewer simultaneous effects or a shorter scene. Filling a large tmpfs can trigger the memory limit first. A failed render leaves the cut unchanged.
 
-<img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the render hit its temporary storage or file size limit and suggests a simpler scene.">
+Generate one frame at a time and avoid saving sequences of raw frames. To work across Docker installations, plan for less than 64 MiB of temporary files in total. Clawcut discards the render if the kernel kills a process for running out of memory or refuses a new process at the task limit, even if the script catches the error. It also withholds the result if it cannot confirm cleanup. Check **View → Project Logs** for the sandbox name in that case.
+
+<img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the render hit its temporary storage or file size limit and shows the sandbox’s per-file limit.">
 
 ### How much disk space does a render need?
 
-Sandbox limits apply to each render independently of free space in the project folder. Your existing project media does not count against them. For a video edit, Clawcut can also stage up to 1 GiB of compressed input in a separate sandbox file. Only the transfer step gets this larger file limit.
+Sandbox limits apply to each render independently of free space in the project folder. Your existing project media does not count against them. For a video edit, Clawcut can also stage up to 1 GiB of compressed input in a separate sandbox file. This transfer cap stays fixed when you change the render limits.
 
 Clawcut writes raw frames to your computer’s **system temporary directory**, which may be on a different drive from the project. A ten-second clip edit at 720p and 30 fps can hold two sets of 300 RGB frames there at once. That takes about **1.66 GB** (`2 × 300 × 1280 × 720 × 3` bytes) before audio, encoding and other temporary files. Leave extra space on that drive. Clawcut does not reserve or check that space in advance.
 
 ### Tests and evals
 
 - `npm test` runs deterministic checks for request routing, reply validation, history, approval and undo. These checks use no live model.
-- `npm run test:animation` uses the local gateway and real disposable sandboxes. It renders synthetic fixtures and decodes the MP4s to check camera and pixel effects, speech, mouth movement, stable framing, source preservation and rejection of missing faces or excessive speech duration. It also exercises memory, process, aggregate scratch, FFmpeg file size and time limits, verifies the CPU quota and checks for leftover containers and partial files. It needs no provider or API key.
+- `npm run test:animation` uses the local gateway and real disposable sandboxes. It renders synthetic fixtures and decodes the MP4s to check camera and pixel effects, speech, mouth movement, stable framing, source preservation and rejection of missing faces or excessive speech duration. It also exercises memory, process, aggregate scratch, FFmpeg file size and time limits, verifies the CPU quota and project overrides, and checks for leftover containers and partial files. It needs no provider or API key.
 - `npm run eval:animation` asks local Ollama to respond to synthetic prompts through the editor's model request and validation code. It checks a greeting, a voice follow-up, a missing line, an informational question and a camera request. It never runs returned Python or renders media. The default is `qwen3:8b`. Use `CLAWCUT_EVAL_MODEL=qwen3:14b npm run eval:animation` to compare another installed model. Expect some variation between runs.
 
 ## Data and execution boundaries

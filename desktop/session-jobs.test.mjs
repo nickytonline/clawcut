@@ -1,6 +1,25 @@
 import { expect, it } from "vite-plus/test";
 import { sessionJobs } from "./session-jobs.mjs";
 
+it("keeps a single set of limits for the entire Agent request or MCP preview", () => {
+  const jobs = sessionJobs({});
+  for (const [start, end] of [
+    ["ASK", "ANSWERED"],
+    ["PREVIEW", "RENDERED"],
+  ]) {
+    expect(jobs.begin(start, { controller: new AbortController() })).toBe(true);
+    expect(jobs.begin("SAVE_LIMITS")).toBe(false);
+    jobs.send({ type: end });
+    expect(jobs.begin("SAVE_LIMITS")).toBe(true);
+    expect(jobs.blocksSwitch).toBe(true);
+    expect(jobs.begin(start)).toBe(false);
+    expect(jobs.begin("SAVE_LIMITS")).toBe(false);
+    jobs.send({ type: "LIMITS_SETTLED" });
+    expect(jobs.blocksSwitch).toBe(false);
+  }
+  jobs.close();
+});
+
 it("keeps cancellation scoped to the correct project, job and request until cleanup", () => {
   const session = {};
   const jobs = sessionJobs(session);
