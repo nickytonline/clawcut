@@ -1,16 +1,43 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, HardDrive, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import type { MutationStatus } from "@tanstack/react-query";
+import { ChevronRight, HardDrive, Settings, TriangleAlert } from "lucide-react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { Ref } from "react";
 import type { z } from "zod";
-import { defaultLimits, fileMaxMiB, renderLimits, renderSettings } from "./render-limits";
+import {
+  defaultLimits,
+  fileMaxMiB,
+  memoryMaxMiB,
+  renderLimits,
+  renderSettings,
+} from "./render-limits";
 import type { RenderLimits } from "./render-limits";
 
 const presets = [64, 128, 256, 512, 1024, 2048];
 const memorySizes = [256, 512, 1024, 2048, 4096, 8192];
 const size = (value: number) => (value % 1024 === 0 ? value / 1024 + " GiB" : value + " MiB");
 
-export function ProjectRenderLimits({ id }: { id: string }) {
+export type LimitFormGuard = { canLeave: () => boolean };
+
+export function AdjustRenderLimits({ open }: { open: () => void }) {
+  return (
+    <button className="soft" type="button" aria-haspopup="dialog" onClick={open}>
+      <Settings aria-hidden="true" /> Adjust render limits
+    </button>
+  );
+}
+
+export function ProjectRenderLimits({
+  id,
+  defaultOpen = false,
+  guard,
+}: {
+  id: string;
+  defaultOpen?: boolean;
+  guard?: Ref<LimitFormGuard>;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const settings = useQuery({
     queryKey: ["renderLimits", id],
     queryFn: async () => renderSettings.parse(await window.desktop.invoke("renderLimits", { id })),
@@ -18,9 +45,21 @@ export function ProjectRenderLimits({ id }: { id: string }) {
     gcTime: 0,
   });
   const current = settings.data?.limits;
+  useEffect(() => {
+    if (defaultOpen && !settings.isPending) {
+      trigger.current?.focus({ preventScroll: true });
+      trigger.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [defaultOpen, settings.isPending]);
   return (
-    <Collapsible.Root className="render-limits mt-4 shrink-0 border-t border-(--line) pt-2">
-      <Collapsible.Trigger className="group flex w-full items-center text-left font-semibold">
+    <Collapsible.Root
+      defaultOpen={defaultOpen}
+      className="render-limits mt-4 shrink-0 border-t border-(--line) pt-2"
+    >
+      <Collapsible.Trigger
+        ref={trigger}
+        className="group flex w-full scroll-mt-2 items-center text-left font-semibold"
+      >
         <HardDrive size={16} /> Render limits
         {current && (
           <span className="ml-auto text-xs font-normal text-(--secondary)">
@@ -29,9 +68,9 @@ export function ProjectRenderLimits({ id }: { id: string }) {
         )}
         <ChevronRight className="group-data-[panel-open]:rotate-90" size={16} />
       </Collapsible.Trigger>
-      <Collapsible.Panel className="px-2 pt-2 pb-1">
+      <Collapsible.Panel keepMounted className="px-2 pt-2 pb-1">
         {settings.data ? (
-          <LimitsForm id={id} settings={settings.data} />
+          <LimitsForm id={id} settings={settings.data} guard={guard} retry={defaultOpen} />
         ) : (
           <p role="status">
             {settings.isError
@@ -44,7 +83,30 @@ export function ProjectRenderLimits({ id }: { id: string }) {
   );
 }
 
-function LimitsForm({ id, settings }: { id: string; settings: z.infer<typeof renderSettings> }) {
+function saveStatus(status: MutationStatus, changed: boolean, retry: boolean) {
+  if (status === "pending") {
+    return "Saving…";
+  }
+  if (changed) {
+    return "Unsaved changes";
+  }
+  if (status === "success") {
+    return retry ? "Saved. Close settings to retry." : "Saved";
+  }
+  return "";
+}
+
+function LimitsForm({
+  id,
+  settings,
+  guard,
+  retry,
+}: {
+  id: string;
+  settings: z.infer<typeof renderSettings>;
+  guard?: Ref<LimitFormGuard>;
+  retry: boolean;
+}) {
   const { limits, maxMemoryMiB } = settings;
   const client = useQueryClient();
   const defaults = defaultLimits(maxMemoryMiB);
@@ -67,125 +129,143 @@ function LimitsForm({ id, settings }: { id: string; settings: z.infer<typeof ren
     },
   });
   const raised = fileMiB > defaults.fileMiB || memoryMiB > defaults.memoryMiB;
+  useImperativeHandle(
+    guard,
+    () => ({
+      canLeave: () =>
+        !save.isPending &&
+        (!changed ||
+          window.confirm("Discard unsaved render limits? Choose Cancel to keep editing.")),
+    }),
+    [changed, save.isPending],
+  );
   return (
-    <fieldset
-      disabled={save.isPending}
-      className="grid min-w-0 gap-3"
-      aria-label="Project render limits"
+    <form
+      aria-label="Render limits"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid.success && changed && !save.isPending) {
+          save.mutate(valid.data);
+        }
+      }}
     >
-      <p className="text-(--secondary)">
-        These limits apply to this project’s offline renders on this device. They don’t limit
-        imports or exports.
-      </p>
-      <div>
-        <label className="font-semibold" htmlFor="render-file">
-          Temporary file size
-        </label>
-        <div
-          role="group"
-          aria-label="Temporary file presets"
-          className="my-2 flex flex-wrap gap-1.5"
-        >
-          {presets.map((value) => (
-            <button
-              type="button"
-              key={value}
-              disabled={value > maximum}
-              aria-pressed={value === fileMiB}
-              onClick={() => setFile(String(value))}
-              className="soft flex-1 whitespace-nowrap text-xs"
-            >
-              {size(value)}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            id="render-file"
-            type="number"
-            min={1}
-            max={maximum}
-            step={1}
-            value={file ?? limits.fileMiB}
-            onChange={(event) => setFile(event.target.value)}
-            className="w-24 rounded-md border border-(--line) bg-(--card) px-2 py-1.5"
-            aria-invalid={!valid.success}
-            aria-describedby="render-range"
-          />
-          <span id="render-range" className="text-xs text-(--secondary)">
-            MiB per file · Custom range 1–{maximum} MiB
-          </span>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="font-semibold" htmlFor="render-memory">
-          Render memory
-        </label>
-        <select
-          id="render-memory"
-          value={memoryMiB}
-          onChange={(event) => setMemory(Number(event.target.value))}
-        >
-          {Array.from(
-            new Set([
-              ...memorySizes.filter((value) => value < maxMemoryMiB),
-              maxMemoryMiB,
-              limits.memoryMiB,
-            ]),
-          )
-            .sort((a, b) => a - b)
-            .map((value) => (
-              <option value={value} key={value}>
+      <fieldset
+        disabled={save.isPending}
+        className="grid min-w-0 gap-3"
+        aria-label="Project render limits"
+      >
+        <p className="text-(--secondary)">
+          These limits apply to this project’s offline renders on this device. They don’t limit
+          imports or exports.
+        </p>
+        <div>
+          <label className="font-semibold" htmlFor="render-file">
+            Temporary file size
+          </label>
+          <div
+            role="group"
+            aria-label="Temporary file presets"
+            className="my-2 flex flex-wrap gap-1.5"
+          >
+            {presets.map((value) => (
+              <button
+                type="button"
+                key={value}
+                disabled={value > maximum}
+                aria-pressed={value === fileMiB}
+                onClick={() => setFile(String(value))}
+                className="soft flex-1 whitespace-nowrap text-xs"
+              >
                 {size(value)}
-                {value === defaults.memoryMiB ? " (default)" : ""}
-              </option>
+              </button>
             ))}
-        </select>
-      </div>
-      <p className="text-xs text-(--secondary)">
-        Temporary files share this memory with the renderer. Docker or your system may allow less.
-      </p>
-      {settings.reducedFileMiB !== undefined && fileMiB > settings.reducedFileMiB && (
-        <p role="alert">
-          Docker or your system limited the last render to {size(settings.reducedFileMiB)} per file.
-          Raising the project limit alone won’t increase that space.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="render-file"
+              type="number"
+              min={1}
+              max={maximum}
+              step={1}
+              value={file ?? limits.fileMiB}
+              onChange={(event) => setFile(event.target.value)}
+              className="w-24 rounded-md border border-(--line) bg-(--card) px-2 py-1.5"
+              aria-invalid={!valid.success}
+              aria-describedby="render-range"
+            />
+            <span id="render-range" className="text-xs text-(--secondary)">
+              MiB per file · Custom range 1–{maximum} MiB
+            </span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="font-semibold" htmlFor="render-memory">
+            Render memory
+          </label>
+          <select
+            id="render-memory"
+            aria-describedby="render-memory-hint"
+            value={memoryMiB}
+            onChange={(event) => setMemory(Number(event.target.value))}
+          >
+            {Array.from(
+              new Set([
+                ...memorySizes.filter((value) => value < maxMemoryMiB),
+                maxMemoryMiB,
+                limits.memoryMiB,
+              ]),
+            )
+              .sort((a, b) => a - b)
+              .map((value) => (
+                <option value={value} key={value}>
+                  {size(value)}
+                  {value === defaults.memoryMiB ? " (default)" : ""}
+                </option>
+              ))}
+          </select>
+        </div>
+        <p id="render-memory-hint" className="text-xs text-(--secondary)">
+          {maxMemoryMiB < memoryMaxMiB && (
+            <strong>Clawcut was launched with a {size(maxMemoryMiB)} memory ceiling. </strong>
+          )}
+          Temporary files share this memory with the renderer. Docker or your system may allow less.
         </p>
-      )}
-      {!valid.success ? (
-        <p role="alert" className="text-(--warning)">
-          Choose a whole number from 1 to {maximum} MiB. Each file must fit within render memory.
-        </p>
-      ) : (
-        raised && (
-          <p className="flex items-start gap-2 text-xs text-(--warning)">
-            <TriangleAlert size={16} className="shrink-0" />
-            Higher limits can slow other apps or leave less memory for playback.
+        {settings.reducedFileMiB !== undefined && fileMiB > settings.reducedFileMiB && (
+          <p role="alert">
+            Docker or your system limited the last render to {size(settings.reducedFileMiB)} per
+            file. Raising the project limit alone won’t increase that space.
           </p>
-        )
-      )}
-      <div className="flex items-center gap-2">
-        <button type="button" className="soft" onClick={() => save.mutate(null)}>
-          Restore defaults
-        </button>
-        {save.isSuccess && !changed && (
-          <span className="ml-auto text-xs text-(--secondary)" role="status">
-            Saved
-          </span>
         )}
-        <button
-          type="button"
-          disabled={!valid.success || !changed}
-          className="primary ml-auto"
-          onClick={() => valid.success && save.mutate(valid.data)}
-        >
-          Save limits
-        </button>
-      </div>
-      {save.isError && (
-        <p role="alert">
-          Couldn’t save limits. Finish any active render or Agent request and try again.
-        </p>
-      )}
-    </fieldset>
+        {!valid.success ? (
+          <p role="alert" className="text-(--warning)">
+            Choose a whole number from 1 to {maximum} MiB. Each file must fit within render memory.
+          </p>
+        ) : (
+          raised && (
+            <p className="flex items-start gap-2 text-xs text-(--warning)">
+              <TriangleAlert size={16} className="shrink-0" />
+              Higher limits can slow other apps or leave less memory for playback.
+            </p>
+          )
+        )}
+        <div className="flex items-center gap-2">
+          <button type="button" className="soft" onClick={() => save.mutate(null)}>
+            Restore defaults
+          </button>
+          <span className="ml-auto text-xs text-(--secondary)" role="status">
+            {saveStatus(save.status, changed, retry)}
+          </span>
+          <button type="submit" disabled={!valid.success || !changed} className="primary ml-auto">
+            Save limits
+          </button>
+        </div>
+        {save.isError && (
+          <p role="alert">
+            Couldn’t save limits. Finish any active render or Agent request and try again.
+          </p>
+        )}
+      </fieldset>
+    </form>
   );
 }

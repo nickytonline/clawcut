@@ -126,10 +126,13 @@ applying them. Pauses in the middle stay in place.
 - **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
 - **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
 
-If an offline render runs out of room, open **Project Settings → Render limits**.
-Choose a larger temporary file preset or enter a size in MiB. You can also adjust
-render memory. Choose **Save limits** and retry the request. **Restore defaults**
-resets both values for this project on this device. [How render limits work →](docs/animation.md#render-limits)
+If an offline render hits a project limit, choose **Adjust render limits** beside
+the error to open **Project Settings → Render limits**. Pick a temporary file
+preset, enter a size in MiB or adjust render memory. Choose **Save limits** or
+press Enter in the custom size field. Close settings and resend the restored
+prompt. For an MCP proposal, choose **Retry preview**
+in the same review. **Restore defaults** resets both values for this project on
+this device. [How render limits work →](docs/animation.md#render-limits)
 
 [Set up OpenClaw](docs/openclaw.md) · [Compare opening frames](docs/openclaw.md#repair-a-clipped-opening) · [Write a skill](docs/openclaw.md#skills)
 

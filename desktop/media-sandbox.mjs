@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { assign, createActor, createMachine, fromPromise, toPromise } from "xstate";
 import { z } from "zod";
 import { mediaImage, openShellEndpoint } from "./openshell-config.mjs";
-import { renderDefaults, renderLimits, memoryMaxMiB } from "../out/render-limits.js";
+import { fileMaxMiB, renderDefaults, renderLimits, memoryMaxMiB } from "../out/render-limits.js";
 
 const execute = promisify(execFile);
 const policy = path.join(import.meta.dirname, "media-sandbox/policy.yaml");
@@ -179,34 +179,102 @@ export const renderJob = createMachine(
   { delays: { deadline: ({ context }) => context.seconds * 1000 } },
 );
 
-class RenderLimitError extends Error {}
+class RenderLimitError extends Error {
+  constructor(message, resource = "fixed", limitMiB) {
+    super(message);
+    this.resource = resource;
+    this.limitMiB = limitMiB;
+  }
+}
+
+// Electron strips custom error fields. Return only the broker's known limit
+// failures as data so the editor never infers an action from error text.
+export function renderLimitReply(error) {
+  if (!(error instanceof RenderLimitError)) {
+    throw error;
+  }
+  return { renderLimit: error.resource, message: error.message, limitMiB: error.limitMiB };
+}
+
+function memoryFailure(ambiguous, { memoryMiB, maxMemoryMiB }) {
+  const reason = ambiguous ? "memory or CPU time" : "memory";
+  const lead = "The render hit its " + reason + " limit. ";
+  if (memoryMiB >= maxMemoryMiB) {
+    const source = maxMemoryMiB < memoryMaxMiB ? "launch" : "project";
+    return new RenderLimitError(
+      lead +
+        "Memory is at the " +
+        source +
+        " maximum of " +
+        maxMemoryMiB +
+        " MiB. Try a simpler scene.",
+    );
+  }
+  return new RenderLimitError(
+    lead +
+      "The sandbox has " +
+      memoryMiB +
+      " MiB of memory. " +
+      (ambiguous
+        ? "More memory may help. The CPU time limit is fixed."
+        : "Try more memory or a simpler scene."),
+    ambiguous ? "memoryOrCpu" : "memory",
+    memoryMiB,
+  );
+}
+
+function fileFailure({ fileBytes, reduced, memoryMiB, maxMemoryMiB }) {
+  const fileMiB = fileBytes / 1024 ** 2;
+  const lead = "The render hit its temporary storage or file size limit. ";
+  if (reduced) {
+    return new RenderLimitError(
+      lead +
+        "Docker or your system limited files to " +
+        fileMiB +
+        " MiB each. Try a simpler scene or check Docker’s shared memory.",
+    );
+  }
+  if (fileMiB >= Math.min(fileMaxMiB, maxMemoryMiB)) {
+    const source = maxMemoryMiB < fileMaxMiB ? "launch" : "project";
+    return new RenderLimitError(
+      lead +
+        "Files are at the " +
+        source +
+        " maximum of " +
+        fileMiB +
+        " MiB each. Try a simpler scene.",
+    );
+  }
+  return new RenderLimitError(
+    lead +
+      "This sandbox allows up to " +
+      fileMiB +
+      " MiB per file. " +
+      (fileMiB >= memoryMiB ? "Increase render memory first. " : "") +
+      "Docker’s shared memory may also limit file size.",
+    "file",
+    fileMiB,
+  );
+}
 
 // stdout, stderr and exit status are untrusted. Only translate a closed set
 // of status codes to local strings. Never send diagnostics to the provider.
-export function limitError(code, { fileBytes, reduced } = {}) {
-  const reason = {
-    71: "memory",
-    72: "process",
-    73: "temporary storage or file size",
-    74: "CPU time",
-    137: "memory or CPU time",
-    152: "CPU time",
-  }[code];
-  if (reason) {
-    if (code === 73 && reduced) {
-      return new RenderLimitError(
-        "The render hit its temporary storage or file size limit. Docker or your system limited files to " +
-          fileBytes / 1024 ** 2 +
-          " MiB each. Try a simpler scene or check Docker’s shared memory.",
-      );
-    }
-    const advice =
-      code === 73 && fileBytes
-        ? "This sandbox allows up to " +
-          fileBytes / 1024 ** 2 +
-          " MiB per file. Try a simpler scene or check Project Settings → Render limits."
-        : "Try a simpler scene.";
-    return new RenderLimitError("The render hit its " + reason + " limit. " + advice);
+export function limitError(code, verified) {
+  const limits = {
+    fileBytes: renderDefaults.fileMiB * 1024 ** 2,
+    memoryMiB: renderDefaults.memoryMiB,
+    maxMemoryMiB: memoryMaxMiB,
+    ...verified,
+  };
+  if (code === 73) {
+    return fileFailure(limits);
+  }
+  if (code === 71 || code === 137) {
+    return memoryFailure(code === 137, limits);
+  }
+  if (code === 72 || code === 74 || code === 152) {
+    const reason = code === 72 ? "process" : "CPU time";
+    return new RenderLimitError("The render hit its " + reason + " limit. Try a simpler scene.");
   }
 }
 
@@ -325,7 +393,10 @@ export async function withOfflineSandbox(
   const { DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR } = process.env;
   const dockerEnv = { ...base.env, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR };
   const settings = launchSettings(process.env);
-  const { memoryMiB, fileMiB } = resolveLimits(overrides, settings).limits;
+  const {
+    limits: { memoryMiB, fileMiB },
+    maxMemoryMiB,
+  } = resolveLimits(overrides, settings);
   const memory = memoryMiB * 1024 ** 2;
   const fileBytes = fileMiB * 1024 ** 2;
   const seconds = settings.CLAWCUT_RENDER_TIMEOUT_SECONDS;
@@ -359,7 +430,9 @@ export async function withOfflineSandbox(
       });
       if (z.coerce.number().int().positive().parse(info.stdout.trim()) < memory) {
         throw new RenderLimitError(
-          "Docker has less memory than this project requests. Lower render memory in Project Settings.",
+          "Docker has less memory than this project requests. Lower the render memory and try again.",
+          "dockerMemory",
+          memoryMiB,
         );
       }
     }
@@ -409,7 +482,7 @@ export async function withOfflineSandbox(
       { sandbox: name },
       reduced ? "warn" : "info",
     );
-    const verified = { fileBytes: effectiveBytes, reduced };
+    const verified = { fileBytes: effectiveBytes, reduced, memoryMiB, maxMemoryMiB };
     onVerified?.(verified);
     return verified;
   }

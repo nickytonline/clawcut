@@ -2,6 +2,7 @@ import { mediaComposition } from "./composition.js";
 import { z } from "zod";
 import { domainRule } from "./domains.js";
 import { reply, editorAction, extraction, exportOptions } from "./model.js";
+import { adjustableLimit, renderLimitFailure } from "./render-limits.js";
 
 // The same typed editor operations are advertised on both transports.
 // Only the local stdio client has to echo a revision. Gateway turns already
@@ -119,6 +120,20 @@ export const videoProgram = z.strictObject({ script: z.string().trim().min(1).ma
 export const proposeComposition = z.strictObject({
   name: z.literal("propose_composition"),
   arguments: mediaComposition,
+});
+// Local MCP may navigate to settings for a failed preview, never set a limit.
+export const renderLimitStatus = z.discriminatedUnion("adjustable", [
+  z.strictObject({
+    adjustable: z.literal(true),
+    id: z.uuid(),
+    resource: adjustableLimit,
+    limitMiB: renderLimitFailure.shape.limitMiB,
+  }),
+  z.strictObject({ adjustable: z.literal(false), resource: z.literal("fixed") }),
+]);
+export const openRenderLimits = z.strictObject({
+  name: z.literal("open_render_limits"),
+  arguments: z.strictObject({ failureId: z.uuid() }),
 });
 // Playback and inspection do not confer permission to change the project.
 export const cutReviewStatus = z.strictObject({

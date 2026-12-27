@@ -36,6 +36,7 @@ import { useOllamaModels, useSubscriptionModels } from "./AgentModels";
 import { subscriptions, selectedSubscription } from "./subscription-sign-in";
 import type { useModelPreference } from "./AgentModels";
 import { useMediaNameSharing } from "./useMediaNameSharing";
+import type { RenderLimitFailure } from "./render-limits";
 
 export const promptLimit = 1500;
 export const directSendKey = "clawcut.sendWithoutAsking";
@@ -47,6 +48,7 @@ export type AgentProps = {
   layoutMenu: ReactNode;
   connectMcp?: () => void;
   openSettings: () => void;
+  openRenderLimits: () => void;
   modelPreference: ReturnType<typeof useModelPreference>;
   composer: RefObject<HTMLTextAreaElement | null>;
   project: Project;
@@ -359,6 +361,12 @@ function providerPending(
   return !localOnly && (unavailable || (remote && sharingPending));
 }
 
+function describeProblem(problem: string | RenderLimitFailure) {
+  return typeof problem === "string"
+    ? { error: problem, canAdjustLimits: false }
+    : { error: problem.message, canAdjustLimits: problem.renderLimit !== "fixed" };
+}
+
 export function useAgentChat(panel: AgentProps) {
   const {
     id,
@@ -382,7 +390,8 @@ export function useAgentChat(panel: AgentProps) {
   const disclosure = useSharingOptions(panel);
   const { inspect, notify, confirming, directSend, sharing, shareNames } = disclosure;
   const [sources, setSources] = useState<EditorReply["web"]>();
-  const [error, setError] = useState("");
+  const [problem, setError] = useState<string | RenderLimitFailure>("");
+  const { error, canAdjustLimits } = describeProblem(problem);
   const [referenceId, setReferenceId] = useState<string>();
   const session = useAgentSession({
     seekSpeech: panel.seekSpeech,
@@ -573,6 +582,7 @@ export function useAgentChat(panel: AgentProps) {
     messages,
     sources,
     error,
+    canAdjustLimits,
     setError,
     list,
     readingHistory,

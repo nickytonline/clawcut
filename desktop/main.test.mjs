@@ -2363,6 +2363,7 @@ it("replays built-in picture settings on the selected clip without a provider an
 it("keeps a custom edit private until accepted, binds it to its original cut and can compare before replacing", async () => {
   await import("./main.mjs");
   const animation = await import("./animation.mjs");
+  const { limitError } = await import("./media-sandbox.mjs");
   const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-effect-"));
   const render = vi.spyOn(animation, "makeAnimation");
   try {
@@ -2454,6 +2455,25 @@ it("keeps a custom edit private until accepted, binds it to its original cut and
     expect(await fs.readdir(path.join(folder, "media"))).toHaveLength(1);
     expect((await request("addAnimation")).frames).toBe(15);
     await expect(request("addAnimation")).rejects.toThrow("expired");
+    render.mockRejectedValueOnce(limitError(73, { fileBytes: 256 * 1024 ** 2 }));
+    expect(await request("previewClipEdit", external)).toEqual({
+      renderLimit: "file",
+      limitMiB: 256,
+      message: expect.stringContaining("256 MiB per file"),
+    });
+    await expect(request("addAnimation", external)).rejects.toThrow("expired");
+    render.mockRejectedValueOnce(limitError(71));
+    shell.ask.mockResolvedValueOnce({ videoEdit: { script: "def edit(image,i): return image" } });
+    expect(
+      await request("ask", {
+        question,
+        selected: "c1",
+        at: 0,
+        chatId: crypto.randomUUID(),
+        model: "test",
+        prompt: context(p, question, 0, "c1"),
+      }),
+    ).toMatchObject({ renderLimit: "memory" });
   } finally {
     render.mockRestore();
     vi.unstubAllEnvs();

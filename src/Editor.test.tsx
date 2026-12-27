@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { createDesktopQueryClient } from "./desktop-query";
 import type { DeviceSettings } from "./device-settings";
+import type { RenderLimitFailure } from "./render-limits";
 import type { Extraction } from "./model";
 import { Editor } from "./Editor";
 // Load the lazy settings dialog up front so opening it never waits on a module import.
@@ -1886,6 +1887,112 @@ it("manages Ollama, ChatGPT and Copilot in Agent Settings without switching or s
   }
 });
 
+it("opens the project's render limits from a failed request and preserves the draft for retry", async () => {
+  const { sample } = await import("./sample");
+  const project = sample();
+  const message = "The render hit its memory limit.";
+  const ask = vi
+    .fn<() => Promise<RenderLimitFailure>>()
+    .mockResolvedValueOnce({ renderLimit: "memory", message })
+    .mockRejectedValueOnce(Error(message));
+  const invoke = vi.fn(async (action: string) => {
+    switch (action) {
+      case "bootstrap":
+        return { id: "demo", project };
+      case "agentStatus":
+        return "ready";
+      case "models":
+        return ["test:local"];
+      case "settings":
+        return preferences;
+      case "changed":
+        return false;
+      case "ask":
+        return ask();
+      case "projectSettings":
+        return { folder: "/demo", globalAssetsDirectory: "/library", domains: [], approved: true };
+      case "renderLimits":
+        return { limits: { fileMiB: 64, memoryMiB: 2048 }, maxMemoryMiB: 8192 };
+      default:
+        return [];
+    }
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.stubGlobal("desktop", { invoke, listen: vi.fn() });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const click = (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createDesktopQueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle();
+    const draft = el.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    const prompt = "Create a video about the ocean";
+    await act(async () => {
+      draft.setRangeText(prompt);
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(".composer .send");
+    await settle();
+    expect(el.querySelector(".agent [role=alert]")?.textContent).toBe(message);
+    expect(el.querySelector(".agent .error button")?.textContent).toContain("Adjust render limits");
+    expect(el.querySelector(".agent .error")?.textContent).toContain(
+      "send it again for a new render",
+    );
+    await click(".agent .error button");
+    await settle();
+    const modal = el.querySelector('dialog[aria-label="Project Settings"]')!;
+    expect(modal.querySelector("#render-memory")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      modal.querySelector('.render-limits button[aria-expanded="true"]'),
+    );
+    expect(invoke).toHaveBeenCalledWith("renderLimits", { id: "demo" });
+    expect(invoke).not.toHaveBeenCalledWith("setRenderLimits", expect.anything());
+    const confirm = vi
+      .fn()
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
+    await click('.render-limits button[aria-pressed="false"]');
+    expect(modal.textContent).toContain("Unsaved changes");
+    const escape = () =>
+      act(async () => {
+        modal.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+    await escape();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Discard unsaved render limits"));
+    expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
+    await click('dialog [aria-label="Close"]');
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(el.querySelector("#render-file")).toHaveProperty("value", "128");
+    await escape();
+    expect(el.querySelector('dialog[aria-label="Project Settings"]')).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("setRenderLimits", expect.anything());
+    expect(draft.value).toBe(prompt);
+    expect(ask).toHaveBeenCalledOnce();
+    await click(".composer .send");
+    await settle();
+    expect(el.querySelector(".agent [role=alert]")?.textContent).toBe(message);
+    expect(el.querySelector(".agent .error button")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    pause.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows agent proposals for review and makes applied edits undoable", async () => {
   const { sample } = await import("./sample");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -1995,6 +2102,9 @@ it("shows agent proposals for review and makes applied edits undoable", async ()
     await settle();
     const projectSettings = el.querySelector('dialog[aria-label="Project Settings"]')!;
     expect(projectSettings.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe("/demo");
+    expect(
+      projectSettings.querySelector(".render-limits button")?.getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(
       projectSettings.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim(),
     ).toBe("Network");

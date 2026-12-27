@@ -21,6 +21,7 @@ export type McpEditor = {
   selected?: string;
   cutControls?: RefObject<CutControls | null>;
   reviewCuts?: (clipId: string, prepared?: PauseReview) => void;
+  openRenderLimits: () => void;
   busy: boolean;
   edit: (next: Project) => boolean;
   run: (command: EditorAction) => void;
@@ -53,6 +54,11 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
   } = editor;
   const { send } = actor;
   const client = useQueryClient();
+
+  function currentLimit() {
+    const { limit, pending } = actor.getSnapshot().context;
+    return !busy && pending?.revision === revision ? limit : undefined;
+  }
 
   function dismiss() {
     const state = actor.getSnapshot();
@@ -170,6 +176,7 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
       at: clock.getState(),
       selected,
       cutReview: editor.cutControls?.current?.status,
+      renderLimit: currentLimit(),
       direct: actor.getSnapshot().context.mode !== "review",
       unsaved,
       theme: currentAppearance(),
@@ -179,6 +186,16 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
     }),
     dispatch(call, request, respond) {
       const current = actor.getSnapshot();
+      if (call.name === "open_render_limits") {
+        const limit = currentLimit();
+        if (!limit?.adjustable || limit.id !== call.arguments.failureId) {
+          respond({ status: "review_changed" });
+          return;
+        }
+        editor.openRenderLimits();
+        respond({ status: "dispatched" });
+        return;
+      }
       if (!current.matches("idle")) {
         respond({ error: "busy" });
         return;

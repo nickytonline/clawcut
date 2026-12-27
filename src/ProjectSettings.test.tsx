@@ -116,7 +116,9 @@ it("reviews copied permissions, opts into subdomains per row and revokes all acc
       });
     });
     expect(el.querySelector('[role="alert"]')).toBeNull();
-    expect(el.querySelector('[role="status"]')?.textContent).toBe("Settings saved.");
+    expect(el.querySelector('[role="tabpanel"] [role="status"]')?.textContent).toBe(
+      "Settings saved.",
+    );
     await click('form button.soft[type="button"]');
     await click("button.primary");
     expect(invoke).toHaveBeenLastCalledWith("saveProjectSettings", { id: "demo", domains: [] });

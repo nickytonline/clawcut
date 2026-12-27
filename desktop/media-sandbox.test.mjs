@@ -7,6 +7,7 @@ import {
   findDocker,
   limitError,
   projectLimits,
+  renderLimitReply,
   renderJob,
   removeSandbox,
 } from "./media-sandbox.mjs";
@@ -33,6 +34,51 @@ it("bounds custom limits, keeps defaults independent and honors stricter launch 
   const reduced = limitError(73, { fileBytes: 64 * 1024 ** 2, reduced: true });
   expect(reduced.message).toContain("Docker or your system limited files to 64 MiB");
   expect(reduced.message).not.toContain("Project Settings");
+  expect(renderLimitReply(reduced).renderLimit).toBe("fixed");
+});
+
+it("offers settings only for project limits and never classifies errors by their wording", () => {
+  const file = limitError(73, { fileBytes: 64 * 1024 ** 2 });
+  expect(renderLimitReply(file)).toEqual({
+    renderLimit: "file",
+    limitMiB: 64,
+    message: expect.stringContaining("64 MiB per file"),
+  });
+  expect(file.message).toContain("Docker");
+  expect(renderLimitReply(limitError(71)).renderLimit).toBe("memory");
+  for (const code of [72, 74, 152]) {
+    expect(renderLimitReply(limitError(code)).renderLimit).toBe("fixed");
+  }
+  expect(() => renderLimitReply(Error(file.message))).toThrow(file.message);
+});
+
+function limit(code, memoryMiB, maxMemoryMiB, fileMiB = 64) {
+  return renderLimitReply(
+    limitError(code, { memoryMiB, maxMemoryMiB, fileBytes: fileMiB * 1024 ** 2 }),
+  );
+}
+
+it("only offers a setting that can help within launch and project ceilings", () => {
+  for (const code of [71, 137]) {
+    expect(limit(code, 512, 512)).toMatchObject({
+      renderLimit: "fixed",
+      message: expect.stringContaining("launch maximum of 512 MiB"),
+    });
+    expect(limit(code, 8192, 8192).renderLimit).toBe("fixed");
+  }
+  expect(limit(137, 512, 1024)).toMatchObject({
+    renderLimit: "memoryOrCpu",
+    limitMiB: 512,
+    message: expect.stringContaining("More memory may help"),
+  });
+  expect(limit(71, 512, 1024)).toMatchObject({ renderLimit: "memory", limitMiB: 512 });
+  expect(limit(73, 512, 512, 512).renderLimit).toBe("fixed");
+  expect(limit(73, 4096, 8192, 2048).renderLimit).toBe("fixed");
+  expect(limit(73, 512, 1024, 512)).toMatchObject({
+    renderLimit: "file",
+    limitMiB: 512,
+    message: expect.stringContaining("Increase render memory first"),
+  });
 });
 
 it("tightens only the OpenShell workload selected by exact identity and role", async () => {

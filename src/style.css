@@ -753,6 +753,9 @@ kbd {
 .conversation:not(:has(+ .latest)) {
   overflow-anchor: none;
 }
+.conversation .error:has(button) {
+  max-height: none;
+}
 .latest {
   margin: 0 auto;
   flex: none;

@@ -403,6 +403,83 @@ it("binds a modern export form retry to one connection, revision and set of opti
   }
 });
 
+it("binds the settings prompt to a failed preview and asks in chat without forms", async () => {
+  const revision = crypto.randomUUID();
+  const failureId = crypto.randomUUID();
+  const args = { revision, failureId };
+  const opened = vi.fn(() => ({ status: "dispatched" }));
+  const { tool, close } = await modernClient((call) =>
+    call.name === "get_editor_state"
+      ? {
+          revision,
+          name: "Studio",
+          renderLimit: { adjustable: true, id: failureId, resource: "memory", limitMiB: 512 },
+        }
+      : opened(call),
+  );
+  try {
+    const read = () => tool("get_editor_state");
+    const open = (args, response, capabilities) =>
+      tool("open_render_limits", args, response, capabilities);
+    expect((await open(args)).isError).toBe(true);
+    await read();
+    expect((await open({ ...args, confirmedInChat: true }, {}, {})).isError).toBe(true);
+    await read();
+    const prompt = await open(args);
+    expect(prompt.inputRequests.limits.params.message).toContain("memory limit");
+    expect(prompt.inputRequests.limits.params.message).toContain("512 MiB");
+    expect(prompt.inputRequests.limits.params.message).toContain("Studio");
+    expect(prompt.inputRequests.limits.params.message).toContain("Select “Open render limits”");
+    const yes = {
+      requestState: prompt.requestState,
+      inputResponses: { limits: { action: "accept", content: { open: true } } },
+    };
+    expect((await open({ ...args, failureId: crypto.randomUUID() }, yes)).isError).toBe(true);
+    expect(opened).not.toHaveBeenCalled();
+    expect(JSON.parse((await open(args, yes)).content[0].text).status).toBe("dispatched");
+    expect((await open(args, yes)).isError).toBe(true);
+    await read();
+    const cancel = await open(args);
+    const no = await open(args, {
+      requestState: cancel.requestState,
+      inputResponses: { limits: { action: "cancel" } },
+    });
+    expect(JSON.parse(no.content[0].text).status).toBe("cancelled");
+    for (const content of [{ open: false }, {}]) {
+      await read();
+      const asked = await open(args);
+      const unchecked = await open(args, {
+        requestState: asked.requestState,
+        inputResponses: { limits: { action: "accept", content } },
+      });
+      expect(JSON.parse(unchecked.content[0].text).status).toBe("cancelled");
+    }
+    await read();
+    const chat = await open(args, {}, {});
+    expect(JSON.parse(chat.content[0].text)).toMatchObject({
+      status: "needs_confirmation",
+      question: expect.stringContaining("Open Render limits"),
+    });
+    expect(JSON.parse(chat.content[0].text).question).not.toContain("Select “Open render limits”");
+    expect(opened).toHaveBeenCalledOnce();
+    await read();
+    const confirmed = await open({ ...args, confirmedInChat: true }, {}, {});
+    expect(JSON.parse(confirmed.content[0].text)).toMatchObject({
+      status: "dispatched",
+      nextStep: expect.stringContaining("Retry preview"),
+    });
+    await read();
+    expect((await open({ ...args, confirmedInChat: true }, {}, {})).isError).toBe(true);
+    expect(opened).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveBeenLastCalledWith({
+      name: "open_render_limits",
+      arguments: { failureId },
+    });
+  } finally {
+    await close();
+  }
+});
+
 it("binds cut form retries to one scan and opens review for URL-only clients", async () => {
   const revision = crypto.randomUUID();
   const args = { revision, clipId: "v" };

@@ -83,6 +83,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
       expect(annotations.destructiveHint, name).toBe(
         ![
           "seek_to_speech",
+          "open_render_limits",
           "import_image",
           "import_media",
           "import_web_asset",
@@ -106,6 +107,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     "control_cut_review",
     "propose_clip_edit",
     "propose_composition",
+    "open_render_limits",
     "import_image",
     "import_media",
     "export_video",
@@ -812,6 +814,90 @@ it("reviews uploaded video and imports the decoded duration", async () => {
   await send("undo");
   expect((await read()).assets).toEqual(initial.assets);
 }, 15_000);
+
+it("offers render settings from the CLI and keeps the same proposal for a manual retry", async () => {
+  const elicit = vi
+    .fn()
+    .mockResolvedValueOnce({ action: "decline" })
+    .mockResolvedValueOnce({ action: "accept", content: { open: true } });
+  const { read, call } = await openEditor({ elicit });
+  await access("This session");
+  const invoke = window.desktop.invoke;
+  const preview = vi
+    .fn()
+    .mockResolvedValueOnce({ renderLimit: "file", limitMiB: 64, message: "Up to 64 MiB per file." })
+    .mockResolvedValueOnce({ renderLimit: "fixed", message: "Docker limited files to 64 MiB." })
+    .mockImplementation((input) => invoke("previewComposition", input));
+  const ipc = vi.spyOn(window.desktop, "invoke").mockImplementation(async (action, input) => {
+    if (action === "previewComposition") {
+      return preview(input);
+    }
+    if (action === "renderLimits") {
+      return { limits: { fileMiB: 64, memoryMiB: 2048 }, maxMemoryMiB: 8192 };
+    }
+    return invoke(action, input);
+  });
+  const { revision } = await read();
+  pending(
+    await call("propose_composition", {
+      revision,
+      script: "def frame(t): return source",
+      audio: false,
+      scenes: [{ name: "Opening", frames: 30 }],
+    }),
+  );
+  await click("dialog .primary");
+  const review = 'dialog[aria-label="Review sequence"]';
+  expect(document.querySelector(review).textContent).toContain("64 MiB per file");
+  expect(document.querySelector(review).textContent).toContain("Adjust render limits");
+  const { renderLimit } = await read();
+  expect(renderLimit).toEqual({
+    id: expect.any(String),
+    adjustable: true,
+    resource: "file",
+    limitMiB: 64,
+  });
+  expect(elicit).not.toHaveBeenCalled();
+  const open = async () =>
+    JSON.parse(
+      (await call("open_render_limits", { revision, failureId: renderLimit.id })).content[0].text,
+    );
+  expect(await open()).toEqual({ status: "cancelled" });
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+  expect(elicit.mock.calls[0][0].params.message).toContain("file size limit");
+  expect(elicit.mock.calls[0][0].params.message).toContain("64 MiB");
+  await read();
+  expect(await open()).toEqual({
+    status: "dispatched",
+    nextStep: expect.stringMatching(/Save limits.*close.*Retry preview/),
+  });
+  const settings = 'dialog[aria-label="Project Settings"]';
+  await vi.waitFor(() =>
+    expect(document.querySelector(settings + " #render-file")?.value).toBe("64"),
+  );
+  expect(ipc).not.toHaveBeenCalledWith("setRenderLimits", expect.anything());
+  await escapeDialog(settings);
+  await click(review + ' button[aria-haspopup="dialog"]');
+  expect(document.querySelector(settings + " #render-file")).toBeTruthy();
+  await escapeDialog(settings);
+  expect(preview).toHaveBeenCalledOnce();
+  expect(document.querySelector(review + " .primary").textContent).toBe("Retry preview");
+  await click(review + " .primary");
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(preview.mock.calls[1]).toEqual(preview.mock.calls[0]);
+  expect((await read()).renderLimit).toEqual({ adjustable: false, resource: "fixed" });
+  expect(document.querySelector(review + ' button[aria-haspopup="dialog"]')).toBeNull();
+  expect(await open()).toEqual({ status: "review_changed" });
+  expect(document.querySelector(review + " .primary").textContent).toBe("Retry preview");
+  await click(review + " .primary");
+  expect(preview.mock.calls[2]).toEqual(preview.mock.calls[0]);
+  expect(document.querySelector(review + " video")).toBeTruthy();
+  const after = await read();
+  expect(after.renderLimit).toBeUndefined();
+  expect(after.revision).toBe(revision);
+  expect(await open()).toEqual({ status: "review_changed" });
+  expect(elicit).toHaveBeenCalledTimes(2);
+});
 
 it("requires a render preview for compositions even in direct mode", async () => {
   const { read, call } = await openEditor();

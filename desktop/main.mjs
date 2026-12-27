@@ -78,7 +78,7 @@ import {
 } from "./site-access.mjs";
 import { siteList, siteOrigin, permissionWarning } from "../out/sites.js";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
-import { projectLimits } from "./media-sandbox.mjs";
+import { projectLimits, renderLimitReply } from "./media-sandbox.mjs";
 import { renderChange, renderOverrides, defaultLimits } from "../out/render-limits.js";
 import { localDestination, projectIdentity, replace } from "./project-files.mjs";
 import { exportDestinations, exportPath, saveExportFile, snapshotExport } from "./export-files.mjs";
@@ -2100,6 +2100,9 @@ async function request(event, action, data) {
       }
       s.mcpPreview = result;
       return composing ? result.preview : true;
+    } catch (error) {
+      controller.signal.throwIfAborted();
+      return renderLimitReply(error);
     } finally {
       sessionJobs(s).send({ type: "RENDERED" });
     }
@@ -2859,7 +2862,7 @@ async function request(event, action, data) {
         return { cancelled: true };
       }
       log.record("Clawcut", "request.failed", "Request failed", {}, "error");
-      throw error;
+      return renderLimitReply(error);
     } finally {
       controller.abort();
       jobs.send({ type: "ANSWERED" });
@@ -2957,7 +2960,21 @@ app
     });
     if (process.versions.electron) {
       void listenEditor(
-        bridge.call,
+        async (call, version, signal) => {
+          const result = await bridge.call(call, version, signal);
+          if (
+            call.name === "open_render_limits" &&
+            result.status === "dispatched" &&
+            !win.isDestroyed()
+          ) {
+            if (win.isMinimized()) {
+              win.restore();
+            }
+            win.show();
+            win.focus();
+          }
+          return result;
+        },
         undefined,
         skillCatalog(() => session, app.getPath("userData")),
         updates,

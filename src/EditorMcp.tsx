@@ -15,6 +15,7 @@ import { CompositionReview } from "./CompositionReview";
 import { AudioReview } from "./AudioReview";
 import { Modal } from "./ui";
 import { McpSetup } from "./McpSetup";
+import { AdjustRenderLimits } from "./ProjectRenderLimits";
 
 const scope = (
   <p className="mt-2 text-xs text-(--secondary)">
@@ -121,6 +122,7 @@ export function EditorMcp({ ref, ...editor }: McpEditor & { ref: Ref<McpActor> }
         {toggle}
         <ProgramReview
           state={state}
+          openRenderLimits={editor.openRenderLimits}
           send={send}
           project={project}
           request={pending.request}
@@ -440,8 +442,18 @@ function EditDetails({
   );
 }
 
+function previewControls(state: McpState) {
+  return {
+    rendering: state.matches("rendering"),
+    rendered: state.matches("loadingFrames") || state.matches("ready") || state.matches("applying"),
+    ready: state.matches("ready"),
+    renderLabel: state.matches("limited") ? "Retry preview" : "Render preview",
+  };
+}
+
 function ProgramReview({
   state,
+  openRenderLimits,
   send,
   project,
   request,
@@ -452,6 +464,7 @@ function ProgramReview({
   dismiss,
 }: {
   state: McpState;
+  openRenderLimits: () => void;
   send: McpActor["send"];
   project: Project;
   request: string;
@@ -464,10 +477,7 @@ function ProgramReview({
   const { mode, session, sequence, error } = state.context;
   const dismissible = state.can({ type: "DISMISS" });
   const working = state.hasTag("working");
-  const rendering = state.matches("rendering");
-  const rendered =
-    state.matches("loadingFrames") || state.matches("ready") || state.matches("applying");
-  const ready = state.matches("ready");
+  const { rendering, rendered, ready, renderLabel } = previewControls(state);
   const onReady = useCallback((ready: boolean) => send({ type: "FRAMES", ready }), [send]);
   const composing = call.name === "propose_composition";
   const { script } = call.arguments;
@@ -504,6 +514,7 @@ function ProgramReview({
         />
       )}
       <ReviewStatus error={error} stale={stale} preview rendering={rendering} />
+      {state.context.limit?.adjustable && <AdjustRenderLimits open={openRenderLimits} />}
       <div className="row mt-4 justify-end">
         <button type="button" className="soft" disabled={working} onClick={dismiss}>
           {rendering ? "Cancel render" : "Dismiss"}
@@ -524,7 +535,7 @@ function ProgramReview({
             disabled={stale || !state.can({ type: "PREVIEW", project })}
             onClick={() => send({ type: "PREVIEW", project })}
           >
-            Render preview
+            {renderLabel}
           </button>
         )}
       </div>

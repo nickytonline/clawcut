@@ -148,6 +148,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
 | `propose_composition` | Propose original scenes with optional embedded audio. A person starts the offline render and reviews the assembled video before applying it. |
 | `propose_clip_edit` | Propose a custom offline transformation of one clip. The person reviews the program and the result. |
+| `open_render_limits` | Ask to open [render limits](#retry-a-preview-after-a-render-limit) for a failed preview. Pass the current `revision` and `renderLimit.id` as `failureId`. |
 | `propose_skill` | Replay a shared recipe against one clip after checking the current URI, digest and revision. |
 | `export_video` | Export the current cut, including unsaved changes. See [Export a video](#export-a-video) for destinations, defaults and optional files. |
 | `set_theme` | Send `theme` as `light` (default), `dark` or `system` with the current revision. Changes the shared Appearance preference in Global settings and Project Settings for all projects on this device. Returns `pending_review` or `applied`. The cut, undo history and exports stay unchanged. |
@@ -323,6 +324,16 @@ An external agent can author a transformation without a skill, a file import or 
 The script has up to 10,500 characters. Return a same-size Pillow RGB image for each zero-based frame. Globals include `Image`, `np`, `cv2`, `math`, `width`, `height`, `frames` and `fps` (30). The canvas is 1280 × 720 or 720 × 1280. A single video or still timeline instance may be up to 300 frames. Specify a region when needed. No pixels, audio, paths or program output are sent back to the client.
 
 The response is `pending_review`, even in direct mode. The editor shows the description and code. **Render preview** runs the function in a verified offline OpenShell sandbox with frames decoded locally. Sound stays on the host. **Apply edit** adds a derived MP4 (up to 32 MiB) and updates just that clip in one undoable change. The original stays in Media. Dismiss the proposal before requesting a variation. A new request needs a fresh revision.
+
+### Retry a preview after a render limit
+
+Both kinds of preview use the project's [offline render limits](animation.md#render-limits). The initial tool call returns before rendering starts. If a preview fails, the person can choose **Adjust render limits** in the review when a project setting could help. If Docker or the system enforces a lower limit, keep the review open while correcting it and choose **Retry preview** to run the same proposal again.
+
+1. Read `get_editor_state` again. If `renderLimit.adjustable` is false, the limit is fixed. Follow the explanation in Clawcut. There is no settings action or failure ID. An adjustable failure includes an `id`, a `resource` and the limit in MiB when known. A `file` or `memory` failure may benefit from a higher limit. For `memoryOrCpu`, more memory may help, but CPU time is fixed. For `dockerMemory`, lower the requested memory.
+2. When `renderLimit.adjustable` is true, call `open_render_limits` with the current `revision` and `renderLimit.id` as `failureId`. Clawcut names the project and asks whether to open Project Settings. In a form, select **Open render limits** and confirm. An unchecked box leaves settings closed. If the client lacks forms, ask the returned `needs_confirmation` question in chat. Only after a yes, read again and repeat with `confirmedInChat: true` if the failure ID still matches. Answer on the same connection within five minutes. Stop on `cancelled` or `review_changed`.
+3. On `dispatched`, relay `nextStep` to the person. Choose **Save limits**, close Project Settings and select **Retry preview**. The proposal stays open. The client cannot change limits, retry or approve the preview.
+
+<img src="images/mcp-render-limit.webp" width="425" alt="MCP sequence review shows a file size error, Adjust render limits and Retry preview.">
 
 ### Import without the file picker
 

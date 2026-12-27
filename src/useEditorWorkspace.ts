@@ -12,6 +12,7 @@ import {
   split,
 } from "./model";
 import type { CutControls } from "./editor-tools";
+import type { LimitFormGuard } from "./ProjectRenderLimits";
 import type { Project, EditorAction, PauseReview } from "./model";
 import { useSidebar } from "./components/ui/sidebar";
 import type { NoteSelection } from "./Library";
@@ -166,6 +167,7 @@ export function useEditorWorkspace() {
   const [id, setId] = useState<string>();
   const mcp = useMcpSetup();
   const cutControls = useRef<CutControls | null>(null);
+  const limitGuard = useRef<LimitFormGuard>(null);
   const modelPreference = useModelPreference(id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<string | undefined>("c0");
@@ -199,6 +201,9 @@ export function useEditorWorkspace() {
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
   function show(name: string, target?: string, prepared?: PauseReview) {
+    if (limitGuard.current && !limitGuard.current.canLeave()) {
+      return;
+    }
     if (name === "export") {
       sendDialog({ type: "CLOSE" });
       sendExport({ type: "CONFIGURE" });
@@ -489,6 +494,7 @@ export function useEditorWorkspace() {
     lastScan: lastScan.data,
     pauseSuggestions: pending?.cuts ?? lastScan.data,
     cutControls,
+    limitGuard,
     preparedCuts: openDialog?.type === "CUTS" ? openDialog.prepared : undefined,
     clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,
     show,

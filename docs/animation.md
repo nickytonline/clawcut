@@ -35,11 +35,12 @@ On macOS, setup tries to compile the trusted Core Image helper with Swift. Camer
 
 ### Render limits
 
-Open **Project Settings → Render limits** to change the budget for offline renders. The defaults are **64 MiB per temporary file** and **2 GiB of memory**. These settings leave imports, exports and the size of your media library alone.
+Choose **Adjust render limits** beside a file or memory error in the Agent or MCP review, or open **Project Settings → Render limits** at any time. The defaults are **64 MiB per temporary file** and **2 GiB of memory**. These settings leave imports, exports and the size of your media library alone.
 
 1. Pick a preset such as **128 MiB** or **512 MiB**, or type a whole number from **1 to 2048 MiB**. Each file must fit within the selected memory limit.
 2. Choose **Render memory** from **256 MiB to 8 GiB**. Leave room for the editor, playback and other apps. Higher limits can slow them down.
-3. Choose **Save limits** and retry the request. Clawcut remembers the choice for this project folder on this device. A copy opened in another folder starts with the defaults. **Restore defaults** removes both overrides.
+3. Choose **Save limits** or press Enter in the custom size field. Closing with unsaved changes asks before discarding them. Clawcut remembers the saved values for this project folder on this device. A copy opened in another folder starts with the defaults. **Restore defaults** removes both overrides.
+4. Close settings. In the Agent, resend the restored prompt to generate a new render. For an MCP proposal, choose **Retry preview** to run the same code again. You can retry after correcting a lower system limit even when project settings cannot help.
 
 <img src="images/project-render-limits.webp" width="530" alt="Project render limits with six temporary file presets, a custom 384 MiB limit and 4 GiB of render memory.">
 
@@ -59,7 +60,7 @@ If the Agent reports a memory, process, storage or timeout error, try fewer simu
 
 Generate one frame at a time and avoid saving sequences of raw frames. To work across Docker installations, plan for less than 64 MiB of temporary files in total. Clawcut discards the render if the kernel kills a process for running out of memory or refuses a new process at the task limit, even if the script catches the error. It also withholds the result if it cannot confirm cleanup. Check **View → Project Logs** for the sandbox name in that case.
 
-<img src="images/render-limit.webp" width="360" alt="The Agent panel reports that the render hit its temporary storage or file size limit and shows the sandbox’s per-file limit.">
+<img src="images/render-limit.webp" width="360" alt="The Agent shows a 64 MiB per-file limit and an Adjust render limits button above the restored prompt.">
 
 ### How much disk space does a render need?
 

@@ -158,9 +158,7 @@ export async function renderOffline(cli, directory, pixels, job, signal, log, li
         timeout: 2000,
       }).catch(() => undefined);
       const code = Number(events?.stdout);
-      if (code === 0 && exit.value === 137) {
-        throw limitError(74);
-      }
+      // Without a specific cgroup event, SIGKILL alone cannot identify the cause.
       throw limitError(code, verified) ?? limit ?? Error("Render failed");
     }
   }

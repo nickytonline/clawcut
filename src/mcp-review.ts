@@ -3,7 +3,9 @@ import { z } from "zod";
 import { pauseReview, assetSchema, imagePreview } from "./model";
 import type { Project, ExportOptions } from "./model";
 import { compositionPreview } from "./composition";
+import { renderLimitFailure } from "./render-limits";
 import type { CompositionPreview } from "./composition";
+import type { renderLimitStatus } from "./editor-tools";
 import {
   allowDomain,
   clearAnnotations,
@@ -14,6 +16,7 @@ import {
   editorCall,
   proposeComposition,
   proposeClipEdit,
+  openRenderLimits,
   reviewCuts,
   controlCutReview,
 } from "./editor-tools";
@@ -25,6 +28,7 @@ export const packet = z.strictObject({
     editorCall,
     proposeComposition,
     proposeClipEdit,
+    openRenderLimits,
     // Only the desktop can attach a previously scanned batch and a form result.
     reviewCuts.extend({
       prepared: z
@@ -69,6 +73,7 @@ export type Review = {
         | "get_editor_state"
         | "create_project"
         | "open_project"
+        | "open_render_limits"
         | "review_cuts"
         | "control_cut_review";
     }
@@ -105,6 +110,7 @@ type Context = AccessSettings & {
   next?: Access;
   pending?: Review;
   sequence?: CompositionPreview;
+  limit?: z.infer<typeof renderLimitStatus>;
   error?: string;
 };
 type Approval = { type: "APPROVE"; mode: Access; apply: () => Promise<object> };
@@ -133,7 +139,7 @@ export const mcpReview = setup({
       }
       const target = { id: session, project, request: pending.request };
       if (pending.call.name === "propose_composition") {
-        return compositionPreview.parse(
+        return compositionPreview.or(renderLimitFailure).parse(
           await window.desktop.invoke("previewComposition", {
             ...target,
             edit: pending.call.arguments,
@@ -143,13 +149,16 @@ export const mcpReview = setup({
       if (pending.call.name !== "propose_clip_edit") {
         throw Error("This command has no media preview");
       }
-      z.literal(true).parse(
-        await window.desktop.invoke("previewClipEdit", {
-          ...target,
-          edit: pending.call.arguments,
-        }),
-      );
-      return undefined;
+      const result = z
+        .literal(true)
+        .or(renderLimitFailure)
+        .parse(
+          await window.desktop.invoke("previewClipEdit", {
+            ...target,
+            edit: pending.call.arguments,
+          }),
+        );
+      return result === true ? undefined : result;
     }),
     apply: fromPromise(async ({ input }: { input: Approval }) => {
       await input.apply();
@@ -170,7 +179,7 @@ export const mcpReview = setup({
           ? "Export destination expired. Request a new export."
           : "Media review expired. Request a new import.",
     }),
-    clear: assign({ pending: undefined, sequence: undefined, error: undefined }),
+    clear: assign({ pending: undefined, sequence: undefined, error: undefined, limit: undefined }),
   },
   guards: { fromDialog: stateIn({ savingAccess: "fromDialog" }) },
   delays: {
@@ -244,7 +253,10 @@ export const mcpReview = setup({
       },
     },
     awaitingPreview: { on: { PREVIEW: "rendering" } },
+    // A host limit can change between attempts even without a project setting.
+    limited: { on: { PREVIEW: "rendering" } },
     rendering: {
+      entry: assign({ error: undefined, limit: undefined }),
       invoke: {
         src: "preview",
         input: ({ event, context }) => {
@@ -253,9 +265,28 @@ export const mcpReview = setup({
         },
         onDone: [
           {
+            guard: ({ event }) => !!event.output && "renderLimit" in event.output,
+            target: "limited",
+            actions: assign(({ event }) => {
+              const { message, renderLimit, limitMiB } = renderLimitFailure.parse(event.output);
+              return {
+                error: message,
+                limit:
+                  renderLimit === "fixed"
+                    ? { adjustable: false as const, resource: renderLimit }
+                    : {
+                        adjustable: true as const,
+                        id: crypto.randomUUID(),
+                        resource: renderLimit,
+                        limitMiB,
+                      },
+              };
+            }),
+          },
+          {
             guard: ({ event }) => !!event.output,
             target: "ready",
-            actions: assign({ sequence: ({ event }) => event.output }),
+            actions: assign({ sequence: ({ event }) => compositionPreview.parse(event.output) }),
           },
           { target: "loadingFrames" },
         ],

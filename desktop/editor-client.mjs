@@ -69,6 +69,7 @@ const connection = createMachine(
         },
       },
       destination: formSlot("destination"),
+      limits: formSlot("limits"),
       format: formSlot("format"),
       cuts: formSlot("cuts"),
     },
@@ -114,6 +115,20 @@ export function editorClient() {
     answer: (modern, id, revision, call) =>
       modern &&
       consume({ type: "ANSWER", slot: "destination", id, revision, args: JSON.stringify(call) }),
+    promptLimits(revision, failureId, channel) {
+      const pending = form(revision, { failureId, channel });
+      actor.send({ type: "WAIT", slot: "limits", form: pending });
+      return pending.id;
+    },
+    answerLimits(revision, failureId, channel, id) {
+      return consume({
+        type: "ANSWER",
+        slot: "limits",
+        id: channel === "chat" ? actor.getSnapshot().context.limits?.id : id,
+        revision,
+        args: JSON.stringify({ failureId, channel }),
+      });
+    },
     promptCuts(revision, call, batch) {
       const pending = { ...form(revision, call), batch };
       actor.send({ type: "WAIT", slot: "cuts", form: pending });

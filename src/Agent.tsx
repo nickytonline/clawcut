@@ -11,6 +11,7 @@ import type { AgentProps, Chat } from "./useAgentChat";
 import { Composer, ConversationStarters } from "./AgentComposer";
 import { ProposalCard, ClipComparison, SequenceReview } from "./AgentProposal";
 import { SharingOptions, LocalContext } from "./AgentDisclosure";
+import { AdjustRenderLimits } from "./ProjectRenderLimits";
 
 function ChatQuestion({ text }: { text: string }) {
   return (
@@ -172,9 +173,18 @@ function Conversation(chat: Chat) {
         <CurrentRequest {...chat} />
         {prior.error && <p>Could not load project conversation.</p>}
         {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
+          <div className="error my-2 flex flex-col items-start gap-2">
+            <span role="alert">{error}</span>
+            {chat.canAdjustLimits && (
+              <>
+                <AdjustRenderLimits open={chat.panel.openRenderLimits} />
+                <span>
+                  Your prompt is back in the composer. Save the limits, then send it again for a new
+                  render.
+                </span>
+              </>
+            )}
+          </div>
         )}
         {proposal && <ProposalCard {...chat} proposal={proposal} />}
       </div>

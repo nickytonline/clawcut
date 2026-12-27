@@ -16,6 +16,13 @@ export const renderOverrides = sizes
   .partial()
   .refine((values) => renderLimits.safeParse({ ...renderDefaults, ...values }).success);
 export type RenderLimits = z.infer<typeof renderLimits>;
+export const adjustableLimit = z.enum(["file", "memory", "memoryOrCpu", "dockerMemory"]);
+export const renderLimitFailure = z.strictObject({
+  renderLimit: adjustableLimit.or(z.literal("fixed")),
+  limitMiB: z.int().min(1).max(memoryMaxMiB).optional(),
+  message: z.string().min(1).max(500),
+});
+export type RenderLimitFailure = z.infer<typeof renderLimitFailure>;
 export const renderSettings = z.strictObject({
   limits: renderLimits,
   maxMemoryMiB: memoryMiB,

@@ -2,6 +2,7 @@ import { createActor, fromPromise, waitFor } from "xstate";
 import { expect, it, vi } from "vite-plus/test";
 import { mcpReview, packet } from "./mcp-review";
 import type { CompositionPreview } from "./composition";
+import type { RenderLimitFailure } from "./render-limits";
 import type { Review } from "./mcp-review";
 import { sample } from "./sample";
 
@@ -22,10 +23,12 @@ async function startIdle({
   const actor = createActor(
     mcpReview.provide({
       actors: {
-        preview: fromPromise(async (): Promise<CompositionPreview | undefined> => {
-          await preview;
-          return undefined;
-        }),
+        preview: fromPromise(
+          async (): Promise<CompositionPreview | RenderLimitFailure | undefined> => {
+            await preview;
+            return undefined;
+          },
+        ),
       },
     }),
     { input: { session: "session", readAlways: async () => always, setAlways } },
@@ -143,6 +146,76 @@ it("requires the actual comparison and locks approval until the edit finishes", 
   expect(apply).toHaveBeenCalledTimes(1);
   expect(actor.getSnapshot().context.mode).toBe("session");
   actor.stop();
+});
+
+it.each(["file", "memory", "memoryOrCpu", "dockerMemory", "fixed"])(
+  "allows manual retry after a %s limit but requires a successful preview before approval",
+  async (resource) => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ renderLimit: resource, message: "Render failed" })
+      .mockResolvedValueOnce(true);
+    vi.stubGlobal("window", { desktop: { invoke } });
+    const actor = createActor(mcpReview, {
+      input: { session: "session", readAlways: async () => true, setAlways: vi.fn() },
+    }).start();
+    try {
+      await waitFor(actor, (s) => s.matches("idle"));
+      actor.send({ type: "REVIEW", item });
+      const preview = { type: "PREVIEW", project: sample() } as const;
+      actor.send(preview);
+      const failed = await waitFor(actor, (s) => !s.matches("rendering"));
+      expect(failed.matches("limited")).toBe(true);
+      expect(failed.context.error).toBe("Render failed");
+      expect(failed.can({ type: "APPROVE", mode: "always", apply: vi.fn() })).toBe(false);
+      expect(failed.can(preview)).toBe(true);
+      expect(failed.context.limit).toMatchObject({ resource, adjustable: resource !== "fixed" });
+      actor.send(preview);
+      expect(actor.getSnapshot().context.limit).toBeUndefined();
+      const next = await waitFor(actor, (s) => s.matches("loadingFrames"));
+      expect(next.context.error).toBeUndefined();
+      expect(next.context.pending).toBe(item);
+      actor.send({ type: "DISMISS" });
+      expect(actor.getSnapshot().context.limit).toBeUndefined();
+    } finally {
+      actor.stop();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it("keeps the proposal retryable when a host cap replaces the project file limit", async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce({ renderLimit: "file", message: "64 MiB per file" })
+    .mockResolvedValueOnce({ renderLimit: "fixed", message: "Docker limited files to 64 MiB" })
+    .mockResolvedValueOnce(true);
+  vi.stubGlobal("window", { desktop: { invoke } });
+  const actor = createActor(mcpReview, {
+    input: { session: "session", readAlways: async () => false, setAlways: vi.fn() },
+  }).start();
+  try {
+    await waitFor(actor, (s) => s.matches("idle"));
+    actor.send({ type: "REVIEW", item });
+    const preview = { type: "PREVIEW", project: sample() } as const;
+    actor.send(preview);
+    const first = await waitFor(actor, (s) => s.matches("limited"));
+    expect(first.context.limit?.resource).toBe("file");
+    actor.send(preview);
+    const second = await waitFor(actor, (s) => s.matches("limited"));
+    expect(second.context.limit).toEqual({ resource: "fixed", adjustable: false });
+    expect(second.context.error).toContain("Docker");
+    expect(second.can({ type: "APPROVE", mode: "review", apply: vi.fn() })).toBe(false);
+    expect(second.can(preview)).toBe(true);
+    actor.send(preview);
+    const next = await waitFor(actor, (s) => s.matches("loadingFrames"));
+    expect(next.context.pending).toBe(item);
+    expect(next.context.error).toBeUndefined();
+    expect(invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    actor.stop();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("ignores a dismissed render even after another review starts", async () => {
