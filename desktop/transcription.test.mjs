@@ -14,8 +14,34 @@ import { transcriptStore } from "./transcript-store.mjs";
 import { readSpeech, exportSpeech, progress, locateSpeech } from "./transcript-view.mjs";
 import { compile, transcriptSearch } from "../out/model.js";
 const asset = { id: "a", frames: 120, audio: true, path: "media/a.wav", kind: "audio" };
-const voice = { id: "v", track: "voice", asset: "a", start: 0, offset: 0, frames: 120 };
-const project = { assets: [asset], clips: [{ track: "video", card: "Demo", frames: 210 }, voice] };
+const voice = {
+  id: "v",
+  layout: "fit",
+  muted: false,
+  fade: false,
+  track: "voice",
+  asset: "a",
+  start: 0,
+  offset: 0,
+  frames: 120,
+};
+const project = {
+  assets: [asset],
+  clips: [
+    {
+      id: "title",
+      track: "video",
+      start: 0,
+      offset: 0,
+      layout: "fit",
+      muted: false,
+      fade: false,
+      card: "Demo",
+      frames: 210,
+    },
+    voice,
+  ],
+};
 const sync = { type: "SYNC", project, busy: false, revision: "a" };
 const words = [
   { start: 100, end: 800, text: " First" },

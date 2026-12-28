@@ -86,8 +86,28 @@ async function restore(store = open()) {
     }
   });
   const clips = [
-    { track: "video", card: "Demo", frames: 120 },
-    { id: "v", track: "voice", asset: "a", start: 0, offset: 0, frames: 120 },
+    {
+      id: "title",
+      track: "video",
+      start: 0,
+      offset: 0,
+      layout: "fit",
+      muted: false,
+      fade: false,
+      card: "Demo",
+      frames: 120,
+    },
+    {
+      id: "v",
+      layout: "fit",
+      muted: false,
+      fade: false,
+      track: "voice",
+      asset: "a",
+      start: 0,
+      offset: 0,
+      frames: 120,
+    },
   ];
   speech.send({ type: "SYNC", project: { assets: [asset], clips }, busy: false, revision: "a" });
   const status = await done.promise;
