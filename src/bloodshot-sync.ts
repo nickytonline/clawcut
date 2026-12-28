@@ -174,6 +174,10 @@ function clipSignature(clip: Clip) {
   return [clip.asset ?? "", clip.offset, clip.frames, clip.start, clip.track].join(":");
 }
 
+function indexById<T extends { id: string }>(items: Array<T>) {
+  return new Map(items.map((item) => [item.id, item]));
+}
+
 function matchClip(
   project: Project,
   bloodshot: NormalizedBloodshotProject,
@@ -182,15 +186,16 @@ function matchClip(
   bindings: SyncBindings | undefined,
   used: Set<string>,
 ): { clip?: Clip; ambiguous?: Array<Clip> } {
+  const clipsById = indexById(project.clips);
   const bound = bindings?.clips[clip.id];
   if (bound) {
-    const found = project.clips.find((item) => item.id === bound.clawcutClipId);
+    const found = clipsById.get(bound.clawcutClipId);
     if (found && !used.has(found.id)) {
       return { clip: found };
     }
   }
-  const byId = project.clips.find((item) => item.id === clip.id && !used.has(item.id));
-  if (byId) {
+  const byId = clipsById.get(clip.id);
+  if (byId && !used.has(byId.id)) {
     return { clip: byId };
   }
   const path = mediaPath(bloodshot.media[clip.src], probes);
@@ -420,10 +425,9 @@ function bindingsFor(
   probes: ProbeCatalog,
 ): SyncBindings {
   const clips: Record<string, ClipBinding> = {};
+  const clipsById = indexById(project.clips);
   for (const clip of bloodshot.clips) {
-    const clawcut = project.clips.find(
-      (item) => item.id === clawcutId(clip.id) || item.id === clip.id,
-    );
+    const clawcut = clipsById.get(clawcutId(clip.id)) ?? clipsById.get(clip.id);
     if (!clawcut) {
       continue;
     }
@@ -494,8 +498,11 @@ function mergeImported(
       assets.push(asset);
     }
   }
+  const sourcesByClawcutId = new Map(
+    bloodshot.clips.map((item) => [clawcutId(item.id), item] as const),
+  );
   for (const clip of imported.clips) {
-    const source = bloodshot.clips.find((item) => clawcutId(item.id) === clip.id);
+    const source = sourcesByClawcutId.get(clip.id);
     if (!source) {
       nextClips.push(clip);
       continue;
@@ -570,6 +577,8 @@ export function syncFromBloodshot(
   decisions.push(...collectOverlapDecisions(picture, current));
   let project = current;
   const used = new Set<string>();
+  const previousBloodshotClips = indexById(previous.bloodshot.clips);
+  const previousClawcutClips = indexById(previous.project.clips);
   const previousVideos = previous.project.clips.filter((clip) => clip.track === "video");
   const nextPrimary = picture
     .filter((clip) => clip.track === primaryPictureTrack(picture))
@@ -595,8 +604,8 @@ export function syncFromBloodshot(
       continue;
     }
     used.add(matched.clip.id);
-    const priorBloodshot = previous.bloodshot.clips.find((item) => item.id === clip.id);
-    const priorClawcut = previous.project.clips.find((item) => item.id === matched.clip?.id);
+    const priorBloodshot = previousBloodshotClips.get(clip.id);
+    const priorClawcut = previousClawcutClips.get(matched.clip.id);
     const clawcutEdited = clipChanged(priorClawcut, matched.clip);
     const bloodshotEdited = bloodshotClipChanged(priorBloodshot, clip);
     if (clawcutEdited && bloodshotEdited) {
@@ -666,15 +675,15 @@ export function syncToBloodshot(
 ): NormalizedBloodshotProject {
   const bloodshot = parseBloodshotProject(bloodshotInput);
   const plan = compile(project);
+  const clipsById = indexById(project.clips);
+  const compiledById = indexById(plan.clips);
   const clips = bloodshot.clips.map((clip) => {
     const binding = snapshot.bindings.clips[clip.id];
-    const clawcut = binding
-      ? project.clips.find((item) => item.id === binding.clawcutClipId)
-      : project.clips.find((item) => item.id === clip.id);
+    const clawcut = binding ? clipsById.get(binding.clawcutClipId) : clipsById.get(clip.id);
     if (!clawcut) {
       return clip;
     }
-    const compiled = plan.clips.find((item) => item.id === clawcut.id);
+    const compiled = compiledById.get(clawcut.id);
     const at =
       clawcut.track === "video"
         ? clawcutFramesToBloodshot(compiled?.start ?? 0, bloodshot.rate)
@@ -714,19 +723,21 @@ export function renderAndUpdate(
   const assets = project.assets.slice();
   const mediaIds = Object.assign({}, previous.bindings.media);
   let clips = project.clips.slice();
+  const previousBindings = Object.values(previous.bindings.clips);
+  const pathByMedia = new Map(previousBindings.map((binding) => [binding.mediaId, binding.path]));
+  const nextClipsById = indexById(next.clips);
 
   for (const media of Object.values(next.media)) {
     const probe = probes[media.id];
     if (!probe) {
       continue;
     }
-    const previousPath = Object.values(previous.bindings.clips).find(
-      (binding) => binding.mediaId === media.id,
-    )?.path;
+    const previousPath = pathByMedia.get(media.id);
     const pathChanged = previousPath !== undefined && previousPath !== probe.path;
     const assetId = mediaIds[media.id] ?? previous.bindings.media[media.id];
-    if (!pathChanged && assetId && assets.some((asset) => asset.id === assetId)) {
-      const existing = assets.find((asset) => asset.id === assetId);
+    const assetsById = indexById(assets);
+    if (!pathChanged && assetId && assetsById.has(assetId)) {
+      const existing = assetsById.get(assetId);
       const nextFrames = Math.max(1, bloodshotFramesToClawcut(probe.frames, next.rate));
       if (existing && existing.frames !== nextFrames) {
         const replacement = makeAsset(existing.id, probe, next.rate);
@@ -740,14 +751,18 @@ export function renderAndUpdate(
     const asset = makeAsset(id, probe, next.rate);
     assets.push(asset);
     mediaIds[media.id] = asset.id;
+    const bindingsByClip = new Map<string, ClipBinding>();
+    for (const item of previousBindings) {
+      if (item.mediaId === media.id) {
+        bindingsByClip.set(item.clawcutClipId, item);
+      }
+    }
     clips = clips.map((clip) => {
-      const binding = Object.values(previous.bindings.clips).find(
-        (item) => item.clawcutClipId === clip.id && item.mediaId === media.id,
-      );
+      const binding = bindingsByClip.get(clip.id);
       if (!binding) {
         return clip;
       }
-      const source = next.clips.find((item) => item.id === binding.bloodshotClipId);
+      const source = nextClipsById.get(binding.bloodshotClipId);
       if (!source) {
         return clip;
       }

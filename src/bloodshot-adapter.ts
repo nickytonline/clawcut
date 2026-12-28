@@ -16,62 +16,50 @@ const rateText = z
   .string()
   .regex(/^[1-9]\d*(?:\/[1-9]\d*)?$/, "Rate must be a positive integer or fraction string.");
 
-const takePose = z
-  .object({
-    schema: z.literal("motion.take/1"),
-    film: z.string().min(1),
-    values: z
-      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-      .optional(),
-  })
-  .passthrough();
+const takePose = z.looseObject({
+  schema: z.literal("motion.take/1"),
+  film: z.string().min(1),
+  values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+});
 
-const takeMedia = z
-  .object({
-    type: z.literal("take"),
-    take: takePose,
-    size: z.tuple([z.int(), z.int()]).optional(),
-  })
-  .passthrough();
+const takeMedia = z.looseObject({
+  type: z.literal("take"),
+  take: takePose,
+  size: z.tuple([z.int(), z.int()]).optional(),
+});
 
-const typedMedia = z
-  .object({
-    type: z.string().min(1),
-    path: z.string().min(1).optional(),
-    frames: z.int().positive().optional(),
-  })
-  .passthrough();
+const typedMedia = z.looseObject({
+  type: z.string().min(1),
+  path: z.string().min(1).optional(),
+  frames: z.int().positive().optional(),
+});
 
 const mediaEntry = z.union([z.string().min(1), takeMedia, typedMedia]);
 
-const clipEntry = z
-  .object({
-    id: identifier,
-    src: identifier,
-    at: frame,
-    in: frame,
-    duration,
-    track,
-    clock: z.enum(["time", "pictures"]).optional(),
-    speed: z.string().optional(),
-    audio: z.boolean().optional(),
-    video: z.boolean().optional(),
-    ramp: z.unknown().optional(),
-  })
-  .passthrough();
+const clipEntry = z.looseObject({
+  id: identifier,
+  src: identifier,
+  at: frame,
+  in: frame,
+  duration,
+  track,
+  clock: z.enum(["time", "pictures"]).optional(),
+  speed: z.string().optional(),
+  audio: z.boolean().optional(),
+  video: z.boolean().optional(),
+  ramp: z.unknown().optional(),
+});
 
-const projectV1 = z
-  .object({
-    version: z.literal(BLOODSHOT_SCHEMA_VERSION),
-    size: z.tuple([z.int().min(16).max(7680), z.int().min(16).max(7680)]),
-    rate: rateText,
-    media: z.record(identifier, mediaEntry),
-    clips: z.array(clipEntry),
-    markers: z.unknown().optional(),
-    groups: z.unknown().optional(),
-    events: z.unknown().optional(),
-  })
-  .passthrough();
+const projectV1 = z.looseObject({
+  version: z.literal(BLOODSHOT_SCHEMA_VERSION),
+  size: z.tuple([z.int().min(16).max(7680), z.int().min(16).max(7680)]),
+  rate: rateText,
+  media: z.record(identifier, mediaEntry),
+  clips: z.array(clipEntry),
+  markers: z.unknown().optional(),
+  groups: z.unknown().optional(),
+  events: z.unknown().optional(),
+});
 
 export type BloodshotRate = {
   text: string;
