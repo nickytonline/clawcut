@@ -136,6 +136,7 @@ both ends. Check the suggested boundaries against the narration before
 applying them. Pauses in the middle stay in place.
 
 - **Fix an opening frame.** Select a video and use `/clean-opening`. Compare the original with a three-frame hold side by side. The sound and duration stay the same.
+- **Assemble a cut.** Try `/assemble-video Start with a two-second title, then use the first five seconds of each recording.` Review the editable shots before applying them. A connected MCP agent can also [append a sequence](docs/editor-mcp.md#assemble-an-editable-timeline) for review. Undo restores the previous timeline in one step.
 - **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
 - **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
 

@@ -690,6 +690,7 @@ it("reviews an animation as a separate asset and keeps the selected still intact
     expect(render).toHaveBeenCalledTimes(rendered);
     expect((await request("conversation", { id })).at(-1).skillDraft).toEqual(draft);
     expect(await request("skills", { id })).toMatchObject([
+      { name: "assemble-video", builtIn: true },
       { name: "clean-opening", builtIn: true },
       { name: "extract-audio", builtIn: true },
     ]);
@@ -1421,6 +1422,7 @@ it("checks the skill preview and keeps skill instructions from authorizing edits
     });
     const expectedSkills = [
       item,
+      expect.objectContaining({ name: "assemble-video", builtIn: true }),
       expect.objectContaining({ name: "clean-opening", builtIn: true }),
       expect.objectContaining({ name: "extract-audio", builtIn: true }),
     ];

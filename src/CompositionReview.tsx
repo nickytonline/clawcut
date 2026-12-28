@@ -17,6 +17,13 @@ export function CompositionReview({
 }) {
   const frames = preview.scenes.reduce((total, scene) => total + scene.frames, 0);
   const existing = !!(project.clips.length || project.notes.length || project.markers.length);
+  const tracks = [];
+  if ("voiceId" in preview && preview.voiceId) {
+    tracks.push("Voice track · " + project.assets.find((a) => a.id === preview.voiceId)?.name);
+  }
+  if ("musicId" in preview && preview.musicId) {
+    tracks.push("Music track · " + project.assets.find((a) => a.id === preview.musicId)?.name);
+  }
   return (
     <>
       <video
@@ -30,17 +37,14 @@ export function CompositionReview({
       <p className="my-2 text-sm">
         {Number((frames / fps).toFixed(2))}s · {preview.scenes.length}{" "}
         {preview.scenes.length === 1 ? "clip" : "clips"} ·{" "}
-        {"musicId" in preview && preview.musicId
-          ? "Music track · " + project.assets.find((a) => a.id === preview.musicId)?.name
-          : preview.audio
-            ? "Embedded audio"
-            : "Silent"}
+        {tracks.length ? tracks.join(" · ") : preview.audio ? "Embedded audio" : "Silent"}
       </p>
       <ol className="mb-3 text-xs text-(--secondary)">
         {preview.scenes.map((scene, i) => (
           <li className="flex justify-between gap-2" key={preview.token + ":" + i}>
             <span className="break-all">
               {i + 1}. {scene.name}
+              {"beat" in scene && scene.beat && <> · Story beat · {scene.beat}</>}
             </span>
             <span>{Number((scene.frames / fps).toFixed(2))}s</span>
           </li>
@@ -53,10 +57,7 @@ export function CompositionReview({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        {project.clips.length +
-          preview.scenes.length +
-          Number("musicId" in preview && !!preview.musicId) <=
-          500 && (
+        {project.clips.length + preview.scenes.length + tracks.length <= 500 && (
           <button
             type="button"
             className="primary"

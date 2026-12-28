@@ -55,14 +55,12 @@ export const compositionPreview = z.union([
     reviewOnly: z.literal(true),
     editable: z.literal(true),
     scenes: z
-      .array(mediaScene)
+      .array(mediaScene.safeExtend({ beat: z.string().min(1).max(500).optional() }))
       .min(1)
       .max(24)
       .refine((list) => list.reduce((n, s) => n + s.frames, 0) <= 1800),
-    musicId: z
-      .string()
-      .regex(/^[a-zA-Z0-9_-]{1,64}$/)
-      .optional(),
+    voiceId: mediaScene.shape.assetId,
+    musicId: mediaScene.shape.assetId,
     audio: z.boolean(),
   }),
 ]);

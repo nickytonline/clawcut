@@ -66,7 +66,14 @@ it("serves approved skills over stdio with manifests, explicit sharing, content 
     ).toBe(-32_022);
     const discovery = (await rpc("server/discover")).result;
     expect(discovery.capabilities.extensions["io.modelcontextprotocol/skills"]).toEqual({});
-    const [builtin, audio] = await list();
+    const [assembly, builtin, audio] = await list();
+    expect(assembly.frontmatter.name).toBe("assemble-video");
+    expect(assembly.frontmatter["disable-model-invocation"]).toBe(true);
+    const resources = (await rpc("resources/list")).result.resources;
+    expect(resources.map((r) => r.uri)).toContain(assembly.uri);
+    const guide = (await rpc("resources/read", { uri: assembly.uri })).result.contents[0].text;
+    expect(guide).toContain("propose_sequence");
+    expect(guide).toContain("Never generate or run a custom assembly script");
     expect(audio.frontmatter.name).toBe("extract-audio");
     expect(builtin.frontmatter.name).toBe("clean-opening");
     const dir = path.join(active.root, "skills/inset");
@@ -87,7 +94,7 @@ Inset · picture only
     const item = (
       await updateSkills(active.root, user, { action: "approve", item: unapproved })
     ).find((s) => s.name === "inset");
-    expect(await list()).toEqual([builtin, audio]);
+    expect(await list()).toEqual([assembly, builtin, audio]);
     await updateSkills(active.root, user, { action: "share", enabled: true, item });
     const entry = (await list()).find((i) => i.frontmatter.name === "inset");
     const { uri } = entry;
@@ -110,7 +117,7 @@ Inset · picture only
       },
     ]);
     active = await make();
-    expect(await list()).toEqual([builtin, audio]);
+    expect(await list()).toEqual([assembly, builtin, audio]);
     expect((await rpc("resources/read", { uri })).error).toBeTruthy();
     active = original;
     await updateSkills(active.root, user, { action: "share", enabled: false, item });

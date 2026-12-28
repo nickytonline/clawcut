@@ -539,12 +539,12 @@ export async function runEditorAgent(
     } else if (name === "propose_sequence" || name === "propose_composition") {
       const ids = (args.shots ?? args.scenes)
         .map((s) => s.assetId)
-        .concat(args.musicId)
+        .concat(args.musicId, args.voiceId)
         .filter(Boolean);
       if (ids.some((id) => !mediaIds.has(id))) {
         remember(
           name,
-          "Call list_media first. Copy assetId and musicId from assets[].id, never selected or usedBy. Check the next page if needed.",
+          "Call list_media first. Copy assetId, voiceId and musicId from assets[].id, never selected or usedBy. Check the next page if needed.",
         );
         continue;
       }

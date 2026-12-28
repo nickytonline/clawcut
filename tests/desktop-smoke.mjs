@@ -153,6 +153,8 @@ try {
   client.onclose = closed.resolve;
   const { tools } = await client.listTools();
   assert.ok(tools.some((tool) => tool.name === "get_editor_state"));
+  assert.ok(tools.some((tool) => tool.name === "propose_sequence"));
+  assert.match(client.getInstructions(), /propose_sequence/);
   const initial = await until(() => state().catch(() => null));
   // Never act on a user's running editor.
   if (initial.name !== name) {
@@ -173,6 +175,12 @@ try {
   );
   const uri = skills.find((skill) => skill.uri.endsWith("/clean-opening/SKILL.md"))?.uri;
   assert.ok(uri);
+  const assembly = skills.find((skill) => skill.uri.endsWith("/assemble-video/SKILL.md"));
+  assert.ok(assembly);
+  assert.match(
+    (await client.readResource({ uri: assembly.uri })).contents[0].text,
+    /propose_sequence/,
+  );
   const { skill } = await client.request(
     { method: "skills/get", params: { uri } },
     z.object({ skill: z.object({ uri: z.string() }) }),

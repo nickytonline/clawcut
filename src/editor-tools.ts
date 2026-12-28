@@ -3,6 +3,7 @@ import { z } from "zod";
 import { domainRule } from "./domains.js";
 import { reply, editorAction, extraction, exportOptions } from "./model.js";
 import { adjustableLimit, renderLimitFailure } from "./render-limits.js";
+import { sequenceInput } from "./sequence.js";
 
 // The same typed editor operations are advertised on both transports.
 // Only the local stdio client has to echo a revision. Gateway turns already
@@ -120,6 +121,10 @@ export const videoProgram = z.strictObject({ script: z.string().trim().min(1).ma
 export const proposeComposition = z.strictObject({
   name: z.literal("propose_composition"),
   arguments: mediaComposition,
+});
+export const proposeSequence = z.strictObject({
+  name: z.literal("propose_sequence"),
+  arguments: sequenceInput,
 });
 // Local MCP may navigate to settings for a failed preview, never set a limit.
 export const renderLimitStatus = z.discriminatedUnion("adjustable", [
