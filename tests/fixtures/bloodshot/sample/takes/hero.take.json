@@ -1,0 +1,9 @@
+{
+  "schema": "motion.take/1",
+  "film": "celadon",
+  "values": {
+    "glaze": 0.37,
+    "key_width": 4.8,
+    "camera.azimuth": -12
+  }
+}

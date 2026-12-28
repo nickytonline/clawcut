@@ -44,6 +44,7 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 - Make agent changes easy to inspect, undo, and accept through the normal review process.
 - Keep preview and final export aligned through a shared rendering plan.
 - Export dependable video files with clear checks and version history.
+- Keep Clawcut's timeline canonical when exchanging a Bloodshot v0.1 project cut. Map picture, takes and multi-track audio onto Clawcut clips, convert frame rates onto the 30 fps timebase, and return structured decisions when a match or overlap is ambiguous.
 
 ### Core workflow
 
