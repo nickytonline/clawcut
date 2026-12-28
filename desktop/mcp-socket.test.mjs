@@ -119,7 +119,7 @@ it("drains a delayed response after stdio EOF and releases the client", async ()
 }, 10_000);
 
 it.each([
-  { name: "Go", ...testClient },
+  { name: "native", ...testClient },
   ...(process.platform === "win32" ? [] : [{ name: "legacy Node", ...nodeClient }]),
 ])(
   "discovers tools through the $name adapter and exits when the editor closes",
@@ -582,6 +582,28 @@ it("binds cut form retries to one scan and opens review for URL-only clients", a
     expect(JSON.parse(fallback.content[0].text)).toEqual({ status: "pending_review" });
     expect(open).toHaveBeenLastCalledWith({ name: "review_cuts", arguments: { clipId: "v" } });
     expect(scan).toHaveBeenCalledTimes(1);
+  } finally {
+    await close();
+  }
+});
+
+it("checks modern form capabilities on every attempt before accepting a destination", async () => {
+  const revision = crypto.randomUUID();
+  const exported = vi.fn();
+  const { tool, close } = await modernClient((call) =>
+    call.name === "get_editor_state" ? { revision } : exported(call.arguments),
+  );
+  try {
+    await tool("get_editor_state");
+    const prompt = await tool("export_video", { revision });
+    const reply = {
+      requestState: prompt.requestState,
+      inputResponses: { destination: { action: "accept", content: { path: "~/Movies" } } },
+    };
+    const denied = await tool("export_video", { revision }, reply, { elicitation: { url: {} } });
+    expect(denied.isError).toBe(true);
+    expect((await tool("export_video", { revision }, reply)).isError).toBe(true);
+    expect(exported).not.toHaveBeenCalled();
   } finally {
     await close();
   }

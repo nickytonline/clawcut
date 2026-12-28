@@ -1,3 +1,4 @@
+import { blood } from "../out/blood.js";
 import { suggestedIncrease } from "../out/render-limits.js";
 import { findTimelineSpeech } from "./transcript-access.mjs";
 import {
@@ -63,7 +64,7 @@ import {
 } from "../out/editor-tools.js";
 import { programGuide } from "./composition.mjs";
 import {
-  captionSources,
+  publicTimeline,
   defaultCaptionSource,
   compile,
   pauseTargets,
@@ -129,16 +130,6 @@ const localCall = z.discriminatedUnion("name", [
   allowDomain,
   ...webCalls,
 ]);
-// MCP only defines destructive and idempotent hints for writes. A mixed
-// command advertises the most consequential action it can perform.
-const update = {
-  readOnlyHint: false,
-  openWorldHint: false,
-  destructiveHint: true,
-  idempotentHint: false,
-};
-const additive = { ...update, destructiveHint: false };
-
 export function catalog(local = false) {
   const tools = Object.entries(editorTools).map(([name, { description, input }]) => {
     const schema = !local
@@ -164,8 +155,6 @@ export function catalog(local = false) {
                 : "")
             : description,
       inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
-      annotations:
-        name === "get_editor_state" ? { readOnlyHint: true, openWorldHint: false } : update,
     };
   });
   if (local) {
@@ -177,7 +166,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(replay.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "review_cuts",
@@ -186,7 +174,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(reviewCuts.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "control_cut_review",
@@ -195,7 +182,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(controlCutReview.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "propose_clip_edit",
@@ -204,7 +190,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(proposeClipEdit.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "propose_sequence",
@@ -213,7 +198,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(proposeSequence.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: additive,
       },
       {
         name: "propose_composition",
@@ -224,28 +208,24 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(proposeComposition.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "open_render_limits",
         description:
           "Offer the suggested file limit and retry, when available through a form, or open custom limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched or retrying, relay nextStep. Never approve a preview for the person.",
         inputSchema: z.toJSONSchema(limitInput.extend({ revision }), { target: "draft-7" }),
-        annotations: additive,
       },
       {
         name: "import_image",
         description:
           "Add one still PNG, JPEG or WebP to Media. Supply a display name and canonical base64 data (8 MiB decoded, 16 megapixels). No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(imageInput.extend({ revision }), { target: "draft-7" }),
-        annotations: additive,
       },
       {
         name: "import_media",
         description:
           "Add a video or audio file to Media without a picker. Supply the original filename including extension and canonical base64 data (8 MiB decoded, five minutes, 16 megapixels). Supports MP4, M4V, MOV, M4A, WebM, MKV, WAV, MP3, AAC, FLAC, OGG and AVI. No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(mediaInput.extend({ revision }), { target: "draft-7" }),
-        annotations: additive,
       },
       {
         name: "export_video",
@@ -255,7 +235,6 @@ export function catalog(local = false) {
           target: "draft-7",
           io: "input",
         }),
-        annotations: update,
       },
       {
         name: "set_theme",
@@ -264,7 +243,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(setTheme.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { ...update, idempotentHint: true },
       },
       {
         name: "clear_annotations",
@@ -273,7 +251,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(clearAnnotations.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { ...update, idempotentHint: true },
       },
       {
         name: "open_project",
@@ -282,7 +259,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(openProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: additive,
       },
       {
         name: "create_project",
@@ -291,7 +267,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(createProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: additive,
       },
       {
         name: "allow_domain",
@@ -301,7 +276,6 @@ export function catalog(local = false) {
           target: "draft-7",
           io: "input",
         }),
-        annotations: { ...additive, openWorldHint: true, idempotentHint: true },
       },
       ...webTools(revision),
       {
@@ -310,7 +284,6 @@ export function catalog(local = false) {
           transcriptDescription +
           " Requires Local MCP clients access under Transcript access in Project Settings or Global settings and a fresh revision.",
         inputSchema: z.toJSONSchema(transcriptQuery.extend({ revision }), { target: "draft-7" }),
-        annotations: { readOnlyHint: true, openWorldHint: false },
       },
       {
         name: "seek_to_speech",
@@ -318,11 +291,11 @@ export function catalog(local = false) {
           seekSpeechDescription +
           " Requires Local MCP clients transcript access and a fresh revision. Respects the editor’s command approval mode.",
         inputSchema: z.toJSONSchema(speechTarget.extend({ revision }), { target: "draft-7" }),
-        annotations: { ...additive, idempotentHint: true },
       },
     );
   }
-  return tools;
+  const hints = blood({ op: "annotations", names: tools.map((tool) => tool.name) });
+  return tools.map((tool, i) => ({ ...tool, annotations: hints[i] }));
 }
 
 const state = z.strictObject({
@@ -365,8 +338,7 @@ export function publicState(value) {
     theme,
     preferredResolution,
   } = current;
-  const plan = compile(project);
-  const sources = captionSources(project, plan);
+  const timeline = publicTimeline(project);
   return {
     revision: version,
     name: project.name,
@@ -380,36 +352,14 @@ export function publicState(value) {
       resolution: preferredResolution,
       fps: defaultExportFps,
       formats: [],
-      source: defaultCaptionSource(sources),
+      source: defaultCaptionSource(timeline.captionSources),
       rememberResolution: false,
     },
-    captionSources: sources,
-    fps: plan.fps,
-    duration: plan.duration,
-    portrait: project.portrait,
+    ...timeline,
     cardDefaults: project.cardDefaults,
-    cards: project.cards,
     playhead: at,
     selected,
     reviewScope: reviewScope(selected, current.batch),
-    assets: project.assets.map(
-      ({ id, name, frames, kind, width, height, audio, audioStreams }) => ({
-        id,
-        name: name.split(/[\\/]/).at(-1),
-        frames,
-        kind,
-        width,
-        height,
-        audio,
-        audioStreams,
-      }),
-    ),
-    clips: plan.clips.map(({ path: _path, ...clip }) => clip),
-    notes: project.notes.map((note) => ({
-      ...note,
-      at: plan.clips.find((c) => c.id === note.clip)?.start ?? note.at,
-    })),
-    markers: project.markers,
   };
 }
 
@@ -910,11 +860,24 @@ function toolResult(value) {
 }
 
 function inputRequired(key, form, requestState) {
-  return {
-    resultType: "input_required",
-    requestState,
-    inputRequests: { [key]: { method: "elicitation/create", params: form } },
-  };
+  return blood({ op: "protocol", method: "prompt", key, form, state: requestState });
+}
+
+// Pass only negotiation metadata and form answers into the wire codec.
+// Upload bytes, scripts and the editor's revision authority stay with the host.
+function negotiate(params, capability, modern, key) {
+  const _meta = modern
+    ? params._meta
+    : {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": { elicitation: capability },
+      };
+  return blood({
+    op: "protocol",
+    method: "negotiate",
+    key,
+    params: { _meta, inputResponses: modern ? params.inputResponses : undefined },
+  });
 }
 
 async function elicitFormat(server, form, options, timeout) {
@@ -933,6 +896,7 @@ async function elicitFormat(server, form, options, timeout) {
 }
 
 async function prepareVideo({
+  submitted,
   choices,
   read,
   client,
@@ -957,7 +921,7 @@ async function prepareVideo({
 
   let answer;
   if (retry) {
-    answer = params.inputResponses?.format;
+    answer = submitted;
     if (
       !modern ||
       !client.answerFormat(params.requestState, current.revision, signature(), answer?.action)
@@ -1051,6 +1015,7 @@ function limitChoices({ name, renderLimit }) {
 }
 
 async function offerRenderLimits({
+  submitted,
   call,
   version,
   client,
@@ -1095,7 +1060,7 @@ async function offerRenderLimits({
       throw new EditorError(expired);
     }
     id = params.requestState;
-    answer = params.inputResponses?.limits;
+    answer = submitted;
   } else {
     if (!client.command(version)) {
       throw new EditorError("Read the current editor state first.");
@@ -1167,6 +1132,7 @@ async function offerRenderLimits({
 }
 
 async function reviewBatch({
+  submitted,
   call,
   version,
   client,
@@ -1186,7 +1152,7 @@ async function reviewBatch({
       throw new EditorError("Invalid cut review response.");
     }
     id = params.requestState;
-    answer = params.inputResponses?.cuts;
+    answer = submitted;
   } else {
     if (!client.command(version)) {
       throw new EditorError("Read the current editor state first.");
@@ -1295,15 +1261,22 @@ function serve(socket, dispatch, list, updates) {
       const modern = params._meta?.["io.modelcontextprotocol/protocolVersion"] !== undefined;
       const retry = params.requestState !== undefined || params.inputResponses !== undefined;
       const needsPath = parsed.data.name === "export_video" && !parsed.data.arguments.path;
-      const capability = modern
-        ? params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation
-        : server.getClientCapabilities()?.elicitation;
-      const supportsForm =
-        capability &&
-        typeof capability === "object" &&
-        !Array.isArray(capability) &&
-        (capability.form || !Object.keys(capability).length);
+      const key =
+        params.name === "open_render_limits"
+          ? "limits"
+          : params.name === "review_cuts" || params.name === "control_cut_review"
+            ? "cuts"
+            : stateArgs?.data?.prepareVideo
+              ? "format"
+              : "destination";
+      const { supported: supportsForm, answer: submitted } = negotiate(
+        params,
+        server.getClientCapabilities()?.elicitation,
+        modern,
+        key,
+      );
       const formRequest = {
+        submitted,
         call: parsed.data,
         version,
         client,
@@ -1326,6 +1299,7 @@ function serve(socket, dispatch, list, updates) {
       }
       if (stateArgs?.data?.prepareVideo) {
         return await prepareVideo({
+          submitted,
           choices: stateArgs.data.prepareVideo,
           read: () => dispatch(parsed.data, undefined, signal),
           client,
@@ -1355,7 +1329,7 @@ function serve(socket, dispatch, list, updates) {
       if (needsPath) {
         let answer;
         if (retry) {
-          answer = params.inputResponses?.destination;
+          answer = submitted;
         } else if (!modern && supportsForm) {
           answer = await server.elicitInput(destinationForm, {
             signal,

@@ -68,15 +68,6 @@ export function webTools(revision) {
       description +
       " Read the current editor revision first. Requires an approved HTTPS host in Agent Settings → Network.",
     inputSchema: z.toJSONSchema(schema.extend({ revision }), { target: "draft-7", io: "input" }),
-    annotations:
-      name === "import_web_asset"
-        ? {
-            readOnlyHint: false,
-            openWorldHint: true,
-            destructiveHint: false,
-            idempotentHint: false,
-          }
-        : { readOnlyHint: true, openWorldHint: true },
   }));
 }
 
