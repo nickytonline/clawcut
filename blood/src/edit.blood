@@ -1,0 +1,348 @@
+namespace clawcut
+
+// Zod checks the discriminated union at the IPC boundary. UUIDs come from
+// the host once, so re-running a request with more output space is harmless.
+@derive(std.Json)
+pub struct Edit {
+    op: str
+    id: Option<str>
+    asset: Option<str>
+    at: Option<i64>
+    offset: Option<i64>
+    frames: Option<i64>
+    index: Option<i64>
+    muted: Option<bool>
+    fade: Option<bool>
+    portrait: Option<bool>
+    layout: Option<str>
+    status: Option<str>
+    track: Option<str>
+    text: Option<str>
+    position: Option<str>
+    fresh: Option<str>
+    second: Option<str>
+    next: Option<Clip>
+    title: Option<Card>
+    targets: Option<Vec<str>>
+    paired: Option<bool>
+    kind: Option<str>
+    displayName: Option<str>
+}
+
+@derive(std.Json)
+pub struct Revision {
+    clipId: str
+    maxFrames: i64
+    originalOffset: Option<i64>
+}
+
+pub fn clip_index(clips: Vec<Clip>, id: str) -> u64 {
+    for i in 0..clips.len() {
+        if clips[i].id == id { return i }
+    }
+    clips.len()
+}
+
+pub fn linked(clips: Vec<Clip>, id: str) -> str {
+    for c in clips {
+        if c.linkedTo is .Some(parent) {
+            if parent == id { return c.id.clone() }
+            if c.id == id { return parent.clone() }
+        }
+    }
+    ""
+}
+
+priv fn shifted(clip: Clip, delta: i64) -> Option<i64> {
+    let n = shift_hold((clip.openingHold ?? 0).to_i32(), delta.to_i32())
+    if n > 0 { .Some(n.to_i64()) } else { .None }
+}
+
+priv fn update(mut clips: Vec<Clip>, next: Clip) {
+    let partner = linked(clips, next.id)
+    for c in mut clips {
+        if c.id == next.id {
+            c = next.clone()
+        } else if c.id == partner {
+            c.openingHold = shifted(c, next.offset - c.offset)
+            c.offset = next.offset
+            c.frames = next.frames
+        }
+    }
+}
+
+priv fn remove_clips(mut cut: Cut, targets: Vec<str>, paired: bool) {
+    let gone = Set.new<str>()
+    for id in targets { gone.insert(id.clone()) }
+    for c in cut.clips {
+        if c.linkedTo is .Some(parent) {
+            if gone.contains(parent) { gone.insert(c.id.clone()) }
+            if paired && gone.contains(c.id) { gone.insert(parent.clone()) }
+        }
+    }
+    let times = plan(cut.clips, [])
+    for n in mut cut.notes {
+        if n.clip is .Some(id) {
+            if gone.contains(id) {
+                let index = clip_index(cut.clips, id)
+                n.at = times.starts.get(index) ?? n.at
+                n.clip = .None
+                if n.end is .Some(end) { n.end = .Some(std.num.max(n.at, end)) }
+            }
+        }
+    }
+    cut.clips.retain { c => !gone.contains(c.id) }
+}
+
+priv fn split_at(mut cut: Cut, assets: Vec<Source>, id: str, at: i64, right: str, audio: str) -> str {
+    let other = linked(cut.clips, id)
+    let times = plan(cut.clips, assets)
+    let sources = source_index(assets)
+    let result = Vec.new<Clip>()
+    for i in 0..cut.clips.len() {
+        let c = cut.clips[i]
+        if c.id != id && c.id != other {
+            result.push(c.clone())
+            continue
+        }
+        let frames = at - times.starts[i]
+        if frames <= 0 || frames >= c.frames { return "Place the playhead inside the selected clip" }
+        let a = sources.get(c.asset ?? "") ?? assets.len()
+        let still = c.card.is_some() || (a < assets.len() && assets[a].kind == "image")
+        let left = c.clone()
+        left.frames = frames
+        result.push(move left)
+        let tail = c.clone()
+        tail.id = if c.linkedTo.is_some() { audio.clone() } else { right.clone() }
+        if c.linkedTo.is_some() { tail.linkedTo = .Some(right.clone()) }
+        tail.start = if c.track == "video" || c.linkedTo.is_some() { 0 } else { at }
+        tail.offset = if still { 0 } else { c.offset + frames }
+        tail.openingHold = shifted(c, frames)
+        tail.frames -= frames
+        result.push(move tail)
+    }
+    cut.clips = move result
+    ""
+}
+
+priv fn reorder(mut cut: Cut, id: str, index: i64) -> str {
+    let pictures = cut.clips.filter { c => c.track == "video" }
+    let from = clip_index(pictures, id)
+    if from == pictures.len() || index < 0 || index.to_u64() >= pictures.len() {
+        return "Invalid video position"
+    }
+    let item = pictures.remove(from) catch { NotFound { .. } => return "Unknown clip" }
+    pictures.insert(index.to_u64(), move item) catch { NotFound { .. } => return "Invalid video position" }
+    for c in cut.clips {
+        if c.track != "video" { pictures.push(c.clone()) }
+    }
+    cut.clips = move pictures
+    ""
+}
+
+priv fn content(mut clip: Clip, card: Card) {
+    clip.card = .Some(card.card.clone())
+    clip.subtitle = card.subtitle.clone()
+    clip.cardStyle = .Some(card.cardStyle.clone())
+    clip.cardTiming = card.cardTiming.clone()
+    clip.fade = card.fade.clone()
+    clip.frames = card.frames
+    clip.asset = .Some(card.id.clone())
+}
+
+priv fn save_card(mut cut: Cut, card: Card, placement: Option<Clip>) {
+    let cards = cut.cards.clone() ?? []
+    let saved = card.clone()
+    let old: i64 = 0
+    for existing in mut cards {
+        if existing.id == card.id {
+            old = existing.frames
+            if placement is .Some(item) {
+                let i = clip_index(cut.clips, item.id)
+                if i < cut.clips.len() && cut.clips[i].frames == card.frames { saved.frames = old }
+            }
+            existing = saved.clone()
+        }
+    }
+    if old == 0 { cards.push(saved.clone()) }
+    cut.cards = .Some(move cards)
+    for c in mut cut.clips {
+        if placement is .Some(item) {
+            if c.id == item.id {
+                c = item.clone()
+                content(mut c, card)
+                continue
+            }
+        }
+        if old != 0 && (c.asset ?? "") == saved.id {
+            let frames = c.frames
+            content(mut c, saved)
+            if frames != old { c.frames = frames }
+        }
+    }
+}
+
+priv fn retitle(mut cut: Cut, i: u64, e: Edit) -> str {
+    let clip = cut.clips[i].clone()
+    if clip.card.is_none() { return "Choose a title card." }
+    let text = e.text.clone() ?? ""
+    if cut.cards is .Some(cards) {
+        for title in cards {
+            if title.id != (clip.asset ?? "") || title.card == text { continue }
+            let next = title.clone()
+            for other in cut.clips {
+                if other.id != clip.id && (other.asset ?? "") == title.id {
+                    next.id = e.fresh.clone() ?? ""
+                    next.originalName = .None
+                    break
+                }
+            }
+            if next.originalName.is_none() { next.name = e.displayName.clone() ?? text.clone() }
+            next.card = text.clone()
+            next.frames = clip.frames
+            save_card(mut cut, next, .Some(clip.clone()))
+            return ""
+        }
+    }
+    cut.clips[i].card = .Some(move text)
+    ""
+}
+
+priv fn place(mut cut: Cut, assets: Vec<Source>, e: Edit) -> str {
+    let id = e.asset ?? ""
+    let lane = e.track ?? "video"
+    let a = source_index(assets).get(id) ?? assets.len()
+    let audio = if e.op == "add" { (e.kind ?? "") == "audio" } else { a < assets.len() && assets[a].kind == "audio" }
+    if e.op == "insert" && (a == assets.len() || audio) { return "Choose an image or video from Media." }
+    if e.op == "place" && audio != (lane != "video") { return "Choose an asset on a compatible track." }
+    let frames = e.frames ?? (if a < assets.len() { assets[a].frames } else { 0 })
+    let c = Clip {
+        id: e.fresh.clone() ?? ""
+        asset: .Some(id.clone())
+        frames
+        fade: .Bool { value: false }
+    }
+    if e.title is .Some(card) {
+        content(mut c, card)
+    } else if e.op == "place" && a == assets.len() {
+        if cut.cards is .Some(cards) {
+            for card in cards {
+                if card.id == id { content(mut c, card) }
+            }
+        }
+        if c.card.is_none() { return "Choose an asset on a compatible track." }
+    }
+    let at = if (e.position ?? "") == "start" { 0i64 } else { e.at ?? -1 }
+    let index = cut.clips.len()
+    let times = plan(cut.clips, assets)
+    if audio {
+        c.track = if lane == "video" { "voice" } else { lane.clone() }
+        for i in 0..cut.clips.len() {
+            if cut.clips[i].track == c.track { c.start = std.num.max(c.start, times.starts[i] + cut.clips[i].frames) }
+        }
+        if at >= 0 { c.start = at }
+    } else if at >= 0 {
+        for i in 0..cut.clips.len() {
+            let item = cut.clips[i]
+            if item.track == "video" && 2 * (at - times.starts[i]) < item.frames {
+                index = i
+                break
+            }
+        }
+    }
+    cut.clips.insert(index, move c) catch { NotFound { .. } => return "Invalid video position" }
+    ""
+}
+
+priv fn trim_allowed(c: Clip, offset: i64, frames: i64, revision: Option<Revision>) -> bool {
+    let limit = c.frames
+    if revision is .Some(r) {
+        if r.clipId == c.id {
+            if offset == c.offset { limit = r.maxFrames }
+            if r.originalOffset is .Some(start) {
+                if offset >= start && offset + frames == c.offset + c.frames { return true }
+            }
+        }
+    }
+    offset >= c.offset && offset + frames <= c.offset + limit
+}
+
+pub fn edit(mut cut: Cut, assets: Vec<Source>, e: Edit, defaults: std.json.Value, revision: Option<Revision>) -> str {
+    let id = e.id ?? ""
+    let fresh = e.fresh.clone() ?? ""
+    let at = e.at ?? 0
+    let frames = e.frames ?? 0
+    let text = e.text.clone() ?? ""
+    match e.op {
+        "portrait" => { cut.portrait = e.portrait ?? false },
+        "beat" => { cut.markers.push(Marker { id: move fresh, kind: "beat", at, text: move text }) },
+        "comment" => { cut.notes.push(Note { id: move fresh, at, text: move text }) },
+        "note" => {
+            for n in mut cut.notes {
+                if n.id == id {
+                    n.status = e.status.clone() ?? ""
+                    return ""
+                }
+            }
+            return "Unknown note"
+        },
+        "card" => {
+            let c = Clip { id: move fresh, card: .Some(move text), cardStyle: .Some(defaults.clone()), frames, fade: .Bool { value: true } }
+            if (e.position ?? "") == "start" {
+                cut.clips.insert(0, move c) catch { NotFound { .. } => return "Invalid video position" }
+            } else { cut.clips.push(move c) }
+        },
+        "saveCard" => {
+            let .Some(title) = e.title else { return "Choose a title card." }
+            save_card(mut cut, title, e.next)
+        },
+        "add" | "place" | "insert" => return place(mut cut, assets, e),
+        "removeClips" => remove_clips(mut cut, e.targets ?? [], e.paired ?? true),
+        "update" => {
+            let .Some(next) = e.next else { return "Unknown clip" }
+            update(mut cut.clips, next)
+        },
+        _ => {
+            let i = clip_index(cut.clips, id)
+            if i == cut.clips.len() { return "Unknown clip" }
+            let c = cut.clips[i].clone()
+            match e.op {
+                "unlink" => {
+                    let other = linked(cut.clips, id)
+                    if other.is_empty() { return "Select a linked clip." }
+                    let j = if c.linkedTo.is_some() { i } else { clip_index(cut.clips, other) }
+                    let start = plan(cut.clips, assets).starts[j]
+                    cut.clips[j].start = start
+                    cut.clips[j].linkedTo = .None
+                },
+                "remove" => remove_clips(mut cut, [id.clone()], true),
+                "move" => return reorder(mut cut, id, e.index ?? -1),
+                "split" => return split_at(mut cut, assets, id, at, fresh, e.second ?? ""),
+                "retitle" => return retitle(mut cut, i, e),
+                "holdOpening" => {
+                    let a = source_index(assets).get(c.asset ?? "") ?? assets.len()
+                    if a == assets.len() || assets[a].kind != "video" || frames >= c.frames {
+                        return "Choose an opening frame within a video clip."
+                    }
+                    cut.clips[i].openingHold = if frames == 0 { .None } else { .Some(frames) }
+                },
+                "trim" => {
+                    let offset = e.offset ?? 0
+                    if !trim_allowed(c, offset, frames, revision) { return "Trim exceeds the available range for this edit" }
+                    c.openingHold = shifted(c, offset - c.offset)
+                    c.offset = offset
+                    c.frames = frames
+                    update(mut cut.clips, c)
+                },
+                "mute" => { cut.clips[i].muted = e.muted ?? false },
+                "layout" | "fade" => {
+                    if c.track != "video" { return "Choose a video clip for layout changes" }
+                    if e.op == "layout" { cut.clips[i].layout = e.layout.clone() ?? "" }
+                    else { cut.clips[i].fade = .Bool { value: e.fade ?? false } }
+                },
+                _ => return "Unknown edit",
+            }
+        },
+    }
+    ""
+}

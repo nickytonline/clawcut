@@ -1,0 +1,158 @@
+namespace clawcut
+
+// Keep tool hints descriptive. Revision consumption, review and cancellation
+// remain in the owning XState actors, independent of these advertised hints.
+@derive(Copy, std.Json)
+pub struct Hints {
+    readOnlyHint: bool
+    openWorldHint: bool
+    @std.Json(omit_empty)
+    destructiveHint: Option<bool>
+    @std.Json(omit_empty)
+    idempotentHint: Option<bool>
+}
+
+pub fn annotations(name: str) -> Hints {
+    let read = match name {
+        "get_editor_state" | "get_transcript" | "discover_web_assets" | "fetch_webpage" | "web_search" => true,
+        _ => false,
+    }
+    let external = match name {
+        "discover_web_assets" | "fetch_webpage" | "web_search" | "import_web_asset" | "allow_domain" => true,
+        _ => false,
+    }
+    let destructive = match name {
+        "seek_to_speech" | "propose_sequence" | "open_render_limits" | "import_image" | "import_media" |
+        "import_web_asset" | "allow_domain" | "create_project" | "open_project" => false,
+        _ => true,
+    }
+    let repeatable = match name {
+        "allow_domain" | "set_theme" | "clear_annotations" | "seek_to_speech" => true,
+        _ => false,
+    }
+    Hints {
+        readOnlyHint: read
+        openWorldHint: external
+        destructiveHint: if read { .None } else { .Some(destructive) }
+        idempotentHint: if read { .None } else { .Some(repeatable) }
+    }
+}
+
+// Preview, export, and MCP get the same placements. Only the local host
+// can attach paths to the result, and only for rendering.
+@derive(std.Json)
+pub struct View {
+    @std.Json(flatten)
+    clip: Clip
+    @std.Json(omit_empty)
+    kind: Option<str> = .None
+    @std.Json(omit_empty)
+    audio: Option<bool> = .None
+    @std.Json(omit_empty)
+    audioStreams: Option<i64> = .None
+    @std.Json(omit_empty)
+    extracted: Option<bool> = .None
+    @std.Json(omit_empty)
+    width: Option<i64> = .None
+    @std.Json(omit_empty)
+    height: Option<i64> = .None
+}
+
+@derive(std.Json)
+pub struct Timeline { fps: i64, duration: i64, clips: Vec<View> }
+
+pub fn compile(clips: Vec<Clip>, assets: Vec<Source>) -> Timeline {
+    let timing = plan(clips, assets)
+    let index = source_index(assets)
+    let result = Vec.with_capacity<View>(clips.len())
+    for i in 0..clips.len() {
+        let c = clips[i].clone()
+        c.start = timing.starts[i]
+        let key = c.asset ?? ""
+        let item = View { clip: c.clone() }
+        if c.track == "clipAudio" { item.extracted = .Some(true) }
+        if index.lookup(key) is .Some(j) {
+            let a = assets[j]
+            item.kind = .Some(a.kind.clone())
+            item.audio = .Some(a.audio && !c.muted)
+            item.audioStreams = a.audioStreams
+            item.width = a.width
+            item.height = a.height
+            if a.extractedFrom.is_some() { item.extracted = .Some(true) }
+        }
+        result.push(move item)
+    }
+    Timeline { fps: 30, duration: timing.duration, clips: move result }
+}
+
+@derive(std.Json)
+pub struct PublicAsset {
+    id: str
+    name: str
+    kind: str
+    frames: i64
+    audio: bool
+    @std.Json(omit_empty)
+    audioStreams: Option<i64>
+    width: i64
+    height: i64
+}
+
+@derive(Copy, std.Json)
+pub struct Captions { audio: bool, markers: bool }
+
+@derive(std.Json)
+pub struct Snapshot {
+    @std.Json(flatten)
+    timeline: Timeline
+    assets: Vec<PublicAsset>
+    portrait: bool
+    @std.Json(omit_empty)
+    cards: Option<Vec<Card>>
+    notes: Vec<Note>
+    markers: Vec<Marker>
+    captionSources: Captions
+}
+
+pub fn snapshot(cut: Cut, assets: Vec<Source>) -> Snapshot {
+    let timeline = compile(cut.clips, assets)
+    let visible = Vec.with_capacity<PublicAsset>(assets.len())
+    for a in assets {
+        let parts = (a.name ?? "").replace("\\", "/").split("/")
+        let name = if parts.is_empty() { "" } else { parts[parts.len()-1].clone() }
+        visible.push(PublicAsset {
+            id: a.id.clone(), name: move name, frames: a.frames, kind: a.kind.clone(),
+            width: a.width ?? 0, height: a.height ?? 0, audio: a.audio, audioStreams: a.audioStreams
+        })
+    }
+    let sources = Captions { audio: false, markers: false }
+    let starts = Map.new<str, i64>()
+    for item in timeline.clips {
+        starts.insert(item.clip.id.clone(), item.clip.start)
+        if (item.audio ?? false) && item.clip.start < timeline.duration { sources.audio = true }
+    }
+    for m in cut.markers {
+        if m.kind == "phrase" && m.at < timeline.duration && !m.text.trim().is_empty() { sources.markers = true }
+    }
+    let notes = cut.notes.clone()
+    for note in mut notes {
+        if note.clip is .Some(id) { note.at = starts.get(id) ?? note.at }
+    }
+    Snapshot {
+        timeline: move timeline, assets: move visible, portrait: cut.portrait, cards: cut.cards.clone(),
+        notes: move notes, markers: cut.markers.clone(), captionSources: sources
+    }
+}
+
+test "MCP omits storage metadata and retains false hints for writes" {
+    let a: Source = std.json.decode(r#"{"id":"a","kind":"video","frames":1,"audio":true,"name":"private\\take.mov","path":"secret","peaks":[0]}"#)?
+    let c = Clip { id: "c", asset: .Some("a"), muted: true, frames: 1, fade: .Bool { value: false } }
+    let cut = Cut { portrait: false, clips: [move c], notes: [], markers: [], cards: .None }
+    let state = snapshot(cut, [move a])
+    assert state.assets[0].name == "take.mov"
+    let result = std.json.encode(state)
+    assert !result.contains("secret") && !result.contains("private") && !result.contains("peaks")
+    assert !(state.timeline.clips[0].audio ?? true)
+    assert std.json.encode(annotations("propose_sequence")).contains("destructiveHint")
+    assert !std.json.encode(annotations("get_transcript")).contains("destructiveHint")
+}

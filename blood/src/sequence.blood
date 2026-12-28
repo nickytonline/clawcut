@@ -1,0 +1,88 @@
+namespace clawcut
+
+@derive(std.Json)
+pub struct Shot {
+    assetId: Option<str>
+    offset: Option<i64>
+    frames: i64
+    fade: Option<bool>
+    muted: Option<bool>
+    beat: Option<str>
+    card: Option<str>
+}
+
+@derive(std.Json)
+pub struct Sequence {
+    shots: Vec<Shot>
+    voiceId: Option<str>
+    musicId: Option<str>
+}
+
+// Never reassign an old ID during replacement. Replaying a preview against
+// the same project must give exactly the same clip and marker references.
+priv fn next_id(used: Set<str>, mut index: u64) -> str {
+    loop {
+        index += 1
+        let id = "sequence-$index"
+        if !used.contains(id) { return id }
+    }
+}
+
+pub fn assemble(mut cut: Cut, assets: Vec<Source>, defaults: std.json.Value, sequence: Sequence, replace: bool) -> str {
+    let used = ids(cut, assets)
+    let index: u64 = 0
+    if replace {
+        cut.clips.clear()
+        cut.markers.clear()
+        cut.notes.clear()
+    }
+    let start: i64 = 0
+    for c in cut.clips {
+        if c.track == "video" { start += c.frames }
+    }
+    let duration: i64 = 0
+    for shot in sequence.shots {
+        let c = Clip {
+            id: next_id(used, mut index)
+            asset: shot.assetId.clone()
+            frames: shot.frames
+            offset: shot.offset ?? 0
+            muted: shot.muted ?? false
+            fade: .Bool { value: shot.fade ?? false }
+        }
+        if shot.card.is_some() {
+            c.card = shot.card.clone()
+            c.cardStyle = .Some(defaults.clone())
+            c.fade = .Bool { value: true }
+        }
+        cut.clips.push(move c)
+        if shot.beat is .Some(text) {
+            cut.markers.push(Marker {
+                id: next_id(used, mut index)
+                kind: "beat"
+                at: start + duration
+                text: text.clone()
+            })
+        }
+        duration += shot.frames
+    }
+    if start + duration > 648000 { return "A sequence must end within six hours." }
+    let sources = source_index(assets)
+    for lane in ["voice", "music"] {
+        let audio = if lane == "voice" { sequence.voiceId } else { sequence.musicId }
+        let .Some(id) = audio else { continue }
+        let i = sources.get(id) ?? assets.len()
+        if i == assets.len() || assets[i].kind != "audio" || !assets[i].audio || assets[i].frames < duration {
+            return "Choose an audio asset covering the entire sequence for $lane."
+        }
+        cut.clips.push(Clip {
+            id: next_id(used, mut index)
+            asset: .Some(id.clone())
+            track: lane.clone()
+            start
+            frames: duration
+            fade: .Bool { value: false }
+        })
+    }
+    ""
+}

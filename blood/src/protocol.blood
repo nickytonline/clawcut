@@ -1,0 +1,105 @@
+namespace clawcut
+
+// Clawcut uses requestState to bind answers to a session, revision and
+// particular prompt. The Electron actor alone can consume that authority.
+@derive(std.Json)
+priv struct FormAnswer {
+    action: str
+    @std.Json(omit_empty)
+    content: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct Negotiation {
+    supported: bool
+    @std.Json(omit_empty)
+    answer: Option<FormAnswer> = .None
+}
+
+priv fn negotiate(request: [u8], key: str) -> Negotiation {
+    let result = Negotiation { supported: true }
+    let answer = elicitation.answer<std.json.Value>(request, key) catch {
+        elicitation.Error.Unsupported => return Negotiation { supported: false },
+        elicitation.Error.InvalidContent | elicitation.Error.InvalidResponse => return result,
+    }
+    match answer {
+        .Ask => {},
+        .Cancel => { result.answer = .Some(FormAnswer { action: "cancel" }) },
+        .Decline => { result.answer = .Some(FormAnswer { action: "decline" }) },
+        .Accept(content) => {
+            result.answer = .Some(FormAnswer { action: "accept", content: .Some(content.clone()) })
+        },
+    }
+    result
+}
+
+@derive(std.Json)
+priv struct InputRequest { method: str = "elicitation/create", params: std.json.Value }
+
+@derive(std.Json)
+priv struct Required {
+    resultType: str = "input_required"
+    requestState: str
+    inputRequests: Map<str, InputRequest>
+}
+
+// Adapted from mcp-blood-template/pkg/events StreamMeta. Standard resource
+// subscriptions use the same opaque id but a different notification method.
+@derive(std.Json)
+priv struct Subscription {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId")
+    id: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Notifications {
+    @std.Json(omit_empty)
+    resourceSubscriptions: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+priv struct Acknowledged { notifications: Notifications, _meta: Subscription }
+
+@derive(std.Json)
+priv struct Updated {
+    uri: str
+    @std.Json(omit_empty)
+    _meta: Option<Subscription> = .None
+}
+
+pub fn protocol(root: std.json.Cursor, request: [u8]) -> str fails { std.json.Bad } {
+    let method = root.field("method")?.as_str()?
+    match method {
+        "negotiate" => std.json.encode(negotiate(request, root.field("key")?.as_str()?)),
+        "prompt" => {
+            let inputs = Map.new<str, InputRequest>()
+            inputs.insert(root.field("key")?.as_str()?, InputRequest { params: root.field("form")?.decode()? })
+            std.json.encode(Required { requestState: root.field("state")?.as_str()?, inputRequests: move inputs })
+        },
+        "subscriptions/listen" => {
+            let key = root.str_or("uri", "")?
+            let requested: Vec<str> = root.field("requested")?.decode()?
+            let notifications = Notifications {}
+            if !key.is_empty() && requested.contains(key) {
+                notifications.resourceSubscriptions = .Some([key.clone()])
+            }
+            let meta = Subscription { id: root.field("id")?.decode()? }
+            std.json.encode(Acknowledged { notifications: move notifications, _meta: move meta })
+        },
+        "resources/updated" => {
+            let event = Updated { uri: root.field("uri")?.as_str()? }
+            if root.opt_field("id")? is .Some(id) {
+                event._meta = .Some(Subscription { id: id.decode()? })
+            }
+            std.json.encode(event)
+        },
+        _ => "",
+    }
+}
+
+test "status notifications never echo unrelated data and preserve id zero" {
+    let request = r#"{"method":"resources/updated","uri":"local","id":0,"text":"private"}"#
+    let result = protocol(std.json.Cursor.new(request), request)?
+    assert !result.contains("private")
+    assert result.contains(r#""io.modelcontextprotocol/subscriptionId":0"#)
+}

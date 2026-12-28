@@ -1,3 +1,4 @@
+import { blood, core } from "./blood.js";
 import { compositionBrief, compositionPreview } from "./composition.js";
 import { webSources } from "./domains.js";
 import { z } from "zod";
@@ -125,100 +126,37 @@ const marker = z.strictObject({
   at: frame,
   kind: z.enum(["beat", "phrase"]),
 });
-export const projectSchema = z
-  .strictObject({
-    version: z.literal(1),
-    name: z.string().trim().min(1).max(100),
-    portrait: z.boolean(),
-    assets: z.array(assetSchema).max(500),
-    cardDefaults: cardStyle.optional(),
-    cards: z.array(cardAsset).max(500).optional(),
-    clips: z.array(clipSchema).max(500),
-    notes: z.array(noteSchema).max(500),
-    markers: z.array(marker).max(5000),
-  })
-  .superRefine((p, ctx) => {
-    const error = (message: string) => ctx.addIssue({ code: "custom", message });
-    const items = [...p.assets, ...(p.cards ?? []), ...p.clips, ...p.notes, ...p.markers];
-    if (new Set(items.map((i) => i.id)).size !== items.length) {
-      error("Duplicate IDs");
-    }
-    const linked = new Set<string>();
-    const assets = new Map(p.assets.map((a) => [a.id, a]));
-    const cards = new Set(p.cards?.map((card) => card.id));
-    const clips = new Map(p.clips.map((c) => [c.id, c]));
-    for (const c of p.clips) {
-      const a = c.asset ? assets.get(c.asset) : undefined;
-      if (
-        c.card
-          ? c.track !== "video" || (c.asset && !cards.has(c.asset))
-          : !a || (a.kind === "audio") !== (c.track !== "video")
-      ) {
-        error("Use an asset on a compatible track");
-      }
-      if (c.subtitle && !c.cardStyle) {
-        error("A subtitle requires card styling");
-      }
-      if (!c.card && (c.cardTiming || c.cardStyle || typeof c.fade === "string")) {
-        error("Card settings require a title card");
-      }
-      if (c.linkedTo) {
-        const video = clips.get(c.linkedTo);
-        const source = video?.asset ? assets.get(video.asset) : undefined;
-        if (
-          c.track !== "clipAudio" ||
-          c.start !== 0 ||
-          !video ||
-          video.track !== "video" ||
-          source?.kind !== "video" ||
-          !source.audio ||
-          !a?.audio ||
-          !video.muted ||
-          video.frames !== c.frames ||
-          video.offset !== c.offset ||
-          linked.has(video.id) ||
-          a?.extractedFrom?.asset !== video.asset
-        ) {
-          error("Invalid audio link. Unlink before changing the source or embedded sound.");
-        }
-        linked.add(c.linkedTo);
-      }
-      // A split inside a hold may leave a short clip showing just the held frame.
-      if (c.openingHold && (a?.kind !== "video" || c.offset + c.openingHold >= a.frames)) {
-        error("Choose a hold frame within the video source");
-      }
-      if (a && a.kind !== "image" && c.offset + c.frames > a.frames) {
-        error("Trim exceeds source duration");
-      }
-      if ((c.card || a?.kind === "image") && c.offset) {
-        error("Still images must start at frame zero");
-      }
-      if (c.track === "video" && c.start !== 0) {
-        error("Video clips use sequential timing");
-      }
-      if (
-        c.track !== "video" &&
-        c.track !== "clipAudio" &&
-        p.clips.some(
-          (d) =>
-            d !== c &&
-            c.track === d.track &&
-            c.start < d.start + d.frames &&
-            c.start + c.frames > d.start,
-        )
-      ) {
-        error("Clips overlap on " + c.track);
-      }
-    }
-    for (const n of p.notes) {
-      if (n.clip && !p.clips.some((c) => c.id === n.clip)) {
-        error("Missing note target");
-      }
-      if (n.end !== undefined && n.end < n.at) {
-        error("End must follow start");
-      }
-    }
-  });
+const manifest = z.strictObject({
+  version: z.literal(1),
+  name: z.string().trim().min(1).max(100),
+  portrait: z.boolean(),
+  assets: z.array(assetSchema).max(500),
+  cardDefaults: cardStyle.optional(),
+  cards: z.array(cardAsset).max(500).optional(),
+  clips: z.array(clipSchema).max(500),
+  notes: z.array(noteSchema).max(500),
+  markers: z.array(marker).max(5000),
+});
+
+const layers = manifest.pick({
+  portrait: true,
+  clips: true,
+  notes: true,
+  markers: true,
+  cards: true,
+});
+const validationMessages = z.array(z.string());
+export const projectSchema = manifest.superRefine((p, ctx) => {
+  for (const message of validationMessages.parse(
+    blood({
+      op: "validate",
+      cut: editCut(p),
+      assets: sources(p.assets),
+    }),
+  )) {
+    ctx.addIssue({ code: "custom", message });
+  }
+});
 export type Project = z.infer<typeof projectSchema>;
 export type Asset = z.infer<typeof assetSchema>;
 export type Clip = z.infer<typeof clipSchema>;
@@ -244,51 +182,88 @@ export const defaultExportResolution = "4K";
 export const exportFrameRate = z.literal([30, 60]);
 export const defaultExportFps = 60;
 export function exportDimensions(resolution: ExportResolution, portrait: boolean) {
-  const [long, short] = {
-    "1080p": [1920, 1080],
-    "1440p": [2560, 1440],
-    "4K": [3840, 2160],
-  }[resolution];
+  const short = { "1080p": 1080, "1440p": 1440, "4K": 2160 }[resolution];
+  const long = core.cc_width(short);
   return portrait ? { width: short, height: long } : { width: long, height: short };
 }
 
+export function sources(assets: Array<Asset>) {
+  return assets.map(({ id, kind, frames, audio, audioStreams, extractedFrom, width, height }) => ({
+    id,
+    kind,
+    frames,
+    audio,
+    audioStreams,
+    extractedFrom,
+    width,
+    height,
+  }));
+}
+
+function editCut({ portrait, clips, notes, markers, cards }: Project) {
+  return { portrait, clips, notes, markers, cards };
+}
+
+const placement = clipSchema.extend({
+  start: z.int().nonnegative(),
+  kind: assetSchema.shape.kind.optional(),
+  audio: z.boolean().optional(),
+  audioStreams: assetSchema.shape.audioStreams,
+  extracted: z.literal(true).optional(),
+  width: assetSchema.shape.width.optional(),
+  height: assetSchema.shape.height.optional(),
+});
+const timelineSchema = z.strictObject({
+  fps: z.int(),
+  duration: z.int(),
+  clips: z.array(placement),
+});
+const publicSchema = timelineSchema.extend({
+  assets: z.array(
+    z.strictObject(assetSchema.shape).pick({
+      id: true,
+      name: true,
+      frames: true,
+      kind: true,
+      width: true,
+      height: true,
+      audio: true,
+      audioStreams: true,
+    }),
+  ),
+  portrait: z.boolean(),
+  cards: manifest.shape.cards,
+  notes: z.array(noteSchema.extend({ at: z.int().nonnegative() })),
+  markers: manifest.shape.markers,
+  captionSources: z.strictObject({ audio: z.boolean(), markers: z.boolean() }),
+});
+
 export function compile(p: Project, resolution: ExportResolution = "1080p") {
-  let duration = 0;
-  const starts = new Map<string, number>();
-  for (const c of p.clips) {
-    if (c.track === "video") {
-      starts.set(c.id, duration);
-      duration += c.frames;
-    }
-  }
-  const assets = new Map(p.assets.map((a) => [a.id, a]));
-  const clips = p.clips.map((c) => {
-    const start = starts.get(c.linkedTo ?? c.id) ?? c.start;
-    const asset = c.asset ? assets.get(c.asset) : undefined;
-    // A detached recording can outlast the picture. Keep the existing cut-off
-    // for independent background music and voice beds.
-    if (c.track === "clipAudio" || asset?.extractedFrom) {
-      duration = Math.max(duration, start + c.frames);
-    }
-    return {
-      ...c,
-      start,
-      path: asset?.path,
-      kind: asset?.kind,
-      audio: asset?.audio && !c.muted,
-      audioStreams: asset?.audioStreams,
-      extracted: c.track === "clipAudio" || !!asset?.extractedFrom || undefined,
-      width: asset?.width,
-      height: asset?.height,
-    };
-  });
+  const timeline = timelineSchema.parse(
+    blood({
+      op: "compile",
+      clips: p.clips,
+      assets: sources(p.assets),
+    }),
+  );
+  const paths = new Map(p.assets.map((a) => [a.id, a.path]));
   return {
-    fps,
-    duration,
+    ...timeline,
     ...exportDimensions(resolution, p.portrait),
-    clips,
+    clips: timeline.clips.map((c) => ({ ...c, path: c.asset ? paths.get(c.asset) : undefined })),
   };
 }
+
+export function publicTimeline(p: Project) {
+  return publicSchema.parse(
+    blood({
+      op: "snapshot",
+      cut: editCut(p),
+      assets: sources(p.assets).map((source, i) => ({ ...source, name: p.assets[i].name })),
+    }),
+  );
+}
+
 export function noteFrame(p: Project, n: Note, plan = compile(p)) {
   return plan.clips.find((c) => c.id === n.clip)?.start ?? n.at;
 }
@@ -301,66 +276,34 @@ export function linkedPair(p: Project, target: string) {
     }
   }
 }
+export function changeCut(p: Project, request: object): Project {
+  const cut = layers.parse(
+    blood({
+      ...request,
+      cut: editCut(p),
+      assets: sources(p.assets),
+      defaults: p.cardDefaults ?? systemCardStyle,
+    }),
+  );
+  // A detached clip keeps an explicit empty link in the editor. JSON omits it.
+  for (const clip of cut.clips) {
+    if (clip.track === "clipAudio") {
+      clip.linkedTo ??= undefined;
+    }
+  }
+  return { ...p, ...cut };
+}
+function modify(p: Project, edit: object): Project {
+  return changeCut(p, { op: "edit", edits: [edit], revision: null });
+}
 export function unlink(p: Project, target: string): Project {
-  const pair = linkedPair(p, target);
-  if (!pair) {
-    throw Error("Select a linked clip.");
-  }
-  const start = compile(p).clips.find((c) => c.id === pair.video.id)?.start ?? 0;
-  return {
-    ...p,
-    clips: p.clips.map((c) => (c === pair.audio ? { ...c, linkedTo: undefined, start } : c)),
-  };
+  return modify(p, { op: "unlink", id: target });
 }
-// All timing edits, including those made from the audio side, use source frames.
 export function updateClip(p: Project, next: Clip): Project {
-  const pair = linkedPair(p, next.id);
-  return {
-    ...p,
-    clips: p.clips.map((c) => {
-      if (c.id === next.id) {
-        return next;
-      }
-      if (pair && (c === pair.audio || c === pair.video)) {
-        return {
-          ...c,
-          offset: next.offset,
-          frames: next.frames,
-          openingHold: shiftedHold(c, next.offset - c.offset),
-        };
-      }
-      return c;
-    }),
-  };
+  return modify(p, { op: "update", next });
 }
-
 export function removeClips(p: Project, targets: Set<string>, paired = true): Project {
-  const ids = new Set(targets);
-  for (const c of p.clips) {
-    if (c.linkedTo && ids.has(c.linkedTo)) {
-      ids.add(c.id);
-    }
-    if (paired && c.linkedTo && ids.has(c.id)) {
-      ids.add(c.linkedTo);
-    }
-  }
-  const starts = new Map(compile(p).clips.map((clip) => [clip.id, clip.start]));
-  return {
-    ...p,
-    clips: p.clips.filter((clip) => !ids.has(clip.id)),
-    notes: p.notes.map((note) => {
-      if (!note.clip || !ids.has(note.clip)) {
-        return note;
-      }
-      const at = starts.get(note.clip) ?? note.at;
-      return {
-        ...note,
-        clip: undefined,
-        at,
-        end: note.end === undefined ? undefined : Math.max(at, note.end),
-      };
-    }),
-  };
+  return modify(p, { op: "removeClips", targets: [...targets], paired });
 }
 export function renameAsset<T extends LibraryAsset>(asset: T, value: string): T {
   const name = friendlyName.parse(value);
@@ -460,110 +403,41 @@ export function cardDurationWarning(before: Project, after: Project, edits?: Rep
 }
 
 export function saveCard(p: Project, card: CardAsset, placement?: Clip): Project {
-  const cards = p.cards ?? [];
-  const previous = cards.find((a) => a.id === card.id);
-  const original = placement && p.clips.find((c) => c.id === placement.id);
-  // A trim or split belongs to the placement. Editing its text must not
-  // silently make the trimmed duration the new default for other placements.
-  const saved =
-    previous && original?.frames === card.frames ? { ...card, frames: previous.frames } : card;
-  return {
-    ...p,
-    cards: previous ? cards.map((a) => (a.id === saved.id ? saved : a)) : [...cards, saved],
-    clips: p.clips.map((c) => {
-      if (placement && c.id === placement.id) {
-        return { ...placement, ...cardContent(card), asset: saved.id };
-      }
-      if (!previous || c.asset !== previous.id) {
-        return c;
-      }
-      return {
-        ...c,
-        ...cardContent(saved),
-        frames: c.frames === previous.frames ? saved.frames : c.frames,
-      };
-    }),
-  };
+  return modify(p, { op: "saveCard", title: card, next: placement });
 }
 
 export function addClip(
   p: Project,
   a: LibraryAsset,
-  t: Clip["track"],
+  track: Clip["track"],
   at?: number,
   clipId: string = uid(),
 ): Project {
-  const audio = a.kind === "audio";
-  const lane = audio ? (t === "video" ? "voice" : t) : "video";
-  const start = audio
-    ? (at ??
-      Math.max(
-        0,
-        ...compile(p)
-          .clips.filter((c) => c.track === lane)
-          .map((c) => c.start + c.frames),
-      ))
-    : 0;
-  const clip: Clip = {
-    id: clipId,
-    asset: a.id,
-    ...(a.kind === "card" ? cardContent(a) : null),
-    track: lane,
-    start,
-    offset: 0,
-    frames: a.frames,
-    muted: false,
-    layout: "fit",
-    fade: a.kind === "card" ? a.fade : false,
-  };
-  const clips = p.clips.slice();
-  const before = compile(p).clips.findIndex(
-    (c) => c.track === "video" && at !== undefined && at < c.start + c.frames / 2,
+  return projectSchema.parse(
+    modify(p, {
+      op: "add",
+      asset: a.id,
+      kind: a.kind,
+      frames: a.frames,
+      track,
+      at,
+      fresh: clipId,
+      title: a.kind === "card" ? a : undefined,
+    }),
   );
-  clips.splice(audio || before < 0 ? clips.length : before, 0, clip);
-  return projectSchema.parse({ ...p, clips });
 }
 export function reorder(p: Project, target: string, index: number) {
-  const clips = p.clips.filter((c) => c.track === "video");
-  const from = clips.findIndex((c) => c.id === target);
-  if (from < 0 || index < 0 || index >= clips.length) {
-    throw Error("Invalid video position");
-  }
-  clips.splice(index, 0, ...clips.splice(from, 1));
-  return { ...p, clips: [...clips, ...p.clips.filter((c) => c.track !== "video")] };
+  return modify(p, { op: "move", id: target, index });
 }
 // Trimming past a hold removes it. Splitting inside it keeps the same source
 // frame on both sides of the cut. Extending earlier reveals the original video.
 export function shiftedHold(c: Clip, delta: number) {
-  return c.openingHold && delta >= 0 && delta < c.openingHold ? c.openingHold - delta : undefined;
+  return core.cc_shift_hold(c.openingHold ?? 0, delta) || undefined;
 }
 export function split(p: Project, target: string, at: number) {
-  const pair = linkedPair(p, target);
-  const rightId = uid();
-  const clips = p.clips.flatMap((c) => {
-    if (c.id !== target && c !== pair?.audio && c !== pair?.video) {
-      return [c];
-    }
-    const start = compile(p).clips.find((d) => d.id === c.id)?.start ?? 0;
-    const frames = at - start;
-    if (frames <= 0 || frames >= c.frames) {
-      throw Error("Place the playhead inside the selected clip");
-    }
-    const still = c.card || p.assets.find((a) => a.id === c.asset)?.kind === "image";
-    return [
-      { ...c, frames },
-      {
-        ...c,
-        id: c.linkedTo ? uid() : rightId,
-        linkedTo: c.linkedTo ? rightId : undefined,
-        start: c.track === "video" || c.linkedTo ? 0 : at,
-        offset: still ? 0 : c.offset + frames,
-        openingHold: shiftedHold(c, frames),
-        frames: c.frames - frames,
-      },
-    ];
-  });
-  return projectSchema.parse({ ...p, clips });
+  return projectSchema.parse(
+    modify(p, { op: "split", id: target, at, fresh: uid(), second: uid() }),
+  );
 }
 const modelOperation = z.discriminatedUnion("op", [
   z.strictObject({
@@ -997,125 +871,34 @@ export function visualRecipe(edits: Reply["edits"]) {
 }
 type Revision = { clipId: string; maxFrames: number; originalOffset?: number };
 export function addCard(p: Project, text: string, position: "start" | "end", frames = 3 * fps) {
-  const card: Clip = {
-    id: uid(),
-    card: text,
-    cardStyle: p.cardDefaults ?? systemCardStyle,
-    start: 0,
-    frames,
-    track: "video",
-    offset: 0,
-    layout: "fit",
-    fade: true,
-    muted: false,
-  };
-  const clips = position === "start" ? [card, ...p.clips] : [...p.clips, card];
-  return projectSchema.parse({ ...p, clips });
+  return projectSchema.parse(modify(p, { op: "card", text, position, frames, fresh: uid() }));
 }
 
 export function apply(p: Project, edits: Reply["edits"], revision?: Revision) {
-  for (const e of z.array(operation).max(10).parse(edits)) {
-    if (e.op === "card") {
-      p = addCard(p, e.text, e.position, e.frames);
-    } else if (e.op === "beat") {
-      p = { ...p, markers: [...p.markers, { id: uid(), kind: "beat", at: e.at, text: e.text }] };
-    } else if (e.op === "portrait") {
-      p = { ...p, portrait: e.portrait };
-    } else if (e.op === "place") {
-      const asset =
-        p.assets.find((a) => a.id === e.asset) ?? p.cards?.find((a) => a.id === e.asset);
-      if (!asset || (asset.kind === "audio") !== (e.track !== "video")) {
-        throw Error("Choose an asset on a compatible track.");
+  const commands = z
+    .array(operation)
+    .max(10)
+    .parse(edits)
+    .map((e) => {
+      switch (e.op) {
+        case "insert":
+          return { ...e, fresh: e.id };
+        case "split":
+          return { ...e, fresh: uid(), second: uid() };
+        case "retitle":
+          return { ...e, fresh: uid(), displayName: e.text.replaceAll(/\s+/g, " ") };
+        case "comment":
+        case "beat":
+        case "card":
+        case "place":
+          return { ...e, fresh: uid() };
+        default:
+          return e;
       }
-      p = addClip(p, asset, e.track, e.at);
-    } else if (e.op === "insert") {
-      const asset = p.assets.find((item) => item.id === e.asset);
-      if (!asset || asset.kind === "audio") {
-        throw Error("Choose an image or video from Media.");
-      }
-      p = addClip(
-        p,
-        { ...asset, frames: e.frames },
-        "video",
-        e.position === "start" ? 0 : undefined,
-        e.id,
-      );
-    } else if (e.op === "comment") {
-      p = { ...p, notes: [...p.notes, { id: uid(), at: e.at, text: e.text, status: "open" }] };
-    } else if (e.op === "note") {
-      if (!p.notes.some((n) => n.id === e.id)) {
-        throw Error("Unknown note");
-      }
-      p = { ...p, notes: p.notes.map((n) => (n.id === e.id ? { ...n, status: e.status } : n)) };
-    } else {
-      const c = p.clips.find((c) => c.id === e.id);
-      if (!c) {
-        throw Error("Unknown clip");
-      }
-      if (e.op === "remove") {
-        p = removeClips(p, new Set([e.id]));
-      } else if (e.op === "split") {
-        p = split(p, e.id, e.at);
-      } else if (e.op === "retitle") {
-        if (!c.card) {
-          throw Error("Choose a title card.");
-        }
-        const source = p.cards?.find((a) => a.id === c.asset);
-        if (source && source.card !== e.text) {
-          // A clip-scoped request must never retitle other placements.
-          const shared = p.clips.some((d) => d !== c && d.asset === source.id);
-          p = saveCard(
-            p,
-            {
-              ...source,
-              id: shared ? uid() : source.id,
-              name: shared || !source.originalName ? e.text.replaceAll(/\s+/g, " ") : source.name,
-              originalName: shared ? undefined : source.originalName,
-              card: e.text,
-              frames: c.frames,
-            },
-            c,
-          );
-        } else {
-          p = updateClip(p, { ...c, card: e.text });
-        }
-      } else if (e.op === "holdOpening") {
-        const asset = p.assets.find((a) => a.id === c.asset);
-        if (asset?.kind !== "video" || e.frames >= c.frames) {
-          throw Error("Choose an opening frame within a video clip.");
-        }
-        p = {
-          ...p,
-          clips: p.clips.map((d) => (d === c ? { ...c, openingHold: e.frames || undefined } : d)),
-        };
-      } else if (e.op === "move") {
-        p = reorder(p, e.id, e.index);
-      } else {
-        if (e.op === "trim") {
-          const limit =
-            revision?.clipId === c.id && e.offset === c.offset ? revision.maxFrames : c.frames;
-          const restoresStart =
-            revision?.clipId === c.id &&
-            revision.originalOffset !== undefined &&
-            e.offset >= revision.originalOffset &&
-            e.offset + e.frames === c.offset + c.frames;
-          if (!restoresStart && (e.offset < c.offset || e.offset + e.frames > c.offset + limit)) {
-            throw Error("Trim exceeds the available range for this edit");
-          }
-        }
-        if ((e.op === "layout" || e.op === "fade") && c.track !== "video") {
-          throw Error("Choose a video clip for layout changes");
-        }
-        const { op: _op, ...change } = e;
-        const hold =
-          e.op === "trim" && c.openingHold
-            ? { openingHold: shiftedHold(c, e.offset - c.offset) }
-            : {};
-        p = updateClip(p, { ...c, ...change, ...hold });
-      }
-    }
-  }
-  return projectSchema.parse(p);
+    });
+  return projectSchema.parse(
+    changeCut(p, { op: "edit", edits: commands, revision: revision ?? null }),
+  );
 }
 export const mediaJob = z.strictObject({
   session: id,

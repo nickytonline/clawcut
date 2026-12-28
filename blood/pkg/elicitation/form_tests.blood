@@ -1,0 +1,45 @@
+namespace elicitation
+
+@derive(std.Json)
+priv struct Input { value: str }
+
+priv fn request(caps: str, responses: str = "{}") -> str {
+    let meta = "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":$caps"
+    "{\"params\":{\"_meta\":{$meta},\"inputResponses\":$responses}}"
+}
+
+test "only clients advertising form elicitation can receive a form" {
+    for caps in [r#"{"elicitation":{}}"#, r#"{"elicitation":{"form":{},"url":{}}}"#] {
+        assert answer<Input>(request(caps), "q")? is .Ask
+    }
+    for caps in ["{}", r#"{"elicitation":null}"#, r#"{"elicitation":{"url":{}}}"#, r#"{"elicitation":{"form":true}}"#] {
+        assert (try answer<Input>(request(caps), "q")) is .Err(.Unsupported)
+    }
+}
+
+test "typed retries ignore unrelated keys and reject malformed responses" {
+    let caps = r#"{"elicitation":{"form":{}}}"#
+    let accepted = r#"{"other":{},"q":{"action":"accept","content":{"value":"ok"}}}"#
+    assert answer<Input>(request(caps, accepted), "q")? is .Accept(data) && data.value == "ok"
+    assert answer<Input>(request(caps, accepted), "missing")? is .Ask
+    for responses in ["[]", "null", r#"{"q":null}"#, r#"{"q":{"action":"unknown"}}"#] {
+        assert (try answer<Input>(request(caps, responses), "q")) is .Err(.InvalidResponse)
+    }
+    for responses in [r#"{"q":{"action":"accept"}}"#, r#"{"q":{"action":"accept","content":{"value":1}}}"#] {
+        assert (try answer<Input>(request(caps, responses), "q")) is .Err(.InvalidContent)
+    }
+}
+
+test "form projection keeps metadata and opaque IDs and never rewrites a protocol error" {
+    let frame = r#"{"jsonrpc":"2.0","id":9007199254740993,"result":{"resultType":"complete","_meta":{"server":"mcp"},"content":[]}}"#
+    let form = Form { key: "key", message: "Choose\n\"one\"", requested_schema: std.json.Value.parse(r#"{"type":"object","properties":{}}"#)? }
+    let encoded = input_required(frame, form) ?? std.bytes.Bytes.new()
+    let text = encoded.into_str_lossy()
+    assert text.contains("9007199254740993") && !text.contains("\n")
+    let result = std.json.Cursor.new(text).field("result")?
+    assert result.field("_meta")?.field("server")?.as_str()? == "mcp"
+    assert result.get_field("content")?.is_none()
+    assert result.field("inputRequests")?.field("key")?.field("params")?.field("message")?.as_str()? == form.message
+    assert input_required(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602}}"#, form).is_none()
+    assert input_required(text, form).is_none()
+}

@@ -8,6 +8,11 @@ import subprocess
 import tempfile
 import textwrap
 
+if __package__:
+    from . import blood_engine
+else:
+    import blood_engine
+
 
 class CaptionError(ValueError):
     """A recoverable transcription failure after the video has rendered."""
@@ -97,18 +102,8 @@ def speech_cues(segments):
 
 
 def marker_cues(markers, fps):
-    phrases = {}
-    for marker in markers:
-        if marker["kind"] == "phrase" and marker["text"].strip():
-            start = round(marker["at"] * 1000 / fps)
-            phrases.setdefault(start, []).append(marker["text"])
-    starts = sorted(phrases)
-    for i, start in enumerate(starts):
-        # Imported phrases have no end time. Avoid holding a phrase across a long pause.
-        end = start + 6000
-        if i + 1 < len(starts):
-            end = min(end, starts[i + 1])
-        yield start, end, " ".join(phrases[start])
+    for cue in blood_engine.call("captions", markers=markers, fps=fps):
+        yield round(cue["start"] * 1000 / fps), round(cue["end"] * 1000 / fps), cue["text"]
 
 
 def timestamp(ms, separator):

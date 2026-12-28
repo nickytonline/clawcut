@@ -17,9 +17,10 @@ import tempfile
 import time
 
 if __package__:
-    from . import captions
+    from . import blood_engine, captions
     from .encoding import encode
 else:
+    import blood_engine
     import captions
     from encoding import encode
 
@@ -168,9 +169,7 @@ def aligned_audio(rate=48000):
 
 
 def audio_range(offset, frames):
-    # Timeline frames are always 1/30 s, even for 60 fps exports.
-    return (f"{aligned_audio()},atrim=start_sample={1600*offset}:"
-            f"end_sample={1600*(offset+frames)}")
+    return blood_engine.call("audioRange", offset=offset, frames=frames)
 
 
 def prepare(root, relative, *, upload=False):
@@ -373,7 +372,7 @@ def card(path, text, w, h, style=None, subtitle=None):
 
 
 def picture_bounds(layout, w, h):
-    return (w//20*18, h//20*18) if layout == "inset" else (w, h)
+    return blood_engine.bounds(layout, w, h)
 
 
 def upscaled_sources(root, plan):
@@ -444,49 +443,16 @@ def full_range(root, plan):
 
 def picture(c, w, h, fps=30, seek=0, full=False):
     """Keep project edits in 30 fps units, sampling original video at the output rate."""
-    c = dict(c, offset=c["offset"] - seek * 30)
-    start = ":start_time=0" if seek else ""
-    step = fps // 30
-    length = c["frames"]
     hold = c.get("openingHold", 0)
     if type(hold) is not int or not 0 <= hold <= 30:
         raise ValueError("Invalid opening hold")
-    fill = c["layout"] == "fill"
-    sw, sh = picture_bounds(c["layout"], w, h)
-    scale = f"scale={sw}:{sh}:force_original_aspect_ratio={'increase' if fill else 'decrease'}:force_divisible_by=2"
-    if full:
-        scale += ":out_range=pc"
-    box = f"crop={w}:{h}" if fill else f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x151824"
-    fade = ""
-    if c["fade"] and length >= 4:
-        timing = c.get("cardTiming", {})
-        count = min(timing.get("fadeFrames", 9), length//2)
-        limit = (length - 1)//2 - count
-        if c["fade"] != "out":
-            lead = min(timing.get("leadFrames", 0), max(0, limit))
-            fade += f",fade=in:s={lead*step}:n={count*step}"
-        if c["fade"] != "in":
-            tail = min(timing.get("tailFrames", 0), max(0, limit))
-            fade += f",fade=out:s={(length-tail-count)*step}:n={count*step}"
-    # Only the picture moves its in-point. Keep audio sample offsets intact.
-    # A split within a hold can leave just one held frame on the left.
-    first = (c["offset"] + hold) * step
-    end = max((c["offset"] + length) * step, first + 1)
-    pad = f"tpad=start_mode=clone:start={hold*step}," if hold else ""
-    length *= step
-    sample = f"fps={fps}{start},trim=start_frame={first}:end_frame={end},setpts=PTS-STARTPTS"
-    if hold and fps == 60:
-        # Resolve the anchor exactly as the 30 fps comparison does. Only the
-        # frames after that picture use the finer output sampling grid.
-        anchor = c["offset"] + hold
-        sample = ("split[opening][motion];"
-                  f"[opening]fps=30{start},trim=start_frame={anchor}:end_frame={anchor+1},"
-                  "setpts=PTS-STARTPTS,fps=60,trim=end_frame=1[held];"
-                  f"[motion]fps=60{start},trim=start_frame={first+1}:end_frame={end},"
-                  "setpts=PTS-STARTPTS[rest];"
-                  "[held][rest]concat=n=2:v=1:a=0,settb=1/60,setpts=N")
-    return (f"{sample},{scale},{box},setsar=1,format=yuv420p,{pad}"
-            f"tpad=stop_mode=clone:stop={length},trim=end_frame={length}{fade}")
+    timing = c.get("cardTiming", {})
+    return blood_engine.call(
+        "picture", width=w, height=h, frames=c["frames"], offset=c["offset"],
+        hold=hold, fps=fps, seek=seek, full=full, layout=c["layout"], fade=c["fade"],
+        count=timing.get("fadeFrames", 9), lead=timing.get("leadFrames", 0),
+        tail=timing.get("tailFrames", 0),
+    )
 
 
 def inspect_clip(root, job):

@@ -1,0 +1,228 @@
+namespace clawcut
+
+// Wire types mirror version 1. The host validates shapes with Zod and keeps
+// large waveform arrays and storage paths outside this editing engine.
+@derive(std.Json)
+pub struct Origin { asset: str, stream: i64 }
+
+@derive(std.Json)
+pub struct Source {
+    id: str
+    kind: str
+    frames: i64
+    audio: bool
+    audioStreams: Option<i64>
+    width: Option<i64>
+    height: Option<i64>
+    name: Option<str>
+    extractedFrom: Option<Origin>
+}
+
+@derive(std.Json)
+pub struct Clip {
+    id: str
+    @std.Json(omit_empty)
+    asset: Option<str> = .None
+    @std.Json(omit_empty)
+    card: Option<str> = .None
+    @std.Json(omit_empty)
+    subtitle: Option<str> = .None
+    @std.Json(omit_empty)
+    cardStyle: Option<std.json.Value> = .None
+    @std.Json(omit_empty)
+    cardTiming: Option<std.json.Value> = .None
+    track: str = "video"
+    @std.Json(omit_empty)
+    linkedTo: Option<str> = .None
+    start: i64 = 0
+    offset: i64 = 0
+    frames: i64
+    layout: str = "fit"
+    muted: bool = false
+    fade: std.json.Value
+    @std.Json(omit_empty)
+    openingHold: Option<i64> = .None
+}
+
+@derive(std.Json)
+pub struct Note {
+    id: str
+    text: str
+    at: i64
+    @std.Json(omit_empty)
+    end: Option<i64> = .None
+    @std.Json(omit_empty)
+    clip: Option<str> = .None
+    status: str = "open"
+}
+
+@derive(std.Json)
+pub struct Marker { id: str, text: str, at: i64, kind: str }
+
+@derive(std.Json)
+pub struct Card {
+    id: str
+    kind: str
+    name: str
+    @std.Json(omit_empty)
+    originalName: Option<str>
+    card: str
+    @std.Json(omit_empty)
+    subtitle: Option<str>
+    cardStyle: std.json.Value
+    @std.Json(omit_empty)
+    cardTiming: Option<std.json.Value>
+    fade: std.json.Value
+    frames: i64
+}
+
+@derive(std.Json)
+pub struct Cut {
+    portrait: bool
+    clips: Vec<Clip>
+    notes: Vec<Note>
+    markers: Vec<Marker>
+    @std.Json(omit_empty)
+    cards: Option<Vec<Card>>
+}
+
+@derive(std.Json)
+pub struct Plan {
+    duration: i64
+    starts: Vec<i64>
+}
+
+// A linked recording follows its picture, even when it comes first in
+// storage. Detached recordings can extend the cut. Background beds cannot.
+pub fn plan(clips: Vec<Clip>, assets: Vec<Source>) -> Plan {
+    let positions = Map.new<str, i64>()
+    let duration: i64 = 0
+    for clip in clips {
+        if clip.track == "video" {
+            positions.insert(clip.id.clone(), duration)
+            duration += clip.frames
+        }
+    }
+    let extracted = Set.new<str>()
+    for a in assets {
+        if a.extractedFrom.is_some() { extracted.insert(a.id.clone()) }
+    }
+    let starts = Vec.with_capacity<i64>(clips.len())
+    for c in clips {
+        let id = c.linkedTo ?? c.id.clone()
+        let at = positions.get(id) ?? c.start
+        starts.push(at)
+        if c.track == "clipAudio" || extracted.contains(c.asset ?? "") {
+            duration = std.num.max(duration, at + c.frames)
+        }
+    }
+    Plan { duration, starts: move starts }
+}
+
+pub fn ids(cut: Cut, assets: Vec<Source>) -> Set<str> {
+    let used = Set.new<str>()
+    for a in assets { used.insert(a.id.clone()) }
+    if cut.cards is .Some(cards) {
+        for a in cards { used.insert(a.id.clone()) }
+    }
+    for c in cut.clips { used.insert(c.id.clone()) }
+    for n in cut.notes { used.insert(n.id.clone()) }
+    for m in cut.markers { used.insert(m.id.clone()) }
+    used
+}
+
+pub fn source_index(assets: Vec<Source>) -> Map<str, u64> {
+    let index = Map.new<str, u64>()
+    for i in 0..assets.len() { index.insert(assets[i].id.clone(), i) }
+    index
+}
+
+pub fn validate(cut: Cut, assets: Vec<Source>) -> Vec<str> {
+    let errors = Vec.new<str>()
+    let cards = Set.new<str>()
+    let count = assets.len() + cut.clips.len() + cut.notes.len() + cut.markers.len()
+    if cut.cards is .Some(list) {
+        count += list.len()
+        for a in list { cards.insert(a.id.clone()) }
+    }
+    if ids(cut, assets).len() != count { errors.push("Duplicate IDs") }
+    let linked = Set.new<str>()
+    let sources = source_index(assets)
+    let clips = Map.new<str, u64>()
+    for i in 0..cut.clips.len() { clips.insert(cut.clips[i].id.clone(), i) }
+    for i in 0..cut.clips.len() {
+        let c = cut.clips[i]
+        let key = c.asset ?? ""
+        let a = sources.get(key) ?? assets.len()
+        let still = c.card.is_some()
+        let video = c.track == "video"
+        let compatible = if still {
+            video && (key.is_empty() || cards.contains(key))
+        } else {
+            a < assets.len() && (assets[a].kind == "audio") != video
+        }
+        if !compatible { errors.push("Use an asset on a compatible track") }
+        if c.subtitle.is_some() && c.cardStyle.is_none() {
+            errors.push("A subtitle requires card styling")
+        }
+        if !still && (c.cardTiming.is_some() || c.cardStyle.is_some() || c.fade.is_str()) {
+            errors.push("Card settings require a title card")
+        }
+        if c.linkedTo is .Some(id) {
+            let j = clips.get(id) ?? cut.clips.len()
+            let valid = false
+            if j < cut.clips.len() && a < assets.len() {
+                let v = cut.clips[j]
+                let origin = v.asset ?? ""
+                let b = sources.get(origin) ?? assets.len()
+                if assets[a].extractedFrom is .Some(from) {
+                    valid = c.track == "clipAudio" && c.start == 0 && v.track == "video" &&
+                        b < assets.len() && assets[b].kind == "video" && assets[b].audio &&
+                        assets[a].audio && v.muted && v.frames == c.frames && v.offset == c.offset &&
+                        !linked.contains(id) && from.asset == origin
+                }
+            }
+            if !valid { errors.push("Invalid audio link. Unlink before changing the source or embedded sound.") }
+            linked.insert(id.clone())
+        }
+        if c.openingHold is .Some(hold) {
+            if a == assets.len() || assets[a].kind != "video" || c.offset + hold >= assets[a].frames {
+                errors.push("Choose a hold frame within the video source")
+            }
+        }
+        let image = a < assets.len() && assets[a].kind == "image"
+        if a < assets.len() && !image && c.offset + c.frames > assets[a].frames {
+            errors.push("Trim exceeds source duration")
+        }
+        if (still || image) && c.offset != 0 { errors.push("Still images must start at frame zero") }
+        if video && c.start != 0 { errors.push("Video clips use sequential timing") }
+        if !video && c.track != "clipAudio" {
+            for j in 0..cut.clips.len() {
+                let d = cut.clips[j]
+                if i != j && c.track == d.track && c.start < d.start + d.frames && c.start + c.frames > d.start {
+                    errors.push("Clips overlap on ${c.track}")
+                    break
+                }
+            }
+        }
+    }
+    for n in cut.notes {
+        if n.clip is .Some(id) {
+            if !clips.contains(id) { errors.push("Missing note target") }
+        }
+        if (n.end ?? n.at) < n.at { errors.push("End must follow start") }
+    }
+    errors
+}
+
+@export("cc_shift_hold")
+pub fn shift_export(hold: i32, delta: i32) -> i32 { shift_hold(hold, delta) }
+
+pub fn shift_hold(hold: i32, delta: i32) -> i32 {
+    if delta >= 0 && delta < hold { hold - delta } else { 0 }
+}
+
+@export("cc_width")
+pub fn width(height: i32) -> i32 {
+    match height { 1080 => 1920, 1440 => 2560, _ => 3840 }
+}

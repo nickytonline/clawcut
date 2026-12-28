@@ -1,0 +1,86 @@
+namespace clawcut
+
+// No callbacks, global project or host capabilities. Report the required
+// output size without writing a partial result. All operations are pure.
+@export("cc_run")
+pub fn run(request: [u8], mut reply: [u8]) -> i32 {
+    let result = dispatch(request) ?? ""
+    if result.is_empty() || result.len() > 67108864 { return -1 }
+    if result.len() <= reply.len() {
+        for i in 0..result.len() { reply[i] = result.byte(i) }
+    }
+    result.len().to_i32()
+}
+
+@derive(std.Json)
+priv struct Error { error: str }
+
+pub fn failure(message: str) -> str { std.json.encode(Error { error: message.clone() }) }
+
+priv fn dispatch(request: [u8]) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(request)
+    let op = root.field("op")?.as_str()?
+    if op == "protocol" { return protocol(root, request)? }
+    if op == "annotations" {
+        let names: Vec<str> = root.field("names")?.decode()?
+        let hints = Vec.new<Hints>()
+        for name in names { hints.push(annotations(name)) }
+        return std.json.encode(hints)
+    }
+    if op == "picture" {
+        let data: Picture = root.decode()?
+        return std.json.encode(picture(data))
+    }
+    if op == "audioRange" {
+        return std.json.encode(audio_range(root.field("offset")?.as_i64()?, root.field("frames")?.as_i64()?))
+    }
+    if op == "captions" {
+        let markers: Vec<Phrase> = root.field("markers")?.decode()?
+        return std.json.encode(captions(mut markers, root.i64_or("duration", 324000000)?, root.i64_or("fps", 30)?))
+    }
+    if op == "tracks" {
+        let clips: Vec<Segment> = root.field("clips")?.decode()?
+        return std.json.encode(tracks(clips, root.i64_or("duration", 0)?, root.bool_or("preview", false)?))
+    }
+    let assets: Vec<Source> = root.field("assets")?.decode()?
+    if op == "extraction" {
+        let clips: Vec<Clip> = root.field("clips")?.decode()?
+        let targets: Vec<str> = root.field("clipIds")?.decode()?
+        return extraction(clips, assets, targets, root.i64_or("stream", 0)?)
+    }
+    if op == "compile" {
+        let clips: Vec<Clip> = root.field("clips")?.decode()?
+        return std.json.encode(compile(clips, assets))
+    }
+    let cut: Cut = root.field("cut")?.decode()?
+    if op == "snapshot" { return std.json.encode(snapshot(cut, assets)) }
+    if op == "validate" { return std.json.encode(validate(cut, assets)) }
+    if op == "placeAudio" {
+        let audio: Vec<Recording> = root.field("audio")?.decode()?
+        let error = place_audio(mut cut, audio)
+        if !error.is_empty() { return failure(error) }
+        return std.json.encode(cut)
+    }
+    let defaults: std.json.Value = root.field("defaults")?.decode()?
+    if op == "sequence" {
+        let input: Sequence = root.field("sequence")?.decode()?
+        let error = assemble(mut cut, assets, defaults, input, root.bool_or("replace", false)?)
+        if !error.is_empty() { return std.json.encode(Error { error }) }
+        return std.json.encode(cut)
+    }
+    if op == "edit" {
+        let edits: Vec<Edit> = root.field("edits")?.decode()?
+        let revision: Option<Revision> = root.field("revision")?.decode()?
+        for e in edits {
+            let error = edit(mut cut, assets, e, defaults, revision)
+            if !error.is_empty() { return std.json.encode(Error { error }) }
+            // These structural edits have always been validated individually.
+            if e.op == "split" || e.op == "place" || e.op == "insert" || e.op == "card" {
+                let errors = validate(cut, assets)
+                if !errors.is_empty() { return std.json.encode(Error { error: errors[0].clone() }) }
+            }
+        }
+        return std.json.encode(cut)
+    }
+    ""
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "clawcut"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "elicitation", source: .Path { path: "pkg/elicitation" }, caps: [] }]
+    ffi: Ffi { symbols: ["cc_*"] }
+}
