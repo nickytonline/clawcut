@@ -1,0 +1,139 @@
+namespace studio
+
+priv struct Connection {
+    session: str
+    read: str = ""
+    forms: Vec<Prompt> = []
+    elicitation: bool = false
+}
+
+priv fn failure(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn success(id: str, body: str, modern: bool, private_cache: bool = false) -> str {
+    let extra = if modern || private_cache { "\"resultType\":\"complete\"," } else { "" }
+    if private_cache { extra.push("\"ttlMs\":0,\"cacheScope\":\"private\",") }
+    if body == "{}" { extra = if modern { "\"resultType\":\"complete\"" } else { "" } }
+    let rest = body[1..body.len()]
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$extra$rest}"
+}
+
+priv fn content_result(id: str, reply: Reply, modern: bool) -> str {
+    let text = std.json.encode(reply.text)
+    let body = "{\"isError\":${reply.error},\"content\":[{\"type\":\"text\",\"text\":$text}]}"
+    success(id, body, modern)
+}
+
+priv fn problem(id: str, message: str, modern: bool) -> str { content_result(id, result(message, true), modern) }
+priv fn cancelled(id: str, modern: bool) -> str { content_result(id, result(r#"{"status":"cancelled"}"#), modern) }
+
+priv fn invoke(mut client: Connection, id: str, params: std.json.Value, modern: bool,
+    pending: Option<Prompt>, answer: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let name = value(params, "name")
+    let args = params.get("arguments") ?? json("{}")
+    if !available_tools().contains(name) || !conforms(args, json(specification(name))) {
+        return failure(id, -32602, "Invalid editor tool or arguments")
+    }
+    let call = Call { name: name.clone(), arguments: .Some(args.clone()) }
+    if name == "get_editor_state" {
+        let reply = forward(client.session, Call { name, arguments: .None })
+        if reply.error { return content_result(id, reply, modern) }
+        let snapshot = json(reply.text)
+        if prop(args, "prepareVideo").is_object() {
+            return prepare(mut client, id, params, modern, snapshot, pending, answer)
+        }
+        client.read = value(snapshot, "revision")
+        return content_result(id, reply, modern)
+    }
+    let revision = value(args, "revision")
+    if pending.is_none() {
+        if client.read.is_empty() || client.read != revision { return problem(id, "Read the current editor state first.", modern) }
+        client.read = ""
+    }
+    content_result(id, forward(client.session, call), modern)
+}
+
+priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let msg = std.json.Value.parse(message) ?? return failure("null", -32700, "Parse error")
+    let key = prop(msg, "id")
+    let id = key.encode()
+    if !unique_keys(msg) || value(msg, "jsonrpc") != "2.0" || !(key.is_null() || key.is_str() || key.is_number()) {
+        return failure("null", -32600, "Invalid request")
+    }
+    let method = value(msg, "method")
+    let params = msg.get("params") ?? json("{}")
+    if key.is_null() {
+        if method == "notifications/cancelled" {
+            let parent = prop(params, "requestId").encode()
+            client.forms.retain { item => item.parent != parent }
+        }
+        return ""
+    }
+    let version = prop(prop(params, "_meta"), "io.modelcontextprotocol/protocolVersion")
+    let modern = !version.is_null()
+    if modern && (version.as_str() ?? "") != "2026-07-28" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\"],\"requested\":${version.encode()}}}}"
+    }
+    let identity = r#"{"name":"clawcut-editor","version":"1.0.0"}"#
+    let caps = r#"{"tools":{}}"#
+    match method {
+        "initialize" => {
+            let requested = value(params, "protocolVersion")
+            let versions: Vec<str> = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+            let protocol = if versions.contains(requested) { requested.clone() } else { "2025-11-25" }
+            let forms = prop(prop(params, "capabilities"), "elicitation")
+            client.elicitation = forms.is_object() && (forms.len() == 0 || prop(forms, "form").is_object())
+            let instructions = "Read get_editor_state before each edit or command. Use propose_sequence for assembly. Wait for the person in Clawcut after pending_review."
+            success(id, "{\"protocolVersion\":\"$protocol\",\"capabilities\":$caps,\"serverInfo\":$identity,\"instructions\":\"$instructions\"}", modern)
+        },
+        "ping" => success(id, "{}", modern),
+        "server/discover" => success(id, "{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":$caps,\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$identity}}", modern, true),
+        "tools/list" => success(id, catalog(), modern, true),
+        "tools/call" => {
+            if prop(params, "requestState").is_null() && prop(params, "inputResponses").is_null() {
+                return invoke(mut client, id, params, modern, .None, .Null)
+            }
+            if modern && supports(params, modern, client.elicitation) {
+                for i in 0..client.forms.len() {
+                    let p = client.forms[i]
+                    if !p.modern || p.id != value(params, "requestState") || p.expires <= std.sys.Clock.now() ||
+                        p.arguments != prop(params, "arguments").encode() || value(params, "name") != value(p.params, "name") { continue }
+                    let response = prop(prop(params, "inputResponses"), p.key)
+                    let prompt = client.forms.remove(i) ?? break
+                    return invoke(mut client, id, params, modern, .Some(move prompt), response)
+                }
+            }
+            problem(id, "Invalid or expired prompt. Read the current editor state again.", modern)
+        },
+        "" => {
+            for i in 0..client.forms.len() {
+                if client.forms[i].modern || client.forms[i].id != (key.as_str() ?? "") { continue }
+                let prompt = client.forms.remove(i) ?? break
+                if prompt.expires <= std.sys.Clock.now() { return problem(prompt.parent, "Prompt expired.", false) }
+                return invoke(mut client, prompt.parent, prompt.params, false, .Some(prompt.clone()), prop(msg, "result"))
+            }
+            ""
+        },
+        _ => failure(id, -32601, "Unknown method"),
+    }
+}
+
+priv fn emit(response: str) -> bool needs { std.sys.Stdio } {
+    if response.is_empty() { return true }
+    let out = std.bytes.Bytes.new()
+    out.push_str(response)
+    out.push_str("\n")
+    std.sys.Stdio.write_out_or_broken_pipe(out.view_of()) ?? false
+}
+
+pub fn serve(session: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    if !(std.sys.Fs.exists("$session/input.json") ?? false) { return 1 }
+    let client = Connection { session: session.clone() }
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 11184812 + 65536 })
+    loop {
+        let line = reader.next_line() ?? return 2
+        let .Some(msg) = line else { return 0 }
+        if !emit(respond(mut client, msg)) { return 3 }
+    }
+}

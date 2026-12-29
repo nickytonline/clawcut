@@ -1,11 +1,18 @@
 namespace studio
 
-// This surface is explicitly enabled per window. Only the editor can commit
-// an edit. A stdio client cannot name a media path, save or export a project.
+// The window owns the public revision. Private frame cache indices and
+// preview counters never authorize a request across client connections.
 @derive(std.Json)
 priv struct Snapshot {
-    revision: i64
-    frame: i64
+    revision: str
+    name: str
+    direct: bool
+    unsaved: bool
+    theme: str
+    assetTarget: std.json.Value
+    exportDefaults: std.json.Value
+    cardDefaults: std.json.Value
+    playhead: i64
     pendingReview: bool
     playing: bool
     @std.Json(omit_empty)
@@ -18,17 +25,19 @@ pub fn state(s: Editor) -> str {
     let selected: Option<str> = if s.selected < s.project.cut.clips.len() {
         .Some(s.project.cut.clips[s.selected].id.clone())
     } else { .None }
-    std.json.encode(Snapshot { revision: s.rev, frame: s.frame, pendingReview: !(s.review is .Idle),
-        selected, playing: s.playback == .Playing, data: clawcut.snapshot(s.project.cut, visible_assets(s)) })
+    let data = clawcut.snapshot(s.project.cut, visible_assets(s))
+    let source = if data.captionSources.markers && !data.captionSources.audio { "markers" } else { "audio" }
+    let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
+    std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
+        name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
+        assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
+        cardDefaults: s.project.defaults.clone(), selected, playing: s.playback == .Playing, data: move data })
 }
 
 @derive(std.Json)
 pub struct Params {
-    revision: Option<i64>
-    text: Option<str>
+    revision: Option<str>
     frame: Option<i64>
-    frames: Option<i64>
-    clip: Option<str>
     action: Option<str>
     clipId: Option<str>
     edits: Option<Vec<std.json.Value>>
@@ -42,12 +51,12 @@ pub struct Call {
 }
 
 @derive(std.Json)
-priv struct Reply { text: str, error: bool }
+pub struct Reply { text: str, error: bool }
 
 priv fn result(text: str, error: bool = false) -> Reply { Reply { text: text.clone(), error } }
 
 // UI navigation uses the same actions as keyboard and pointer input. There
-// is no wire action for accepting reviews, opening files or writing exports.
+// is no wire action for accepting a review.
 priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
     let action = args.action ?? ""
     let keys: Vec<str> = ["revision", "action"]
@@ -85,6 +94,10 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
             let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
             act(mut s, .Panel { panel })
         },
+        "save" => act(mut s, .Save),
+        "import" => act(mut s, .Import),
+        "export" => act(mut s, .Export),
+        "card" | "note" => act(mut s, .Describe { title: action == "card" }),
         "notes" => {
             s.full = false
             s.left = true
@@ -96,6 +109,36 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
     result(r#"{"status":"dispatched"}"#)
 }
 
+priv fn execute(mut s: Editor, call: Call) -> Reply {
+    let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
+    let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
+    if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
+    if call.name == "request_action" { return command(mut s, raw, args) }
+    result("Unknown editor command", true)
+}
+
+priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>) -> Reply {
+    s.playback = .Paused
+    s.review = .Pending { origin: "MCP", revision: s.rev, cut: s.project.cut.clone(),
+        steps: steps.clone(), command: .Some(call.clone()) }
+    s.activity = "Awaiting review   /   r${s.rev}"
+    result(r#"{"status":"pending_review"}"#)
+}
+
+priv fn card_warning(s: Editor, args: Params) -> bool {
+    let .Pending { cut, .. } = s.review else { return false }
+    for item in args.edits ?? [] {
+        if value(item, "op") != "trim" { continue }
+        let id = value(item, "id")
+        for c in s.project.cut.clips {
+            if c.id == id && c.card.is_some() {
+                for after in cut.clips { if after.id == id && after.frames != c.frames { return true } }
+            }
+        }
+    }
+    false
+}
+
 priv fn perform(mut s: Editor, call: Call) -> Reply {
     let name = call.name
     if name == "get_editor_state" {
@@ -103,66 +146,55 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
         return result(state(s))
     }
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
-    let args = std.json.decode<Params>(std.json.encode(raw)) ?? return result("Invalid arguments", true)
-    if (args.revision ?? -1) != s.rev { return result("Stale revision. Call get_editor_state.", true) }
+    let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
+    if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
     if !(s.review is .Idle) { return result("Wait for the person to finish review.", true) }
-    if !(s.popup is .Closed) { return result("Finish the open menu or dialog first.", true) }
+    if !(s.popup is .Closed) || s.storage != .Idle { return result("Finish the current editor action first.", true) }
     if name == "propose_edits" || name == "propose_sequence" || name == "clear_annotations" {
         let error = propose(mut s, name, raw, args)
         if !error.is_empty() { return result(error, true) }
+        if card_warning(s, args) {
+            return result(r#"{"status":"pending_review","warning":"Title card durations will change. Later clips shift with their linked audio. Voice, music, unlinked audio and markers stay in place and may go out of sync."}"#)
+        }
+        if s.direct && name != "propose_sequence" {
+            decide(mut s, true)
+            return result(r#"{"status":"applied"}"#)
+        }
         return result(r#"{"status":"pending_review"}"#)
     }
-    if name == "request_action" { return command(mut s, raw, args) }
-    let at = args.frame ?? -1
-    if name == "seek" || name == "split_clip" || name == "add_note" {
-        if at < 0 || at >= duration(s) || at > 648000 { return result("Frame outside timeline", true) }
-    }
-    if name == "seek" {
-        act(mut s, .Seek { frame: at })
-        s.activity = "Seek   /   ${timecode(at)}"
-        return result("Playhead at frame $at")
-    }
-    if name == "undo" || name == "redo" {
-        let before = s.rev
-        if name == "undo" { act(mut s, .Undo) } else { act(mut s, .Redo) }
-        if s.rev == before { return result("No more history", true) }
-    } else {
-        let op = match name {
-            "add_title_card" => "card", "split_clip" => "split", "add_note" => "comment",
-            _ => return result("Unknown tool", true),
+    if name == "request_action" {
+        let action = args.action ?? ""
+        let keys: Vec<str> = ["revision", "action"]
+        if action == "seek" {
+            keys.push("frame")
+            if (args.frame ?? -1) < 0 || (args.frame ?? -1) >= duration(s) { return result("Frame outside timeline", true) }
         }
-        let .Some(e) = operation(op) else { return result("Invalid edit", true) }
-        if op == "split" {
-            e.id = args.clip.clone()
-            e.at = .Some(at)
-        } else {
-            let text = (args.text ?? "").trim()
-            if text.is_empty() || text.len() > 160 { return result("Enter up to 160 bytes", true) }
-            e.text = .Some(text.clone())
-            if op == "card" {
-                let frames = args.frames ?? 90
-                if frames < 1 || frames > 300 { return result("Title must be 1 to 300 frames", true) }
-                e.frames = .Some(frames)
-                e.position = .Some("start")
-            } else { e.at = .Some(at) }
+        if action == "select" {
+            keys.push("clipId")
+            if clawcut.clip_index(s.project.cut.clips, args.clipId ?? "") == s.project.cut.clips.len() { return result("Unknown clip", true) }
         }
-        let error = apply(mut s, move e)
-        if !error.is_empty() { return result(error, true) }
-        if op == "card" { seek(mut s, std.num.min(15, (args.frames ?? 90) - 1)) }
-        else { seek(mut s, at) }
+        if !shape(raw, keys, []) || !conforms(raw, json(specification(name))) { return result("Invalid editor action", true) }
+        if !s.direct {
+            let detail = if action == "seek" { " to frame ${args.frame ?? 0}" } else { args.clipId ?? "" }
+            return review_command(mut s, call, ["Run $action $detail"])
+        }
+        return execute(mut s, call)
     }
-    s.activity = "$name   /   r${s.rev}"
-    s.status = "MCP   /   $name"
-    result("Applied $name. Revision ${s.rev}, ${s.project.cut.clips.len()} clips, ${duration(s)} frames.")
+    result("Unknown editor tool", true)
 }
 
-pub fn poll(mut s: Editor, dir: str) needs { std.sys.Fs } {
+pub fn poll(mut s: Editor, dir: str) needs { std.sys.Fs, std.sys.Random } {
     let entries = std.sys.Fs.list(dir) ?? return
     for entry in entries {
         let file = entry.name
         if !file.starts_with("request-") || file.len() != 44 { continue }
         let .Some(raw) = take("$dir/$file") else { continue }
         let call = std.json.decode<Call>(raw) ?? continue
+        if s.version_rev != s.rev {
+            let uid = std.Uuid.v4() ?? return
+            s.version = uid.text()
+            s.version_rev = s.rev
+        }
         let response = perform(mut s, call)
         let _ = write("$dir/answer-$file", std.json.encode(response))
     }
@@ -182,71 +214,6 @@ priv fn forward(dir: str, call: Call) -> Reply needs { std.sys.Fs, std.sys.Rando
     result("Editor did not reply. Refresh state before retrying.", true)
 }
 
-priv fn catalog() -> str {
-    let rev = "\"revision\":{\"type\":\"integer\",\"description\":\"Current revision from get_editor_state\"}"
-    let at = "\"frame\":{\"type\":\"integer\",\"minimum\":0}"
-    let text = "\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":160}"
-    let tools = "{\"tools\":["
-    tools.push(tool("get_editor_state", "Read the active timeline and current revision before editing.", "", ""))
-    tools.push(tool("add_title_card", "Insert an opening title at the start of the timeline. Reversible.", "$rev,$text,\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":300}", "\"revision\",\"text\",\"frames\""))
-    tools.push(tool("split_clip", "Split a clip at an absolute timeline frame.", "$rev,$at,\"clip\":{\"type\":\"string\"}", "\"revision\",\"frame\",\"clip\""))
-    tools.push(tool("add_note", "Leave feedback at a timeline frame.", "$rev,$at,$text", "\"revision\",\"frame\",\"text\""))
-    tools.push(tool("seek", "Show the given frame in the viewer.", "$rev,$at", "\"revision\",\"frame\""))
-    tools.push(tool("undo", "Undo the most recent edit.", rev, "\"revision\""))
-    tools.push(tool("redo", "Restore the most recently undone edit.", rev, "\"revision\""))
-    let id = r#"{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"}"#
-    let actions = r#""action":{"type":"string","enum":["seek","select","play","pause","home","end","back","forward","undo","redo","history","notes","clip","shortcuts"]}"#
-    tools.push(tool("request_action", "Control playback, selection, history or panels. Only seek takes frame. Only select takes clipId.", "$rev,$actions,$at,\"clipId\":$id", "\"revision\",\"action\""))
-    let edits = edits_schema()
-    let shots = shots_schema()
-    tools.push(tool("propose_edits", "Propose 1 to 10 ordered edits for human review in Clawcut. Use absolute frames. Wait for the person to decide.", "$rev,\"edits\":$edits", "\"revision\",\"edits\""))
-    tools.push(tool("propose_sequence", "Append shots in order after human review. Use asset IDs or title cards. Optional audio must cover all shots.", "$rev,\"shots\":$shots,\"voiceId\":$id,\"musicId\":$id", "\"revision\",\"shots\""))
-    tools.push(tool("clear_annotations", "Propose clearing all notes and markers, including transcripts. Requires human review.", rev, "\"revision\""))
-    tools.push("]}")
-    tools
-}
-
-priv fn tool(name: str, description: str, fields: str, required: str) -> str {
-    let comma = if name == "get_editor_state" { "" } else { "," }
-    "$comma{\"name\":\"$name\",\"description\":\"$description\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required],\"additionalProperties\":false}}"
-}
-
-@derive(std.Json)
-priv struct Request { method: str, id: Option<std.json.Value>, params: Option<std.json.Value> }
-
-priv fn respond(session: str, message: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    let request = std.json.decode<Request>(message) ?? return "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
-    let .Some(id) = request.id else { return "" }
-    let prefix = "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},"
-    let body = match request.method {
-        "initialize" => "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"clawcut-native\",\"version\":\"0.1.0\"}}",
-        "ping" => "{}",
-        "tools/list" => catalog(),
-        "tools/call" => {
-            let call = std.json.decode<Call>(std.json.encode(request.params)) ?? return "$prefix\"error\":{\"code\":-32602,\"message\":\"Invalid tool parameters\"}}"
-            let reply = forward(session, call)
-            "{\"isError\":${reply.error},\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(reply.text)}}]}"
-        },
-        _ => return "$prefix\"error\":{\"code\":-32601,\"message\":\"Unknown method\"}}",
-    }
-    "$prefix\"result\":$body}"
-}
-
-pub fn serve(session: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
-    if !(std.sys.Fs.exists("$session/input.json") ?? false) { return 1 }
-    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 65536 })
-    loop {
-        let line = reader.next_line() ?? return 2
-        let .Some(msg) = line else { return 0 }
-        let response = respond(session, msg)
-        if response.is_empty() { continue }
-        let out = std.bytes.Bytes.new()
-        out.push_str(response)
-        out.push_str("\n")
-        std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => return 3 }
-    }
-}
-
 priv fn example() -> Option<Editor> {
     let doc = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) ?? return .None
     let p = project(doc) ?? return .None
@@ -255,6 +222,10 @@ priv fn example() -> Option<Editor> {
 
 priv fn submit_tool(mut s: Editor, name: str, args: str) -> Reply {
     let raw = std.json.decode<std.json.Value>(args) ?? return result("Invalid test JSON", true)
+    let n = prop(raw, "revision").as_i64() ?? -1
+    s.version = std.Uuid.v7_from(s.rev.to_u64(), 0, 0).text()
+    if n < 0 || n > 10000 { return result("Invalid test revision", true) }
+    put(mut raw, "revision", string(std.Uuid.v7_from(n.to_u64(), 0, 0).text()))
     perform(mut s, Call { name: name.clone(), arguments: .Some(move raw) })
 }
 
@@ -291,6 +262,7 @@ test "review owns its revision, rejects agent approval and applies an entire pro
 
 test "invalid, hidden and internal edit fields cannot leak a partial batch into history" {
     let .Some(s) = example() else { assert false; return }
+    s.version = std.Uuid.v7_from(1, 0, 0).text()
     let before = state(s)
     for op in [r#"{"op":"mute","id":"clip"}"#, r#"{"op":"update","id":"clip"}"#,
         r#"{"op":"remove","id":"clip","fresh":"chosen"}"#, r#"{"op":"split","at":120,"id":"clip"}"#,
@@ -359,7 +331,8 @@ test "the review dialog handles Escape and routes real clicks to decline and app
 
 test "editor commands share selection, transport and panel actions without permission to confirm or write files" {
     let .Some(s) = example() else { assert false; return }
-    for args in [r#"{"revision":1,"action":"approve"}"#,r#"{"revision":1,"action":"export"}"#,
+    s.direct = true
+    for args in [r#"{"revision":1,"action":"approve"}"#,r#"{"revision":1,"action":"delete"}"#,
         r#"{"revision":1,"action":"seek","frame":120}"#,r#"{"revision":1,"action":"home","frame":0}"#,
         r#"{"revision":1,"action":"select","clipId":"missing"}"#] {
         assert submit_tool(mut s, "request_action", args).error
@@ -375,4 +348,33 @@ test "editor commands share selection, transport and panel actions without permi
     assert s.frame == 1 && s.playback == .Paused
     assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"notes"}"#).error
     assert s.tab == .Notes && s.storage == .Idle && s.rev == 1 && s.past.is_empty()
+}
+
+test "reviewed commands cannot grant themselves direct access or run after a project change" {
+    let .Some(s) = example() else { assert false; return }
+    let args = r#"{"revision":1,"action":"seek","frame":34}"#
+    assert submit_tool(mut s, "request_action", args).text.contains("pending_review")
+    assert s.frame == 0 && !s.direct
+    act(mut s, .Decide { approve: false })
+    assert s.frame == 0
+    assert !submit_tool(mut s, "request_action", args).error
+    act(mut s, .Decide { approve: true })
+    assert s.frame == 34 && !s.direct
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"home"}"#).error
+    s.rev += 1
+    act(mut s, .Decide { approve: true })
+    assert s.frame == 34 && s.review is .Idle
+}
+
+test "direct edits that trim cards still require review" {
+    let .Some(s) = example() else { assert false; return }
+    s.direct = true
+    let edit = r#"{"revision":1,"edits":[{"op":"card","text":"Title","position":"start","frames":60}]}"#
+    assert submit_tool(mut s, "propose_edits", edit).text.contains("applied")
+    let id = s.project.cut.clips[0].id.clone()
+    let trim = "{\"revision\":2,\"edits\":[{\"op\":\"trim\",\"id\":\"$id\",\"frames\":45,\"offset\":0}]}"
+    assert submit_tool(mut s, "propose_edits", trim).text.contains("warning")
+    assert duration(s) == 180
+    act(mut s, .Decide { approve: true })
+    assert duration(s) == 165
 }

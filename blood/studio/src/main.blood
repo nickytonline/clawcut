@@ -124,6 +124,12 @@ pub struct Editor {
     full: bool = false
     snap: bool = true
     connected: bool = false
+    direct: bool = false
+    version: str = ""
+    version_rev: i64 = 0
+    saved: i64 = 1
+    resolution: str = "4K"
+    theme: str = "light"
     history: Vec<str> = []
     title: bool = false
 }

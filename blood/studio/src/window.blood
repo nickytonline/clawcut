@@ -72,6 +72,7 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
         }
         .Saving => {
             s.status = save_copy(root, snapshot_document(s, doc))
+            if s.status.starts_with("Saved ") { s.saved = s.rev }
             s.storage = .Idle
         }
         .Exporting => {
@@ -131,6 +132,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     let .Some(project) = project(doc) else { return 4 }
     let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
     let s = Editor { project: move project, connected: mcp }
+    s.direct = (std.sys.Env.var("CLAWCUT_DIRECT") ?? "") == "1"
     s.library_enabled = std.sys.Fs.exists("$session/library") ?? false
     if s.library_enabled {
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []

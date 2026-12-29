@@ -1,0 +1,108 @@
+namespace studio
+
+// One pending form of each kind per stdio connection. Bind every answer to
+// the exact request, revision and displayed choices. A form is single use.
+priv struct Prompt {
+    id: str
+    key: str
+    version: str
+    arguments: str
+    target: str
+    expires: u64
+    params: std.json.Value
+    parent: str
+    modern: bool
+}
+
+priv fn target(resolution: str, fps: i64, portrait: bool, confirmed: bool) -> std.json.Value {
+    let x: i64 = match resolution { "1080p" => 1920, "1440p" => 2560, _ => 3840 }
+    let y = x * 9 / 16
+    let w = if portrait { y } else { x }
+    let h = if portrait { x } else { y }
+    let source = if confirmed { "confirmed" } else { "exportDefaults" }
+    let out = json("{\"source\":\"$source\",\"resolution\":\"$resolution\",\"width\":$w,\"height\":$h,\"fps\":$fps}")
+    if !confirmed { put(mut out, "question", string("Build this video at $resolution ($w × $h) and $fps fps, or use a different resolution or frame rate?")) }
+    out
+}
+
+priv fn format_form(choices: std.json.Value, suggestion: std.json.Value) -> std.json.Value {
+    let props = json("{}")
+    let required = Vec.new<str>()
+    if prop(choices, "resolution").is_null() {
+        let item = json(r#"{"type":"string","title":"Resolution","enum":["1080p","1440p","4K"]}"#)
+        put(mut item, "default", prop(suggestion, "resolution"))
+        put(mut props, "resolution", item)
+        required.push("resolution")
+    }
+    if prop(choices, "fps").is_null() {
+        let item = json(r#"{"type":"string","title":"Frame rate (fps)","enum":["30","60"],"default":"60"}"#)
+        put(mut props, "fps", item)
+        required.push("fps")
+    }
+    let message = prop(suggestion, "question").encode()
+    json("{\"mode\":\"form\",\"message\":$message,\"requestedSchema\":{\"type\":\"object\",\"properties\":${props.encode()},\"required\":${std.json.encode(required)}}}")
+}
+
+priv fn offer(mut client: Connection, parent: str, params: std.json.Value, key: str,
+    form: std.json.Value, revision: str, target: str, modern: bool) -> str needs { std.sys.Clock, std.sys.Random } {
+    let uid = std.Uuid.v4() ?? return failure(parent, -32603, "Cannot allocate form")
+    let id = uid.text()
+    client.forms.retain { item => item.key != key }
+    client.forms.push(Prompt { id: id.clone(), key: key.clone(), version: revision.clone(),
+        arguments: prop(params, "arguments").encode(), target: target.clone(), expires: std.sys.Clock.now()+300000000000,
+        params: params.clone(), parent: parent.clone(), modern })
+    if !modern { return "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"elicitation/create\",\"params\":${form.encode()}}" }
+    let body = "{\"method\":\"prompt\",\"key\":\"$key\",\"state\":\"$id\",\"form\":${form.encode()}}"
+    let prompt = clawcut.protocol(std.json.Cursor.new(body), body) ?? return failure(parent, -32603, "Invalid form")
+    success(parent, prompt, false)
+}
+
+priv fn supports(params: std.json.Value, modern: bool, legacy: bool) -> bool {
+    if !modern { return legacy }
+    let body = "{\"method\":\"negotiate\",\"key\":\"format\",\"params\":${params.encode()}}"
+    let negotiated = clawcut.protocol(std.json.Cursor.new(body), body) ?? return false
+    prop(json(negotiated), "supported").as_bool() ?? false
+}
+
+priv fn prepare(mut client: Connection, parent: str, params: std.json.Value, modern: bool,
+    snapshot: std.json.Value, retry: Option<Prompt>, answer: std.json.Value) -> str needs { std.sys.Clock, std.sys.Random } {
+    let current = snapshot.clone()
+    let revision = value(current, "revision")
+    let base = prop(current, "assetTarget")
+    let portrait = prop(current, "portrait").as_bool() ?? false
+    let choices = prop(prop(params, "arguments"), "prepareVideo")
+    let resolution = value(choices, "resolution")
+    let fps = prop(choices, "fps").as_i64() ?? 0
+    let invalid = "Invalid or expired video format prompt. Read the current settings again."
+    if retry is .Some(prompt) {
+        if prompt.version != revision || prompt.target != base.encode() { return problem(parent, invalid, modern) }
+        let action = value(answer, "action")
+        if action == "decline" || action == "cancel" { return cancelled(parent, modern) }
+        let content = prop(answer, "content")
+        let keys = Vec.new<str>()
+        if resolution.is_empty() { keys.push("resolution"); resolution = value(content, "resolution") }
+        if fps == 0 {
+            keys.push("fps")
+            fps = match value(content, "fps") { "30" => 30, "60" => 60, _ => 0 }
+        }
+        if action != "accept" || !shape(content, keys, []) || fps == 0 ||
+            !(resolution == "1080p" || resolution == "1440p" || resolution == "4K") {
+            return problem(parent, invalid, modern)
+        }
+    } else if fps == 0 || resolution.is_empty() {
+        if fps == 0 { fps = prop(base, "fps").as_i64() ?? 60 }
+        if resolution.is_empty() { resolution = value(base, "resolution") }
+        let suggestion = target(resolution, fps, portrait, false)
+        if supports(params, modern, client.elicitation) {
+            return offer(mut client, parent, params, "format", format_form(choices, suggestion), revision, base.encode(), modern)
+        }
+        put(mut current, "assetTarget", suggestion)
+        put(mut current, "status", string("needs_confirmation"))
+        return content_result(parent, result(current.encode()), modern)
+    }
+    put(mut current, "assetTarget", target(resolution, fps, portrait, true))
+    put(mut current, "status", string("confirmed"))
+    put(mut current, "timelineAssembly", string("Use propose_sequence with Media IDs and integer timeline frames. Use propose_edits for targeted revisions."))
+    client.read = revision.clone()
+    content_result(parent, result(current.encode()), modern)
+}

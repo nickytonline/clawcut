@@ -4,15 +4,23 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str> }
+    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call> }
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
-    let .Pending { revision, cut, origin, .. } = s.review else { return }
+    let .Pending { revision, cut, origin, command, .. } = s.review else { return }
     if !approve || revision != s.rev {
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
         s.activity = s.status.clone()
+        return
+    }
+    if command is .Some(call) {
+        let accepted = call.clone()
+        s.review = .Idle
+        let reply = execute(mut s, accepted)
+        if reply.error { s.status = reply.text.clone() }
+        else { s.activity = "Approved   /   ${accepted.name}" }
         return
     }
     let subject = "Applied $origin proposal"
@@ -24,7 +32,7 @@ pub fn decide(mut s: Editor, approve: bool) {
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     v.button_box("shade", "Review in progress", .Fill, .Fill,
@@ -41,7 +49,7 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
             }
             line(mut v, "after")
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                label(mut v, "Undo restores the whole cut.", 12.0, 0, DIM)
+                label(mut v, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
                 v.rect("space", ui.Box { w: .Fill })
                 button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
                 button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 115.0, 34.0, "Apply changes", SELECTED, OUTLINE, 14.0)
@@ -82,11 +90,12 @@ priv fn schema(op: str, key: str) -> str {
     match key {
         "op" => "{\"type\":\"string\",\"const\":\"$op\"}",
         "muted" | "fade" | "portrait" => r#"{"type":"boolean"}"#,
-        "at" | "offset" | "index" => r#"{"type":"integer","minimum":0,"maximum":648000}"#,
+        "index" => r#"{"type":"integer","minimum":0,"maximum":9007199254740991}"#,
+        "at" | "offset" => r#"{"type":"integer","minimum":0,"maximum":648000}"#,
         "frames" => if op == "holdOpening" { r#"{"type":"integer","minimum":0,"maximum":30}"# }
             else { r#"{"type":"integer","minimum":1,"maximum":648000}"# },
         "position" => r#"{"type":"string","enum":["start","end"]}"#,
-        "track" => r#"{"type":"string","enum":["video","voice","music","clipAudio"]}"#,
+        "track" => r#"{"type":"string","enum":["video","clipAudio","voice","music"]}"#,
         "status" => r#"{"type":"string","enum":["open","addressed","accepted"]}"#,
         "layout" => r#"{"type":"string","enum":["fit","fill","inset"]}"#,
         "text" => if op == "beat" || op == "comment" { r#"{"type":"string","minLength":1,"maxLength":500}"# }
@@ -199,12 +208,12 @@ pub fn shots_schema() -> str {
     let frames = schema("shot", "frames")
     let beat = schema("beat", "text")
     let id = schema("shot", "asset")
-    let offset = schema("shot", "offset")
+    let offset = schema("shot", "index")
     let flag = schema("shot", "muted")
     let common = "\"frames\":$frames,\"beat\":$beat"
     let shot = "\"assetId\":$id,\"offset\":$offset,\"muted\":$flag,\"fade\":$flag"
     let card = r#""card":{"type":"string","minLength":1,"maxLength":120}"#
-    let out = r#"{"type":"array","minItems":1,"maxItems":24,"items":{"oneOf":["#
+    let out = r#"{"type":"array","minItems":1,"maxItems":24,"items":{"anyOf":["#
     out.push("{\"type\":\"object\",\"properties\":{$common,$shot},\"required\":[\"assetId\",\"frames\"],\"additionalProperties\":false},")
     out.push("{\"type\":\"object\",\"properties\":{$common,$card},\"required\":[\"card\",\"frames\"],\"additionalProperties\":false}]}}")
     out
@@ -277,7 +286,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> s
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
     let origin = if name == "openclaw" { "OpenClaw" } else { "MCP" }
-    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps }
+    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     s.status = "Review $origin changes"
     ""

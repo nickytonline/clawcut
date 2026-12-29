@@ -274,7 +274,7 @@ def receive_import(request, root, assets, pending):
         return b"null"
 
 
-def launch(project, session, connect, capture, shared=None, imports=(), model=None):
+def launch(project, session, connect, capture, shared=None, imports=(), model=None, direct=False):
     root, filename = (project, "project.json") if project.is_dir() else (project.parent, project.name)
     original = open_project(root, filename)
     if len(original["assets"])+len(imports) > 500:
@@ -290,6 +290,7 @@ def launch(project, session, connect, capture, shared=None, imports=(), model=No
     pending = deque((root, i, asset) for i, asset in enumerate(original["assets"]))
     pending.extend((shared, f"g{i}", a) for i, a in enumerate(library))
     env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_PROJECT=str(root), CLAWCUT_CAPTURE=str(capture or ""))
+    env["CLAWCUT_DIRECT"] = "1" if direct else "0"
     env["CLAWCUT_AGENT_MODEL"] = model or ""
     env["CLAWCUT_AGENT_HOST"] = str(BINARY.parents[1]/"desktop"/"studio-agent.mjs")
     args = [BINARY]
@@ -350,6 +351,7 @@ def main():
     parser.add_argument("--global-assets", type=Path, help="Opt into an existing shared library")
     parser.add_argument("--new", action="store_true", help="Create a new empty project folder")
     parser.add_argument("--import", dest="imports", action="append", default=[], type=Path)
+    parser.add_argument("--direct", action="store_true", help="Allow direct MCP commands for this window")
     parser.add_argument("--connect", action="store_true", help="Enable local MCP for this session")
     parser.add_argument("--openclaw", metavar="MODEL", help="Enable local OpenClaw through OpenShell")
     parser.add_argument("--capture", type=Path, help="Capture window frames in a new folder")
@@ -362,7 +364,7 @@ def main():
         args.capture.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="clawcut-studio-") as tmp:
         shared = args.global_assets.resolve(strict=True) if args.global_assets else None
-        return launch(args.project.resolve(strict=True), Path(tmp), args.connect, args.capture, shared, args.imports, args.openclaw)
+        return launch(args.project.resolve(strict=True), Path(tmp), args.connect, args.capture, shared, args.imports, args.openclaw, args.direct)
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         s.status = "Finish the current action and ask for the edits again."
         return
     }
-    let value = "{\"revision\":$revision,\"edits\":${std.json.encode(response.edits)}}"
+    let value = "{\"revision\":\"$revision\",\"edits\":${std.json.encode(response.edits)}}"
     let args = std.json.decode<Params>(value) ?? return
     let data = std.json.decode<std.json.Value>(value) ?? return
     let error = propose(mut s, "openclaw", data, args)
