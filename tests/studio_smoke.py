@@ -110,7 +110,8 @@ def check(client, session, command, root):
     wait_frame(session, "5-200")
     cut = read()
     assert cut["playhead"] == 200 and cut["notes"][0]["at"] == 80 and len(cut["clips"]) == 5
-    act("select", clipId="clip-overview")
+    assert cut["reviewScope"] == {"kind": "timeline"} and "selected" not in cut
+    act("forward")
     tool(client, "request_action", revision=cut["revision"], action="undo", error=True)
     upload = base64.b64encode((root/"media"/"traffic.png").read_bytes()).decode()
     installed = json.loads(tool(client, "import_image", revision=read()["revision"], name="Uploaded", data=upload))
@@ -142,34 +143,87 @@ def check(client, session, command, root):
              digest=digest, clipId="clip-overview")
         assert read()["clips"][1]["openingHold"] == 3
         act("undo")
-    recording = root.parent/"pauses.mp4"
+    recording = root.parent/"pauses.mov"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-                    "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=frequency=510:duration=4",
-                    "-af", "volume=enable='between(t,1,2)':volume=0", "-c:v", "libx264", "-c:a", "aac",
+                    "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
+                    "-af", "asetnsamples=n=1600,volume=0:enable='lt(n,15)+between(n,45,74)+gte(n,105)'",
+                    "-c:v", "libx264", "-c:a", "pcm_s16le",
                     recording], check=True)
-    imported = tool(client, "import_media", revision=read()["revision"], name="Pauses.mp4",
+    imported = tool(client, "import_media", revision=read()["revision"], name=recording.name,
                     data=base64.b64encode(recording.read_bytes()).decode())
     asset = json.loads(imported)["assetId"]
-    tool(client, "propose_edits", revision=read()["revision"], edits=[dict(op="place", asset=asset, track="video")])
-    clip = next(c["id"] for c in read()["clips"] if c.get("asset") == asset)
+    tool(client, "propose_edits", revision=read()["revision"],
+         edits=[dict(op="place", asset=asset, track="video")]*2)
+    clip, second = [c["id"] for c in read()["clips"] if c.get("asset") == asset]
     audio = tool(client, "extract_audio", revision=read()["revision"], clipIds=[clip])
     assert json.loads(audio)["status"] == "applied"
-    assert any(c.get("linkedTo") == clip for c in read()["clips"])
-    original_duration = read()["duration"]
-    pause = dict(name="review_cuts", arguments=dict(clipId=clip, revision=read()["revision"]), _meta=modern)
-    form = call(client, "tools/call", **pause)
-    assert "cuts" in form["inputRequests"], form
+    original = read()
+    assert original["reviewScope"] == {"kind": "timeline"}
+    sound = next(c["id"] for c in original["clips"] if c.get("linkedTo") == clip)
+
+    def prompt(name="review_cuts", **args):
+        request = dict(name=name, arguments=dict(revision=read()["revision"], **args), _meta=modern)
+        form = call(client, "tools/call", **request)
+        assert "cuts" in form.get("inputRequests", {}), form
+
+        def choose(choice=None, error=False):
+            answer = dict(action="accept", content=dict(choice=choice)) if choice else dict(action="cancel")
+            result = call(client, "tools/call", **request, requestState=form["requestState"],
+                          inputResponses=dict(cuts=answer))
+            assert result["isError"] == error, result
+            if not error:
+                return json.loads(result["content"][0]["text"])
+        return choose
+
+    # With no form the window owns the review. Each cut is in original timeline frames.
+    assert json.loads(tool(client, "review_cuts", revision=original["revision"]))["status"] == "pending_review"
     batch = read()["cutReview"]
-    assert batch["count"] == 1 and batch["removedFrames"] > 10, batch
+    assert batch["count"] == 2 and batch["removedFrames"] == 48, batch
     inspected = tool(client, "control_cut_review", revision=read()["revision"], batchId=batch["batchId"],
-                     action="inspect", cut=1)
-    assert json.loads(inspected)["status"] == "inspected"
-    answer = {"cuts": {"action": "accept", "content": {"choice": "Apply 1 cut"}}}
-    applied = call(client, "tools/call", **pause, requestState=form["requestState"], inputResponses=answer)
-    assert json.loads(applied["content"][0]["text"])["status"] == "applied", applied
-    assert read()["duration"] == original_duration-batch["removedFrames"]
+                     action="inspect", cut=2)
+    assert json.loads(inspected) == dict(status="inspected", cut=2, start=588, end=612,
+                                         decision="undecided", included=True)
+    assert read()["cutReview"]["clipId"] == clip
+    played = tool(client, "control_cut_review", revision=read()["revision"], batchId=batch["batchId"],
+                  action="play", cut=2)
+    assert json.loads(played)["status"] == "playing"
+    assert read()["cutReview"]["clipId"] == second
+    apply = dict(batchId=batch["batchId"], action="apply")
+    assert prompt("control_cut_review", **apply)()["status"] == "cancelled"
+    assert read()["pendingReview"]
+    assert prompt("control_cut_review", **apply)("Apply 2 cuts")["status"] == "applied"
+    assert read()["duration"] == original["duration"]-48
     act("undo")
-    assert read()["duration"] == original_duration
+    assert read()["clips"] == original["clips"]
+
+    # The client owns a prepared scan until it answers. A selection change
+    # without a project edit must invalidate that answer.
+    stale = prompt()
+    assert not read()["pendingReview"]
+    act("select", clipId=second)
+    stale("Apply 2 cuts", error=True)
+    act("seek", frame=1)
+    assert read()["reviewScope"] == {"kind": "selection", "clipIds": [second]}
+    assert prompt()()["status"] == "cancelled"
+    assert read()["clips"] == original["clips"] and not read()["pendingReview"]
+    opened = prompt()("Review in Clawcut")
+    assert opened == dict(status="pending_review", count=1, removedFrames=24)
+    selected = read()["cutReview"]
+    assert selected["clipId"] == second
+    assert prompt("control_cut_review", batchId=selected["batchId"], action="apply")("Apply 1 cut")["status"] == "applied"
+    act("undo")
+    choose = prompt(clipId=sound, includeEdges=True)
+    assert choose("Apply 3 cuts") == dict(status="applied", count=3, removedFrames=48)
+    choose("Apply 3 cuts", error=True)
+    applied = read()
+    assert applied["duration"] == original["duration"]-48
+    pictures = [c for c in applied["clips"] if c.get("asset") == asset]
+    assert [(c["offset"], c["frames"]) for c in pictures] == [(12, 36), (72, 36), (0, 120)]
+    for picture in pictures[:2]:
+        linked = next(c for c in applied["clips"] if c.get("linkedTo") == picture["id"])
+        assert all(linked[k] == picture[k] for k in ("start", "frames", "offset"))
+    act("undo")
+    assert read()["clips"] == original["clips"]
     act("select", clipId="clip-overview")
     active = read()
     assert active["selected"] == "clip-overview" and not active["pendingReview"]

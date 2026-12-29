@@ -3,6 +3,13 @@ namespace studio
 // The window owns the public revision. Private frame cache indices and
 // preview counters never authorize a request across client connections.
 @derive(std.Json)
+priv struct ReviewScope {
+    kind: str
+    @std.Json(omit_empty)
+    clipIds: Option<Vec<str>>
+}
+
+@derive(std.Json)
 priv struct Snapshot {
     revision: str
     name: str
@@ -22,21 +29,26 @@ priv struct Snapshot {
     playing: bool
     @std.Json(omit_empty)
     selected: Option<str>
+    reviewScope: ReviewScope
     @std.Json(flatten)
     data: clawcut.Snapshot
 }
 
 pub fn state(s: Editor) -> str {
-    let selected: Option<str> = if s.selected < s.project.cut.clips.len() {
-        .Some(s.project.cut.clips[s.selected].id.clone())
-    } else { .None }
+    let selected = selected_id(s)
+    let scope = if s.selection.is_empty() {
+        ReviewScope { kind: "timeline", clipIds: .None }
+    } else {
+        ReviewScope { kind: "selection", clipIds: .Some(s.selection.clone()) }
+    }
     let data = clawcut.snapshot(s.project.cut, visible_assets(s))
     let source = if data.captionSources.markers && !data.captionSources.audio { "markers" } else { "audio" }
     let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
     std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
         name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
         renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
-        cardDefaults: s.project.defaults.clone(), selected, playing: s.playback == .Playing, data: move data })
+        cardDefaults: s.project.defaults.clone(), selected, reviewScope: scope,
+        playing: s.playback == .Playing, data: move data })
 }
 
 @derive(std.Json)
@@ -178,9 +190,10 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
     if !(s.work is .Idle) { return result("Editor busy. Try again.", true) }
     if name == "open_render_limits" { return show_limits(s, raw) }
-    if name == "control_cut_review" || name == "accept_pauses" || name == "cancel_pauses" { return control(mut s, name, raw) }
+    if name == "control_cut_review" || name == "accept_pauses" { return control(mut s, name, raw) }
     if !(s.review is .Idle) { return result("Wait for the person to finish review.", true) }
     if !(s.popup is .Closed) || s.storage != .Idle { return result("Finish the current editor action first.", true) }
+    if name == "prepared_pauses" { return prepared_pauses(mut s, raw) }
     if creative(name) { return preview_request(mut s, call, raw) }
     if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
     if name == "set_theme" {

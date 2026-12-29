@@ -113,7 +113,7 @@ priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Std
             let protocol = if versions.contains(requested) { requested.clone() } else { "2025-11-25" }
             let forms = prop(prop(params, "capabilities"), "elicitation")
             client.elicitation = forms.is_object() && (forms.len() == 0 || prop(forms, "form").is_object())
-            let instructions = "Read get_editor_state before each edit or command. Use propose_sequence for assembly. Wait for the person in Clawcut after pending_review."
+            let instructions = "Read get_editor_state before each edit or command. For reviews, follow reviewScope unless the user names another target. With no selection review the entire timeline. The playhead alone does not select a clip. For quiet intervals use review_cuts without clipId to follow this scope. Use propose_sequence for assembly. Wait for the person in Clawcut after pending_review."
             success(id, "{\"protocolVersion\":\"$protocol\",\"capabilities\":$caps,\"serverInfo\":$identity,\"instructions\":\"$instructions\"}", modern)
         },
         "ping" => success(id, "{}", modern),
@@ -142,6 +142,10 @@ priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Std
                 if client.forms[i].modern || client.forms[i].id != (key.as_str() ?? "") { continue }
                 let prompt = client.forms.remove(i) ?? break
                 if prompt.expires <= std.sys.Clock.now() { return problem(prompt.parent, "Prompt expired.", false) }
+                if prompt.key == "cuts" && (prop(prop(msg, "error"), "code").as_i64() ?? 0) == -32601 {
+                    let fallback = json(r#"{"action":"accept","content":{"choice":"Review in Clawcut"}}"#)
+                    return invoke(mut client, prompt.parent, prompt.params, false, .Some(prompt.clone()), fallback)
+                }
                 return invoke(mut client, prompt.parent, prompt.params, false, .Some(prompt.clone()), prop(msg, "result"))
             }
             ""

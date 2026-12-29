@@ -46,8 +46,15 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     let path = value(raw, "path")
     let name = call.name
     if name == "review_cuts" {
-        if scan_job(s, value(raw, "clipId")).is_empty() { return result("Select a video without a fade and with audible embedded or linked audio.", true) }
-        return queue_job(mut s, call)
+        let plan = scan_plan(s, raw)
+        if !plan.error.is_empty() { return result(plan.error, true) }
+        // Private fields are added after public tool validation. Bind the worker
+        // output to its original revision and ordered video targets.
+        let args = raw.clone()
+        put(mut args, "targets", json(std.json.encode(plan.ids)))
+        put(mut args, "rev", json("${s.rev}"))
+        put(mut args, "scans", json(std.json.encode(plan.requests)))
+        return queue_job(mut s, Call { name: "review_cuts", arguments: .Some(move args) })
     }
     if name == "open_project" || name == "create_project" {
         if !absolute(path) { return result("Supply an absolute or ~/ folder path.", true) }
@@ -108,7 +115,7 @@ priv fn export_options(s: Editor, raw: std.json.Value) -> std.json.Value {
 priv fn worker_job(s: Editor, call: Call) -> str {
     let raw = call.arguments ?? return ""
     let name = call.name
-    if name == "review_cuts" { return scan_job(s, value(raw, "clipId")) }
+    if name == "review_cuts" { return "{\"op\":\"scan\",\"scans\":${prop(raw, "scans").encode()}}" }
     if name == "extract_audio" {
         let .Some(plan) = extract_plan(s, raw) else { return "" }
         let stream = prop(raw, "stream").as_i64() ?? 0
@@ -225,7 +232,14 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             let reply = if creative(original.name) {
                 render_ready(mut s, original, data, job_id)
             } else if original.name == "review_cuts" {
-                scanned(mut s, original.arguments ?? json("{}"), data, job_id)
+                let args = original.arguments ?? json("{}")
+                let reply = scanned(mut s, args, data, job_id)
+                if prop(args, "agent").as_bool() ?? false {
+                    s.messages.push(if reply.error { reply.text.clone() }
+                        else if s.review is .Idle { "No interior pauses found." }
+                        else { "Review the suggested cuts before applying." })
+                }
+                reply
             } else if !domain(original.name).is_empty() {
                 finish_service(mut s, original, data)
             } else { finish_job(mut s, mut doc, original, data) }

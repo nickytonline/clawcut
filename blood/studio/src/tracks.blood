@@ -5,7 +5,7 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         gap(mut v, "a", 6.0)
         label(mut v, s, timecode(s.frame), 14.0, 4, 0x285211)
         gap(mut v, "b", 5.0)
-        let active = s.selected < s.project.cut.clips.len()
+        let active = !s.selection.is_empty()
         tool_button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" }, active)
         tool_button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" }, active)
         tool_button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip }, active)
@@ -16,7 +16,7 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         if width > 860.0 {
             button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE)
         }
-        button(mut v, s, "review", "Review edit history", "ListChecks", .Panel { panel: .History }, 108.0, 32.0, "Review cuts", TOOLBAR, LINE)
+        button(mut v, s, "review", "Review timeline cuts", "ListChecks", .Panel { panel: .Cuts }, 108.0, 32.0, "Review cuts", TOOLBAR, LINE)
         button(mut v, s, "flag", "Add a story beat", "Flag", .Edit { op: "beat" })
         button(mut v, s, "note", "Add a note", "MessageSquarePlus", .Describe { title: false })
         v.rect("space", ui.Box { w: .Fill })
@@ -48,7 +48,7 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
     let c = s.project.cut.clips[i]
     let title = name(s.project, c)
     let bg = if lane == 0 { 0xdce7ffu32 } else { 0xd7f2ffu32 }
-    let border = if i == s.selected { ACTIVE } else { 0x516ba7u32 }
+    let border = if s.selection.contains(c.id) { ACTIVE } else { 0x516ba7u32 }
     let index = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.thumbs.len()
     let thumb = s.thumbs.get(index) ?? ui.ImageId.none()
     v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, bg, 5.0, border) }) { mut v =>
@@ -74,6 +74,7 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
         hit(mut v, "Select $title", .Select { index: i })
         let target = Target.Clip { index: i }
         v.on_input(|move e| context_event(target, from, frames, move e))
+        v.on_key(.Space, ui.Mods { shift: true }, .ToggleClip { index: i })
         v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 240.0, y: 690.0, frame: -1 })
     }
 }

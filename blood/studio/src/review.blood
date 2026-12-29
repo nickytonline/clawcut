@@ -8,7 +8,12 @@ pub enum Review {
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
-    let .Pending { revision, cut, origin, command, .. } = s.review else { return }
+    let .Pending { revision, cut, origin, command, batch, .. } = s.review else { return }
+    if approve && revision == s.rev {
+        if batch is .Some(b) {
+            if b.phase != .Reviewing || !b.status.withinLimit || b.status.included == 0 { return }
+        }
+    }
     if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
     if !approve || revision != s.rev {
         s.review = .Idle
@@ -33,11 +38,12 @@ pub fn decide(mut s: Editor, approve: bool) {
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps, command, .. } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command, batch } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
-    v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     v.button_box("shade", "Review in progress", .Fill, .Fill,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
+    if batch is .Some(b) { pause_dialog(mut v, s, b); return }
+    v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("paper", ui.Box { w: fixed(540.0), h: fixed(420.0), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
@@ -58,6 +64,102 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
                 v.rect("space", ui.Box { w: .Fill })
                 button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
                 button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+            }
+        }
+    }
+}
+
+priv fn pause_button(mut v: ui.View<Action>, s: Editor, title: str, event: PauseAction, width: f32, enabled: bool = true, active: bool = false) {
+    button(mut v, s, title, title, "", .PauseReview { event: event.clone() }, width, 30.0, title,
+        if active { SELECTED } else { WHITE }, if active { OUTLINE } else { LINE }, 14.0, enabled)
+}
+
+priv fn pause_label(b: Batch, i: u64) -> str {
+    let span = adjusted(b.ranges[i], b.choices[i])
+    let verb = if b.choices[i] == .Keep { "Keep" } else { "Remove" }
+    let edge = match span.edge { .Some("start") => " • quiet start", .Some("end") => " • quiet end", _ => "" }
+    "$verb ${span.end-span.start} frames • ${timecode(span.start)} – ${timecode(span.end)}$edge"
+}
+
+priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
+    let t = b.status
+    let index = t.current-1
+    let choice = b.choices[index]
+    let closing = b.phase == .ConfirmingExit
+    v.key(.Escape, ui.Mods {}, .PauseReview { event: if closing { .Resume } else { .Close } })
+    v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("paper", ui.Box { w: fixed(738.0), h: fixed(if closing { 158.0 } else { 554.0 }),
+            pad: ui.Insets.all(20.0), gap: 12.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            if closing {
+                label(mut v, s, "Leave pause review?", 18.0, 2)
+                label(mut v, s, "Your choices will be discarded. The timeline will stay unchanged.")
+                v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                    pause_button(mut v, s, "Leave review", .Leave, 118.0)
+                    pause_button(mut v, s, "Keep reviewing", .Resume, 130.0, true, true)
+                }
+                return
+            }
+            v.row("summary", ui.Box { align: .Center }) { mut v =>
+                label(mut v, s, "Review suggested pauses", 18.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                label(mut v, s, "${t.included} of ${t.count} cuts • ${saved_time(t.removedFrames)} saved", 13.0, 1, DIM)
+            }
+            v.row("example", ui.Box { gap: 16.0, h: fixed(180.0) }) { mut v =>
+                if s.image.is_none() {
+                    v.rect("pending", ui.Box { w: fixed(320.0), h: .Fill, style: paint(mut v, s, ACTIVE, 6.0) })
+                } else {
+                    v.image_styled("picture", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
+                }
+                v.col("current", ui.Box { gap: 10.0 }) { mut v =>
+                    label(mut v, s, "Cut ${t.current} of ${t.count}", 15.0, 2)
+                    label(mut v, s, pause_label(b, index), 12.0, 1, DIM)
+                    v.row("compare", ui.Box { gap: 6.0 }) { mut v =>
+                        pause_button(mut v, s, "Play proposal", .Play { index, mode: .Proposed }, 108.0, t.withinLimit)
+                        pause_button(mut v, s, "Original", .Play { index, mode: .Original }, 88.0)
+                        pause_button(mut v, s, "Removed only", .Play { index, mode: .Removed }, 110.0)
+                    }
+                    v.row("decision", ui.Box { gap: 6.0 }) { mut v =>
+                        pause_button(mut v, s, "Cut", .Choose { index, choice: .Cut }, 90.0, true, choice == .Cut)
+                        pause_button(mut v, s, "Keep", .Choose { index, choice: .Keep }, 90.0, true, choice == .Keep)
+                        pause_button(mut v, s, "Shorten", .Choose { index, choice: .Shorten }, 90.0, true, choice == .Shorten)
+                    }
+                    v.row("navigate", ui.Box { gap: 6.0 }) { mut v =>
+                        let mode = if t.withinLimit { Comparison.Proposed } else { Comparison.Original }
+                        let before = if index > 0 { index-1 } else { 0u64 }
+                        pause_button(mut v, s, "Previous", .Play { index: before, mode }, 90.0, index > 0)
+                        pause_button(mut v, s, "Next", .Play { index: index+1, mode }, 90.0, t.current < t.count)
+                        pause_button(mut v, s, "Stop", .Stop, 90.0, !(s.audition is .Idle))
+                    }
+                }
+            }
+            v.row("selection", ui.Box { gap: 6.0 }) { mut v =>
+                pause_button(mut v, s, "Select all", .All { include: true }, 92.0)
+                pause_button(mut v, s, "Clear all", .All { include: false }, 92.0)
+                pause_button(mut v, s, "Restore selection", .Restore, 132.0, b.previous.is_some())
+                if !t.withinLimit { pause_button(mut v, s, "Fit longest cuts to 500 clips", .Fit, 200.0) }
+            }
+            if b.skipped > 0 { label(mut v, s, "Skipped ${b.skipped} with fades or unusable audio.", 12.0, 1, DIM) }
+            if independent(s) { label(mut v, s, "Independent audio stays in place and may go out of sync.", 12.0, 1, DIM) }
+            // Long recordings can have thousands of suggestions. Bound the
+            // number of focusable buttons and keep the current page visible.
+            let first = index/24*24
+            let end = std.num.min(first+24, t.count)
+            let mode = if t.withinLimit { Comparison.Proposed } else { Comparison.Original }
+            v.scroll("cuts-$first", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                if first > 0 { pause_button(mut v, s, "Previous 24 cuts", .Play { index: first-24, mode }, 666.0) }
+                for i in first..end {
+                    pause_button(mut v, s, "${i+1}.   ${pause_label(b, i)}", .Play { index: i, mode }, 666.0, true, i == index)
+                }
+                if end < t.count { pause_button(mut v, s, "More cuts", .Play { index: end, mode }, 666.0) }
+            }
+            line(mut v, s, "after")
+            v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, s, if t.withinLimit { "Undo restores the whole cut." } else { "Over 500 clips. Keep more pauses or fit the longest cuts." }, 12.0, 0, DIM)
+                v.rect("space", ui.Box { w: .Fill })
+                pause_button(mut v, s, "Close", .Close, 82.0)
+                let caption = if t.included == 1 { "Apply 1 cut" } else { "Apply ${t.included} cuts" }
+                button(mut v, s, "apply", caption, "Check", .Decide { approve: true }, 148.0, 32.0,
+                    caption, SELECTED, OUTLINE, 14.0, t.withinLimit && t.included > 0)
             }
         }
     }

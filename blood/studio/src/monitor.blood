@@ -35,16 +35,19 @@ pub fn audio_cues(s: Editor) -> Vec<Cue> {
             cues.push(Cue { index, shared, offset: s.listen_frame, frames: asset.frames-s.listen_frame, delay: 0, music: false })
         }
     } else if s.playback == .Playing && !s.quiet {
-        let plan = clawcut.compile(s.project.cut.clips, s.project.assets)
+        let plan = clawcut.compile(preview_cut(s).clips, s.project.assets)
+        let first = preview_frame(s)
+        let stop = plan.duration
+        if s.audition is .Playing { stop: end, .. } { stop = end }
         let ids = clawcut.source_index(s.project.assets)
         for view in plan.clips {
             let c = view.clip
-            if !(view.audio ?? false) || c.start >= plan.duration || c.start+c.frames <= s.frame { continue }
+            if !(view.audio ?? false) || c.start >= stop || c.start+c.frames <= first { continue }
             let index = ids.get(c.asset ?? "") ?? continue
-            let skip = std.num.max(0, s.frame-c.start)
-            let frames = std.num.min(c.frames, plan.duration-c.start)-skip
+            let skip = std.num.max(0, first-c.start)
+            let frames = std.num.min(c.frames, stop-c.start)-skip
             cues.push(Cue { index, shared: false, offset: c.offset+skip, frames,
-                delay: std.num.max(0, c.start-s.frame), music: c.track == "music" })
+                delay: std.num.max(0, c.start-first), music: c.track == "music" })
         }
     }
     move cues
@@ -57,13 +60,17 @@ pub struct Transport {
     since: u64 = 0
     first: i64 = 0
     quiet: bool = false
+    audition: u64 = 0
 }
 
 pub fn transport(mut s: Editor, mut clock: Transport, session: str, now: u64) needs { std.sys.Fs } {
-    if clock.mode != s.playback || clock.quiet != s.quiet {
+    let token = 0u64
+    if s.audition is .Playing { serial, .. } { token = serial }
+    if clock.mode != s.playback || clock.quiet != s.quiet || clock.audition != token {
+        clock.audition = token
         clock.mode = s.playback
         clock.quiet = s.quiet
-        clock.first = if s.playback == .Playing { s.frame } else { s.listen_frame }
+        clock.first = if s.playback == .Playing { preview_frame(s) } else { s.listen_frame }
         clock.since = now
         clock.serial += 1
         let job = MonitorJob { serial: clock.serial, cues: audio_cues(s) }
@@ -81,7 +88,14 @@ pub fn transport(mut s: Editor, mut clock: Transport, session: str, now: u64) ne
         }
     }
     let frame = clock.first + ((now-clock.since)*30/1000).to_i64()
-    if s.playback is .Listening { .. } {
+    if s.audition is .Playing { mode, serial, stop, .. } {
+        if frame >= stop || s.playback != .Playing {
+            s.audition = .Idle
+            s.playback = .Paused
+        } else {
+            s.audition = .Playing { mode, serial, frame, stop }
+        }
+    } else if s.playback is .Listening { .. } {
         s.listen_frame = frame
     } else if s.playback == .Playing && frame > s.frame {
         // Follow a monotonic 30 fps clock when a decode stalls. Never add
