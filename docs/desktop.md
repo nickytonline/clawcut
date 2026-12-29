@@ -4,7 +4,7 @@ Use the [setup instructions](../README.md#desktop-setup) in a normal user accoun
 
 ## Blood editor preview
 
-The desktop build uses the Blood workspace for its shared editing engine. The renderer loads WebAssembly and the Python media worker loads the same engine as a native library. On Unix the desktop MCP adapter is built with Blood. Windows keeps the Go adapter for named pipes. The separate `studio.main` target opens a native Blood window without starting Electron.
+The desktop build uses the Blood workspace for its shared editing engine. The renderer loads WebAssembly and the Python media worker loads the same engine as a native library. On Unix the desktop MCP adapter is built with Blood. Windows keeps the Go adapter for named pipes. The separate `studio.main` target opens a native Blood window without starting Electron. See the [port handoff](blood-handoff.md) for progress and remaining work.
 
 ### Toolchain
 
@@ -29,6 +29,7 @@ blood --frozen build clawcut --emit cdylib -o ../out/clawcut.dylib
 blood --frozen build preview.main -o ../out/clawcut-preview
 blood --frozen build studio.main -o ../out/clawcut-native
 cd ..
+mise exec -- npm run build:model
 demo="$(mktemp -d)/Flight analytics"
 .venv/bin/python -m tests.studio_project "$demo"
 .venv/bin/python -m backend.studio "$demo" --connect
@@ -38,13 +39,17 @@ Use a project folder containing `project.json` or the path to a saved project co
 
 Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level, with a limit of 24 remaining audio cues per playback start. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
 
-An existing directory passed with `--global-assets DIR` enables the preview's separate shared library. Copy and move create new media files. Deletion removes the entry and leaves media on disk. Project edits support undo. Global library changes persist outside project history. Use a disposable library while testing.
+The shared library defaults to **Documents/Clawcut/global-assets**. Clawcut uses the folder chosen in desktop settings when one is configured. To isolate a test session, pass an existing folder with `--global-assets DIR`. If a configured folder is offline, the project still opens.
+
+The book button on a thumbnail moves the asset to **Global assets** after confirmation. Existing clips keep using the project’s media. To keep the thumbnail in both libraries, right-click and choose **Copy to Global assets**. Moving back saves a new project copy before removing the global entry. Removing a global entry leaves its media on disk. Undo applies to project edits. Changes to the shared library persist.
 
 ### Verify the native client
 
-Only use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Access lasts for this window. Start with `get_editor_state`, refresh the revision before each write and use `tools/list` for discovery. Media paths stay out of the response. This preview has a smaller tool set and a separate session from the [desktop MCP](editor-mcp.md). Keep session paths private.
+Use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Keep the session path private. It works for the lifetime of this editor session. Discover tools with `tools/list`. Use `get_editor_state` with empty arguments before each command and pass its revision on the same connection. Media paths stay out of the state response.
 
-Single edits, playback and history commands run immediately. To review changes first, ask the client to use `propose_edits` for up to ten operations, `propose_sequence` to append up to 24 shots or `clear_annotations` to remove notes and markers. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits the entire proposal in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview` during review. It cannot approve or issue another command until you decide.
+The window starts in review mode. Use `--direct` to opt into immediate actions for this session. Proposals such as `propose_sequence` still require review. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits an edit batch in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview`. It cannot approve its own proposal.
+
+Run `mise exec -- node --test tests/studio-contract.mjs` to compare tool definitions against the [desktop MCP](editor-mcp.md). Build the model files and keep Node on PATH for shared services. OpenShell is required for sandboxed services.
 
 Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a graphical session. It opens a synthetic project, connects a real stdio client and verifies editing, stale revisions, history, seeking, preview generation and review protection. For local diagnostics, `--capture NEW_DIR` records screenshots of the window. Only capture disposable projects for publication.
 
@@ -65,7 +70,7 @@ A response can suggest timeline edits. Only **Apply changes** commits those sugg
 
 The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
 
-- An external client speaks JSON-RPC over stdio to [the Blood adapter](../blood/studio/src/mcp.blood). It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The adapter checks for a reply every 25 ms for about ten seconds. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
+- An external client speaks JSON-RPC over stdio to [the Blood server](../blood/studio/src/server.blood) in the same executable. It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The [client bridge](../blood/studio/src/mcp.blood) checks for a reply every 25 ms for about ten seconds. File and service jobs allow up to 30 minutes. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
 - The [project broker](../backend/studio.py) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 
 The native window is experimental. Full OpenClaw tool and conversation coverage, the transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.

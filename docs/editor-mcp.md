@@ -1,5 +1,7 @@
 # Editor MCP
 
+For the [native Blood editor](desktop.md#verify-the-native-client), use the session command printed by `--connect`. The connection instructions below cover the packaged desktop editor.
+
 Open a saved project in Clawcut. The desktop starts a local broker automatically. The cut in the window includes unsaved changes and undo history. The editor works without a model.
 
 A local client can read the timeline, propose edits, undo changes and export over stdio while offline. Web tools and remote models need internet access. Your client may also need a connection if it uses a hosted model to decide which tools to call.

@@ -1,0 +1,29 @@
+# Clawcut Blood port handoff
+
+Continue on [feat/blood-port](https://github.com/nickytonline/clawcut/tree/feat/blood-port) in [draft PR #124](https://github.com/nickytonline/clawcut/pull/124). The goal is a native Blood editor and MCP server, with no Electron dependency. Keep the existing app available as a behavior reference during the migration. Read the [PRD](PRD.md#native-migration) and use the [native setup and smoke test](desktop.md#blood-editor-preview) with a disposable project. The packaged app and its CI still exercise Electron.
+
+## Where to resume
+
+| Area | Implementation | What to check next |
+| --- | --- | --- |
+| Native UI | [Window loop](../blood/studio/src/window.blood), [actions and history](../blood/studio/src/main.blood), [panels](../blood/studio/src/panels.blood), [menus](../blood/studio/src/menu.blood) | Compare the same project on both builds at the same scale. Check typography, asset actions, menus, keyboard focus, resizing, timeline drag and drop, multiselect and scrubbing. |
+| Projects and media | [Project snapshots](../blood/studio/src/project.blood), [preview](../blood/preview/src/main.blood), [broker](../backend/studio.py) | Move launch, file operations, thumbnails, card artwork, audio monitoring and export from Python to Blood. Retain project isolation and FFmpeg. Compare frames, sound, cancellation and save/reopen. |
+| External MCP | [Blood server](../blood/studio/src/server.blood), [dispatch](../blood/studio/src/mcp.blood), [events](../blood/studio/src/events.blood), [review](../blood/studio/src/review.blood) | Exercise each tool through a real client. Cover failures, concurrent connections, cancellation, long jobs and idle notifications on Windows. |
+| Agent and services | [Panel](../blood/studio/src/agent.blood), [OpenClaw host](../desktop/studio-agent.mjs), [domain services](../desktop/studio-services.mjs) | The native UI is Blood. Node still hosts OpenClaw and shared services including transcript, skills and sandboxed rendering. Keep OpenShell, explicit sharing, review and undo guarantees while migrating. |
+| Distribution | [Build instructions](desktop.md#blood-editor-preview) | Replace the packaged entry point, then retire Electron, React, preload and legacy adapters. Test native installers on macOS, Windows and Linux. |
+
+## What the evidence covers
+
+- On macOS arm64 the native editor opens a real window. UI actions run in process. External clients spawn the same executable in stdio mode and exchange requests with the live window through a private session directory. The native server runs without Electron or a Go relay.
+- After building, run `mise exec -- node --test tests/studio-contract.mjs`. This compares all 25 advertised tool definitions against the reference and probes the native binary with an empty PATH. Matching schemas alone do not establish behavioral parity.
+- Run `.venv/bin/python -m tests.studio_smoke` from a graphical terminal with the model files built. This exercises real clients, stale writes, history, media, subscriptions, review and project switching. Run `blood --frozen test` inside `blood` for focused behavior. Follow the repository checks before pushing.
+- Local spot checks covered a synthetic OpenClaw conversation, seek frames and isolated OpenShell render jobs. Verify full render approval and retry, transcript sharing, web permissions, export, device audio sync and cross-platform behavior before release.
+- Keep the PR in draft. Use short descriptions and synthetic footage with real OpenCode shell input and output. Keep private session paths, account details and user media out of captures.
+
+## Initial checkpoint
+
+At `2d731a9` on macOS arm64, the local checks passed with 31 Blood tests, 896 Vitest passes and two skips, 64 Python tests and 139 selected conversation checks. The standalone contract check and two-client native smoke test also passed. OpenCode added a 60-frame title to a synthetic 360-frame timeline and read back 420 frames.
+
+The thumbnail regression is fixed. A disposable run of `origin/main` at `08bb435` created the default Global assets folder, moved one video and kept three clips. The port now keeps the same `timelineOnly` source in project snapshots. The regression test clicks the Blood control in a test scene and verifies undo, redo and reopen. The file broker has separate tests.
+
+Start the next session with a full-window round trip. Use the same disposable project in both editors, move and copy in both directions, reopen the saved copy, then compare the exported frames. Verify failure recovery with an offline library. Keep the app and MCP on the same editing path throughout the migration.
