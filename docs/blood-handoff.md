@@ -2,13 +2,20 @@
 
 Continue on [feat/blood-port](https://github.com/nickytonline/clawcut/tree/feat/blood-port) in [draft PR #124](https://github.com/nickytonline/clawcut/pull/124). The goal is a native Blood editor and MCP server, with no Electron dependency. Keep the existing app available as a behavior reference during the migration. Read the [PRD](PRD.md#native-migration) and use the [native setup and smoke test](desktop.md#blood-editor-preview) with a disposable project. The packaged app and its CI still exercise Electron.
 
-## Resume after the rebase
+## Where to resume
 
-The branch was rebased onto `origin/main` at `38ebfc2` on December 29, 2026. The conflict in `desktop/editor-mcp.mjs` was resolved by keeping both the Blood timeline snapshot and the new review scope, along with the assembly instructions.
+The port includes `origin/main` through `38ebfc2`, [pause review #131](https://github.com/nickytonline/clawcut/pull/131) and the [SQLite cache #132](https://github.com/nickytonline/clawcut/pull/132). Keep #124 in draft.
 
 The `review_cuts` contract mismatch is fixed. [Native pause review](../blood/studio/src/pauses.blood) follows the [shared review scope](../src/model.ts) and [reference scan](../desktop/review-cuts.mjs). An explicit `clipId` takes priority. Otherwise the editor scans the selection, or the whole video timeline when nothing is selected. Seeking preserves the selection. `includeEdges` adds quiet starts and ends. See [MCP pause review](editor-mcp.md#review-pauses) for the confirmation protocol.
 
-In the Blood window, choose **Review cuts → Find pauses**. Shift-click videos to change the selection or press Escape to clear it. Check **Play proposal**, **Original** and **Removed only** with nearby cuts, kept pauses and linked sound. Changing a decision or opening the exit confirmation invalidates outstanding approvals. The native dialog supports manual navigation; continuous review and cancelling a scan during media analysis remain open.
+In the Blood window, choose **Review cuts → Find pauses**. Shift-click videos to change the selection or press Escape to clear it. Check **Play proposal**, **Original** and **Removed only** with nearby cuts, kept pauses and linked sound. Changing a decision or opening the exit confirmation invalidates outstanding approvals.
+
+Two parts of the reference workflow remain open:
+
+1. **Cancel a running scan.** On macOS arm64, cancelling `review_cuts` still opened a review with eight suggestions. The revision and timeline stayed unchanged. Trace the [stdio request](../blood/studio/src/mcp.blood) through [Blood jobs](../blood/studio/src/jobs.blood) to the [media broker](../backend/studio.py). Compare [Electron cancellation](../src/ReviewCuts.tsx).
+2. **Play next.** The native dialog supports manual navigation. Compare the [reference playback transitions](../src/cut-review.ts) and [tests](../src/cut-review.test.ts). Check that automatic advance is optional, stops on playback failure and can be cancelled between proposals.
+
+To reproduce the cancellation gap, use eight copies of the four-second recording from the [native smoke test](../tests/studio_smoke.py) on an otherwise empty timeline. Connect without form elicitation, read the current state and send `review_cuts` with the revision and no selection. When the broker receives the scan job, send `notifications/cancelled` on the same connection with `requestId` set to the JSON-RPC request ID. Send `ping`, then read the state. The current build returns `pending_review`. After the fix, verify that cancelling stops analysis, leaves no pending review and allows an immediate retry without accepting a late result from the first scan.
 
 ## Implementation map
 
@@ -21,13 +28,11 @@ In the Blood window, choose **Review cuts → Find pauses**. Shift-click videos 
 | Transcript storage | [Blood SQLite worker](../blood/transcripts/src/main.blood), [host adapter](../desktop/studio-transcripts.mjs), [cache checks](desktop.md#native-transcript-cache) | The native editor uses Blood for timed words and recording hashes. Keep the Electron worker as the compatibility reference. Verify live recognition, permissions and shutdown in the native editor on Windows and Linux before release. |
 | Distribution | [Build instructions](desktop.md#blood-editor-preview) | Replace the packaged entry point, then retire Electron, React, preload and legacy adapters. Test native installers on macOS, Windows and Linux. |
 
-## SQLite migration (required follow-up)
+## SQLite cache
 
-Port the host transcript and recording cache to Blood after pause review. The native window currently reaches `clawcut.sqlite` through [studio services](../desktop/studio-services.mjs), the [Node store](../desktop/transcript-store.mjs) and its [SQLite worker](../desktop/transcript-db.mjs). Blood 0.0.25 includes `bsqlite` and the `sql.sqlite` adapter. Keep database work off the UI thread and behind the host broker.
+[Studio services](../desktop/studio-services.mjs) schedules transcription and checks sharing permissions. The Blood worker opens `clawcut.sqlite` with `bsqlite` and closes it after each request so other editors can read and write. Electron retains its [Node worker](../desktop/transcript-db.mjs). Project manifests remain version 1 JSON.
 
-- Open a disposable copy of an existing database and preserve the `speech` and `recordings` schemas, including older caches without `recordings`. Verify reads and writes in both directions with SQLite, restart recovery, transcript reuse after edits and the 10,000-recording limit.
-- Preserve private file permissions, bounded lock waits and recovery from corrupt or unavailable caches. Keep names and paths out of SQL and keep transcript sharing opt-in. Test contention and shutdown on macOS, Linux and Windows before replacing the Node worker.
-- Use [recording hash tests](../desktop/recording-hashes.test.mjs) and [transcription tests](../desktop/transcription.test.mjs) as compatibility cases. Project manifests remain version 1 JSON.
+Use the [worker tests](../desktop/studio-transcripts.test.mjs), [recording hash tests](../desktop/recording-hashes.test.mjs) and [transcription tests](../desktop/transcription.test.mjs) to check both stores against disposable databases. They cover older caches without `recordings`, concurrent writers, lock timeouts, damage, shutdown, transcript reuse and the 10,000-recording limit. All eight worker tests passed on [Windows and Ubuntu CI](https://github.com/nickytonline/clawcut/actions/runs/52618487901). Full native window checks on those platforms remain open.
 
 ## What the evidence covers
 
@@ -35,7 +40,8 @@ Port the host transcript and recording cache to Blood after pause review. The na
 - After building, run `mise exec -- node --test tests/studio-contract.mjs`. This compares all 25 advertised tool definitions against the reference and probes the native binary with an empty PATH. Matching schemas alone do not establish behavioral parity.
 - Run `.venv/bin/python -m tests.studio_smoke` from a graphical terminal with the model files built. This exercises real clients, stale writes, history, media, subscriptions, review and project switching. Run `blood --frozen test` inside `blood` for focused behavior. Follow the repository checks before pushing.
 - Local spot checks covered a synthetic OpenClaw conversation, seek frames and isolated OpenShell render jobs. Verify full render approval and retry, transcript sharing, web permissions, export, device audio sync and cross-platform behavior before release.
-- The SQLite branch and [pause review #131](https://github.com/nickytonline/clawcut/pull/131) both target `feat/blood-port`. On macOS arm64, the combined build passed the native contract and window tests. Development Electron and a temporary combined Blood build read the same cached phrase at frame 36. The test dispatched the native transcript permission action and verified that MCP reads failed before permission and after revocation. The regular window smoke test restores an unused take from an older cache without Whisper and checks that the text stays private.
+- On macOS arm64 the combined build passed `npm run check`, `npm test` (41 Blood, 932 Vitest with two skips, 65 Python), the native contract and the two-client window test. Development Electron and a temporary Blood build read the same cached phrase at frame 36. The test dispatched the native transcript permission action and verified that MCP reads failed before permission and after revocation.
+- In a standard macOS arm64 Blood window, local Whisper transcribed a four-second synthetic recording. All ten words were restored after restarting without the checkpoint. The saved project and revision stayed unchanged. The regular smoke test restores an unused take from an older cache and checks that the text stays private.
 - Keep the PR in draft. Use short descriptions and synthetic footage with real OpenCode shell input and output. Keep private session paths, account details and user media out of captures.
 
 ## Verification after pause review
