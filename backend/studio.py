@@ -296,9 +296,14 @@ def media_job(root, session, original, pending, job):
             assets.append(asset)
         return dict(assets=prepared)
     if job["op"] == "scan":
-        asset = next(a for a in assets if a["id"] == job["asset"])
-        return media.process(root, dict(op="review-pauses", path=asset["path"],
-                                         offset=job["offset"], frames=job["frames"]))
+        # Resolve only project assets. A decode failure aborts the entire batch.
+        paths = {a["id"]: a["path"] for a in assets}
+        results = []
+        for scan in job["scans"]:
+            results.append(media.process(root, dict(
+                op="review-pauses", path=paths[scan["asset"]], offset=scan["offset"],
+                frames=scan["frames"], includeEdges=scan["includeEdges"])))
+        return dict(results=results)
     if job["op"] == "folder":
         folder = studio_files.folder(job["path"], job["create"])
         doc = open_project(folder)

@@ -225,8 +225,9 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, "Duration   ${timecode(duration(s))}", 13.0, 4)
         }
         .Clip => {
-            if s.selected < s.project.cut.clips.len() {
-                let c = s.project.cut.clips[s.selected]
+            let index = selected_index(s)
+            if index < s.project.cut.clips.len() {
+                let c = s.project.cut.clips[index]
                 label(mut v, s, name(s.project, c), 16.0, 2)
                 label(mut v, s, "${c.frames} frames   ·   ${c.layout}")
                 v.row("length", ui.Box { gap: 6.0 }) { mut v =>
@@ -245,6 +246,9 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
         }
         .Cuts => {
             label(mut v, s, "Timeline cuts", 16.0, 2)
+            let scope = if s.selection.is_empty() { "whole timeline" } else { "${s.selection.len()} selected" }
+            button(mut v, s, "pauses", "Find pauses in the $scope", "Scissors", .FindPauses, 266.0, 32.0, "Find pauses • $scope", CONTROL, LINE)
+            label(mut v, s, "Shift-click videos to select several.", 12.0, 0, DIM)
             let joins = boundaries(s)
             for i in 0..joins.len() {
                 let item = joins[i]

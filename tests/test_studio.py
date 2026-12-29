@@ -32,6 +32,18 @@ class TestStudio(unittest.TestCase):
         (self.library/(a["id"]+".json")).write_text(json.dumps({**a, "path": "../Sample.png"}))
         self.assertEqual(list(studio.global_assets(self.library)), [])
 
+    def test_pause_scan_uses_project_assets_and_aborts_on_decode_failure(self):
+        doc = dict(assets=[dict(id="v", path="media/video.mov"), dict(id="a", path="media/audio.wav")])
+        scans = [dict(asset=asset, offset=i*30, frames=120, includeEdges=True, path="../outside")
+                 for i, asset in enumerate(["a", "v", "a"])]
+        with patch.object(studio.media, "process", side_effect=[dict(reason="silent"), ValueError]) as process:
+            with self.assertRaises(ValueError):
+                studio.media_job(self.project, self.base, doc, [], dict(op="scan", scans=scans))
+            self.assertEqual([c.args for c in process.call_args_list], [
+                (self.project, dict(op="review-pauses", path="media/audio.wav", offset=0, frames=120, includeEdges=True)),
+                (self.project, dict(op="review-pauses", path="media/video.mov", offset=30, frames=120, includeEdges=True)),
+            ])
+
     def test_native_frame_and_export(self):
         asset = studio.import_file(self.project, self.source, "Chart")
         clip = dict(asset=asset["id"], id="first", track="video", start=0, offset=0,

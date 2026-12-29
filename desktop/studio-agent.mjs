@@ -4,7 +4,16 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { assign, createActor, createMachine, fromPromise } from "xstate";
 import { z } from "zod";
-import { context, modelName, projectSchema, reply } from "../out/model.js";
+import {
+  compile,
+  context,
+  findPausesIntent,
+  modelName,
+  pauseTargets,
+  projectSchema,
+  reply,
+} from "../out/model.js";
+import { runEditorAgent } from "./agent-loop.mjs";
 import { createProjectAgent, localModels } from "./openclaw.mjs";
 
 const turn = z.strictObject({
@@ -12,12 +21,19 @@ const turn = z.strictObject({
   question: z.string().trim().min(1).max(2000),
   frame: z.int().nonnegative(),
   selected: z.string().max(64).optional(),
+  batch: z.array(z.string().max(64)).max(500).default([]),
   project: projectSchema,
 });
 const unavailable = "OpenClaw unavailable. Check OpenShell, Docker and the local Ollama model.";
 
 async function blocked() {
   throw Error("Unavailable in the native panel");
+}
+
+function pauseReply(clipIds, includeEdges = false) {
+  return clipIds.length
+    ? { answer: "Finding pauses locally.", edits: [], pauseScan: { clipIds, includeEdges } }
+    : { answer: "Which video clips should I review?", edits: [] };
 }
 
 export function studioAgent({ root, model, read, publish }) {
@@ -39,9 +55,21 @@ export function studioAgent({ root, model, read, publish }) {
       asking: {
         invoke: {
           src: fromPromise(async ({ input, signal }) => {
-            const { question, selected, project, frame } = turn.parse(read(input));
-            if (selected && !project.clips.some((c) => c.id === selected)) {
+            const { question, selected, batch, project, frame } = turn.parse(read(input));
+            const ids = new Set(project.clips.map((clip) => clip.id));
+            if ((selected && !ids.has(selected)) || batch.some((id) => !ids.has(id))) {
               throw Error("Unknown selection");
+            }
+            const pauses = findPausesIntent(question);
+            if (pauses) {
+              const targets = pauseTargets(
+                compile(project).clips,
+                selected,
+                batch,
+                pauses.scope,
+                frame,
+              );
+              return pauseReply(targets);
             }
             if (!(await localModels(signal)).includes(model)) {
               throw Error("Local model unavailable");
@@ -50,17 +78,46 @@ export function studioAgent({ root, model, read, publish }) {
             agent ??= createProjectAgent(root, undefined, []);
             // Only the existing broker can run OpenClaw. The prompt contains
             // the same bounded projection as the desktop, never the manifest.
-            const prompt = context(project, question, frame, selected);
-            const response = await agent.ask(prompt, false, model, {
+            const prompt = context(
+              project,
+              question,
+              frame,
+              selected,
+              undefined,
+              undefined,
+              undefined,
+              batch,
+            );
+            const options = {
               signal,
               question,
               selected,
+              batch,
               project,
+              planner: true,
               networkRequest: blocked,
               stageImage: blocked,
               analyze: blocked,
+            };
+            const response = await runEditorAgent(prompt, options, {
+              async ask(step) {
+                const decision = await agent.ask(step, false, model, options);
+                // Only the host can resolve a scan. The model can request review,
+                // but cannot send clip IDs, precomputed ranges or an approval.
+                return decision.agentCall || decision.invalidDecision
+                  ? decision
+                  : reply.parse(decision);
+              },
+              inspect: blocked,
+              listGlobals: blocked,
+              render: blocked,
+              verify: blocked,
+              status() {},
             });
             signal.throwIfAborted();
+            if (response.pauseScan) {
+              return pauseReply(response.pauseScan.clipIds, response.pauseScan.includeEdges);
+            }
             return reply.parse(response);
           }),
           input: ({ context }) => context.id,

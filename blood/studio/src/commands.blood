@@ -171,7 +171,7 @@ pub fn link_audio(mut s: Editor, index: u64, audio: u64) {
 
 pub fn extract(mut s: Editor) {
     if s.storage != .Idle { return }
-    let index = s.selected
+    let index = selected_index(s)
     let .Some(info) = extraction(s, index) else { return }
     if !info.existing.is_empty() { link_audio(mut s, index, info.existing[0]); return }
     s.storage = .Request { task: .Extract, target: .Clip { index }, revision: s.rev }

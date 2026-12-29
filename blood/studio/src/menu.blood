@@ -31,11 +31,14 @@ priv struct Item {
 pub fn context_event(target: Target, start: i64, span: i64, move e: ui.InputEvent) -> ui.Reply<Action> {
     if e.kind is .Down { button, clicks } {
         let frame = start + std.num.clamp((e.x * span.to_f32() / std.num.max(1.0, e.rect.w) + 0.5).to_i64(), 0, std.num.max(0, span-1))
+        if button == .Left && (e.mods.shift || e.mods.cmd || e.mods.ctrl && std.os.target() != .MacOs) {
+            if target is .Clip { index } { return .Send(.ToggleClip { index }) }
+        }
         if button == .Right || button == .Left && e.mods.ctrl {
             return .Send(.Context { target, x: e.rect.x+e.x, y: e.rect.y+e.y, frame })
         }
         if button == .Left {
-            if target is .Lane { return .Send(.Seek { frame }) }
+            if target is .Lane { return .Send(.ClearSelection { frame }) }
             if target is .Clip { index } {
                 if clicks == 2 { return .Send(.Panel { panel: .Clip }) }
                 return .Send(.Position { index, frame })
@@ -57,7 +60,7 @@ pub fn position(mut s: Editor, index: u64, frame: i64) {
     let last = first + s.project.cut.clips[index].frames - 1
     s.frame = if frame >= 0 { std.num.clamp(frame, first, last) }
         else if first <= s.frame && s.frame <= last { s.frame } else { first }
-    s.selected = index
+    s.selection = [s.project.cut.clips[index].id.clone()]
     s.picked = .None
     s.playback = .Paused
 }
@@ -76,7 +79,7 @@ pub fn open_menu(mut s: Editor, target: Target, x: f32, y: f32, frame: i64) {
         }
         .Lane => {
             if frame >= 0 { seek(mut s, frame) }
-            s.selected = s.project.cut.clips.len()
+            s.selection.clear()
         }
         .MediaTypes => {}
         .All => return
@@ -170,6 +173,7 @@ pub fn choose(mut s: Editor, row: u64) {
 
 pub fn shortcuts(mut v: ui.View<Action>) {
     v.key(.Space, ui.Mods {}, .Toggle)
+    v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 })
     v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import)
     v.key(.Left, ui.Mods {}, .Step { frames: -1 })
     v.key(.Right, ui.Mods {}, .Step { frames: 1 })

@@ -45,9 +45,13 @@ pub enum Action {
     Ask
     CancelQuestion
     Decide { approve: bool }
+    PauseReview { event: PauseAction }
+    FindPauses
     Import
     Drop { index: u64, frame: i64, lane: str }
     Position { index: u64, frame: i64 }
+    ToggleClip { index: u64 }
+    ClearSelection { frame: i64 }
     Context { target: Target, x: f32, y: f32, frame: i64 }
     Choose { row: u64 }
     Focus { delta: i64 }
@@ -104,7 +108,7 @@ pub struct Editor {
     future: Vec<Version> = []
     rev: i64 = 1
     frame: i64 = 0
-    selected: u64 = 500
+    selection: Vec<str> = []
     playback: Playback = .Paused
     quiet: bool = false
     listen_frame: i64 = 0
@@ -152,18 +156,33 @@ pub struct Editor {
 
 pub fn duration(s: Editor) -> i64 { clawcut.plan(s.project.cut.clips, s.project.assets).duration }
 
+// IDs survive reordering and splits. The last selected clip owns single-clip actions.
+priv fn selected_id(s: Editor) -> Option<str> {
+    if s.selection.is_empty() { return .None }
+    .Some(s.selection[s.selection.len()-1].clone())
+}
+
+priv fn selected_index(s: Editor) -> u64 {
+    clawcut.clip_index(s.project.cut.clips, selected_id(s) ?? "")
+}
+
+priv fn toggle_clip(mut s: Editor, index: u64) {
+    if index >= s.project.cut.clips.len() { return }
+    let clips = clawcut.compile(s.project.cut.clips, s.project.assets).clips
+    if (clips[index].kind ?? "") != "video" { position(mut s, index, -1); return }
+    let id = clips[index].clip.id.clone()
+    let videos = Set.new<str>()
+    for v in clips { if (v.kind ?? "") == "video" { videos.insert(v.clip.id.clone()) } }
+    let remove = s.selection.contains(id)
+    s.selection.retain { key => key != id && videos.contains(key) }
+    if !remove { s.selection.push(move id) }
+    s.picked = .None
+    s.playback = .Paused
+}
+
 pub fn seek(mut s: Editor, frame: i64) {
-    let cut = s.project.cut
-    let plan = clawcut.plan(cut.clips, s.project.assets)
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
     s.frame = std.num.clamp(frame, 0, std.num.max(0, plan.duration - 1))
-    for i in 0..cut.clips.len() {
-        let c = cut.clips[i]
-        if c.track == "video" && plan.starts[i] <= s.frame && s.frame < plan.starts[i]+c.frames {
-            s.selected = i
-            return
-        }
-    }
-    s.selected = s.project.cut.clips.len()
 }
 
 pub struct Version {
@@ -196,6 +215,9 @@ pub fn remember(mut s: Editor) {
 
 pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     s.popup = .Closed
+    let remaining = Set.new<str>()
+    for c in next.clips { remaining.insert(c.id.clone()) }
+    s.selection.retain { key => remaining.contains(key) }
     s.project.cut = move next
     s.rev += 1
     s.status = message.clone()
@@ -233,6 +255,7 @@ pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
     if !errors.is_empty() { return errors[0].clone() }
     remember(mut s)
     changed(mut s, move next, "Edited • ${e.op}")
+    if e.op == "place" { s.selection = ["native-$salt-a"] }
     ""
 }
 
@@ -251,8 +274,9 @@ priv fn operate(mut s: Editor, op: str) -> str {
     } else if op == "portrait" {
         e.portrait = .Some(!s.project.cut.portrait)
     } else {
-        if s.selected >= s.project.cut.clips.len() { return "Choose a clip" }
-        let clip = s.project.cut.clips[s.selected]
+        let index = selected_index(s)
+        if index >= s.project.cut.clips.len() { return "Choose a clip" }
+        let clip = s.project.cut.clips[index]
         e.id = .Some(clip.id.clone())
         e.at = .Some(s.frame)
         e.muted = .Some(!clip.muted)
@@ -279,6 +303,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             }
         }
         if msg is .Decide { approve } { decide(mut s, approve) }
+        if msg is .PauseReview { event } { pause_action(mut s, event) }
         return
     }
     match move msg {
@@ -288,10 +313,16 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Question { text } => s.question = move text
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
-        .Decide { .. } => {}
+        .Decide { .. } | .PauseReview { .. } => {}
+        .FindPauses => find_pauses(mut s, .None)
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)
         .Position { index, frame } => position(mut s, index, frame)
+        .ToggleClip { index } => toggle_clip(mut s, index)
+        .ClearSelection { frame } => {
+            s.selection.clear()
+            if frame >= 0 { s.playback = .Paused; seek(mut s, frame) }
+        }
         .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
         .Dismiss => s.popup = .Closed
         .Choose { row } => choose(mut s, row)
@@ -329,7 +360,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .ResetSearch => { s.query = ""; s.filter = ""; s.picked = .None }
         .TrackSound { lane } => toggle_lane(mut s, lane)
         .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
-        .Pick { index } => { s.picked = .Some(index); s.selected = s.project.cut.clips.len() }
+        .Pick { index } => { s.picked = .Some(index); s.selection.clear() }
         .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
@@ -363,7 +394,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if index >= s.project.cut.clips.len() { return }
             s.playback = .Paused
             s.frame = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
-            s.selected = index
+            s.selection = [s.project.cut.clips[index].id.clone()]
         }
         .Undo => {
             let cut = s.past.pop() ?? return
@@ -391,7 +422,7 @@ pub fn act(mut s: Editor, move msg: Action) {
 test "native workflow rejects invalid cuts and restores history without reusing ids" {
     let clip = clawcut.Clip { id: "native-1-a", card: .Some("Test"), frames: 90, fade: .Bool { value: false } }
     let cut = clawcut.Cut { clips: [move clip], notes: [], markers: [], cards: .None, portrait: false }
-    let s = Editor { selected: 0, project: Project { name: "Test", assets: [], cut: move cut, defaults: .Null } }
+    let s = Editor { selection: ["native-1-a"], project: Project { name: "Test", assets: [], cut: move cut, defaults: .Null } }
     act(mut s, .Edit { op: "split" })
     assert s.rev == 1 && s.past.is_empty()
     act(mut s, .Seek { frame: 42 })

@@ -17,13 +17,21 @@ priv struct Question {
     frame: i64
     @std.Json(omit_empty)
     selected: Option<str>
+    batch: Vec<str>
     project: Document
+}
+
+@derive(std.Json)
+priv struct AgentScan {
+    clipIds: Vec<str>
+    includeEdges: bool
 }
 
 @derive(std.Json)
 priv struct Answer {
     answer: str
     edits: Vec<std.json.Value>
+    pauseScan: Option<AgentScan>
 }
 
 pub fn ask(mut s: Editor) {
@@ -58,9 +66,14 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
     if !s.messages.is_empty() && s.question.trim() == s.messages[0] { s.question = "" }
     s.messages.push(response.answer.clone())
     s.status = "OpenClaw replied"
-    if response.edits.is_empty() { return }
-    if !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
+    if response.edits.is_empty() && response.pauseScan.is_none() { return }
+    if !(s.work is .Idle) || !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
         s.status = "Finish the current action and ask for the edits again."
+        return
+    }
+    if response.pauseScan is .Some(scan) {
+        if scan.clipIds.is_empty() || scan.clipIds.len() > 500 || !response.edits.is_empty() { return }
+        find_pauses(mut s, .Some(scan.clone()))
         return
     }
     let value = "{\"revision\":\"$revision\",\"edits\":${std.json.encode(response.edits)}}"
@@ -96,10 +109,7 @@ pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: std.sys.Pip
         .Queued { id, revision } => {
             s.chat = .Idle
             if revision != s.rev { s.status = "The cut changed. Ask again."; return }
-            let selected: Option<str> = if s.selected < s.project.cut.clips.len() {
-                .Some(s.project.cut.clips[s.selected].id.clone())
-            } else { .None }
-            let request = Question { revision, frame: s.frame, selected,
+            let request = Question { revision, frame: s.frame, selected: selected_id(s), batch: s.selection.clone(),
                 question: s.question.trim().clone(), project: snapshot_document(s, doc) }
             if !write("$session/ask-$id", std.json.encode(request)) || !signal(mut host, "ask $id") {
                 s.status = "OpenClaw host unavailable. Check the desktop model build."
