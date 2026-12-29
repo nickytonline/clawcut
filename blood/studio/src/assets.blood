@@ -13,7 +13,7 @@ pub fn title_at(s: Editor, index: u64) -> Option<clawcut.Card> {
 
 pub fn available(s: Editor, index: u64) -> bool {
     if index >= CARD_BASE { return title_at(s, index).is_some() }
-    index < s.project.assets.len() && !s.removed.contains(index)
+    index < s.project.assets.len() && !s.removed.contains(index) && !s.timeline_only.contains(index)
 }
 
 pub fn place(mut s: Editor, index: u64, frame: i64, lane: str) {

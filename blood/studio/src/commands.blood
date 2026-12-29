@@ -2,7 +2,7 @@ namespace studio
 
 pub fn prompt(mut s: Editor, task: Task, target: Target) {
     if s.storage != .Idle { return }
-    if task == .Move && !s.library_enabled { s.status = "Choose a folder with --global-assets"; return }
+    if task == .Move && !s.library_enabled { s.status = "Global assets folder unavailable"; return }
     s.draft = ""
     match target {
         .Asset { index, shared } => {
@@ -21,7 +21,7 @@ pub fn prompt(mut s: Editor, task: Task, target: Target) {
             if index >= s.project.cut.clips.len() { return }
             s.draft = s.project.cut.clips[index].card.clone() ?? return
         }
-        .All => { if s.project.assets.len() == s.removed.len() && (s.project.cut.cards ?? []).is_empty() { return } }
+        .All => { if s.project.assets.len() == s.removed.len()+s.timeline_only.len() && (s.project.cut.cards ?? []).is_empty() { return } }
         .Lane | .MediaTypes => return
     }
     s.playback = .Paused
@@ -29,8 +29,9 @@ pub fn prompt(mut s: Editor, task: Task, target: Target) {
 }
 
 pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
+    let global = target is .Asset { shared: true, .. }
     let title = match task {
-        .Rename => "Rename asset", .Retitle => "Edit card", .Move => "Move asset",
+        .Rename => "Rename asset", .Retitle => "Edit card", .Move => if global { "Move to project?" } else { "Move to Global assets?" },
         .Delete => if target == .All { "Delete all assets?" } else { "Delete asset?" },
         .Extract => "Extract audio",
     }
@@ -46,8 +47,13 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
                 label(mut v, s, "Enter 1 to 160 bytes of text.", 12.0, 0, DIM)
             } else {
                 if target != .All { label(mut v, s, s.draft) }
-                let global = target is .Asset { shared: true, .. }
-                if global {
+                if task == .Move && !global {
+                    label(mut v, s, "Use this asset in any project on this device.")
+                    label(mut v, s, "Existing clips will keep playing from this project.")
+                } else if task == .Move {
+                    label(mut v, s, "Save a project copy and remove the global entry.")
+                    label(mut v, s, "Undo won’t restore the global copy.")
+                } else if global {
                     label(mut v, s, "Remove this entry from Global assets.")
                     label(mut v, s, "Existing project copies stay in place.")
                 } else {
@@ -57,8 +63,8 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
             }
             v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                 button(mut v, s, "cancel", "Cancel", "", .Dismiss, 86.0, 32.0, "Cancel", WHITE, LINE)
-                let verb = if editing { "Save" } else if task == .Move { "Move" } else { "Delete" }
-                button(mut v, s, "confirm", verb, "", .Confirm, 86.0, 32.0, verb, CONTROL, OUTLINE)
+                let verb = if editing { "Save" } else if task == .Move { if global { "Save and move" } else { "Move to Global assets" } } else { "Delete" }
+                button(mut v, s, "confirm", verb, "", .Confirm, if task == .Move { 177.0 } else { 86.0 }, 32.0, verb, CONTROL, OUTLINE)
             }
         }
     }
@@ -70,7 +76,7 @@ pub fn remove_assets(mut s: Editor, target: Target) {
     let gone = Vec.new<str>()
     let removed = s.removed.clone()
     for i in 0..s.project.assets.len() {
-        if removed.contains(i) { continue }
+        if !available(s, i) { continue }
         if target != .All && target != (Target.Asset { index: i, shared: false }) { continue }
         removed.push(i)
         gone.push(s.project.assets[i].id.clone())

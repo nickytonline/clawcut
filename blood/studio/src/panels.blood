@@ -88,7 +88,7 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
     let query = std.text.lower(s.query)
     let items_source = if shared { s.shared } else { s.project.assets }
     for i in 0..items_source.len() {
-        if shared && s.retired.contains(i) || !shared && s.removed.contains(i) { continue }
+        if shared && s.retired.contains(i) || !shared && !available(s, i) { continue }
         let a = items_source[i]
         if !s.filter.is_empty() && s.filter != a.kind { continue }
         if !query.is_empty() && !std.text.lower(a.name ?? a.id).contains(query) { continue }
@@ -122,8 +122,8 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
     }
     v.scroll("grid", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 0.0), gap: 16.0 }) { mut v =>
         if shared && !s.library_enabled {
-            label(mut v, s, "Choose a shared library at launch", 12.0, 1)
-            label(mut v, s, "--global-assets <folder>", 12.0, 4, DIM)
+            label(mut v, s, "Global assets folder unavailable", 12.0, 1)
+            label(mut v, s, "Check folder access and reopen Clawcut.", 12.0, 0, DIM)
         } else if items.is_empty() {
             if !shared && query.is_empty() && s.filter.is_empty() {
                 button(mut v, s, "import", "Add media", "Plus", .Import, 245.0, 60.0, "Add recordings, audio or images", CONTROL)
@@ -176,6 +176,11 @@ pub fn library(mut v: ui.View<Action>, s: Editor) {
                 }
             }
         }
+        if s.status != "Project opened" {
+            v.row("status", ui.Box { h: fixed(29.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                label(mut v, s, s.status, 12.0, 0, DIM)
+            }
+        }
         line(mut v, s, "foot-line")
         v.col("foot", ui.Box { h: fixed(84.0), justify: .Center, align: .Center, gap: 3.0 }) { mut v =>
             v.row("new", ui.Box { justify: .Center, gap: 16.0 }) { mut v =>
@@ -216,7 +221,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
         .Summary => {
             label(mut v, s, "Cut summary", 16.0, 2)
             label(mut v, s, "${s.project.cut.clips.len()} clips   ·   ${duration(s)} frames   ·   30 fps")
-            label(mut v, s, "${s.project.assets.len()-s.removed.len()} assets   ·   ${s.project.cut.notes.len()} notes")
+            label(mut v, s, "${s.project.assets.len()-s.removed.len()-s.timeline_only.len()} assets   ·   ${s.project.cut.notes.len()} notes")
             label(mut v, s, "Duration   ${timecode(duration(s))}", 13.0, 4)
         }
         .Clip => {
@@ -314,7 +319,6 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
                 label(mut v, s, "MCP activity", 12.0, 2, 0x006a4f)
                 label(mut v, s, s.activity, 13.0)
             }
-            if s.status != "Project opened" { label(mut v, s, s.status, 12.0, 0, DIM) }
         }
         if s.panel == .Chat { chat_box(mut v, s); return }
         v.col("composer", ui.Box { h: fixed(197.0), pad: ui.Insets.all(12.0) }) { mut v =>

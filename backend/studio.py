@@ -237,19 +237,17 @@ def transfer(root, shared, assets, library, pending, job):
         pending.appendleft((root, len(assets), asset))
         assets.append(asset)
         return asset
-    if shared is None:
-        raise ValueError("Choose a global library")
+    if shared is None or shared.resolve(strict=True) != shared:
+        raise ValueError("Global assets folder unavailable")
     if global_source and op in ("delete", "rename"):
         return update_entry(shared, library[idx], name if op == "rename" else None)
-    if op not in ("move", "copy"):
+    if op not in ("move", "copy") or (op == "move" and global_source):
         raise ValueError("Unknown transfer")
     src, dest = (shared, root) if global_source else (root, shared)
     source, receiving = (library[idx], assets) if global_source else (assets[idx], library)
     if len(receiving) >= 500:
         raise ValueError("Asset limit reached")
     asset = import_file(dest, media.source(src, source["path"]), name, library=not global_source)
-    if op == "move" and global_source:
-        update_entry(shared, source)
     pending.appendleft((dest, ("" if global_source else "g")+str(len(receiving)), asset))
     receiving.append(asset)
     return asset
@@ -349,7 +347,10 @@ def window(project, session, connect, capture, shared, imports, model, direct):
         raise ValueError("Project asset limit reached")
     for file in imports:
         original["assets"].append(import_file(root, file, file.name))
-    library = list(global_assets(shared))[:500]
+    try:
+        library = list(global_assets(shared))[:500]
+    except OSError:
+        shared, library = None, []
     (session/"global.json").write_text(json.dumps(library), encoding="utf8")
     if shared:
         (session/"library").touch()
@@ -450,7 +451,7 @@ def window(project, session, connect, capture, shared, imports, model, direct):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project", type=Path)
-    parser.add_argument("--global-assets", type=Path, help="Opt into an existing shared library")
+    parser.add_argument("--global-assets", type=Path, help="Override the shared library for this session")
     parser.add_argument("--new", action="store_true", help="Create a new empty project folder")
     parser.add_argument("--import", dest="imports", action="append", default=[], type=Path)
     parser.add_argument("--direct", action="store_true", help="Allow direct MCP commands for this window")
@@ -465,7 +466,11 @@ def main():
     if args.capture:
         args.capture.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="clawcut-studio-") as tmp:
-        shared = args.global_assets.resolve(strict=True) if args.global_assets else None
+        try:
+            shared = studio_files.global_directory(args.global_assets)
+        except (OSError, ValueError):
+            # An offline shared drive should never prevent local editing.
+            shared = None
         return launch(args.project.resolve(strict=True), Path(tmp), args.connect, args.capture, shared, args.imports, args.openclaw, args.direct)
 
 

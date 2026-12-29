@@ -192,12 +192,18 @@ def main():
         root = Path(tmp)/"demo"
         sample(root)
         original = (root/"project.json").read_bytes()
+        config = root.parent/"config"
+        config.mkdir()
+        library = root.parent/"Shared"
+        library.mkdir()
+        (config/"settings.json").write_text(json.dumps({"globalAssetsDirectory": str(library.resolve())}))
         with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", "--direct"],
                               text=True, stdout=subprocess.PIPE,
-                              env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(root.parent/"config"))) as window:
+                              env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))) as window:
             command = json.loads(window.stdout.readline().removeprefix("MCP command "))
             session = Path(command[-1])
             try:
+                assert (session/"library").is_file()
                 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True) as client:
                     check(client, session, command, root)

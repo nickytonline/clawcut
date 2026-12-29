@@ -114,6 +114,7 @@ pub fn name(p: Project, clip: clawcut.Clip) -> str {
 priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
     v.row("toolbar", ui.Box { h: fixed(63.0), style: paint(mut v, s, TOOLBAR), align: .Center,
         pad: ui.Insets.xy(15.0, 0.0), gap: 5.0 }) { mut v =>
+        if std.os.target() == .MacOs { gap(mut v, "window-buttons", 62.0) }
         icon(mut v, s, "Claw", 31.0)
         label(mut v, s, "Clawcut", 18.0, 3)
         gap(mut v, "a", 8.0)

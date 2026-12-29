@@ -103,8 +103,22 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
         }
         .Pending { task, target, revision } => {
             if move take("$session/transfer-result") is .Some(raw) {
+                let previous = s.project.assets.len()
                 finish_request(mut s, mut doc, task, target, revision, raw)
                 s.storage = .Idle
+                if task == .Move && target is .Asset { shared: true, .. } && previous < s.project.assets.len() {
+                    if s.rev != revision+1 {
+                        s.status = "Project changed • kept both copies"
+                        return
+                    }
+                    let saved = save_copy(root, snapshot_document(s, doc))
+                    if !saved.starts_with("Saved ") {
+                        s.status = "Save failed • global asset retained"
+                        return
+                    }
+                    s.saved = s.rev
+                    s.storage = .Request { task: .Delete, target, revision: s.rev }
+                }
             }
         }
         .Rendering => {
@@ -132,6 +146,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     let .Some(project) = project(doc) else { return 4 }
     let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
     let s = Editor { project: move project, connected: mcp }
+    restore_library(mut s, doc)
     s.os_dark = (std.sys.Env.var("CLAWCUT_OS_DARK") ?? "") == "1"
     s.theme = std.sys.Env.var("CLAWCUT_THEME") ?? "light"
     s.resolution = std.sys.Env.var("CLAWCUT_RESOLUTION") ?? "4K"
@@ -455,4 +470,58 @@ test "drag anywhere on the ruler, snap within six points, clamp outside and pres
     let stopped = s.frame
     scene.input_with(mut s, .Move { x: 705.0, y: 665.0 }, screen, handle)
     assert s.frame == stopped && s.rev == 4 && duration(s) == 360
+}
+
+test "the thumbnail moves used media without removing clips or asking the agent" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"a","kind":"video","name":"Overview","frames":120,"audio":false,"path":"media/a.mp4"}],"clips":[{"id":"shot","asset":"a","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, library_enabled: true }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 28.0, 183.0)
+    assert s.popup is .Confirm { task: .Move, .. }
+    act(mut s, .Dismiss)
+    assert s.storage == .Idle && available(s, 0)
+    click(mut scene, mut s, 28.0, 183.0)
+    act(mut s, .Confirm)
+    let .Request { task, target, revision } = s.storage else { assert false; return }
+    let raw = r#"{"id":"new","kind":"video","name":"Overview","frames":120,"audio":false}"#
+    finish_request(mut s, mut doc, task, target, revision, raw)
+    s.storage = .Idle
+    assert s.tab == .Global && s.picked == .Some(0) && s.shared.len() == 1
+    assert duration(s) == 120 && !available(s, 0) && visible_assets(s).len() == 1
+    let saved = snapshot_document(s, doc)
+    assert prop(saved.assets[0], "timelineOnly").as_bool() ?? false
+    assert value(saved.assets[0], "path") == "media/a.mp4"
+    let .Some(reopened) = project(saved) else { assert false; return }
+    let other = Editor { project: move reopened }
+    restore_library(mut other, saved)
+    assert !available(other, 0) && duration(other) == 120
+    act(mut s, .Undo)
+    assert available(s, 0) && s.shared.len() == 1 && duration(s) == 120
+    assert prop(snapshot_document(s, doc).assets[0], "timelineOnly").is_null()
+    act(mut s, .Redo)
+    assert !available(s, 0) && duration(s) == 120
+    s.project.cut.clips.clear()
+    assert snapshot_document(s, doc).assets.is_empty()
+}
+
+test "copy and late moves leave the local project alone" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let raw = r#"{"id":"new","kind":"video","name":"Overview","frames":120,"audio":true}"#
+    let target = Target.Asset { index: 0, shared: false }
+    act(mut s, .Prompt { task: .Move, target })
+    assert s.popup is .Closed && s.status == "Global assets folder unavailable"
+    s.library_enabled = true
+    finish_transfer(mut s, mut doc, true, raw)
+    assert available(s, 0) && s.past.is_empty() && s.tab == .Global
+    finish_request(mut s, mut doc, .Move, target, 0, raw)
+    assert available(s, 0) && s.past.is_empty() && duration(s) == 120
+    let back = Target.Asset { index: 0, shared: true }
+    assert value(json(request(s, .Move, back)), "op") == "copy"
+    finish_request(mut s, mut doc, .Move, back, 1, raw)
+    assert s.retired.is_empty() && s.tab == .Assets
 }

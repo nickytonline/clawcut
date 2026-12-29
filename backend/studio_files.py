@@ -5,10 +5,58 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 from uuid import uuid4
 
 from . import media
+
+
+def documents():
+    if sys.platform == "win32":
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        # CSIDL_PERSONAL follows a redirected Documents folder.
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
+            return Path(buf.value)
+    elif sys.platform.startswith("linux") and shutil.which("xdg-user-dir"):
+        try:
+            output = subprocess.check_output(["xdg-user-dir", "DOCUMENTS"], text=True, timeout=2)
+            if Path(output.strip()).is_absolute():
+                return Path(output.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return Path.home()/"Documents"
+
+
+def settings_directory():
+    if "CLAWCUT_STUDIO_HOME" in os.environ:
+        return Path(os.environ["CLAWCUT_STUDIO_HOME"])
+    if sys.platform == "darwin":
+        return Path.home()/"Library"/"Application Support"/"Clawcut"
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home()/"AppData"/"Roaming"))/"Clawcut"
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config"))/"Clawcut"
+
+
+def global_directory(override=None):
+    """Reuse the desktop choice. Only the default library is created implicitly."""
+    path = override
+    if path is None:
+        try:
+            settings = json.loads((settings_directory()/"settings.json").read_bytes())
+            chosen = settings.get("globalAssetsDirectory") if isinstance(settings, dict) else None
+            if isinstance(chosen, str) and Path(chosen).is_absolute():
+                path = Path(chosen)
+        except (FileNotFoundError, ValueError):
+            pass
+    if path is None:
+        path = documents()/"Clawcut"/"global-assets"
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("Global assets folder unavailable")
+    return path.resolve(strict=True)
 
 
 def folder(name, create):

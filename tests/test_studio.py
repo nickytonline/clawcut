@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -87,6 +88,24 @@ class TestStudio(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio.open_project(self.project)
 
+    def test_global_library_follows_documents_settings_and_session_override(self):
+        files = studio.studio_files
+        docs = self.base/"Documents"
+        default = docs/"Clawcut"/"global-assets"
+        settings = self.base/"settings.json"
+        with patch.object(files, "documents", return_value=docs), \
+             patch.object(files, "settings_directory", return_value=self.base):
+            self.assertEqual(files.global_directory(), default)
+            self.assertTrue(default.is_dir())
+            settings.write_text(json.dumps({"globalAssetsDirectory": str(self.library)}))
+            self.assertEqual(files.global_directory(), self.library)
+            self.assertEqual(files.global_directory(default), default)
+            offline = self.base/"offline"
+            settings.write_text(json.dumps({"globalAssetsDirectory": str(offline)}))
+            with self.assertRaises(ValueError):
+                files.global_directory()
+            self.assertFalse(offline.exists())
+
     def test_library_rename_move_and_delete_preserve_original_files(self):
         from collections import deque
         project = [studio.import_file(self.project, self.source, "Original")]
@@ -97,7 +116,11 @@ class TestStudio(unittest.TestCase):
         item = submit("move", "Shared", False)
         submit("rename", "Renamed")
         self.assertEqual(list(studio.global_assets(self.library))[0]["name"], "Renamed")
-        copy = submit("move", "Renamed")
+        with self.assertRaises(ValueError):
+            submit("move", "Renamed")
+        copy = submit("copy", "Renamed")
+        self.assertEqual(len(list(studio.global_assets(self.library))), 1)
+        submit("delete", "")
         self.assertEqual(list(studio.global_assets(self.library)), [])
         self.assertEqual(len(project), 2)
         self.assertEqual(copy["name"], "Renamed")

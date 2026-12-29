@@ -61,6 +61,10 @@ pub fn finish_transfer(mut s: Editor, mut doc: Document, promote: bool, raw: str
     if promote {
         s.shared.push(move a)
         s.status = "Copied to Global assets"
+        s.tab = .Global
+        s.picked = .Some(s.shared.len()-1)
+        s.filter = ""
+        s.query = ""
     } else {
         doc.assets.push(move metadata)
         s.project.assets.push(move a)
@@ -73,10 +77,26 @@ pub fn finish_transfer(mut s: Editor, mut doc: Document, promote: bool, raw: str
     }
 }
 
+// A move hides the project entry but keeps referenced media portable.
+priv fn restore_library(mut s: Editor, doc: Document) {
+    for i in 0..doc.assets.len() {
+        if prop(doc.assets[i], "timelineOnly").as_bool() ?? false { s.timeline_only.push(i) }
+    }
+}
+
+priv fn retained(s: Editor, index: u64) -> bool {
+    if s.removed.contains(index) { return false }
+    if !s.timeline_only.contains(index) { return true }
+    for clip in s.project.cut.clips {
+        if (clip.asset ?? "") == s.project.assets[index].id { return true }
+    }
+    false
+}
+
 pub fn visible_assets(s: Editor) -> Vec<clawcut.Source> {
     let result = Vec.new<clawcut.Source>()
     for i in 0..s.project.assets.len() {
-        if !s.removed.contains(i) { result.push(s.project.assets[i].clone()) }
+        if retained(s, i) { result.push(s.project.assets[i].clone()) }
     }
     move result
 }
@@ -86,16 +106,11 @@ pub fn snapshot_document(s: Editor, original: Document) -> Document {
     current.cut = s.project.cut.clone()
     current.assets.clear()
     for i in 0..original.assets.len() {
-        if s.removed.contains(i) { continue }
+        if !retained(s, i) { continue }
         let asset = original.assets[i].clone()
-        if s.project.assets[i].name is .Some(title) {
-            if move asset is .Object { keys, values } {
-                for j in 0..keys.len() {
-                    if keys[j] == "name" { values[j] = .Str { value: title.clone() } }
-                }
-                current.assets.push(.Object { keys: move keys, values: move values })
-            }
-        } else { current.assets.push(move asset) }
+        if s.project.assets[i].name is .Some(title) { put(mut asset, "name", string(title)) }
+        if s.timeline_only.contains(i) { put(mut asset, "timelineOnly", .Bool { value: true }) }
+        current.assets.push(move asset)
     }
     move current
 }
@@ -115,7 +130,9 @@ pub fn request(s: Editor, task: Task, target: Target) -> str {
         return std.json.encode(LibraryJob { op: "extract", shared: false, index: source, name: s.project.assets[source].name.clone() ?? "Clip" })
     }
     if target is .Asset { index, shared } {
-        let op = match task { .Rename => "rename", .Move => "move", _ => "delete" }
+        // Moving into the project starts with a copy. Only a successful
+        // save can enqueue a separate deletion of the global entry.
+        let op = match task { .Rename => "rename", .Move => if shared { "copy" } else { "move" }, _ => "delete" }
         return std.json.encode(LibraryJob { op, shared, index, name: s.draft.trim().clone() })
     }
     ""
@@ -143,11 +160,16 @@ pub fn finish_request(mut s: Editor, mut doc: Document, task: Task, target: Targ
             if task == .Rename {
                 s.shared[index].name = source.name.clone()
                 s.status = "Renamed global asset"
-            } else {
+            } else if task == .Delete {
                 s.retired.push(index)
-                if task == .Delete { s.status = "Removed global asset"; s.picked = .None }
+                s.status = "Removed global asset"
+                if s.tab == .Global { s.picked = .None }
             }
-        } else if s.rev == rev { remove_assets(mut s, target) }
-        else { s.status = "Project changed • copied to Global assets" }
+        } else if s.rev == rev && available(s, index) {
+            remember(mut s)
+            s.timeline_only.push(index)
+            let cut = s.project.cut.clone()
+            changed(mut s, move cut, "Moved to Global assets")
+        } else { s.status = "Project changed • copied to Global assets" }
     }
 }
