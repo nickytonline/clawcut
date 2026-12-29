@@ -115,6 +115,16 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
     }
 }
 
+priv fn next_cut(s: Editor) -> i64 {
+    let at = 0i64
+    for clip in s.project.cut.clips {
+        if clip.track != "video" { continue }
+        at += clip.frames
+        if at > s.frame { return at }
+    }
+    duration(s)
+}
+
 priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, ui.WindowHost } {
     let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
     let .Some(doc) = document(info) else { return 3 }
@@ -147,12 +157,17 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     let requested = ""
     let shown = ""
     let tick = std.time.Timer.start()
+    let clock = Transport {}
+    let ahead = ""
+    let next_request = 0u64
     let record = std.time.Timer.start()
     while r.next(mut s, shell, draw, update) {
         if mcp { poll(mut s, session) }
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
         storage(mut s, mut doc, root, session)
+        let now = tick.elapsed_ms()
+        transport(mut s, mut clock, session, now)
         let key = "${s.rev}-${s.frame}"
         if key != shown {
             let file = "$session/$key.rgba"
@@ -165,22 +180,35 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
                     }
                     s.image = image
                     shown = key.clone()
-                    tick = std.time.Timer.start()
+                    requested = ""
                 }
-            } else if key != requested {
-                requested = key.clone()
-                let _ = submit(s, session, "frame", s.frame)
+            } else if key != requested && (s.playback != .Playing || now >= next_request) {
+                if submit(s, session, "frame", s.frame) {
+                    requested = key.clone()
+                    next_request = now+100
+                }
             }
-        } else if s.playback == .Playing && tick.elapsed_ms() >= 32 {
-            let next = s.frame + 1
-            if next >= duration(s) { s.playback = .Paused }
-            else { seek(mut s, next) }
         }
+        // The worker decodes twelve frames at a time, stopping at each
+        // cut. Request the next run before this one runs dry. Real seeks
+        // always take priority over speculative work.
+        if key == shown && s.playback == .Playing {
+            let start = (s.frame/12)*12
+            let target = std.num.min(start+12, next_cut(s))
+            let future = "${s.rev}-$target"
+            if target < duration(s) && s.frame+8 >= target && future != ahead &&
+                !(std.sys.Fs.exists("$session/$future.rgba") ?? true) {
+                if submit(s, session, "frame", target) { ahead = move future }
+            }
+        } else if s.playback != .Playing { ahead = "" }
         if move take("$session/error") is .Some(error) {
+            // A failed frame stays failed until the next seek or edit.
+            // Polling it again on every redraw would saturate the worker.
+            requested = key.clone()
             s.status = move error
             s.playback = .Paused
         }
-        let view = "$key/$shown/${s.status}/${s.activity}/${s.selected}/${s.input}/${s.playback == .Playing}"
+        let view = "$key/$shown/${s.status}/${s.activity}/${s.selected}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()
             last = move view
@@ -265,7 +293,7 @@ test "right-click targets the asset and clip under the pointer without firing le
         click(mut scene, mut s, 117.0, 232.0)
         assert s.popup is .Closed
         assert s.rev == 2 && duration(s) == 120
-        right_click(mut sh, mut scene, mut s, 584, 730)
+        right_click(mut sh, mut scene, mut s, 495, 730)
         assert s.popup is .Menu { target: .Clip { index: 0 }, .. }
         assert s.frame == 60
         click(mut scene, mut s, 661.0, 797.0)
@@ -328,4 +356,70 @@ test "keyboard menu, escape and disabled rows leave the current revision untouch
     assert duration(s) == 240 && state(s).contains("Renamed")
     act(mut s, .Redo)
     assert duration(s) == 0 && visible_assets(s).is_empty()
+}
+
+test "filter menu, timeline zoom and track volume respond to real control coordinates" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Demo\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 174.0, 138.0)
+    assert s.popup is .Menu { target: .MediaTypes, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 108.0, 278.0)
+    assert s.filter == "image" && s.popup is .Closed
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 60.0, y: 201.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 380.0, y: 728.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 380.0, y: 728.0 }, screen, handle)
+    assert duration(s) == 120
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 123.0, 731.0)
+    assert s.project.cut.clips[0].muted && s.rev == 3
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 863.0, y: 626.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 943.0, y: 626.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 943.0, y: 626.0 }, screen, handle)
+    assert s.zoom_quarters >= 24
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1008.0, 626.0)
+    assert s.zoom_quarters == 4
+    act(mut s, .Undo)
+    assert !s.project.cut.clips[0].muted
+}
+
+test "drag anywhere on the ruler, snap within six points, clamp outside and preserve the cut" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Scrub\",\"assets\":[],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    for _ in 0..3 {
+        let .Some(e) = operation("card") else { assert false; return }
+        e.text = .Some("Title")
+        e.frames = .Some(120)
+        assert apply(mut s, move e).is_empty()
+    }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 146.0, y: 660.0 }, screen, handle)
+    assert s.frame == 0
+    scene.input_with(mut s, .Move { x: 583.5, y: 694.0 }, screen, handle)
+    assert s.frame == 180
+    scene.input_with(mut s, .Move { x: 441.0, y: 672.0 }, screen, handle)
+    assert s.frame == 120
+    scene.input_with(mut s, .Up { x: 1120.0, y: 672.0 }, screen, handle)
+    assert s.frame == 359
+    act(mut s, .Snap)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 441.0, 671.0)
+    assert s.frame == 122
+    scene.input_with(mut s, .Down { x: 520.0, y: 665.0 }, screen, handle)
+    scene.input_with(mut s, .Cancel, screen, handle)
+    let stopped = s.frame
+    scene.input_with(mut s, .Move { x: 705.0, y: 665.0 }, screen, handle)
+    assert s.frame == stopped && s.rev == 4 && duration(s) == 360
 }

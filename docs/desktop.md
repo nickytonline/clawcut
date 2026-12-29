@@ -33,7 +33,9 @@ demo="$(mktemp -d)/Flight analytics"
 .venv/bin/python -m backend.studio "$demo" --connect
 ```
 
-Use a project folder containing `project.json` or the path to a saved project copy. To create an empty project, pass a new folder with `--new`. Repeat `--import FILE` to bring in local media. Save writes a new `project-<uuid>.json` beside the original. Export writes a version in `exports`. Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. The first embedded audio stream is available through Extract audio.
+Use a project folder containing `project.json` or the path to a saved project copy. To create an empty project, pass a new folder with `--new`. Repeat `--import FILE` to bring in local media. Save writes a new `project-<uuid>.json` beside the original. Export writes a version in `exports`. Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
+
+Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level, with a limit of 24 remaining audio cues per playback start. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
 
 An existing directory passed with `--global-assets DIR` enables the preview's separate shared library. Copy and move create new media files. Deletion removes the entry and leaves media on disk. Project edits support undo. Global library changes persist outside project history. Use a disposable library while testing.
 
@@ -43,7 +45,7 @@ Only use `--connect` with a trusted local client. Copy the printed command array
 
 Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a graphical session. It opens a synthetic project, connects a real stdio client and verifies editing, stale revisions, history, seeking and preview generation. For local diagnostics, `--capture NEW_DIR` records screenshots of the window. Only capture disposable projects for publication.
 
-The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, audio monitoring, complete desktop shortcuts, packaging and host coverage still need work. The Python worker handles imports, thumbnails, frame preparation and FFmpeg export. Keep using the packaged editor for production projects.
+The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. The Python worker handles imports, thumbnails, frame preparation and FFmpeg export. Keep using the packaged editor for production projects.
 
 ## Ubuntu sandbox
 

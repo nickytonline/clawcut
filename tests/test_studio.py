@@ -108,3 +108,32 @@ class TestStudio(unittest.TestCase):
         selected = json.loads(choose(str(self.source)))
         self.assertEqual(assets, [selected])
         self.assertEqual(pending.pop(), (self.project, 0, selected))
+
+    def test_monitor_boundaries_use_project_samples_and_music_gain(self):
+        from array import array
+        import io
+        import subprocess
+        import wave
+        from backend import studio_audio
+        path = self.base/"level.wav"
+        with wave.open(str(path), "wb") as signal:
+            signal.setnchannels(2)
+            signal.setsampwidth(2)
+            signal.setframerate(48000)
+            signal.writeframes(b"\x00\x00"*3200+b"\x10\x27"*6400)
+        assets = [studio.import_file(self.project, path, "Level")]
+        cue = dict(index=0, shared=False, offset=1, frames=2, delay=1, music=True)
+        args = studio_audio.decoder(self.project, None, assets, [], [cue])
+        raw = subprocess.check_output(args)
+        with wave.open(io.BytesIO(raw)) as audio:
+            self.assertEqual(audio.getframerate(), 48000)
+            pcm = array("h", audio.readframes(4801))
+        self.assertEqual(len(pcm), 9600)
+        self.assertEqual(max(pcm[:3200]), 0)
+        self.assertAlmostEqual(pcm[3200], 1800, delta=2)
+        with self.assertRaises(ValueError):
+            studio_audio.decoder(self.project, None, assets, [], [dict(cue, index=-1)])
+        with self.assertRaises(ValueError):
+            studio_audio.decoder(self.project, None, assets, [], [dict(cue, frames=3)])
+        with self.assertRaises(ValueError):
+            studio_audio.decoder(self.project, None, assets, [], [cue]*25)

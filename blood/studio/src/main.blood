@@ -9,7 +9,12 @@ pub struct Project {
 }
 
 @derive(Copy, Eq)
-pub enum Playback { Paused, Playing }
+pub enum Playback {
+    Paused
+    Playing
+    Listening { index: u64, shared: bool }
+    Held { index: u64, shared: bool }
+}
 
 @derive(Copy, Eq)
 pub enum Storage {
@@ -47,7 +52,10 @@ pub enum Action {
     Panel { panel: Panel }
     Library { tab: Library }
     Search { value: str }
-    Filter
+    Filter { kind: str }
+    ResetSearch
+    TrackSound { lane: str }
+    SetZoom { quarters: i64 }
     Transfer { promote: bool, index: u64 }
     Pick { index: u64 }
     Zoom { delta: i64 }
@@ -63,6 +71,8 @@ pub enum Action {
     Input { value: str }
     Edit { op: str }
     Toggle
+    Monitor
+    Listen { index: u64, shared: bool }
     Undo
     Redo
     Save
@@ -81,6 +91,8 @@ pub struct Editor {
     frame: i64 = 0
     selected: u64 = 500
     playback: Playback = .Paused
+    quiet: bool = false
+    listen_frame: i64 = 0
     storage: Storage = .Idle
     input: str = ""
     status: str = "Project opened"
@@ -96,7 +108,7 @@ pub struct Editor {
     query: str = ""
     filter: str = ""
     picked: Option<u64> = .None
-    zoom: i64 = 1
+    zoom_quarters: i64 = 4
     left: bool = true
     right: bool = true
     full: bool = false
@@ -243,7 +255,13 @@ pub fn act(mut s: Editor, move msg: Action) {
         }
         .Extract => extract(mut s)
         .Panel { panel } => { s.right = true; s.panel = panel }
-        .Library { tab } => { s.tab = tab; s.picked = .None; s.query = ""; s.filter = "" }
+        .Library { tab } => {
+            if s.playback != .Playing { s.playback = .Paused }
+            s.tab = tab
+            s.picked = .None
+            s.query = ""
+            s.filter = ""
+        }
         .Transfer { promote, index } => {
             if !s.library_enabled { s.status = "Choose a folder with --global-assets"; return }
             let count = if promote { s.project.assets.len() } else { s.shared.len() }
@@ -253,12 +271,12 @@ pub fn act(mut s: Editor, move msg: Action) {
             }
         }
         .Search { value } => { s.query = move value; s.picked = .None }
-        .Filter => {
-            s.filter = match s.filter { "" => "video", "video" => "image", "image" => "audio", "audio" => if s.tab == .Global { "" } else { "card" }, _ => "" }
-            s.picked = .None
-        }
+        .Filter { kind } => { s.filter = move kind; s.picked = .None; s.popup = .Closed }
+        .ResetSearch => { s.query = ""; s.filter = ""; s.picked = .None }
+        .TrackSound { lane } => toggle_lane(mut s, lane)
+        .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
         .Pick { index } => { s.picked = .Some(index); s.selected = s.project.cut.clips.len() }
-        .Zoom { delta } => s.zoom = std.num.clamp(s.zoom+delta, 1, 6)
+        .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap
@@ -275,8 +293,14 @@ pub fn act(mut s: Editor, move msg: Action) {
             s.playback = .Paused
             seek(mut s, at)
         }
+        .Monitor => s.quiet = !s.quiet
+        .Listen { index, shared } => listen(mut s, index, shared)
         .Toggle => {
-            s.playback = if s.playback == .Paused && duration(s) > 0 { .Playing } else { .Paused }
+            let total = duration(s)
+            if s.playback != .Playing && total > 0 {
+                if s.frame >= total-1 { seek(mut s, 0) }
+                s.playback = .Playing
+            } else { s.playback = .Paused }
         }
         .Input { value } => s.input = move value
         .Seek { frame } => { s.playback = .Paused; seek(mut s, frame) }

@@ -22,7 +22,7 @@ pub fn prompt(mut s: Editor, task: Task, target: Target) {
             s.draft = s.project.cut.clips[index].card.clone() ?? return
         }
         .All => { if s.project.assets.len() == s.removed.len() && (s.project.cut.cards ?? []).is_empty() { return } }
-        .Lane => return
+        .Lane | .MediaTypes => return
     }
     s.playback = .Paused
     s.popup = .Confirm { task, target }
@@ -179,6 +179,12 @@ test "audio actions reuse extracted media, unlink pairs, and append to separate 
     act(mut s, .Extract)
     assert s.project.cut.clips.len() == 2 && s.project.cut.clips[0].muted
     assert s.project.cut.clips[1].linkedTo.is_some() && !extractable(s, 0)
+    let linked = s.rev
+    act(mut s, .TrackSound { lane: "video" })
+    assert s.rev == linked && s.project.cut.clips[0].muted && !s.project.cut.clips[1].muted
+    act(mut s, .TrackSound { lane: "clipAudio" })
+    assert s.project.cut.clips[1].muted
+    act(mut s, .Undo)
     act(mut s, .Edit { op: "unlink" })
     assert s.project.cut.clips[1].linkedTo.is_none()
     act(mut s, .Undo)

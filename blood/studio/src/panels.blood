@@ -63,6 +63,12 @@ priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
                         button(mut v, s, "move", "Move $title to global assets", "BookPlusWhite", .Prompt { task: .Move, target }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
                     } else { v.rect("space", ui.Box { w: .Fill }) }
                 }
+                if kind == "audio" {
+                    let playing = s.playback == (Playback.Listening { index: i, shared })
+                    let verb = if playing { "Pause" } else { "Play" }
+                    button(mut v, s, "listen", "$verb $title", if playing { "PauseWhite" } else { "PlayWhite" },
+                        .Listen { index: i, shared }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
+                }
                 button(mut v, s, "delete", "Delete $title", "Trash2White", .Prompt { task: .Delete, target }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
             }
         }
@@ -103,11 +109,13 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
             icon(mut v, s, "Search", 15.0)
             field(mut v, "search", if s.filter.is_empty() { "Search" } else { s.filter.clone() }, s.query, 105.0, true)
         }
-        button(mut v, s, "filter", "Cycle media type", "Funnel", .Filter, 32.0, 32.0, "",
+        button(mut v, s, "filter", "Filter by media type", "Funnel",
+            .Context { target: .MediaTypes, x: 33.0, y: 160.0, frame: -1 }, 32.0, 32.0, "",
             if s.filter.is_empty() { CONTROL } else { SELECTED }, OUTLINE, 15.0)
         let index = s.picked ?? items_source.len()
         if shared {
-            button(mut v, s, "add", "Copy into project", "Plus", .Transfer { index, promote: false }, 62.0, 32.0, "Copy", CONTROL, OUTLINE, 15.0)
+            button(mut v, s, "add", "Copy into project", "Plus", .Transfer { index, promote: false }, 62.0, 32.0,
+                "Copy", CONTROL, OUTLINE, 15.0, items.contains(index) && s.storage == .Idle)
         } else {
             button(mut v, s, "add", "Add media", "Plus", .Import, 62.0, 32.0, "Add", CONTROL, OUTLINE, 15.0)
         }
@@ -119,7 +127,10 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
         } else if items.is_empty() {
             if !shared && query.is_empty() && s.filter.is_empty() {
                 button(mut v, s, "import", "Add media", "Plus", .Import, 245.0, 60.0, "Add recordings, audio or images", CONTROL)
-            } else { label(mut v, "No matching media", 12.0, 0, DIM) }
+            } else {
+                label(mut v, "No matching media", 12.0, 0, DIM)
+                button(mut v, s, "reset", "Show all media", "", .ResetSearch, 245.0, 32.0, "Show all media", CONTROL, LINE)
+            }
         }
         for row in 0..((items.len()+1)/2) {
             v.row_ix(row, ui.Box { gap: 9.0 }) { mut v =>

@@ -12,7 +12,7 @@ import tempfile
 import time
 from PIL import Image, ImageDraw, ImageOps
 
-from . import media
+from . import media, studio_audio
 
 BINARY = Path(__file__).resolve().parents[1] / "out" / (
     "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
@@ -298,7 +298,7 @@ def launch(project, session, connect, capture, shared=None, imports=()):
         args.append("--connect")
         print("MCP command", json.dumps([str(BINARY), "--mcp", str(session)]), flush=True)
     picker = None
-    with subprocess.Popen(args, env=env) as app:
+    with studio_audio.monitor(session, root, shared, original["assets"], library), subprocess.Popen(args, env=env) as app:
         while app.poll() is None:
             if picker is None and (session/"import").exists():
                 (session/"import").unlink()

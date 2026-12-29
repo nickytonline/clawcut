@@ -158,8 +158,8 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
             button(mut v, s, "next", "Next frame", "StepForward", .Step { frames: 1 })
             button(mut v, s, "end", "Next shot", "SkipForward", .NextShot { forward: true })
             v.row("sound", ui.Box { w: .Fill, justify: .End }) { mut v =>
-                let muted = s.selected < s.project.cut.clips.len() && s.project.cut.clips[s.selected].muted
-                button(mut v, s, "audio", "Mute or unmute clip", if muted { "VolumeX" } else { "Volume2" }, .Edit { op: "mute" })
+                button(mut v, s, "audio", if s.quiet { "Unmute preview" } else { "Mute preview" },
+                    if s.quiet { "VolumeX" } else { "Volume2" }, .Monitor)
             }
         }
     }

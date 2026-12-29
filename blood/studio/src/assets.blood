@@ -37,9 +37,9 @@ pub fn place(mut s: Editor, index: u64, frame: i64, lane: str) {
 pub fn drop_asset(s: Editor, index: u64, w: f32, h: f32, e: ui.DragEvent) -> Option<Action> {
     if e.kind == .Start { return .Some(.Pick { index }) }
     if e.kind != .End || s.full || s.tab != .Assets { return .None }
-    let width = w-160.0-if s.right { std.num.min(360.0, w*0.27) } else { 0.0 }
+    let width = w-GUTTER-END_PAD-if s.right { std.num.min(360.0, w*0.27) } else { 0.0 }
     let y = e.y - (h-212.0)
-    if e.x < 144.0 || e.x >= 144.0+width || y < 0.0 || y >= 200.0 { return .None }
+    if e.x < GUTTER || e.x >= GUTTER+width || y < 0.0 || y >= 200.0 { return .None }
     let video: f32 = 82.0
     let voice: f32 = 82.0
     let music: f32 = 141.0
@@ -49,13 +49,9 @@ pub fn drop_asset(s: Editor, index: u64, w: f32, h: f32, e: ui.DragEvent) -> Opt
     if y >= video && y < voice { return .None }
     let lane = if y < video { "video" } else if y < music { "voice" } else { "music" }
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-    let span = std.num.max(1, (plan.duration+s.zoom-1)/s.zoom)
-    let frame = (s.frame/span)*span + ((e.x-144.0)*span.to_f32()/width+0.5).to_i64()
-    if s.snap {
-        for at in plan.starts {
-            if frame >= at-3 && frame <= at+3 { frame = at; break }
-        }
-    }
+    let span = visible_span(plan.duration, s.zoom_quarters)
+    let frame = (s.frame/span)*span + ((e.x-GUTTER)*span.to_f32()/width+0.5).to_i64()
+    frame = snapped(s, plan.starts, frame, span, width)
     .Some(.Drop { index, frame, lane })
 }
 
