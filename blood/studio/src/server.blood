@@ -8,6 +8,7 @@ priv struct Connection {
     read: str = ""
     forms: Vec<Prompt> = []
     elicitation: bool = false
+    scan: Option<PendingScan> = .None
 }
 
 priv fn failure(id: str, code: i64, message: str) -> str {
@@ -94,6 +95,9 @@ priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Std
     if key.is_null() {
         if method == "notifications/cancelled" {
             let parent = prop(params, "requestId").encode()
+            if client.scan is .Some(scan) {
+                if scan.parent == parent { abandon_scan(mut client) }
+            }
             client.streams.retain { stream => stream.id != parent }
             client.forms.retain { item => item.parent != parent }
         }
@@ -162,7 +166,7 @@ priv fn emit(response: str) -> bool needs { std.sys.Stdio } {
     std.sys.Stdio.write_out_or_broken_pipe(out.view_of()) ?? false
 }
 
-pub fn serve(session: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+priv fn serve(session: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock, PipeInput } {
     if std.os.target() != .Windows {
         let info = std.os.lstat(session) ?? return 1
         let .Some(uid) = std.os.current_euid() else { return 1 }
@@ -173,5 +177,7 @@ pub fn serve(session: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio,
     }
     if !(std.sys.Fs.exists("$session/input.json") ?? false) { return 1 }
     let client = Connection { session: session.clone() }
-    pump(mut client)
+    let code = pump(mut client)
+    abandon_scan(mut client)
+    code
 }

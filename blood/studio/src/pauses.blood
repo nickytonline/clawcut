@@ -499,10 +499,43 @@ priv fn saved_time(frames: i64) -> str {
     time
 }
 
+// Only the owning connection can map a JSON-RPC request ID to the private
+// editor request. Keep the input loop free to read cancellation and ping.
+priv struct PendingScan {
+    file: str
+    parent: str
+    params: std.json.Value
+    modern: bool
+    forms: bool
+    since: u64
+}
+
+priv fn abandon_scan(mut client: Connection) needs { std.sys.Fs } {
+    let .Some(scan) = client.scan else { return }
+    let dir = client.session
+    let file = scan.file
+    let _ = write("$dir/cancel-$file", "")
+    if take("$dir/answer-$file").is_some() { let _ = take("$dir/cancel-$file") }
+    client.scan = .None
+}
+
+priv fn scan_reply(mut client: Connection) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Some(scan) = client.scan else { return "" }
+    let .Some(text) = take("${client.session}/answer-${scan.file}") else {
+        if std.sys.Clock.now()-scan.since < 1800000000000 { return "" }
+        let response = problem(scan.parent, "Pause scan timed out. Refresh state before retrying.", scan.modern)
+        abandon_scan(mut client)
+        return response
+    }
+    let pending = scan.clone()
+    client.scan = .None
+    let reply = std.json.decode<Reply>(text) ?? result("Invalid editor response", true)
+    cut_reply(mut client, pending.parent, pending.params, pending.modern, pending.forms, reply)
+}
+
 priv fn cuts(mut client: Connection, id: str, params: std.json.Value, modern: bool, call: Call,
     pending: Option<Prompt>, answer: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let raw = call.arguments ?? json("{}")
-    let version = value(raw, "revision")
     if pending is .Some(prompt) {
         let batch = json(prompt.target)
         let content = prop(answer, "content")
@@ -522,13 +555,22 @@ priv fn cuts(mut client: Connection, id: str, params: std.json.Value, modern: bo
         return content_result(id, forward(client.session, accept), modern)
     }
     let forms = supports(params, modern, client.elicitation)
-    let request = call.clone()
-    if forms && call.name == "review_cuts" {
+    if call.name == "review_cuts" {
+        if client.scan.is_some() { return problem(id, "A pause scan is already running.", modern) }
         let args = raw.clone()
-        put(mut args, "prepare", .Bool { value: true })
-        request.arguments = .Some(move args)
+        if forms { put(mut args, "prepare", .Bool { value: true }) }
+        let request = Call { name: "review_cuts", arguments: .Some(move args) }
+        let file = send_request(client.session, request) ?? return problem(id, "Editor disconnected", modern)
+        client.scan = .Some(PendingScan { file, parent: id.clone(), params: params.clone(), modern, forms, since: std.sys.Clock.now() })
+        return ""
     }
-    let reply = forward(client.session, request)
+    let reply = forward(client.session, call)
+    cut_reply(mut client, id, params, modern, forms, reply)
+}
+
+priv fn cut_reply(mut client: Connection, id: str, params: std.json.Value, modern: bool, forms: bool,
+    reply: Reply) -> str needs { std.sys.Random, std.sys.Clock } {
+    let version = value(prop(params, "arguments"), "revision")
     let batch = json(reply.text)
     if reply.error || value(batch, "status") != "pending_review" { return content_result(id, reply, modern) }
     if !forms || !(prop(batch, "withinLimit").as_bool() ?? false) || (prop(batch, "count").as_u64() ?? 0) == 0 {

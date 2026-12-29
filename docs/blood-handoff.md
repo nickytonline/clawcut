@@ -10,12 +10,11 @@ The `review_cuts` contract mismatch is fixed. [Native pause review](../blood/stu
 
 In the Blood window, choose **Review cuts → Find pauses**. Shift-click videos to change the selection or press Escape to clear it. Check **Play proposal**, **Original** and **Removed only** with nearby cuts, kept pauses and linked sound. Changing a decision or opening the exit confirmation invalidates outstanding approvals.
 
-Two parts of the reference workflow remain open:
+**Cancel a running scan** is fixed. The [stdio connection](../blood/studio/src/events.blood) reads cancellation while waiting for `review_cuts`. The [window](../blood/studio/src/jobs.blood) also accepts **Cancel scan** and Escape for timeline, Agent and MCP scans. The [media broker](../backend/studio.py) stops the active probe or decode. Retry uses a new job ID.
 
-1. **Cancel a running scan.** On macOS arm64, cancelling `review_cuts` still opened a review with eight suggestions. The revision and timeline stayed unchanged. Trace the [stdio request](../blood/studio/src/mcp.blood) through [Blood jobs](../blood/studio/src/jobs.blood) to the [media broker](../backend/studio.py). Compare [Electron cancellation](../src/ReviewCuts.tsx).
-2. **Play next.** The native dialog supports manual navigation. Compare the [reference playback transitions](../src/cut-review.ts) and [tests](../src/cut-review.test.ts). Check that automatic advance is optional, stops on playback failure and can be cancelled between proposals.
+The [native smoke test](../tests/studio_smoke.py) cancels a scan with eight eligible recordings. Check that a mismatched ID or a second connection cannot cancel it, `ping` stays responsive, the timeline and revision stay unchanged, and an immediate retry offers the requested take. The [Blood tests](../blood/studio/src/jobs.blood) also exercise a late result.
 
-To reproduce the cancellation gap, use eight copies of the four-second recording from the [native smoke test](../tests/studio_smoke.py) on an otherwise empty timeline. Connect without form elicitation, read the current state and send `review_cuts` with the revision and no selection. When the broker receives the scan job, send `notifications/cancelled` on the same connection with `requestId` set to the JSON-RPC request ID. Send `ping`, then read the state. The current build returns `pending_review`. After the fix, verify that cancelling stops analysis, leaves no pending review and allows an immediate retry without accepting a late result from the first scan.
+**Play next** remains open. The native dialog supports manual navigation. Compare the [reference playback transitions](../src/cut-review.ts) and [tests](../src/cut-review.test.ts). Check that automatic advance is optional, stops on playback failure and can be cancelled between proposals.
 
 ## Implementation map
 

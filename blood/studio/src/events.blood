@@ -65,15 +65,26 @@ priv fn changed_status(mut client: Connection) -> bool needs { std.sys.Fs, std.s
     true
 }
 
-// Keep reading while a subscription is open. A client may split a JSON
+// Windows poll only handles sockets. On a stdio pipe, a failed peek (e.g.
+// a closed writer) falls through to read_in_max to handle EOF as usual.
+priv extern service PipeInput {
+    @target(os: "windows")
+    fn stdin(which: i32) -> u64 = "GetStdHandle";
+    @target(os: "windows")
+    fn peek(handle: u64, buffer: u64, size: u32, read: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe";
+}
+
+// Keep reading while a scan or subscription is open. A client may split a JSON
 // line across arbitrary reads, or send several complete lines in one write.
-priv fn pump(mut client: Connection) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+priv fn pump(mut client: Connection) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, PipeInput } {
     let line = std.bytes.Bytes.new()
     loop {
         if !changed_status(mut client) { return 3 }
+        if !emit(scan_reply(mut client)) { return 3 }
+        let wait = if client.scan.is_some() { 25i32 } else { 125i32 }
         if std.os.target() != .Windows {
             let poll = std.os.poll_batch(0, std.os.POLLIN)
-            let ready = std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), 125) catch {
+            let ready = std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), wait) catch {
                 std.os.Errno { code } => {
                     if code == std.os.EINTR { continue }
                     return 2
@@ -81,6 +92,13 @@ priv fn pump(mut client: Connection) -> u8 needs { std.sys.Stdio, std.sys.Fs, st
             }
             if ready == 0 {
                 if !(std.sys.Fs.exists("${client.session}/input.json") ?? false) { return 0 }
+                continue
+            }
+        } else {
+            let available = 0u32
+            if PipeInput.peek(PipeInput.stdin(-10), 0, 0, 0, mut available, 0) != 0 && available == 0 {
+                if !(std.sys.Fs.exists("${client.session}/input.json") ?? false) { return 0 }
+                std.sys.Clock.sleep(std.time.millis(25))
                 continue
             }
         }

@@ -77,6 +77,13 @@ timeline. Pass a video `clipId` to target just that clip. Set
 `includeEdges` to `true` to include quiet starts and ends alongside interior
 pauses. All scans run locally.
 
+In the native Blood editor, **Cancel scan** or Escape stops an active scan.
+A stdio client can send `notifications/cancelled` with the original JSON-RPC
+`requestId` on the same connection. The server drops that request without a
+reply. Read the state again before retrying. If the person cancels in the
+window, the waiting client receives `cancelled`. Once the review has opened,
+use its own close and confirmation controls.
+
 If the client supports MCP form elicitation, Clawcut offers **Review in Clawcut** (the default) or **Apply** with the
 number of cuts and time saved. Declining or cancelling leaves the project
 unchanged. A scan with no matches returns `no_pauses`. Batches above the

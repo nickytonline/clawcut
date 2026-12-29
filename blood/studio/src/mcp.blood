@@ -245,6 +245,7 @@ pub fn poll(mut s: Editor, mut doc: Document, dir: str) needs { std.sys.Fs, std.
         if !file.starts_with("request-") || file.len() != 44 { continue }
         let .Some(raw) = take("$dir/$file") else { continue }
         let call = std.json.decode<Call>(raw) ?? continue
+        if call.name == "review_cuts" && take("$dir/cancel-$file").is_some() { continue }
         if s.version_rev != s.rev {
             let uid = std.Uuid.v4() ?? return
             s.version = uid.text()
@@ -256,10 +257,15 @@ pub fn poll(mut s: Editor, mut doc: Document, dir: str) needs { std.sys.Fs, std.
     }
 }
 
-priv fn forward(dir: str, call: Call) -> Reply needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    let uid = std.Uuid.v4() ?? return result("Session unavailable", true)
+priv fn send_request(dir: str, call: Call) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
+    let uid = std.Uuid.v4() ?? return .None
     let file = "request-${uid.text()}"
-    if !write("$dir/$file", std.json.encode(call)) { return result("Editor disconnected", true) }
+    if !write("$dir/$file", std.json.encode(call)) { return .None }
+    .Some(move file)
+}
+
+priv fn forward(dir: str, call: Call) -> Reply needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let file = send_request(dir, call) ?? return result("Editor disconnected", true)
     let timeout = if file_tool(call.name) || !domain(call.name).is_empty() { 72000u64 } else { 400u64 }
     for _ in 0..timeout {
         if !(std.sys.Fs.exists("$dir/input.json") ?? false) { return result("Editor disconnected", true) }

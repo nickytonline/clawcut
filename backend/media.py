@@ -25,7 +25,9 @@ else:
     from encoding import encode
 
 
-def run(*args):
+def run(*args, control=None):
+    if control is not None:
+        return control(list(map(str, args)))
     result = subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=7200)
     if result.returncode:
@@ -34,10 +36,7 @@ def run(*args):
 
 
 def ff(*args, control=None):
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-n", *args]
-    if control is not None:
-        return control(list(map(str, command)))
-    return run(*command)
+    return run("ffmpeg", "-nostdin", "-v", "error", "-n", *args, control=control)
 
 
 def ff_fed(feeds, *args):
@@ -105,11 +104,11 @@ def input_options(path, *, validate=False):
     return [*safe, "-f", reader] if reader else safe
 
 
-def probe(path, options=None, *, display_size=False):
+def probe(path, options=None, *, display_size=False, control=None):
     if options is None:
         options = input_options(path)
     data = json.loads(run("ffprobe", "-v", "error", *options, "-show_streams",
-                          "-show_format", "-of", "json", path))
+                          "-show_format", "-of", "json", path, control=control))
     video = next((s for s in data["streams"] if s["codec_type"] == "video"
                   and not s["disposition"]["attached_pic"]), {})
     if display_size and video:
@@ -229,13 +228,13 @@ def extract_audio(root, job):
         return result
 
 
-def edge_silence(root, job):
+def edge_silence(root, job, *, control=None):
     path = source(root, job["path"])
     offset, frames = job["offset"], job["frames"]
     if (type(offset) is not int or type(frames) is not int or offset < 0
             or frames < 1 or offset + frames > 30 * 3600 * 6):
         raise ValueError("Invalid analysis range")
-    if not probe(path)["audio"]:
+    if not probe(path, control=control)["audio"]:
         return {"reason": "no-audio"}
     # Match the render graph's sample range. Use the peak across all channels
     # so opposite stereo phases cannot cancel out and look like silence.
@@ -244,7 +243,7 @@ def edge_silence(root, job):
                "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,"
                "ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-")
     levels = run("ffmpeg", "-nostdin", "-v", "error", "-xerror", *safe, "-i", path,
-                 "-map", "0:a:0", "-af", filters, "-f", "null", "-")
+                 "-map", "0:a:0", "-af", filters, "-f", "null", "-", control=control)
     first, last, count = None, None, 0
     pauses = []
     for match in re.finditer(rb"^lavfi\.astats\.Overall\.Peak_level=(\S+)", levels, re.M):
@@ -838,7 +837,7 @@ def process(root, job, *, control=None):
     if job["op"] == "extract_audio":
         return extract_audio(root, job)
     if job["op"] in ("edge-silence", "review-pauses"):
-        return edge_silence(root, job)
+        return edge_silence(root, job, control=control)
     if job["op"] not in ("preview", "export"):
         raise ValueError("Unknown media operation")
     plan = job["plan"]
