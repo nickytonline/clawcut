@@ -1,6 +1,11 @@
 # Editor MCP
 
-For the [native Blood editor](desktop.md#verify-the-native-client), use the session command printed by `--connect`. The connection instructions below cover the packaged desktop editor.
+| Editor | How to connect |
+| --- | --- |
+| [Blood preview](desktop.md#verify-the-native-client) | Launch with `--connect`. Use the full printed command array, including `--mcp` and the private session directory. Get a new command each time you open the window. |
+| [Electron reference](#connect-a-local-client) | Copy the adapter command from **MCP → Connect an agent**. Update it when you switch builds. |
+
+The rest of this guide describes the Electron workflow and the tool behavior the port must match. In Blood, use `tools/list` to discover the running server's tools. Read `get_editor_state` on the same connection before each write and check the result in the window. See [native verification](desktop.md#verify-the-native-client) for contract and live client tests.
 
 Open a saved project in Clawcut. The desktop starts a local broker automatically. The cut in the window includes unsaved changes and undo history. The editor works without a model.
 

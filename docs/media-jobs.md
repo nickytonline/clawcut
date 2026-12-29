@@ -1,5 +1,7 @@
 # Media jobs and OpenClaw
 
+The requests and sequence diagram below describe the Electron reference. For the Blood port, see the [native panel](desktop.md#ask-openclaw-from-the-native-panel) and the [project and media broker](../backend/studio.py).
+
 ## Image imports
 
 For [image imports](openclaw.md#import-an-image-with-the-agent), the local model selects `media__import_image` with no arguments. The local adapter discards a model's redundant `url` argument only if it exactly matches the single parsed link in the current question. The broker reads one explicit HTTPS URL from the current question. The model cannot supply a replacement host, path, query or filename. The broker passes the URL over standard input to a fixed Node program inside the project's OpenShell sandbox. The broker checks each of up to three HTTPS redirects and requests approval for each uncovered target. There is no host download path.

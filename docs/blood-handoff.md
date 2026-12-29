@@ -6,9 +6,9 @@ Continue on [feat/blood-port](https://github.com/nickytonline/clawcut/tree/feat/
 
 The branch was rebased onto `origin/main` at `38ebfc2` on December 29, 2026. The conflict in `desktop/editor-mcp.mjs` was resolved by keeping both the Blood timeline snapshot and the new review scope, along with the assembly instructions. The desktop build passed. The focused desktop MCP suite passed 51 tests with one skip.
 
-**The native contract check now fails on `review_cuts`.** The initial recording and full-suite results predate this upstream change. The reference now accepts an omitted `clipId` and optional `includeEdges`. The native server still requires one clip. Reproduce with `mise exec -- node --test tests/studio-contract.mjs` after the [native build](desktop.md#run-a-disposable-sample).
+At the rebase checkpoint, the native contract check failed on `review_cuts`: the reference accepted an omitted `clipId` and optional `includeEdges`, while the native server required one clip. The initial recording and full-suite results predate this change. [Rebuild the native window](desktop.md#run-a-disposable-sample) before running `mise exec -- node --test tests/studio-contract.mjs` to check the current checkout.
 
-Pick up here first. Compare [the reference scan](../desktop/review-cuts.mjs) and [shared review scope](../src/model.ts) with [native pause review](../blood/studio/src/pauses.blood). Respect explicit targets, otherwise review the selection or the whole timeline when nothing is selected. Seeking alone should not select a clip. Check absolute timeline positions, linked sound, optional edge trims and single-step undo before advertising the new inputs. Rerun both MCP suites, the native smoke test and full checks afterward.
+Verify pause review even when the contract passes. Compare [the reference scan](../desktop/review-cuts.mjs) and [shared review scope](../src/model.ts) with [native pause review](../blood/studio/src/pauses.blood). Respect explicit targets, otherwise review the selection or the whole timeline when nothing is selected. Seeking alone should not select a clip. Check absolute timeline positions, linked sound, optional edge trims and single-step undo. After code changes, rerun both MCP suites, the native smoke test and full checks.
 
 ## Implementation map
 

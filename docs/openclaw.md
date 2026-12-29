@@ -2,7 +2,9 @@
 
 [Setup](#openshell-setup) · [First trim](#quick-trims-in-the-agent-panel) · [ChatGPT](#optional-chatgpt-plan) · [GitHub Copilot](#optional-github-copilot-plan) · [Skills](#skills) · [Network](#network) · [Privacy](#what-the-agent-can-access)
 
-Open a saved project and use the **Agent** panel on the right. Clawcut starts
+For the **Blood preview**, follow [OpenShell setup](#openshell-setup), then [launch with `--openclaw MODEL`](desktop.md#ask-openclaw-from-the-native-panel). The native panel uses local Ollama. External MCP is enabled separately with `--connect`.
+
+In the **Electron editor**, open a saved project and use the **Agent** panel on the right. Clawcut starts
 a project-specific OpenClaw Gateway in NVIDIA OpenShell. The built-in Agent
 needs no external MCP client. For an agent running in another app, see
 [Editor MCP](editor-mcp.md).
@@ -43,9 +45,10 @@ For the default Homebrew configuration, copy the bridge file into
 Setup leaves existing gateway configurations alone.
 
 For local models, start [Ollama](https://ollama.com/) and run
-`ollama pull qwen2.5:7b` or choose another installed model. You can
+`ollama pull qwen2.5:7b` or choose another installed model. In Electron you can
 skip Ollama if you use [ChatGPT](#optional-chatgpt-plan) or [GitHub Copilot](#optional-github-copilot-plan).
-Start Clawcut with `npm run dev` and open a saved project.
+For Blood, [start the window with your chosen model](desktop.md#ask-openclaw-from-the-native-panel).
+For Electron, run `npm run dev` and open a saved project. The panel walkthroughs below use Electron.
 
 ### Reduce Ollama memory
 

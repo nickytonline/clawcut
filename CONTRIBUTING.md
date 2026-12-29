@@ -1,16 +1,34 @@
 # Contributing to Clawcut
 
-Start with the [desktop setup](README.md#desktop-setup). Read the
-[working agreements](AGENTS.md) and [product requirements](docs/PRD.md)
+For the Blood port, start with the [handoff](docs/blood-handoff.md) and
+[native build](docs/desktop.md#blood-editor-preview). Read the
+[working agreements](AGENTS.md) and [product requirements](docs/PRD.md#native-migration)
 before changing editor behavior. Keep each contribution focused. Include
 a reproduction or example, the tests you ran and any checks you skipped.
 Use synthetic media for tests and screenshots.
 
 ## Development
 
-Run `./setup --dev` on macOS or Linux or `.\setup.ps1 -Dev` in PowerShell. See [native checks and artifact retention](docs/desktop.md). Activate mise in your shell
+Activate mise in your shell
 (`eval "$(mise activate zsh)"` for zsh) or prefix npm commands with
 `mise exec --`. Clawcut and its tests use the repository's `.venv`.
+
+### Blood port
+
+Follow [the sample build](docs/desktop.md#run-a-disposable-sample) to open
+Flight analytics with a disposable Global assets folder. Rebuild `studio.main`
+after native window or MCP changes. Use [the verification commands](docs/desktop.md#verify-the-native-client)
+to compare the MCP schema and exercise the live window. The graphical smoke
+test and contract check run separately from `npm test`.
+
+For a behavior change, start with identical copies of the sample in Blood
+and Electron. Compare the same selection and playhead, the action, any pending
+review, and the result after apply, undo and reopen. Record differences and
+the OS and architecture for each run. The packaged CI artifacts still run Electron.
+
+### Electron reference
+
+Follow [desktop setup](README.md#desktop-setup). Run `./setup --dev` on macOS or Linux or `.\setup.ps1 -Dev` in PowerShell. See [desktop checks and artifact retention](docs/desktop.md#native-verification).
 
 The Vite+ pre-commit hook checks staged files in `src/` and `desktop/` for
 lint and formatting errors without rewriting them. `npm install` and `npm ci`
@@ -41,18 +59,20 @@ the next operation may start.
 
 | Command                  | Purpose                                                                  |
 | ------------------------ | ------------------------------------------------------------------------ |
+| `blood --frozen test` in `blood/` | Run the Blood workspace tests against the lockfile. |
+| `npm run build:model` | Build the shared Blood libraries, preview worker and TypeScript model. Build `studio.main` separately for the native window. |
 | `npm run dev`            | Start Electron with Vite+ hot module replacement and React Fast Refresh. |
-| `npm run build:mcp`      | Rebuild just the native dev helper. Add `-- --production` to rebuild the staged helper. |
+| `npm run build:mcp`      | Rebuild the Electron MCP adapter (Blood on macOS/Linux, Go on Windows). Add `-- --production` for the staged helper. |
 | `mise run mcp:check`     | Check the Go module, formatting, vet, race tests, lint and GoReleaser configuration. |
 | `mise run mcp:vuln`      | Run govulncheck against the public Go vulnerability database. |
 | `mise run mcp:snapshot`  | Build x64 and arm64 snapshots for all three platforms in `out/goreleaser`. Nothing is published. |
 | `npm run dev:web`        | Run the browser demo with synthetic media.                               |
-| `npm run build` | Package the editor and its native MCP helper under `release/`. |
-| `npm start`              | Launch the packaged editor without rebuilding.                                     |
-| `npm test`               | Run Clawcut's Vitest and Python tests with locally generated media.      |
+| `npm run build` | Package Electron and its MCP adapter under `release/`. |
+| `npm start`              | Launch the packaged Electron editor without rebuilding. |
+| `npm test`               | Run Blood, Vitest and Python tests with locally generated media. |
 | `npm run test:tla`       | Model-check [agent review](#agent-review-model) with TLA-TS. |
-| `npm run test:mcp` | Build and exercise native MCP, skills and subscriptions. Quit other editors first. |
-| `npm run test:editor-mcp` | Test the [editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
+| `npm run test:mcp` | Build and exercise Electron MCP, skills and subscriptions. Quit other editors first. |
+| `npm run test:editor-mcp` | Test the [Electron editor MCP](docs/editor-mcp.md) with OpenShell and Ollama. |
 | `npm run lint`           | Run Oxlint with the Cloudflare preset.                                   |
 | `npm run check`          | Check TypeScript, lint and formatting.                                   |
 | `npm run doctor -- --scope full` | Review all React Doctor findings locally. |
@@ -90,7 +110,7 @@ mise exec -- node desktop/python.mjs -m unittest -v tests.large_export.LargeExpo
 transcript and caption times against decoded export audio after a trim, a
 move and a muted repeat. No model is needed for this check.
 
-App checks run the full Vitest and Python suites on Windows, Ubuntu and macOS.
+App checks run the Blood, Vitest and Python suites on Windows, Ubuntu and macOS.
 On Windows, Vitest runs one file at a time because MCP tests share the account's
 private pipe. Close other Clawcut instances first. Tests that create symlinks
 need permission to do so (for example, Windows Developer Mode).
@@ -108,13 +128,13 @@ Unset the variable to restore offline defaults.
 
 ## Desktop workflow
 
-Use `npm run dev` for desktop development. Changes under
-`cmd/clawcut-mcp` to Go sources, `go.mod` or `go.sum` rebuild the helper.
+Use `npm run dev` for Electron development. Changes under `cmd/blood-mcp`
+or to Go sources, `go.mod` or `go.sum` in `cmd/clawcut-mcp` rebuild the platform adapter.
 Reconnect external clients to pick up the new binary. The editor stays open.
 CSS and compatible React component
 edits update the open window and preserve editor state. Changes to the main
 process, preload, or OpenClaw integration restart Electron. Editing
-`src/model.ts`, `src/editor-tools.ts`, `src/device-settings.ts`, `src/skills.ts` or
+`blood/src/`, `blood/pkg/`, `src/blood.ts`, `src/model.ts`, `src/editor-tools.ts`, `src/device-settings.ts`, `src/skills.ts` or
 `src/domains.ts` rebuilds the shared model before
 restarting. Clawcut skips a development restart during an active agent
 request. Save the source file again once the request finishes to retry.
@@ -202,8 +222,9 @@ the desktop UI and OpenShell. Run with an idle machine for comparisons.
 
 ## Pull request demos
 
-When a demo is requested, try the workflow in Electron on a disposable
-project with representative synthetic media. If you have permission to
+When a demo is requested, record the editor you changed. For the Blood
+port, show the native window and label any comparison with Electron.
+Use a disposable project with representative synthetic media. If you have permission to
 use a real project, work on a copy. Try the original media first and
 disclose any preparation that affected the result, such as noise reduction.
 
@@ -248,7 +269,8 @@ weights, provider credentials or project footage are required.
 
 ## Development inspection
 
-The development launcher sets `CLAWCUT_DEVTOOLS=1` to request a loopback
+For Blood, use the [window capture and MCP checks](docs/desktop.md#verify-the-native-client).
+The Electron development launcher sets `CLAWCUT_DEVTOOLS=1` to request a loopback
 DevTools endpoint on port 9222. For an independent development
 MCP client, use `chrome-devtools-mcp --browser-url=http://127.0.0.1:9222`.
 Use only a test project when enabling this privileged debugging endpoint.

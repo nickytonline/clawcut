@@ -1,11 +1,15 @@
 # Clawcut product requirements
 
 **Status:** Draft  
-**Date:** 2026-12-16
+**Date:** 2026-12-29
 
 ## Native migration
 
-Replace Electron, the renderer and the local editor MCP with the [native Blood editor](desktop.md#blood-editor-preview). Preserve version 1 projects. Use the Electron implementation as a compatibility reference during migration. The finished app must work without Electron or a platform-specific MCP relay. Before replacing Electron, verify the same sample projects against both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.
+Build the [native Blood editor](desktop.md#blood-editor-preview) and serve local MCP from the same executable. Preserve version 1 projects. The finished app must work without Electron or a platform-specific MCP relay.
+
+The requirements below describe the behavior the port must match. The packaged Electron app remains the compatibility reference. See the [port handoff](blood-handoff.md) for implementation status and the [Blood feature tour](../FEATURES.md#try-the-blood-editor) for a working example.
+
+Before switching the packaged app to Blood, compare the same sample projects in both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.
 
 ## Background
 
@@ -37,7 +41,7 @@ V1 focuses on helping a person assemble and revise a work demo video with agenti
 
 ### Desktop platforms
 
-Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow should work across all three. Require native builds, full editor and MCP checks, and checksummed desktop artifacts on all three operating systems from one commit. A future versioned release must reuse that run's exact artifacts. Stop if any archive is missing, expired or mismatched. A standalone browser edition is outside V1. Keep the browser sample for renderer development.
+Clawcut targets Windows, Linux and macOS. Require native builds, full editor and MCP checks, and checksummed desktop artifacts on all three operating systems from one commit. A future versioned release must reuse that run's exact artifacts. Stop if any archive is missing, expired or mismatched. A standalone browser edition is outside V1. Keep the browser sample for development of the reference renderer.
 
 ### Goals
 
@@ -63,7 +67,7 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 
 #### Editor workspace
 
-- Provide an Electron desktop app with a native application menu for creating, opening, and saving project folders.
+- Provide a native application menu for creating, opening and saving project folders.
 - Offer Light (default), Dark and Use system in Global settings and Project Settings under Appearance. Keep theme controls out of the workspace. Remember the choice on this device across projects. Expose the preference through local MCP `get_editor_state` and `set_theme` with normal review and direct access. Follow system appearance changes live, including scheduled changes. Target WCAG AAA text contrast for editor controls and labels. Keep media, title card colors and exports independent of appearance.
 - Start with Media and Notes on the left, the viewer in the center and the OpenClaw agent on the right. Give Agent the full height below the toolbar. The timeline runs beneath the viewer and Media up to the Agent divider.
 - Offer full-height docking on either side and a position above a full-width timeline on the right. Keep Media and Notes opposite Agent. Remember the layout on this device. Switching layouts preserves the chat, draft, review and playback state. Collapsing Agent returns the full width to the timeline.
@@ -90,8 +94,8 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 - A project is a folder. The person can create a project folder or open an existing one, and save project changes within it.
 - On all three platforms, let local MCP clients and sandboxed OpenClaw inspect the open cut and request reviewable changes through the desktop broker. See the [editor MCP requirements](editor-mcp.md).
 - Offer **Connect an agent** from the MCP toolbar button, Agent Settings and the empty Agent panel. From Agent Settings, show MCP in the existing dialog. **Back to Agent Settings** restores the tab, drafts and keyboard focus. From the toolbar or a new chat, open MCP directly. Close and Escape dismiss the whole dialog.
-- Show local server availability, client-specific instructions using the absolute path to the running edition's adapter, a copyable read-only test prompt and generic stdio settings. Keep **Back to all agents** visible while scrolling. Preserve the selected guide across tabs and keep the dialog open after access changes. When direct control is active, open the toolbar dialog on **Access** for quick revocation. The built-in OpenClaw needs no external client setup.
-- Compile a native Go helper in development and package a separate copy outside ASAR on each platform. Resolve it from the running app and show client commands appropriate for the host shell. Use owner-only Unix sockets on macOS and Linux. On Windows, use local named pipes restricted to the same user, and verify the pipe owner and server account. Keep release publication disabled.
+- Show local server availability, client-specific instructions with the absolute executable path and arguments for the running editor, a copyable read-only test prompt and generic stdio settings. Keep **Back to all agents** visible while scrolling. Preserve the selected guide across tabs and keep the dialog open after access changes. When direct control is active, open the toolbar dialog on **Access** for quick revocation. The built-in OpenClaw needs no external client setup.
+- Restrict local MCP to the current OS account. In Blood, bind the stdio command to the active window's private session and expire it when the window closes. Keep commands appropriate for the host shell. For the Electron reference, retain owner-only Unix sockets on macOS and Linux and same-user named pipes on Windows with pipe owner and server account checks. Keep release publication disabled.
 - In **MCP → Tools**, show the local server's published tool names, descriptions and hints. Support search and the **Read only**, **Write** and **External access** filters. Label `openWorldHint` as **External access** and explain it in a tooltip. Advertise read-only and open-world hints on all local tools and destructive and idempotent hints on writes. Keep permissions independent of these hints.
 - Before generating assets for a new video, direct external MCP agents to request format confirmation through `get_editor_state` with `prepareVideo`. Use MCP form elicitation for missing resolution and frame rate choices, with a chat fallback. Start from the open Export dialog or export defaults. Return oriented dimensions and frame rate separately from timeline timing. Respect cancellation even in direct mode. Keep routine reads silent and device preferences unchanged.
 - Allow local clients on the same OS account to read live metadata and unsaved status. Require a fresh revision before each command or edit. Default to Review. Let the person grant direct access for this session or choose Always allow across projects on this device. Offer revocation in the toolbar. Keep OpenClaw chat review separate. Allow local clients to request one validated HTTPS domain, optionally including subdomains, under the selected MCP review mode. Refuse to approve shared or externally changed permissions this way. OpenClaw cannot grant its own access.
@@ -100,7 +104,7 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 - Local stdio clients can create and open projects without dialogs in every MCP access mode. Require an absolute or `~/` folder path, a fresh revision and a saved, idle editor. Reject missing paths and unsaved changes without prompting. Create uses a new or empty folder under an existing parent and takes its name from the folder. Open requires a valid project manifest. Switch the agent scope and reset undo history only on success. Keep both operations outside the project agent.
 - Save updates the current project folder. File → New Project uses the native folder picker. Ask the person to Save, Discard or Cancel when there are unsaved edits. Stop on save failure. Keep the existing cut until the new folder opens successfully.
 - Enable Autosave by default and remember the Settings choice across projects on this device. Save the current project after two seconds without further edits, including undo, redo and applied agent edits. Ignore playback, selection, drafts and unapproved previews. Keep manual Save available, preserve undo history and leave changes marked unsaved if writing fails or the file changed externally.
-- Start one sandboxed OpenClaw Gateway in the background as soon as a saved folder opens or a new project is saved. Reuse it across requests and chats until the project closes or changes. Let early requests wait for readiness. See the [agent lifecycle](agent-lifecycle.md). Electron retains control of the host project folder.
+- Start one sandboxed OpenClaw Gateway in the background as soon as a saved folder opens or a new project is saved. Reuse it across requests and chats until the project closes or changes. Let early requests wait for readiness. See the [reference agent lifecycle](agent-lifecycle.md). The desktop broker retains control of the host project folder.
 - Keep the agent's filesystem access confined to the active project folder. Enforce this at the operating-system or sandbox boundary; setting the working directory or telling the agent to stay in the folder is not sufficient.
 - If a new project has not been saved to a folder yet, ask the person to choose a folder before starting its agent session.
 - The agent gear opens Agent Settings on Models. Order the tabs Models, Network, Skills, File access. File access lists the project and global assets folder paths as read-only fields. Only Global settings can switch the shared library. File → Project Settings opens Network with the saved folder visible above the Agent section. Both entry points manage the same project skills and network permissions and include a Models tab for this device. Keep the dialog bounded and each tab independently scrollable. Pin Clear list and Save below the network list.
@@ -113,7 +117,7 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 #### Web research and imports
 
 - For a natural-language request containing one address, let the selected model choose page reading, media discovery, a single-file import or no web action. Hide the address during selection and omit project data and history. Bind any tool call to the original address locally. Keep literal tool commands and explicit search queries available without inference.
-- Let the Agent and local MCP clients read static webpages, discover links and media, import a single asset, and search public webpages. Every web GET runs in the active project’s OpenShell sandbox. Never retry from Electron. Start with zero external network rules and require separate approval for the search provider, redirect targets and asset hosts.
+- Let the Agent and local MCP clients read static webpages, discover links and media, import a single asset, and search public webpages. Every web GET runs in the active project’s OpenShell sandbox. Never retry from the host. Start with zero external network rules and require separate approval for the search provider, redirect targets and asset hosts.
 - Show the default IP restrictions as a read-only reference in Global settings. Restrict public site rules and subdomains to public addresses. Require a separate warning and explicit approval for a specific private site named by the user. Offer one request, the current project session or this project on this computer. Show permissions together under Allowed sites. Pin the protocol, hostname, port and one eligible private IP. Keep loopback, link-local and Docker gateways blocked. External MCP clients never inherit private access.
 
 - Use only a URL or query explicitly supplied in the current request. Keep returned text inert and label untrusted results. Show which links require permission. Distinguish a missing project permission from a verified OpenShell denial, an HTTP response and an unconfirmed network failure.
@@ -199,6 +203,8 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 - Acceptance test — save the intro cleanup as a skill, reopen the project and run its slash command on a second take with the model offline. Verify repeatable output for identical inputs and operation versions. Compare, apply and undo the edit. Open another project and verify that neither the Agent nor MCP can discover or run the first project's skill.
 
 #### UI inspection through Chrome DevTools MCP
+
+This section applies to the Electron reference. Exercise the Blood window with [native checks](desktop.md#verify-the-native-client) and direct interaction with the running editor.
 
 - Make Chrome DevTools MCP available to OpenClaw for inspecting and interacting with the editor UI during development and troubleshooting.
 - Prefer connecting to the active Electron renderer when the development build exposes a suitable DevTools Protocol endpoint. If that is unsupported or unreliable, use a separate isolated Chrome instance against the same app UI.
@@ -290,7 +296,7 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 - Check original timeline sources before export. When their layout requires enlargement, show affected media and dimensions, default to Cancel and allow Export anyway. Verify the rendered dimensions.
 - For additional files, use cached dialogue or transcribe the finished audio once with local Whisper. Allow an imported timed transcript as an alternative. Keep caption timing within the exported cut, exclude story beats and notes, and keep generated text out of automatic agent context. If transcription fails after rendering, keep the MP4 and clearly report the missing files.
 - Let local editor MCP clients call `export_video` on the current revision with the same resolution, frame rate, optional files, caption source and explicit preference controls. Default to MP4 only at the saved resolution. Accept an existing folder or MP4 path. When omitted, request a destination through MCP form elicitation if supported, otherwise open the native Save dialog. Expire a client-supplied destination after two minutes and disable approval when it expires. Respect Review and direct access, confirm replacements and upscaling, and report any missing files.
-- For desktop exports, use one native Save dialog to choose the MP4 destination. Give the selected files the same base name and folder. Honor the native Replace choice for the exact file selected. Before rendering, ask once about any other existing destinations, including caption and transcript files. Cancel leaves all files unchanged. Only Electron handles the external destination. Agent permissions stay unchanged. Show progress and completion in the toolbar. Open Export history only on request.
+- For desktop exports, use one native Save dialog to choose the MP4 destination. Give the selected files the same base name and folder. Honor the native Replace choice for the exact file selected. Before rendering, ask once about any other existing destinations, including caption and transcript files. Cancel leaves all files unchanged. Only the trusted desktop broker handles the external destination. Agent permissions stay unchanged. Show progress and completion in the toolbar. Open Export history only on request.
 - Pin notes to a time, clip, or range, and track whether they are open, addressed, or accepted.
 - Track story beats and produce reference frames for review.
 - Compare exported versions and summarize what changed.
@@ -317,6 +323,24 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 
 ## Architecture and tooling direction
 
+### Native Blood editor
+
+- **Window and state:** The [Blood window](../blood/studio/src/window.blood) owns the project, selection, review and undo history. Route input through [typed actions and explicit transitions](../blood/studio/src/main.blood). Keep the same validation and undo semantics across UI, Agent and MCP edits.
+- **Editing engine:** Share the [Blood engine](../blood/src) across the native window, the reference renderer via WebAssembly and the media worker via a native library. Keep frame math and the preview and export plan consistent.
+- **MCP:** Run the [stdio server](../blood/studio/src/server.blood) from the editor executable. The live window validates each revision and owns approval. Test both the tool contract and the result in the running editor.
+- **During migration:** The [Python broker](../backend/studio.py) launches the window and coordinates file and media work. Node hosts [OpenClaw](../desktop/studio-agent.mjs) and [shared services](../desktop/studio-services.mjs). Keep the project on the host and enforce OpenShell isolation as these responsibilities move.
+
+### Both editors
+
+- **Runtime schemas:** Validate project data, API boundaries and agent tool inputs.
+- **Rendering:** A pure compiler turns a project into a render plan; preview and export share that plan. Use FFmpeg and ffprobe locally.
+- **Agent access:** Use narrow, documented operations rather than unrestricted access to the project or machine.
+- **Model access:** Use a local Ollama endpoint by default. Allow the person to select frontier models, with the provider and text shared with it made clear.
+- **Agent sandbox:** Use NVIDIA OpenShell for OpenClaw and its child processes. The desktop broker supplies the approved timeline context and mediates project operations. Keep source media, project files and provider credentials on the host. If isolation cannot be established, stop the agent request and keep local editing available.
+- **Agent tools:** Keep approved tools (for example, ffmpeg, ffprobe, Python, and video scripts) in a curated catalog exposed by Clawcut. Sandbox filesystem and network rules remain in force for every tool invocation.
+
+### Electron compatibility reference
+
 - **Frontend:** Vite+ with React and TypeScript, built as a single page application.
 - **Routing:** TanStack Router, so the product can grow into multiple views.
 - **Workflow state:** Use explicit XState machines for renderer and desktop workflows, including playback, gestures, project operations, saving, export and agent review. The machine owns allowed transitions and recovery. Derive controls and status from its snapshot. See the [state machine rules](../AGENTS.md#state-machines).
@@ -327,14 +351,9 @@ Clawcut targets Electron on Windows, Linux and macOS. The core editing workflow 
 - **Icons:** Lucide React for consistent, tree-shakeable SVG icons. Icon-only controls still need accessible names and tooltips.
 - **UI primitives:** Use accessible primitives for menus, dialogs, and popovers. Keep the timeline and video viewer custom; choose a broader component set only where it helps.
 - **UI components:** Use shadcn/ui source components on Base UI for common controls, while keeping the timeline and video viewer custom.
-- **Runtime schemas:** Validate project data, API boundaries, and agent tool inputs. Choose between Valibot and Zod during implementation.
+- **Runtime schemas:** Use Zod for TypeScript and Node boundaries.
 - **Backend:** A local Python application drives ffmpeg and ffprobe. The UI and agent tools work with the same project data and documented operations.
-- **Rendering:** A pure compiler turns a project into a render plan; preview and export share that plan.
-- **Agent access:** Use narrow, documented operations rather than unrestricted access to the project or machine.
-- **Model access:** Use a local Ollama endpoint by default. Allow the person to select frontier models, with the provider and text shared with it made clear.
-- **Desktop shell:** Electron. The renderer remains the Vite+ React SPA and communicates with privileged desktop or Python functionality through a deliberate boundary. Use Electron Packager to ship the local renderer, worker and native helper together. The built editor must run independently of the development server.
-- **Agent sandbox:** Use NVIDIA OpenShell for OpenClaw and its child processes. The desktop broker supplies the approved timeline context and mediates project operations. Keep source media, project files and provider credentials on the host. If isolation cannot be established, stop the agent request and keep local editing available.
-- **Agent tools:** Keep approved tools (for example, ffmpeg, ffprobe, Python, and video scripts) in a curated catalog exposed by Clawcut. Sandbox filesystem and network rules remain in force for every tool invocation.
+- **Desktop shell:** Electron Packager ships the renderer, worker and [MCP adapter](../desktop/build-mcp.mjs) together. The adapter is built with Blood on macOS and Linux and Go on Windows. Package it outside ASAR. The built editor must run independently of the development server.
 - **UI inspection:** Evaluate Chrome DevTools MCP against the Electron renderer's Chrome DevTools Protocol endpoint. Treat this as a development and troubleshooting integration; do not expose remote debugging in production builds.
 - **Initial media target:** Narrated software demos and common landscape and portrait outputs. Exact output formats and quality defaults will be decided during implementation.
 
@@ -364,7 +383,9 @@ The person decides whether a project skill would be useful across Clawcut. Repea
 
 ## First implementation decisions
 
-The first milestone uses a project-local Vite+ install, an Electron main process with a sandboxed preload, Zod schemas, and a Python worker. The development toolchain uses mise with Node 26, Python 3.15 and Go 1.27.5. Electron retains the tool catalog, permissions and execution. See [native builds and runtime prerequisites](desktop.md). Keep OpenShell setup separate from installing dependencies, editing and building. Require verified isolation for every agent session.
+These decisions describe the original Electron implementation. For the port, follow the [native architecture](#native-blood-editor) and [current build instructions](desktop.md#blood-editor-preview).
+
+The first milestone uses a project-local Vite+ install, an Electron main process with a sandboxed preload, Zod schemas, and a Python worker. The development toolchain uses mise with Node 26, Python 3.15 and Go 1.27.5. Electron retains the tool catalog, permissions and execution. Keep OpenShell setup separate from installing dependencies, editing and building. Require verified isolation for every agent session.
 
 The project format is version 1 of `project.json`. Imports copy originals under `media/`. Cuts use integer frames at 30 fps. Outputs are MP4 at 1920 × 1080, 2560 × 1440 or 3840 × 2160 (reversed for portrait), with H.264 video and AAC stereo audio. Preview plays individual sources from the same plan and caches half-resolution title cards. Exports have numbered directories, immutable-by-convention project snapshots, technical checks and story-beat frames. The editor keeps the current undo stack in memory. Electron reopens the last project successfully created or opened on this device. On first launch or when that project is unavailable, it opens a saved demo project under the projects folder (by default `Documents/Clawcut`). Settings let the person choose a different projects folder. The demo includes local generated media so the agent can work as soon as the app opens.
 

@@ -1,5 +1,7 @@
 # Agent lifecycle
 
+This guide describes the Electron reference. In the [Blood preview](desktop.md#ask-openclaw-from-the-native-panel), enable the panel with `--openclaw MODEL`. Its [Node host](../desktop/studio-agent.mjs) creates the project agent on the first question, uses local Ollama and closes the agent when the host shuts down.
+
 The desktop owns one OpenClaw Gateway per open project. It runs in an NVIDIA OpenShell sandbox. The local OpenShell service, the Ollama server and the editor have separate lifetimes. Closing a project removes its sandbox and leaves those services alone.
 
 ## How the agent works through an edit
@@ -46,7 +48,7 @@ Click the agent gear and select **Skills** in Agent Settings. Imports write a pr
 
 Clawcut sets the OpenClaw workspace to `/sandbox`. After verifying isolation and before starting the Gateway, the bridge writes approved instructions to [OpenClaw’s workspace skills directory](https://docs.openclaw.ai/tools/skills) at `/sandbox/skills/<name>/SKILL.md`. The project folder on the Mac stays unmounted. Changes travel over the existing private bridge. The next turn waits for queued writes. Checking settings or sending a request refreshes the list, including removal of changed or revoked skills. A fresh sandbox repopulates it from the project and the app.
 
-The repository’s `desktop/` directory contains Electron and the sandbox image source. Put built-in definitions in `desktop/sandbox/skills/<name>/SKILL.md`. The editor reads this directory for its skill list. Building the image with `npm run setup:openclaw` copies the Markdown into `/sandbox/skills/`, so these skills need no shared host folder. There are currently no bundled definitions. Project settings cannot delete a built-in. An approved project skill with the same name takes precedence until removed, when the bridge restores the built-in. The bridge emits only the name, description, invocation preference and Markdown instructions. The model relay sends only the selected skill to the chosen provider.
+Put built-in definitions in [`desktop/sandbox/skills`](../desktop/sandbox/skills) under `<name>/SKILL.md`. The editor reads this directory for its skill list. Building the image with `npm run setup:openclaw` copies the Markdown into `/sandbox/skills/`, so these skills need no shared host folder. Project settings cannot delete a built-in. An approved project skill with the same name takes precedence until removed, when the bridge restores the built-in. The bridge emits only the name, description, invocation preference and Markdown instructions. The model relay sends only the selected skill to the chosen provider.
 
 The desktop resolves an explicit `/name` or a unique automatic match against the latest message. Automatic matching is off by default and unavailable when the skill declares `disable-model-invocation: true`. The desktop checks the resulting prompt against the preview. Only the user's text after the command can authorize an edit. A bare skill command requests a read-only review.
 
