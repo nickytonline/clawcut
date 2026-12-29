@@ -38,7 +38,7 @@ mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 
 These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. Use a Python build with Tk for the **Add** file picker. The window requests Inter from the OS, so install Inter locally for matching metrics.
 
-Build the shared model, engine and preview worker, then the separate window executable:
+Build the shared model, engine, preview and transcript workers, then the separate window executable:
 
 ```sh
 mise exec -- npm run build:model
@@ -48,7 +48,7 @@ blood --frozen build studio.main -o ../out/clawcut-native
 cd ..
 ```
 
-Rebuild `studio.main` after changing `blood/studio/`. Rebuild both the model and window after changing `blood/src/`.
+Rebuild `studio.main` after changing `blood/studio/`. Rebuild both the model and window after changing `blood/src/`. For changes confined to `blood/transcripts/`, run `mise exec -- npm run build:blood`.
 
 <details>
 <summary>Build just the native editor without the shared Node services</summary>
@@ -101,6 +101,7 @@ After [building the model and window](#run-a-disposable-sample), run these from 
 | --- | --- |
 | `mise exec -- node --test tests/studio-contract.mjs` | Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
 | `mise exec -- node desktop/python.mjs -m unittest tests.test_studio` | Checks file operations, preview and export without a display. |
+| `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
 | `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Opens its own synthetic project, connects real stdio clients and checks edits, stale revisions, history, seeking, previews and review protection. |
 
 `npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `backend.studio` launch command. Only capture disposable projects for publication.
@@ -126,6 +127,14 @@ The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, c
 - The [project broker](../backend/studio.py) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 
 The native window is experimental. Full OpenClaw tool and conversation coverage, the transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.
+
+### Native transcript cache
+
+With `--connect` and the shared model built, [studio services](../desktop/studio-services.mjs) runs the existing transcription scheduler. Its [host adapter](../desktop/studio-transcripts.mjs) sends one request at a time to `out/clawcut-transcripts` (`.exe` on Windows). The [Blood worker](../blood/transcripts/src/main.blood) uses the pinned `bsqlite` package to open `clawcut.sqlite` under `CLAWCUT_STUDIO_HOME`. The packaged Electron editor keeps its [Node worker](../desktop/transcript-db.mjs) and its own user data directory. Version 1 project files stay unchanged.
+
+The cache contains timed words, recording fingerprints and content hashes. Keep it private. On POSIX the worker sets mode `0600`; on Windows use a private profile directory so the database inherits its access controls. For compatibility tests use a disposable copy of a closed database. A live database can have uncheckpointed changes in sidecar files.
+
+Each request releases its database lock before returning. Hash lookups and updates allow about 100 ms of lock contention; speech requests allow three seconds. An unavailable hash causes the scheduler to read the recording again. A damaged cache is left in place. The worker does not retry a write after a connection failure. Local MCP clients receive coverage only until transcript access is allowed in the editor.
 
 ## Ubuntu sandbox
 

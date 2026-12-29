@@ -15,7 +15,7 @@ import { makeAnimation } from "./animation.mjs";
 import { renderComposition } from "./composition.mjs";
 import { renderLimitReply } from "./media-sandbox.mjs";
 import { startTranscription } from "./transcription.mjs";
-import { transcriptStore } from "./transcript-store.mjs";
+import { studioTranscriptStore } from "./studio-transcripts.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
 import { findTimelineSpeech } from "./transcript-access.mjs";
 import { transcriptQuery, speechTarget } from "./transcript-view.mjs";
@@ -63,7 +63,7 @@ function media({ root }, job, signal) {
   });
 }
 
-const store = transcriptStore(home);
+const store = studioTranscriptStore(home);
 const sessionInfo = { root, network: await projectNetwork(root, home) };
 const speech = startTranscription(
   {

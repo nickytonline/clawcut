@@ -131,8 +131,10 @@ function quit() {
   }
 }
 try {
+  // The development command compiles the Blood workers with an isolated
+  // HOME. Give a cold build its own deadline before timing the connection.
+  if (development) await until(() => pid, 180_000);
   await until(async () => {
-    if (!pid) return;
     const candidate = new Client({ name: "desktop-check", version: "1" });
     try {
       await candidate.connect(

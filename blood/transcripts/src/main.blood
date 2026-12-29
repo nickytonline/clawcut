@@ -1,0 +1,166 @@
+namespace transcripts
+
+// Only the service host supplies the cache directory. No SQL, paths or
+// project identifiers are accepted in messages.
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
+priv enum Request {
+    Load { key: str },
+    Put { key: str, at: i64, words: Vec<Word> },
+    Recall { stamp: str },
+    Remember { stamp: str, digest: str },
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Word { start: i64, end: i64, text: str }
+
+@derive(std.Json)
+priv struct Chunk { at: i64, words: Vec<Word> }
+
+priv const SPEECH: str = "CREATE TABLE IF NOT EXISTS speech (source TEXT NOT NULL, first_frame INTEGER NOT NULL, words TEXT NOT NULL, PRIMARY KEY(source, first_frame)) WITHOUT ROWID"
+priv const RECORDINGS: str = "CREATE TABLE IF NOT EXISTS recordings (fingerprint TEXT PRIMARY KEY, sha256 TEXT NOT NULL)"
+
+// Match contentKey and fingerprint in desktop/transcript-engine.mjs. Use
+// the encoded frame count to reject chunks outside this recording.
+priv fn digest(text: str) -> bool { text.len() == 64 && std.enc.is_lower_hex(text) }
+
+priv fn source_frames(key: str) -> i64 {
+    if key.len() > 256 { return 0 }
+    let parts = key.split(":")
+    if parts.len() != 4 || parts[0].is_empty() || parts[1] != "3600" || !digest(parts[3]) { return 0 }
+    for i in 0..parts[0].len() {
+        let c = parts[0].byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 45 && c != 46 && c != 95 { return 0 }
+    }
+    let frames = std.num.parse_i64(parts[2]) ?? return 0
+    if frames > 0 && frames <= 648000 { frames } else { 0 }
+}
+
+priv fn fingerprint(stamp: str) -> bool {
+    if stamp.len() > 128 { return false }
+    let parts = stamp.split(":")
+    if parts.len() != 5 { return false }
+    for i in 0..3 { let _ = std.num.parse_u64(parts[i]) ?? return false }
+    for i in 3..5 { let _ = std.num.parse_i64(parts[i]) ?? return false }
+    true
+}
+
+priv fn valid(req: Request) -> bool {
+    match req {
+        .Load { key } => source_frames(key) > 0
+        .Put { key, at, words } => at >= 0 && at%3600 == 0 && at < source_frames(key) && words.len() <= 10000
+        .Recall { stamp } => fingerprint(stamp)
+        .Remember { stamp, digest: hash } => fingerprint(stamp) && digest(hash)
+    }
+}
+
+// Restrict the main file before SQLite can create any journal beside it.
+priv fn private_file(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind != .File || st.nlink != 1 { fail bsqlite.Error.Io }
+    if std.os.target() != .Windows && st.mode & 0o777 != 0o600 { std.sys.set_file_mode(fd, 0o600)? }
+    st
+}
+
+priv fn run(mut db: bsqlite.Database, req: Request) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    match req {
+        .Load { key } => {
+            let frames = source_frames(key)
+            // At most 180 two-minute chunks fit in a six-hour asset.
+            let rows = db.query_params("SELECT first_frame, words FROM speech WHERE source=? ORDER BY first_frame LIMIT 181", [bsqlite.OwnedVal.text(key)])?
+            if rows.len() > 180 { fail bsqlite.Error.Corrupt }
+            let chunks = Vec.new<Chunk>()
+            for row in rows.rows {
+                let at = row.vals[0].as_i64() ?? fail bsqlite.Error.Corrupt
+                if at < 0 || at%3600 != 0 || at >= frames { fail bsqlite.Error.Corrupt }
+                let text = row.vals[1].as_str() ?? fail bsqlite.Error.Corrupt
+                let words = std.json.decode<Vec<Word>>(text) ?? fail bsqlite.Error.Corrupt
+                if words.len() > 10000 { fail bsqlite.Error.Corrupt }
+                chunks.push(Chunk { at, words: move words })
+            }
+            std.json.encode(chunks)
+        }
+        .Put { key, at, words } => {
+            let _ = db.exec_params("INSERT OR REPLACE INTO speech (source, first_frame, words) VALUES(?,?,?)",
+                [bsqlite.OwnedVal.text(key), .Int(at), bsqlite.OwnedVal.text(std.json.encode(words))])?
+            "true"
+        }
+        .Recall { stamp } => {
+            let rows = db.query_params("SELECT sha256 FROM recordings WHERE fingerprint=?", [bsqlite.OwnedVal.text(stamp)])?
+            if rows.is_empty() { return "null" }
+            std.json.encode(rows.rows[0].vals[0].as_str() ?? fail bsqlite.Error.Corrupt)
+        }
+        .Remember { stamp, digest } => {
+            // REPLACE renews the rowid. Commit the new hash and its eviction
+            // together, including the first write to a speech-only cache.
+            db.transaction_immediate(|mut tx: bsqlite.Database| {
+                let _ = tx.exec(RECORDINGS)?
+                let _ = tx.exec_params("INSERT OR REPLACE INTO recordings (fingerprint, sha256) VALUES(?,?)",
+                    [bsqlite.OwnedVal.text(stamp), bsqlite.OwnedVal.text(digest)])?
+                let _ = tx.exec("DELETE FROM recordings WHERE rowid <= (SELECT max(rowid) FROM recordings) - 10000")?
+            })?
+            "true"
+        }
+    }
+}
+
+// A rollback-mode Blood writer holds its lease until close. Never retain
+// the connection while waiting for the next request or for the host to read.
+priv fn execute(path: str, req: Request) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    if !valid(req) { fail bsqlite.Error.Usage }
+    let file = private_file(path) ?? fail bsqlite.Error.Io
+    let writer = file.len == 0 || req is .Put || req is .Remember
+    let timeout = if req is .Recall || req is .Remember { 100u64 } else { 3000u64 }
+    let timer = std.time.Timer.start()
+    loop {
+        let db = try {
+            if writer { bsqlite.Database.open_rw(path)? } else { bsqlite.Database.open(path)? }
+        } catch {
+            bsqlite.Error.Busy => {
+                if timer.elapsed_ms() >= timeout { fail bsqlite.Error.Busy }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+            err => fail err
+        }
+        defer bsqlite.Database.close(move db)
+        db.set_busy_timeout(std.time.millis((timeout-std.num.min(timeout, timer.elapsed_ms())).to_i64()))
+        if writer { let _ = db.exec(SPEECH)? }
+        return run(mut db, req)?
+    }
+}
+
+test "the cache accepts content keys and numerical file fingerprints only" {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let key = "whisper-base-a0-v1:3600:7200:$hash"
+    assert valid(.Load { key: key.clone() })
+    assert valid(.Put { key: key.clone(), at: 3600, words: [] })
+    assert !valid(.Put { key: key.clone(), at: 1, words: [] })
+    assert !valid(.Put { key: key.clone(), at: 7200, words: [] })
+    assert !valid(.Load { key: "../$key" })
+    assert !valid(.Load { key: "whisper:3600:120:media/a.mp4" })
+    assert valid(.Remember { stamp: "1:18446744073709551615:3:-4:5", digest: hash.clone() })
+    assert !valid(.Recall { stamp: "1:2:3:4:audio.wav" })
+    assert !valid(.Remember { stamp: "1:2:3:4:5", digest: "bad" })
+    assert (try std.json.decode<Request>(r#"{"op":"load","key":"x","path":"other"}"#)) is .Err
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || args[0].is_empty() { return 1 }
+        let path = std.path.join(args[0], "clawcut.sqlite")
+        let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 32*1024*1024 })
+        loop {
+            let line = reader.next_line() ?? return 2
+            let .Some(raw) = line else { return 0 }
+            let reply = if (try std.json.decode<Request>(raw)) is .Ok(req) {
+                execute(path, req) ?? "false"
+            } else { "false" }
+            std.sys.Stdio.write_out("$reply\n") ?? return 3
+        }
+    }
+}
