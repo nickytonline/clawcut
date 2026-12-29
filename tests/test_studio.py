@@ -50,6 +50,37 @@ class TestStudio(unittest.TestCase):
         report = json.loads((self.project/"exports/v001/report.json").read_bytes())
         self.assertEqual(report["project"], doc)
 
+    def test_blood_preview_matches_export_graph_and_respects_cut(self):
+        path = self.project/"media"/"motion.mp4"
+        path.parent.mkdir()
+        studio.media.ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=1",
+                        "-c:v", "libx264", path)
+        clip = dict(track="video", start=30, offset=3, frames=16, path="media/motion.mp4",
+                    kind="video", layout="inset", openingHold=4, fade=True)
+        plan = dict(clips=[clip], width=1080, height=1920)
+        studio.preview(self.project, self.base, plan, 7, 30)
+        studio.preview(self.project, self.base, plan, 7, 42)
+        expected = studio.media.ff(*studio.media.safe, "-i", path, "-an", "-vf",
+                                   studio.media.picture(clip, 720, 1280)
+                                   + ",scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a",
+                                   "-frames:v", 16, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1")
+        size = 1280*720*4
+        for i in range(16):
+            self.assertEqual((self.base/f"7-{30+i}.rgba").read_bytes(),
+                             expected[i*size:(i+1)*size])
+        self.assertFalse((self.base/"7-46.rgba").exists())
+        studio.preview(self.project, self.base, plan, 8, 46)
+        self.assertEqual((self.base/"8-46.rgba").read_bytes(), bytes(size))
+
+    def test_blood_preview_rejects_invalid_timing_before_publication(self):
+        import subprocess
+        asset = studio.import_file(self.project, self.source, "Image")
+        clip = dict(track="video", start=0, frames=5, offset=0, kind="image", path=asset["path"],
+                    layout="fit", fade=False, openingHold=31)
+        with self.assertRaises(subprocess.CalledProcessError):
+            studio.preview(self.project, self.base, dict(clips=[clip], width=1920, height=1080), 9, 0)
+        self.assertFalse(list(self.base.glob("9-*.rgba")))
+
     def test_disallows_source_outside_project(self):
         doc = dict(version=1, assets=[{"path": "../Sample.png"}], clips=[])
         (self.project/"project.json").write_text(json.dumps(doc))

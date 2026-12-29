@@ -16,6 +16,7 @@ from . import media, studio_audio
 
 BINARY = Path(__file__).resolve().parents[1] / "out" / (
     "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
+PREVIEW = BINARY.with_name("clawcut-preview" + BINARY.suffix)
 ART = Path(__file__).resolve().parents[1] / "blood" / "studio"
 WIDTH, HEIGHT = 1280, 720
 
@@ -80,29 +81,31 @@ def open_project(root, filename="project.json"):
     return project
 
 
-def preview(root, session, plan, at):
+def preview(root, session, plan, rev, at):
+    """Resolve the source in the broker. Decoded frames stay in the Blood worker."""
     clip = next((c for c in plan["clips"] if c["track"] == "video"
                  and c["start"] <= at < c["start"] + c["frames"]), None)
-    if not clip:
-        return bytes(WIDTH*HEIGHT*4)
     portrait = plan["height"] > plan["width"]
-    w, h = (HEIGHT, WIDTH) if portrait else (WIDTH, HEIGHT)
-    still = "card" in clip or clip.get("kind") == "image"
-    if "card" in clip:
-        path = session / "title.png"
-        media.card(path, clip["card"], w, h, clip.get("cardStyle"), clip.get("subtitle"))
-    else:
-        path = media.source(root, clip["path"])
-    elapsed = at - clip["start"]
-    # Cache a short run of adjacent frames. Respect holds, fades and timing
-    # from the same graph used by export, including at clip boundaries.
-    count = min(12, clip["frames"]-elapsed)
-    args, seek = (["-loop", "1", "-framerate", 30], 0) if still else media.seek_input(path, clip["offset"])
-    graph = media.picture(clip, w, h, 30, seek) + f",trim=start_frame={elapsed}"
-    if portrait:
-        graph += ",scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a"
-    return media.ff(*media.input_options(path), *args, "-i", path, "-an", "-vf", graph,
-                    "-frames:v", count, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1")
+    request = dict(revision=rev, frame=at, portrait=portrait)
+    if clip:
+        if "card" in clip:
+            path = session / "title.png"
+            w, h = (HEIGHT, WIDTH) if portrait else (WIDTH, HEIGHT)
+            media.card(path, clip["card"], w, h, clip.get("cardStyle"), clip.get("subtitle"))
+        else:
+            path = media.source(root, clip["path"])
+        # Validate still-image bytes and the keyframe before a long seek
+        # using the same broker checks as export. Never forward tool flags.
+        reader = media.image_reader(path)
+        seek = 0 if reader else media.seek_input(path, clip["offset"])[1]
+        request["source"] = dict(
+            path=str(path), reader=reader, seek=seek, start=clip["start"],
+            frames=clip["frames"], offset=clip["offset"], layout=clip["layout"],
+            fade=clip["fade"], openingHold=clip.get("openingHold", 0),
+            cardTiming=clip.get("cardTiming"),
+        )
+    subprocess.run([PREVIEW, session], input=json.dumps(request).encode()+b"\n",
+                   check=True, timeout=130)
 
 
 def service(root, session, original, job):
@@ -123,13 +126,7 @@ def service(root, session, original, job):
         return "Exported to exports/" + result["version"]
     if op != "frame":
         raise ValueError("Unknown operation")
-    at = job["frame"]
-    data = preview(root, session, plan, at)
-    size = WIDTH*HEIGHT*4
-    if not data or len(data) % size:
-        raise ValueError("No picture")
-    for i in reversed(range(len(data)//size)):
-        publish(session/f"{rev}-{at+i}.rgba", data[i*size:(i+1)*size])
+    preview(root, session, plan, rev, job["frame"])
     for old in sorted(session.glob("[0-9]*-*.rgba"), key=lambda p: p.stat().st_mtime)[:-36]:
         old.unlink()
 

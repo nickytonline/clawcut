@@ -26,6 +26,7 @@ cd blood
 blood pkg fetch
 blood --frozen test
 blood --frozen build clawcut --emit cdylib -o ../out/clawcut.dylib
+blood --frozen build preview.main -o ../out/clawcut-preview
 blood --frozen build studio.main -o ../out/clawcut-native
 cd ..
 demo="$(mktemp -d)/Flight analytics"
@@ -52,9 +53,9 @@ Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a gra
 The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
 
 - An external client speaks JSON-RPC over stdio to [the Blood adapter](../blood/studio/src/mcp.blood). It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The adapter checks for a reply every 25 ms for about ten seconds. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
-- The [media worker](../backend/studio.py) reads JSON jobs and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
+- The [project broker](../backend/studio.py) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 
-The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. The Python worker handles imports, thumbnails, frame preparation and FFmpeg export. Keep using the packaged editor for production projects.
+The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.
 
 ## Ubuntu sandbox
 

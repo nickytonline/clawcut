@@ -57,3 +57,6 @@ execFileSync(
   ["build", "clawcut", "--emit", "cdylib", "-o", path.join(out, "clawcut." + suffix)],
   options,
 );
+
+const preview = process.platform === "win32" ? "clawcut-preview.exe" : "clawcut-preview";
+execFileSync("blood", ["build", "preview.main", "-o", path.join(out, preview)], options);

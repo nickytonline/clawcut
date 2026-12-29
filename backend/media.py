@@ -84,9 +84,9 @@ formats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,ogg,flac,aac,png_pi
 safe = ["-protocol_whitelist", "file", "-format_whitelist", formats]
 
 
-def input_options(path, *, validate=False):
+def image_reader(path, *, validate=False):
     if path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
-        return safe
+        return ""
     # FFmpeg can pick the image2 sequence reader for a single JPEG. Identify
     # the actual encoding from the bytes and keep sequence inputs disabled.
     from PIL import Image
@@ -95,9 +95,14 @@ def input_options(path, *, validate=False):
         with Image.open(path, formats=list(readers)) as image:
             if validate:
                 image.load()
-            return [*safe, "-f", readers[image.format]]
+            return readers[image.format]
     except (OSError, ValueError, SyntaxError) as exc:
         raise ValueError("Could not decode this image. Choose a valid JPEG, PNG or WebP file.") from exc
+
+
+def input_options(path, *, validate=False):
+    reader = image_reader(path, validate=validate)
+    return [*safe, "-f", reader] if reader else safe
 
 
 def probe(path, options=None, *, display_size=False):

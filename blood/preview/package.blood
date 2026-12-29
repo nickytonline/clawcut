@@ -1,0 +1,6 @@
+Package {
+    name: "preview"
+    src: "src"
+    entry: "preview.main"
+    deps: [Dep { name: "clawcut", source: .Path { path: ".." }, caps: [], allow_ffi: true }]
+}
