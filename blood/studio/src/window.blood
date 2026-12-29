@@ -19,6 +19,7 @@ priv struct Job {
     op: str
     rev: i64
     frame: i64
+    audition: u64 = 0
     cut: clawcut.Cut
     plan: clawcut.Timeline
     @std.Json(omit_empty)
@@ -28,10 +29,19 @@ priv struct Job {
 priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std.sys.Fs } {
     let cut = if op == "frame" { preview_cut(s) } else { s.project.cut.clone() }
     let rev = if op == "frame" { preview_revision(s) } else { s.rev }
-    let job = Job { op: op.clone(), rev, frame, cut: cut.clone(),
+    let job = Job { op: op.clone(), rev, frame, audition: audition_id(s), cut: cut.clone(),
         plan: clawcut.compile(cut.clips, s.project.assets),
         assets: if op == "export" { .Some(visible_assets(s)) } else { .None } }
     write("$session/$op.json", std.json.encode(job))
+}
+
+priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
+    if serial != audition_id(s) { return }
+    // Don't keep retrying a failed frame on every redraw.
+    requested = "${preview_revision(s)}-${preview_frame(s)}"
+    if serial != 0 { s.audition = .Failed { audio: false } }
+    s.status = "Preview frame unavailable"
+    s.playback = .Paused
 }
 
 priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
@@ -216,6 +226,12 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             chat_io(mut s, doc, session, mut child, now)
             host = .Some(move child)
         } else { host = .None }
+        // A late decode error belongs to the preview that requested it.
+        // Process it before a pending advance can start the next example.
+        if move take("$session/error") is .Some(error) {
+            let serial = std.num.parse_u64(error) ?? 0
+            frame_failed(mut s, serial, mut requested)
+        }
         transport(mut s, mut clock, session, now)
         let frame = preview_frame(s)
         let revision = preview_revision(s)
@@ -237,7 +253,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
                 if submit(s, session, "frame", frame) {
                     requested = key.clone()
                     next_request = now+100
-                }
+                } else { frame_failed(mut s, audition_id(s), mut requested) }
             }
         }
         // The worker decodes twelve frames at a time, stopping at each
@@ -257,13 +273,6 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
                 if submit(s, session, "frame", target) { ahead = move future }
             }
         } else if s.playback != .Playing { ahead = "" }
-        if move take("$session/error") is .Some(error) {
-            // A failed frame stays failed until the next seek or edit.
-            // Polling it again on every redraw would saturate the worker.
-            requested = key.clone()
-            s.status = move error
-            s.playback = .Paused
-        }
         let view = "${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()

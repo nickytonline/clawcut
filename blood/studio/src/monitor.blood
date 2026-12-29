@@ -64,8 +64,7 @@ pub struct Transport {
 }
 
 pub fn transport(mut s: Editor, mut clock: Transport, session: str, now: u64) needs { std.sys.Fs } {
-    let token = 0u64
-    if s.audition is .Playing { serial, .. } { token = serial }
+    let token = audition_id(s)
     if clock.mode != s.playback || clock.quiet != s.quiet || clock.audition != token {
         clock.audition = token
         clock.mode = s.playback
@@ -77,24 +76,32 @@ pub fn transport(mut s: Editor, mut clock: Transport, session: str, now: u64) ne
         if !write("$session/monitor.json", std.json.encode(job)) {
             s.status = "Audio worker unavailable"
             s.playback = .Paused
+            if token != 0 { s.audition = .Failed { audio: true } }
         }
     }
     if move take("$session/monitor-result") is .Some(raw) {
-        if raw == "error-${clock.serial}" {
+        // The last cue can fail just after reaching the end of the example.
+        let failed = raw == "error-${clock.serial}"
+        if s.audition is .Between { monitor, .. } { failed = failed || raw == "error-$monitor" }
+        if failed {
             s.status = "Preview audio unavailable • check ffplay and output device"
-            if s.playback is .Listening { .. } { s.playback = .Paused }
+            if token != 0 { s.audition = .Failed { audio: true } }
+            if token != 0 || s.playback is .Listening { .. } { s.playback = .Paused }
         } else if raw == "done-${clock.serial}" && s.playback is .Listening { .. } {
             s.playback = .Paused
         }
     }
     let frame = clock.first + ((now-clock.since)*30/1000).to_i64()
     if s.audition is .Playing { mode, serial, stop, .. } {
-        if frame >= stop || s.playback != .Playing {
+        if s.playback != .Playing {
             s.audition = .Idle
-            s.playback = .Paused
+        } else if frame >= stop {
+            finish_pause(mut s, now, clock.serial)
         } else {
             s.audition = .Playing { mode, serial, frame, stop }
         }
+    } else if s.audition is .Between { .. } {
+        advance_pause(mut s, now)
     } else if s.playback is .Listening { .. } {
         s.listen_frame = frame
     } else if s.playback == .Playing && frame > s.frame {
