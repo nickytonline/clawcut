@@ -100,7 +100,11 @@ class DelayedAudioTest(TestCase):
            self.root / path)
         review = process(self.root, dict(op="review-pauses", path=path, offset=30, frames=120))
         self.assertEqual(review, dict(ranges=[dict(start=33, end=57)]))
-        quiet = process(self.root, dict(op="review-pauses", path=path, offset=60, frames=30))
+        edges = process(self.root, dict(op="review-pauses", path=path, offset=60, frames=90,
+                                        includeEdges=True))
+        self.assertEqual(edges, dict(ranges=[dict(start=0, end=27), dict(start=63, end=90)]))
+        quiet = process(self.root, dict(op="review-pauses", path=path, offset=60, frames=30,
+                                        includeEdges=True))
         self.assertEqual(quiet, dict(reason="silent"))
 
     def test_analysis_counts_the_delay_as_silence(self):

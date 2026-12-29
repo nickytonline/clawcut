@@ -15,12 +15,20 @@ export function visualTarget(project, question, selected, at, reference) {
     const matches = clips.filter((c) => (reference ? c.asset === reference.id : names.has(c.id)));
     return matches.length === 1 ? matches[0] : matches.find((c) => c.id === selected);
   }
-  if (/\b(?:first (?:video )?clip|intro)\b/i.test(question)) {
+  if (/\bfirst video\b/i.test(question)) {
+    return clips.find((c) => c.kind === "video");
+  }
+  if (/\b(?:first clip|intro)\b/i.test(question)) {
     return clips[0];
   }
-  return clips.find((c) =>
-    selected ? c.id === selected : at >= c.start && at < c.start + c.frames,
-  );
+  if (selected) {
+    return clips.find((c) => c.id === selected);
+  }
+  // A single-picture operation cannot represent a review of several clips.
+  if (question.trim() && !/\b(?:playhead|frame)\b/i.test(question)) {
+    return clips.length === 1 ? clips[0] : undefined;
+  }
+  return clips.find((c) => at >= c.start && at < c.start + c.frames);
 }
 export function localVisual(project, question, selected, at, reference, skill) {
   if (skill?.recipe) {

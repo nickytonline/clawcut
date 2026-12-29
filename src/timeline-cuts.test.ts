@@ -118,9 +118,9 @@ it("replays the exact source frames for an applied proposal and includes linked 
       { ...original.clips[4], track: "clipAudio", linkedTo: first.id, frames: first.frames },
     ],
   });
-  const after = cutProject(p, first.id, [
-    { start: 60, end: 90 },
-    { start: 135, end: 150 },
+  const after = cutProject(p, [
+    { clipId: first.id, start: 60, end: 90 },
+    { clipId: first.id, start: 135, end: 150 },
   ]);
   expect(cuts(after)).toMatchObject([
     { at: 60, skipped: 30 },

@@ -1,3 +1,4 @@
+import { preparePauses } from "./pauses.fixture.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -3070,6 +3071,107 @@ it.each(["chatgpt", "copilot"])(
       expect(await signOut()).toBe(true);
       expect(plan.signOut).toHaveBeenCalledTimes(2);
       await answer;
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  },
+);
+
+it("revalidates the entire review scope before sharing a general request with the planner", async () => {
+  await import("./main.mjs");
+  const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-scope-"));
+  try {
+    shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+    const { id } = await shell.request(shell.event, "new");
+    const project = sample();
+    const question = "Analyze the video.";
+    const at = 120; // Inside a clip longer than the visual renderer limit.
+    const ask = (input) =>
+      shell.request(shell.event, "ask", {
+        id,
+        project,
+        question,
+        at,
+        model: "test",
+        chatId: crypto.randomUUID(),
+        request: crypto.randomUUID(),
+        ...input,
+      });
+    const batch = ["c0", "c2"];
+    const selected = "c2";
+    const prompt = context(project, question, at, selected, undefined, undefined, undefined, batch);
+    const reply = { answer: "Review complete.", edits: [] };
+    shell.ask.mockReset().mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+
+    // The primary selection can stay the same while other selected clips change.
+    await expect(ask({ selected, batch: ["c1", "c2"], prompt })).rejects.toThrow(
+      "Timeline context changed",
+    );
+    await expect(ask({ prompt })).rejects.toThrow("Timeline context changed");
+    expect(shell.ask).not.toHaveBeenCalled();
+
+    await expect(ask({ selected, batch, prompt })).resolves.toMatchObject(reply);
+    expect(JSON.parse(shell.ask.mock.calls[0][0]).reviewScope).toEqual({
+      kind: "selection",
+      clipIds: batch,
+    });
+    await expect(ask({ prompt: context(project, question, at) })).resolves.toMatchObject(reply);
+    expect(shell.ask).toHaveBeenCalledTimes(2);
+    const sent = JSON.parse(shell.ask.mock.calls[1][0]);
+    expect(sent.reviewScope).toEqual({ kind: "timeline" });
+    expect(sent.clips.map((clip) => clip.id)).toEqual(project.clips.map((clip) => clip.id));
+    expect(sent.inspection).toBeUndefined();
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.each(["c0", undefined])(
+  "plans a review of long videos through the chosen provider with selection %s",
+  async (selected) => {
+    await import("./main.mjs");
+    const folder = await fs.mkdtemp(path.join(tmpdir(), "cc-dead-air-"));
+    try {
+      shell.dialog.mockResolvedValueOnce({ filePaths: [folder] });
+      const { id } = await shell.request(shell.event, "new");
+      const project = sample();
+      preparePauses(project, folder);
+      const question = "Remove dead air from the video.";
+      chatgpt.models.mockResolvedValueOnce(["gpt-5.5"]);
+      shell.ask.mockReset().mockResolvedValueOnce({
+        agentCall: { tool: "media__review_cuts", arguments: { includeEdges: true } },
+      });
+      const result = await shell.request(shell.event, "ask", {
+        id,
+        project,
+        question,
+        selected,
+        at: 120,
+        chatId: "legacy",
+        request: "pauses",
+        model: "gpt-5.5",
+        remote: true,
+        provider: "chatgpt",
+        prompt: context(project, question, 120, selected),
+      });
+      const first = [
+        { clipId: "c0", start: 0, end: 12, edge: "start" },
+        { clipId: "c0", start: 63, end: 87 },
+        { clipId: "c0", start: 348, end: 360, edge: "end" },
+      ];
+      expect(result.cuts.ranges).toEqual(
+        selected ? first : [...first, { clipId: "c1", start: 393, end: 417 }],
+      );
+      expect(result.cuts.skipped).toBe(selected ? 0 : 2);
+      expect(result.edits).toEqual([]);
+      expect(shell.ask).toHaveBeenCalledOnce();
+      expect(JSON.parse(shell.ask.mock.calls[0][0]).reviewScope).toEqual(
+        selected ? { kind: "selection", clipIds: [selected] } : { kind: "timeline" },
+      );
+      expect((await shell.request(shell.event, "conversation", { id })).at(-1)).toMatchObject({
+        model: expect.stringContaining("gpt-5.5"),
+        review: { outcome: "unapplied" },
+      });
     } finally {
       await fs.rm(folder, { recursive: true, force: true });
     }

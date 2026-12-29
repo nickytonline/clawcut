@@ -204,6 +204,19 @@ it("passes the authorized trim to the planner without starting a second analysis
   });
 });
 
+it("keeps the review scope on the host across the planner MCP boundary", async () => {
+  const decision = { tool: "media__review_cuts", arguments: { includeEdges: true } };
+  const media = mediaServer({ project: sample(), question: "Tighten the pacing.", planner: true });
+  await withMediaServer(media, async (call) => {
+    media.authorize(decision);
+    const review = (args) => call("tools/call", { name: "review_cuts", arguments: args });
+    expect(await review({ ...decision.arguments, clipId: "c0" })).toHaveProperty("error");
+    expect(media.result).toBeUndefined();
+    await review(decision.arguments);
+    expect(media.result).toEqual({ agentCall: decision });
+  });
+});
+
 it("accepts only the current planner step once and keeps inspection on the host", async () => {
   const options = { project: sample(), question: "Find Projects in this clip", selected: "c1" };
   const decision = { tool: "media__inspect_clip", arguments: { clipId: "c1", word: "Projects" } };

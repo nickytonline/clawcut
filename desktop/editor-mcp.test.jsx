@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { nativeAdapter as adapter } from "../tests/mcp-client.mjs";
 import { publicState } from "./editor-mcp.mjs";
+import { preparePauses, scanRecording } from "./pauses.fixture.mjs";
 import { cutForm, PauseScanError } from "./review-cuts.mjs";
 import { live, openEditor, title, toolbar } from "./editor-mcp.fixture";
 
@@ -1118,15 +1119,154 @@ it("reviews manual splits without a scan, project change or extra undo step", as
   localStorage.removeItem("clawcut.reviewedCuts:/demo");
 });
 
+const enterPrompt = async (text) => {
+  const box = document.querySelector(".agent textarea");
+  await act(async () => {
+    box.setRangeText(text, 0, box.value.length, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
+const toggleClip = (id) =>
+  act(async () =>
+    document
+      .querySelector('[data-clip="' + id + '"]')
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
+  );
+
+it("gives Agent and MCP the same review scope when selection changes during drafting", async () => {
+  const { read, project } = await openEditor();
+  const initial = await read();
+  const invoke = window.desktop.invoke;
+  const ask = vi.fn(() => ({ answer: "Review complete.", edits: [] }));
+  const ipc = vi
+    .spyOn(window.desktop, "invoke")
+    .mockImplementation(async (action, input) =>
+      action === "ask" ? ask(input) : invoke(action, input),
+    );
+
+  async function compareScope(clipIds) {
+    const state = await read();
+    const expected = clipIds ? { kind: "selection", clipIds } : { kind: "timeline" };
+    expect(state.reviewScope).toEqual(expected);
+    expect(state.revision).toBe(initial.revision);
+    const question = document.querySelector(".agent textarea").value;
+    expect(document.querySelector(".agent").textContent).not.toContain("Custom edit");
+    await click(".agent .send");
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+    const request = ask.mock.calls[0][0];
+    const prompt = JSON.parse(request.prompt);
+    expect(prompt.question).toBe(question);
+    expect(prompt.reviewScope).toEqual(state.reviewScope);
+    expect(prompt.playhead).toBe(state.playhead);
+    expect(prompt.selected).toBe(state.selected);
+    for (const context of [prompt, state]) {
+      expect(context.clips.map((clip) => clip.id)).toEqual(project.clips.map((clip) => clip.id));
+    }
+    ask.mockClear();
+    return state;
+  }
+
+  try {
+    await enterPrompt("Review the pacing.");
+    await click('[data-clip="c0"]');
+    await compareScope(["c0"]);
+    await enterPrompt("Check the transitions.");
+    await toggleClip("c2");
+    await compareScope(["c0", "c2"]);
+    await enterPrompt("Remove repeated takes from the video.");
+    await toggleClip("c0");
+    await toggleClip("c2");
+    const cleared = await compareScope();
+    expect(cleared.selected).toBeUndefined();
+    expect(cleared.playhead).toBeGreaterThan(0);
+    await enterPrompt("Review the narration.");
+    await click('[data-clip="c4"]');
+    await compareScope(["c4"]);
+    expect((await read()).clips).toEqual(initial.clips);
+  } finally {
+    ipc.mockRestore();
+  }
+});
+
+it("offers a local timeline review from Agent and keeps the original batch when selection moves", async () => {
+  const { read, send, home, project } = await openEditor();
+  project.assets[0].audio = true;
+  await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
+  await send("open");
+  const original = await read();
+  expect(original.selected).toBeUndefined();
+  expect(original.reviewScope).toEqual({ kind: "timeline" });
+  const panel = document.querySelector(".agent");
+  for (const question of [
+    "Remove dead air from the video.",
+    "Remove false starts from the video.",
+  ]) {
+    await enterPrompt(question);
+    expect(panel.textContent).not.toContain("Custom edit");
+    expect(panel.textContent).not.toContain("No model request");
+  }
+  await enterPrompt("Find pauses");
+  expect(panel.textContent).toContain("Find pauses locally across the video timeline");
+  expect(panel.textContent).not.toContain("Custom edit");
+  await click(".agent .send");
+  await vi.waitFor(() =>
+    expect(document.querySelector(".proposal .primary")?.textContent).toBe("Review 4 cuts"),
+  );
+  await click('[data-clip="c1"]');
+  await click(".proposal .primary");
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-toggle")).toHaveLength(4));
+  expect((await read()).revision).toBe(original.revision);
+  expect(document.querySelectorAll(".cut-item")[2].textContent).toContain("00:00:13:10");
+  await click(".cut-toggle input");
+  await click(".cut-footer .primary");
+  expect((await read()).duration).toBe(original.duration - 100);
+  await send("undo");
+  expect((await read()).clips).toEqual(original.clips);
+});
+
+it("uses the live selection for MCP without a clip ID and supports multiple selected clips", async () => {
+  const { read, call, project, home, send } = await openEditor();
+  project.assets[0].audio = true;
+  project.assets[2].audio = true;
+  await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
+  await send("open");
+  await click('[data-clip="c1"]');
+  await toggleClip("c2");
+  const before = await read();
+  expect(before.reviewScope.kind).toBe("selection");
+  expect(before.reviewScope.clipIds.toSorted()).toEqual(["c1", "c2"]);
+  pending(await call("review_cuts", { revision: before.revision, includeEdges: true }));
+  await vi.waitFor(() => expect(document.querySelectorAll(".cut-item")).toHaveLength(4));
+  const { revision, cutReview } = await read();
+  expect(cutReview.clipId).toBe("c1");
+  const result = await call("control_cut_review", {
+    revision,
+    batchId: cutReview.batchId,
+    action: "inspect",
+    cut: 3,
+  });
+  expect(JSON.parse(result.content[0].text)).toMatchObject({ start: 640, end: 670 });
+  expect((await read()).clips).toEqual(before.clips);
+});
+
+it("rejects a default MCP scan if the selection changes during confirmation", async () => {
+  const elicit = vi.fn(async () => {
+    await click('[data-clip="c1"]');
+    return { action: "accept", content: { choice: "Apply 2 cuts" } };
+  });
+  const { read, call } = await openEditor({ elicit });
+  const before = await read();
+  const result = await call("review_cuts", { revision: before.revision });
+  expect(elicit).toHaveBeenCalledOnce();
+  expect(result.isError).toBe(true);
+  expect((await read()).clips).toEqual(before.clips);
+});
 it("opens only applied cuts from Agent or MCP and keeps pause scans separate", async () => {
   const { read, call, send } = await openEditor();
   const initial = await read();
   const ask = async (text) => {
-    const box = document.querySelector(".agent textarea");
-    await act(async () => {
-      box.setRangeText(text, 0, box.value.length, "end");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await enterPrompt(text);
     await click(".agent .send");
   };
   const openCuts = async () =>
@@ -1720,4 +1860,38 @@ it("opens and creates saved projects by path without pickers and resets direct a
   expect(createAt).toHaveBeenCalledTimes(3);
   expect(newFolder).toHaveBeenCalledTimes(pickerCount);
   expect(beforeNew).toHaveBeenCalledTimes(promptCount);
+});
+
+it("scans long clips over external MCP and applies the confirmed timeline batch as one edit", async () => {
+  const elicit = vi
+    .fn()
+    .mockResolvedValueOnce({ action: "decline" })
+    .mockResolvedValueOnce({ action: "accept", content: { choice: "Apply 4 cuts" } });
+  const { read, call, home, project, send } = await openEditor({ elicit, scan: scanRecording });
+  preparePauses(project, home);
+  await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
+  await send("open");
+  const state = await read();
+  expect(state.selected).toBeUndefined();
+  const result = await call("review_cuts", { revision: state.revision, clipId: "c0" });
+  expect(elicit.mock.calls[0][0].params.message).toContain("0.8 seconds");
+  expect(JSON.parse(result.content[0].text)).toEqual({ status: "cancelled" });
+  const timeline = await call("review_cuts", {
+    revision: (await read()).revision,
+    includeEdges: true,
+  });
+  expect(JSON.parse(timeline.content[0].text)).toEqual({
+    status: "applied",
+    count: 4,
+    removedFrames: 72,
+  });
+  expect(elicit.mock.calls[1][0].params.message).toContain("2.4 seconds");
+  expect((await read()).clips.slice(0, 4)).toMatchObject([
+    { offset: 12, frames: 51 },
+    { offset: 87, frames: 261 },
+    { offset: 30, frames: 33 },
+    { offset: 87, frames: 183 },
+  ]);
+  await send("undo");
+  expect((await read()).clips).toEqual(state.clips);
 });

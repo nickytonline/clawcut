@@ -19,6 +19,9 @@ const inspect = (result) =>
   inspectClip(project, clip, "Inspect this clip", async () => result, new AbortController().signal);
 it("only recognizes explicit inspection questions and localizes matching text", async () => {
   expect(inspectClipIntent("Inspect this clip.")).toBe(true);
+  expect(inspectClipIntent("Inspect the selected video.")).toBe(true);
+  expect(inspectClipIntent("Analyze the video.")).toBe(false);
+  expect(inspectClipIntent("Scan my video.")).toBe(false);
   expect(inspectClipIntent("Where does Nick appear in the first clip?")).toBe(true);
   expect(inspectClipIntent("Do not inspect this clip")).toBe(false);
   expect(inspectClipIntent("Inspect this clip and replace the titles")).toBe(false);

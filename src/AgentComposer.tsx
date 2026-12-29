@@ -186,6 +186,24 @@ function WebNotice({
   );
 }
 
+function PauseNotice({ intent: { findPauses }, panel: { selected } }: Chat) {
+  if (!findPauses) {
+    return null;
+  }
+  const { scope } = findPauses;
+  const target =
+    scope === "playhead"
+      ? "in the clip at the playhead"
+      : scope === "timeline" || (scope === "default" && !selected)
+        ? "across the video timeline"
+        : "in the selection";
+  return (
+    <p role="status" className="mb-2 text-xs text-(--secondary)">
+      Find pauses locally {target}. Review before applying. No model request.
+    </p>
+  );
+}
+
 function RequestNotice(chat: Chat) {
   const { id } = chat.panel;
   const { remote } = chat.connection;
@@ -213,11 +231,7 @@ function RequestNotice(chat: Chat) {
           Review existing video splits and trims. No model request.
         </p>
       )}
-      {chat.intent.findPauses && (
-        <p role="status" className="mb-2 text-xs text-(--secondary)">
-          Find pauses locally and review before applying. No model request.
-        </p>
-      )}
+      <PauseNotice {...chat} />
       {extracting && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
           Local audio · Review before extracting. No model request.
@@ -309,6 +323,40 @@ function PromptInput(chat: Chat) {
   );
 }
 
+function TimelinePrompts({ panel, draft }: Pick<Chat, "panel" | "draft">) {
+  const { text, remaining, insertPrompt, referenceId } = draft;
+  const hasDraft = !!text.trim() || !!referenceId;
+  return (
+    <>
+      <div className="prompt-heading">Timeline</div>
+      <Menu.Item
+        disabled={!panel.reviewTimelineCuts?.open || hasDraft}
+        onClick={() => insertPrompt("Review cuts")}
+      >
+        <ListChecks /> Review cuts
+      </Menu.Item>
+      <Menu.Item disabled={hasDraft} onClick={() => insertPrompt("Find pauses")}>
+        <ScanSearch /> Find pauses
+      </Menu.Item>
+      {starters.map(({ Icon, label }) => (
+        <Menu.Item
+          key={label}
+          disabled={label.length > remaining}
+          onClick={() => insertPrompt(label)}
+        >
+          <Icon /> {label}
+        </Menu.Item>
+      ))}
+      <Menu.Item
+        onClick={() => insertPrompt(notesPrompt)}
+        disabled={notesPrompt.length > remaining}
+      >
+        <MessageSquareText /> Address open notes
+      </Menu.Item>
+    </>
+  );
+}
+
 function ComposerTools(chat: Chat) {
   const { id, selected, composer, project } = chat.panel;
   const { attach, text, remaining, changeDraft, insertPrompt } = chat.draft;
@@ -319,7 +367,6 @@ function ComposerTools(chat: Chat) {
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
-    { Icon: ScanSearch, label: "Find pauses", prompt: "Find pauses" },
     { Icon: ListVideo, label: "New video sequence", prompt: "Compose: " },
     ...(asset && asset.kind !== "audio"
       ? [
@@ -418,32 +465,7 @@ function ComposerTools(chat: Chat) {
                 <ListVideo /> Animate image
               </Menu.Item>
               <Menu.Separator />
-              <div className="prompt-heading">Timeline</div>
-              <Menu.Item
-                disabled={
-                  !chat.panel.reviewTimelineCuts?.open ||
-                  Boolean(text.trim()) ||
-                  Boolean(chat.draft.referenceId)
-                }
-                onClick={() => insertPrompt("Review cuts")}
-              >
-                <ListChecks /> Review cuts
-              </Menu.Item>
-              {starters.map(({ Icon, label }) => (
-                <Menu.Item
-                  key={label}
-                  disabled={label.length > remaining}
-                  onClick={() => insertPrompt(label)}
-                >
-                  <Icon /> {label}
-                </Menu.Item>
-              ))}
-              <Menu.Item
-                onClick={() => insertPrompt(notesPrompt)}
-                disabled={notesPrompt.length > remaining}
-              >
-                <MessageSquareText /> Address open notes
-              </Menu.Item>
+              <TimelinePrompts panel={chat.panel} draft={chat.draft} />
               <Menu.Separator />
               <div className="prompt-heading">
                 {asset

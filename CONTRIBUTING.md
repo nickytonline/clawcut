@@ -176,6 +176,12 @@ read. The next decision must propose the requested sequence or the
 combined trim and mute. Scoring stops before dispatching any proposal.
 A wrong decision fails the case without a retry.
 
+The review scope suite asks for cuts in everyday language with one selected
+clip, several selected clips and no selection after a previous question.
+It checks the tool choice and the clips Clawcut would scan. Run just this suite
+after building the model with
+`mise exec -- node --test --test-name-pattern="Local planner review scope" tests/planner.eval.mjs`.
+
 Each suite reports correct tool choices, full checks passed, median and
 p95 elapsed time. A two-step case needs both tools in order. Check the
 full score for correct ranges, clip IDs and audio choices. Timing includes

@@ -25,14 +25,17 @@ const standard = z.enum([
   "timelineCuts",
 ]);
 const asset = z.enum(["renameAsset", "editCard", "moveAsset", "removeAsset"]);
+export type PauseSource =
+  | { kind: "agent" }
+  | { kind: "mcp"; clipId?: string; includeEdges?: boolean; prepared?: PauseReview };
 type Open =
-  | { type: "CUTS"; name: "reviewCuts"; clientClipId?: string; prepared?: PauseReview }
+  | { type: "CUTS"; name: "reviewCuts"; source?: PauseSource }
   | { type: "OPEN"; name: z.infer<typeof standard> }
   | { type: "ASSET"; name: z.infer<typeof asset>; id: string };
 
-export function dialogEvent(name: string, id?: string, prepared?: PauseReview): Open | undefined {
+export function dialogEvent(name: string, id?: string, source?: PauseSource): Open | undefined {
   if (name === "reviewCuts") {
-    return { type: "CUTS", name, clientClipId: id, prepared };
+    return { type: "CUTS", name, source };
   }
   const target = asset.safeParse(name);
   if (target.success && id) {

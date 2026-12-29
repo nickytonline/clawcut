@@ -31,6 +31,7 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { timelineCuts } from "./timeline-cuts";
 import { useVideoExport } from "./video-export";
 import { dialogEvent, editorDialog } from "./editor-dialog";
+import type { PauseSource } from "./editor-dialog";
 import { noteNotice } from "./note-notice";
 import { useSamplePlayback } from "./usePlaybackEngine";
 import { playback } from "./playback";
@@ -201,7 +202,7 @@ export function useEditorWorkspace() {
   const openDialog = dialogs.context.dialog;
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
-  function show(name: string, target?: string, prepared?: PauseReview) {
+  function show(name: string, target?: string, source?: PauseSource) {
     if (
       name !== "projectSettings" &&
       name !== "renderLimits" &&
@@ -215,7 +216,7 @@ export function useEditorWorkspace() {
       sendExport({ type: "CONFIGURE" });
       return;
     }
-    const event = name ? dialogEvent(name, target, prepared) : ({ type: "CLOSE" } as const);
+    const event = name ? dialogEvent(name, target, source) : ({ type: "CLOSE" } as const);
     if (event) {
       sendExport({ type: "CLOSE" });
       sendDialog(event);
@@ -366,7 +367,7 @@ export function useEditorWorkspace() {
     fail: reportError,
   });
   const { openProjectWindow, handleFileCommand } = folders;
-  function command(action: string, target?: string) {
+  function command(action: string, target?: string, source?: PauseSource) {
     if (modal === "reviewCuts" || modal === "timelineCuts") {
       return;
     }
@@ -456,7 +457,7 @@ export function useEditorWorkspace() {
         }
         return;
       }
-      show(action, target);
+      show(action, target, source);
     } catch (error_) {
       fail(displayError(error_));
     }
@@ -507,8 +508,7 @@ export function useEditorWorkspace() {
     pauseSuggestions: pending?.cuts ?? lastScan.data,
     cutControls,
     limitGuard,
-    preparedCuts: openDialog?.type === "CUTS" ? openDialog.prepared : undefined,
-    clientClipId: openDialog?.type === "CUTS" ? openDialog.clientClipId : undefined,
+    pauseSource: openDialog?.type === "CUTS" ? openDialog.source : undefined,
     show,
     library,
     preview,

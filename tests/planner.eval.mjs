@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
-import { compile, context, empty, modelName, projectSchema, reply } from "../out/model.js";
+import {
+  chatContext,
+  compile,
+  context,
+  empty,
+  modelName,
+  projectSchema,
+  reply,
+} from "../out/model.js";
 import { localModels, modelRequest } from "../desktop/openclaw.mjs";
 import { planningDecision } from "../desktop/media-mcp.mjs";
 import { findTimelineSpeech } from "../desktop/transcript-access.mjs";
@@ -133,6 +141,35 @@ const workflows = [
     },
   },
 ];
+// Repeated uses of one source. The playhead is inside the 12-second first
+// clip even when the primary selection is elsewhere.
+const reviewProject = projectSchema.parse({
+  ...project,
+  clips: [360, 240, 180].map((frames, i) => ({
+    ...project.clips[0],
+    id: "v" + (i + 1),
+    frames,
+  })),
+});
+const reviews = [
+  {
+    question: "Remove the dead air from the video.",
+    selected: "v1",
+    expected: ["v1"],
+  },
+  {
+    question: "Can you find the awkward pauses so I can review the cuts?",
+    selected: "v3",
+    batch: ["v2", "v3"],
+    expected: ["v2", "v3"],
+  },
+  {
+    question: "Show me where I could cut out long silences.",
+    history: [{ question: "How long is the intro?", answer: "The intro is 12 seconds long." }],
+    expected: ["v1", "v2", "v3"],
+  },
+];
+
 const decision = z.union([planningDecision, reply]);
 const transcriptStatus = () => ({
   available: true,
@@ -193,6 +230,50 @@ function verify(expected, choice) {
   }
 }
 
+// Let the broker resolve the scan targets. Stop before reading media or applying edits.
+async function evaluateReview(example, effort, sample, turn) {
+  const { question, selected, batch, history, expected } = example;
+  const memory = chatContext(reviewProject, history ?? [], question);
+  const prompt = context(
+    reviewProject,
+    question,
+    100,
+    selected,
+    memory,
+    undefined,
+    undefined,
+    batch,
+  );
+  let readState = false;
+  const result = await runEditorAgent(
+    prompt,
+    {
+      project: reviewProject,
+      selected,
+      batch,
+      question,
+      memory,
+      signal: new AbortController().signal,
+    },
+    {
+      status() {},
+      async ask(input) {
+        const choice = await choose(input, effort);
+        turn.diagnostic(choice.tool ?? "answer");
+        if (choice.tool === "media__get_editor_state") {
+          assert.equal(readState, false, "Repeated state read");
+          readState = true;
+        } else {
+          assert.equal(choice.tool, "media__review_cuts");
+          sample.tool = true;
+        }
+        return { agentCall: choice };
+      },
+    },
+  );
+  assert.deepEqual(result.pauseScan?.clipIds, expected);
+}
+
 // Let the real broker build the next prompt from the validated read. Stop before
 // dispatching any proposal, including unexpected tools and generated programs.
 async function evaluate(example, effort, sample, turn) {
@@ -229,9 +310,10 @@ async function evaluate(example, effort, sample, turn) {
   assert.equal(steps, example.proposal ? 2 : 1);
 }
 
-for (const [suite, examples] of [
-  ["decisions", cases],
-  ["workflows", workflows],
+for (const [suite, examples, score] of [
+  ["decisions", cases, evaluate],
+  ["workflows", workflows, evaluate],
+  ["review scope", reviews, evaluateReview],
 ]) {
   await test("Local planner " + suite + " with " + model, async (t) => {
     assert((await localModels()).includes(model), "Choose an installed local Ollama model");
@@ -245,7 +327,7 @@ for (const [suite, examples] of [
             samples[effort].push(sample);
             const start = performance.now();
             try {
-              await evaluate(example, effort, sample, turn);
+              await score(example, effort, sample, turn);
               sample.pass = true;
             } finally {
               sample.ms = Math.round(performance.now() - start);

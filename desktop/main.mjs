@@ -46,6 +46,7 @@ import {
   videoEditIntent,
   inspectClipIntent,
   findPausesIntent,
+  pauseTargets,
   transcriptSearch,
   visualRecipe,
   exportOptions,
@@ -133,9 +134,10 @@ const bridge = editorBridge(
   (message) => win.webContents.send("editor-call", message),
   (s, data, signal, extension) => inspectUpload(s, data, signal, extension, worker, inside),
   web,
-  (s, p, clipId, signal) => runPauseScan(s, p, clipId, 0, randomUUID(), signal),
+  (s, p, clipIds, signal, includeEdges) =>
+    runPauseScan(s, p, clipIds, includeEdges, randomUUID(), signal),
 );
-async function runPauseScan(s, project, selected, at, request, signal) {
+async function runPauseScan(s, project, clipIds, includeEdges, request, signal) {
   const controller = new AbortController();
   const jobs = sessionJobs(s);
   if (!jobs.begin("PREVIEW", { controller, request })) {
@@ -143,7 +145,7 @@ async function runPauseScan(s, project, selected, at, request, signal) {
   }
   try {
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    return await scanPauses(project, selected, at, (job) => worker(s, job, combined));
+    return await scanPauses(project, clipIds, (job) => worker(s, job, combined), includeEdges);
   } finally {
     jobs.send({ type: "RENDERED" });
   }
@@ -2123,9 +2125,9 @@ async function request(event, action, data) {
   }
   const p = projectSchema.parse(data.project);
   if (action === "reviewPauses") {
-    const selected = assetSchema.shape.id.optional().parse(data.selected);
-    const at = z.int().nonnegative().parse(data.at);
-    return runPauseScan(s, p, selected, at, z.uuid().parse(data.request));
+    const clipIds = z.array(assetSchema.shape.id).max(500).parse(data.clipIds);
+    const includeEdges = z.boolean().parse(data.includeEdges);
+    return runPauseScan(s, p, clipIds, includeEdges, z.uuid().parse(data.request));
   }
   if (action === "audioStreams") {
     return audioStreams(s, p, data.input, worker);
@@ -2307,7 +2309,8 @@ async function request(event, action, data) {
       const selected = z.string().max(64).optional().parse(data.selected);
       const referenceId = assetSchema.shape.id.optional().parse(data.referenceId);
       const reference = p.assets.find((asset) => asset.id === referenceId);
-      const prompt = context(p, question, at, selected, memory, activeSkill, referenceId);
+      const batch = z.array(assetSchema.shape.id).max(500).optional().parse(data.batch);
+      const prompt = context(p, question, at, selected, memory, activeSkill, referenceId, batch);
       const requestPrompt = z.string().max(100_000).parse(data.prompt);
       if (requestPrompt !== prompt) {
         throw Error("Timeline context changed; send the request again");
@@ -2345,22 +2348,43 @@ async function request(event, action, data) {
         });
         return { answer, edits: [], speechFrame: frame };
       }
-      if (!referenceId && !activeSkill && findPausesIntent(message)) {
+      async function reviewPauses(ids, includeEdges, modelLabel) {
         jobs.send({ type: "LABEL", label: "Finding pauses locally" });
-        const cuts = await scanPauses(p, selected, at, (job) => worker(s, job, controller.signal));
+        const cuts = await scanPauses(
+          p,
+          ids,
+          (job) => worker(s, job, controller.signal),
+          includeEdges,
+        );
         controller.signal.throwIfAborted();
         const count = cuts.ranges.length;
-        const answer = count
+        const scanned = cuts.clipIds.length - cuts.skipped;
+        const scope = scanned === 1 ? "one video clip" : scanned + " video clips";
+        const summary = count
           ? "Found " +
             count +
-            (count === 1 ? " pause." : " pauses.") +
-            " Keep any pauses you want, then apply the rest."
-          : "No pauses of at least half a second inside this clip.";
+            (count === 1 ? " cut" : " cuts") +
+            " in " +
+            scope +
+            ". Review before applying."
+          : "No " +
+            (includeEdges ? "quiet intervals" : "interior pauses") +
+            " found in " +
+            scope +
+            ".";
+        const answer =
+          summary +
+          (cuts.skipped ? " Skipped " + cuts.skipped + " with fades or unusable audio." : "");
         const review = count
           ? {
               request,
               outcome: "unapplied",
-              changes: [{ clipId: cuts.clipId, description: "Review pauses in one recording" }],
+              changes: [
+                {
+                  clipId: scanned === 1 ? cuts.ranges[0].clipId : undefined,
+                  description: "Review pauses in " + scope,
+                },
+              ],
             }
           : undefined;
         await updateMessages(
@@ -2371,7 +2395,8 @@ async function request(event, action, data) {
               chatId: chat,
               completedAt: new Date().toISOString(),
               question: message,
-              model: "Local pause scan",
+              model: modelLabel,
+              usedTranscript: jobs.asking?.transcriptRecipient ? true : undefined,
               answer,
               review,
             },
@@ -2381,6 +2406,11 @@ async function request(event, action, data) {
         controller.signal.throwIfAborted();
         return { answer, edits: [], cuts: count ? cuts : undefined };
       }
+      const pauses = !referenceId && !activeSkill && findPausesIntent(message);
+      if (pauses) {
+        const ids = pauseTargets(compile(p).clips, selected, batch, pauses.scope, at);
+        return await reviewPauses(ids, false, "Local pause scan");
+      }
       const literal = transcriptSearch(message);
       if (literal) {
         if (literal.error) {
@@ -2388,15 +2418,7 @@ async function request(event, action, data) {
         }
         return await locate({ search: literal.text });
       }
-      const audio =
-        !reference &&
-        localExtraction(
-          p,
-          question,
-          selected,
-          activeSkill,
-          z.array(assetSchema.shape.id).max(500).optional().parse(data.batch),
-        );
+      const audio = !reference && localExtraction(p, question, selected, activeSkill, batch);
       const inspecting = !audio && !explicit && inspectClipIntent(question);
       const webCall =
         !audio && !explicit && !activeSkill?.recipe && !inspecting && webIntent(question);
@@ -2435,9 +2457,6 @@ async function request(event, action, data) {
           (!activeSkill && openingRepair(p, question, selected, at, reference)));
       const custom = !audio && !repair && !drafting && videoEditIntent(question);
       let video = (custom || inspecting) && visualTarget(p, question, selected, at, reference);
-      if (custom && (!video || video.frames > 300)) {
-        throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
-      }
       const still =
         !audio &&
         !composing &&
@@ -2532,6 +2551,7 @@ async function request(event, action, data) {
         reference,
         memory,
         selected,
+        batch,
         signal: controller.signal,
         analyze: (job) => worker(s, job, controller.signal),
         stageImage: async (url, data) => {
@@ -2591,7 +2611,7 @@ async function request(event, action, data) {
         },
       };
       let inspection;
-      if (inspecting || custom) {
+      if (inspecting || (custom && video && video.frames <= 300)) {
         const label = jobs.asking.label;
         jobs.send({ type: "LABEL", label: "Inspecting clip locally" });
         try {
@@ -2729,6 +2749,13 @@ async function request(event, action, data) {
       if (controller.signal.aborted || s !== session) {
         throw Error("Agent request cancelled.");
       }
+      if (planner && result.pauseScan) {
+        return await reviewPauses(
+          result.pauseScan.clipIds,
+          result.pauseScan.includeEdges,
+          subscriptions[remote] ? providerLabel + " · " + model : model,
+        );
+      }
       if (planner && result.speechSearch) {
         return await locate(result.speechSearch);
       }
@@ -2742,6 +2769,9 @@ async function request(event, action, data) {
         (still && result.animation) ||
         (video && result.videoEdit)
       ) {
+        if (video && result.videoEdit && video.frames > 300) {
+          throw Error("Select an image or video clip up to 10 seconds. Split a longer clip first.");
+        }
         const target =
           video || (still && p.clips.find((c) => c.id === selected && c.asset === still.id));
         const job = {

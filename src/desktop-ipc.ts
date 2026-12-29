@@ -136,7 +136,10 @@ export type DesktopCommands = {
   deleteGlobalAsset: Command<Session & { assetId: string }, void>;
   audioStreams: Command<Cut & { input: Extraction }, number>;
   extractAudio: Command<Cut & { input: Extraction }, Project>;
-  reviewPauses: Command<Request & Cut & { selected?: string; at: number }, PauseReview>;
+  reviewPauses: Command<
+    Request & Cut & { clipIds: Array<string>; includeEdges: boolean },
+    PauseReview
+  >;
   cancelPauseScan: Command<Request, void>;
   scrubAudio: Command<Session & { path: string; block: number }, Uint8Array>;
   previewCard: Command<

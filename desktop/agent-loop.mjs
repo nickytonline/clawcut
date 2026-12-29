@@ -1,7 +1,15 @@
 import { RenderLimitError } from "./media-sandbox.mjs";
 import { audioProposal } from "../out/audio.js";
 import { transcriptDenied } from "./transcript-access.mjs";
-import { compile, namedClips, prepareReply, time, validAction } from "../out/model.js";
+import {
+  compile,
+  namedClips,
+  pauseTargets,
+  reviewTarget,
+  prepareReply,
+  time,
+  validAction,
+} from "../out/model.js";
 import { validSceneSources } from "../out/composition.js";
 import {
   requestedAction,
@@ -9,6 +17,7 @@ import {
   requestedEdits,
   spokenTrims,
   requestedClip,
+  refersToSelection,
   requestedEdit,
   clarifyEdit,
 } from "./edit-intent.mjs";
@@ -156,6 +165,7 @@ const labels = {
   list_global_assets: "Reading Global assets",
   propose_global_import: "Checking the global asset",
   get_editor_state: "Checking the timeline",
+  review_cuts: "Finding pauses locally",
   inspect_clip: "Inspecting frames locally",
   propose_clip_edit: "Rendering the clip offline",
   propose_composition: "Rendering scenes offline",
@@ -314,14 +324,18 @@ export async function runEditorAgent(
     }
     status("Step " + step + " · " + labels[name]);
     if (name === "get_editor_state") {
+      const inReview =
+        input.reviewScope?.kind === "selection" ? new Set(input.reviewScope.clipIds) : undefined;
       remember(name, {
         selected,
+        reviewScope: input.reviewScope,
         playhead: input.playhead,
         duration: plan.duration,
         assetCount: project.assets.length,
         transcript: transcriptStatus?.(),
         clips: plan.clips.map(({ id, asset, audio, kind, start, frames }) => ({
           id,
+          inReview: inReview?.has(id),
           asset,
           audio: !!audio,
           kind: kind ?? "card",
@@ -330,6 +344,22 @@ export async function runEditorAgent(
         })),
       });
       continue;
+    }
+    if (name === "review_cuts") {
+      // Only the host resolves the target. A missing explicit reference must
+      // never silently broaden the review to unrelated clips.
+      const targetScope = reviewTarget(question);
+      const scope =
+        targetScope === "default" && refersToSelection(question) ? "selection" : targetScope;
+      const named = new Set(input.reference?.clipIds ?? input.namedClipIds);
+      const clipIds =
+        reference || (scope === "default" && named.size)
+          ? plan.clips.filter((c) => c.kind === "video" && named.has(c.id)).map((c) => c.id)
+          : pauseTargets(plan.clips, selected, options.batch, scope, input.playhead);
+      if (!clipIds.length) {
+        return answer("Which video clips should I review?");
+      }
+      return { pauseScan: { clipIds, includeEdges: args.includeEdges ?? false } };
     }
     if (name === "seek_to_speech") {
       if (navigationBlocked(question)) {

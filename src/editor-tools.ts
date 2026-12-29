@@ -181,7 +181,10 @@ export type CutControls = {
 };
 export const reviewCuts = z.strictObject({
   name: z.literal("review_cuts"),
-  arguments: z.strictObject({ clipId: extraction.shape.clipIds.element }),
+  arguments: z.strictObject({
+    clipId: extraction.shape.clipIds.element.optional(),
+    includeEdges: z.boolean().optional(),
+  }),
 });
 export const proposeClipEdit = z.strictObject({
   name: z.literal("propose_clip_edit"),
