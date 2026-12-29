@@ -1,0 +1,239 @@
+namespace studio
+
+priv fn tab(mut v: ui.View<Action>, s: Editor, title: str, which: Library, width: f32) {
+    let selected = s.tab == which
+    v.stack(title, ui.Box { w: fixed(width), h: fixed(47.0) }) { mut v =>
+        v.col("tab", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.col("label", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                label(mut v, title, 12.0, if selected { 2u8 } else { 1u8 }, if selected { ACTIVE } else { DIM })
+            }
+            v.rect("underline", ui.Box { h: fixed(2.0), style: paint(mut v, if selected { ACTIVE } else { WHITE }) })
+        }
+        hit(mut v, title, .Library { tab: which })
+    }
+}
+
+priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
+    let shared = s.tab == .Global
+    let a = if shared { s.shared[i] } else { s.project.assets[i] }
+    let title = a.name ?? a.id
+    let pic = if shared { s.shared_thumbs.get(i) ?? ui.ImageId.none() } else { s.thumbs.get(i) ?? ui.ImageId.none() }
+    v.col_ix(i, ui.Box { w: fixed(119.0), gap: 7.0, style: paint(mut v, WHITE) }) { mut v =>
+        let border = if (s.picked ?? s.project.assets.len()) == i { ACTIVE } else { LINE }
+        v.stack("thumb", ui.Box { w: fixed(119.0), h: fixed(75.0), style: paint(mut v, 0x101114, 6.0, border) }) { mut v =>
+            if !pic.is_none() {
+                v.image_styled("image", ui.Size { w: 119.0, h: 75.0 }, pic, paint(mut v, 0x101114, 6.0))
+            }
+            v.col("time", ui.Box { h: .Fill, pad: ui.Insets.all(4.0), align: .End, justify: .End }) { mut v =>
+                v.row("duration", ui.Box { w: .Hug, style: paint(mut v, 0x08090c, 3.0), pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
+                    label(mut v, stamp(a.frames), 10.0, 1, WHITE)
+                }
+            }
+            hit(mut v, "Select $title", .Pick { index: i })
+            v.row("tools", ui.Box { pad: ui.Insets.all(4.0), justify: .SpaceBetween }) { mut v =>
+                if shared {
+                    button(mut v, s, "import", "Copy $title into project", "PlusWhite", .Transfer { index: i, promote: false }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
+                } else {
+                    button(mut v, s, "copy", "Copy $title to global assets", "BookPlusWhite", .Transfer { index: i, promote: true }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
+                    button(mut v, s, "show", "Reveal $title on timeline", "EyeWhite", .Reveal { index: i }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
+                }
+            }
+        }
+        v.row("filename", ui.Box { h: fixed(15.0), align: .Center, gap: 5.0 }) { mut v =>
+            let glyph = match a.kind { "video" => "Film", "image" => "Image", _ => "AudioLines" }
+            icon(mut v, s, glyph, 13.0)
+            label(mut v, title, 11.0, 0, 0x273142)
+        }
+    }
+}
+
+priv fn grid(mut v: ui.View<Action>, s: Editor) {
+    let shared = s.tab == .Global
+    let items = Vec.new<u64>()
+    let query = std.text.lower(s.query)
+    let items_source = if shared { s.shared } else { s.project.assets }
+    for i in 0..items_source.len() {
+        let a = items_source[i]
+        if !s.filter.is_empty() && s.filter != a.kind { continue }
+        if !query.is_empty() && !std.text.lower(a.name ?? a.id).contains(query) { continue }
+        items.push(i)
+    }
+    v.row("search", ui.Box { h: fixed(54.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.row("query", ui.Box { w: fixed(141.0), h: fixed(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0),
+            style: paint(mut v, WHITE, 6.0, OUTLINE), gap: 5.0 }) { mut v =>
+            icon(mut v, s, "Search", 15.0)
+            field(mut v, "search", if s.filter.is_empty() { "Search" } else { s.filter.clone() }, s.query, 105.0, true)
+        }
+        button(mut v, s, "filter", "Cycle media type", "Funnel", .Filter, 32.0, 32.0, "",
+            if s.filter.is_empty() { CONTROL } else { SELECTED }, OUTLINE, 15.0)
+        let index = s.picked ?? (items.get(0) ?? items_source.len())
+        if shared {
+            button(mut v, s, "add", "Copy into project", "Plus", .Transfer { index, promote: false }, 62.0, 32.0, "Copy", CONTROL, OUTLINE, 15.0)
+        } else {
+            button(mut v, s, "add", "Append selected asset", "Plus", .Add { index }, 62.0, 32.0, "Add", CONTROL, OUTLINE, 15.0)
+        }
+    }
+    v.scroll("grid", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 0.0), gap: 16.0 }) { mut v =>
+        if shared && !s.library_enabled {
+            label(mut v, "Choose a shared library at launch", 12.0, 1)
+            label(mut v, "--global-assets <folder>", 12.0, 4, DIM)
+        } else if items.is_empty() { label(mut v, "No matching media", 12.0, 0, DIM) }
+        for row in 0..((items.len()+1)/2) {
+            v.row_ix(row, ui.Box { gap: 9.0 }) { mut v =>
+                tile(mut v, s, items[row*2])
+                if row*2+1 < items.len() { tile(mut v, s, items[row*2+1]) }
+            }
+        }
+    }
+}
+
+pub fn library(mut v: ui.View<Action>, s: Editor) {
+    v.col("library", ui.Box { w: fixed(271.0), h: .Fill, style: paint(mut v, WHITE) }) { mut v =>
+        v.row("tabs", ui.Box { h: fixed(47.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            tab(mut v, s, "Assets", .Assets, 40.0)
+            tab(mut v, s, "Global assets", .Global, 78.0)
+            tab(mut v, s, "Notes", .Notes, 38.0)
+            v.rect("space", ui.Box { w: .Fill })
+            button(mut v, s, "hide", "Collapse library", "PanelLeftClose", .Sidebar { left: true })
+        }
+        line(mut v, "tabs-edge")
+        if s.tab != .Notes { grid(mut v, s) }
+        else {
+            v.scroll("items", ui.Box { h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
+                if s.project.cut.notes.is_empty() && s.project.cut.markers.is_empty() { label(mut v, "No notes or beats yet") }
+                for n in s.project.cut.notes {
+                    button(mut v, s, n.id, n.text, "MessageSquarePlus", .Seek { frame: n.at }, 246.0, 38.0, "${stamp(n.at)}   ${n.text}", CONTROL)
+                }
+                for m in s.project.cut.markers {
+                    button(mut v, s, m.id, m.text, "Flag", .Seek { frame: m.at }, 246.0, 38.0, "${stamp(m.at)}   ${m.text}", CONTROL)
+                }
+            }
+        }
+        line(mut v, "foot-line")
+        v.col("foot", ui.Box { h: fixed(84.0), justify: .Center, align: .Center, gap: 3.0 }) { mut v =>
+            v.row("new", ui.Box { justify: .Center, gap: 16.0 }) { mut v =>
+                button(mut v, s, "card", "Add title card", "Type", .Describe { title: true }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)
+                button(mut v, s, "note", "New timeline note", "MessageSquarePlus", .Describe { title: false }, 102.0, 31.0, "Add note", TRANSPARENT, TRANSPARENT, 15.0)
+            }
+            button(mut v, s, "summary", "Summarize project", "ListVideo", .Panel { panel: .Summary }, 167.0, 31.0, "Project summary", TRANSPARENT, TRANSPARENT, 15.0)
+        }
+    }
+}
+
+priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, panel: Panel) {
+    v.stack(text, ui.Box { h: fixed(33.0) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+            icon(mut v, s, glyph, 16.0)
+            label(mut v, text, 13.0, 1, 0x273142)
+        }
+        hit(mut v, text, .Panel { panel })
+    }
+}
+
+priv fn edit_button(mut v: ui.View<Action>, s: Editor, op: str, text: str) {
+    button(mut v, s, op, text, "", .Edit { op: op.clone() }, 90.0, 32.0, text, CONTROL, LINE)
+}
+
+priv fn details(mut v: ui.View<Action>, s: Editor) {
+    match s.panel {
+        .Agent => {
+            v.rect("space", ui.Box { h: fixed(14.0) })
+            label(mut v, "What would you like to edit?", 16.0, 2)
+            v.rect("gap", ui.Box { h: fixed(4.0) })
+            suggestion(mut v, s, "ListVideo", "Summarize this cut", .Summary)
+            suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Clip)
+            suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Connection)
+        }
+        .Summary => {
+            label(mut v, "Cut summary", 16.0, 2)
+            label(mut v, "${s.project.cut.clips.len()} clips   ·   ${duration(s)} frames   ·   30 fps")
+            label(mut v, "${s.project.assets.len()} assets   ·   ${s.project.cut.notes.len()} notes")
+            label(mut v, "Duration   ${timecode(duration(s))}", 13.0, 4)
+        }
+        .Clip => {
+            if s.selected < s.project.cut.clips.len() {
+                let c = s.project.cut.clips[s.selected]
+                label(mut v, name(s.project, c), 16.0, 2)
+                label(mut v, "${c.frames} frames   ·   ${c.layout}")
+                v.row("length", ui.Box { gap: 6.0 }) { mut v =>
+                    edit_button(mut v, s, "split", "Split")
+                    edit_button(mut v, s, "trim", "Trim 1f")
+                }
+                v.row("fx", ui.Box { gap: 6.0 }) { mut v =>
+                    edit_button(mut v, s, "layout", "Layout")
+                    edit_button(mut v, s, "fade", "Fade")
+                }
+                v.row("sound", ui.Box { gap: 6.0 }) { mut v =>
+                    edit_button(mut v, s, "mute", if c.muted { "Unmute" } else { "Mute" })
+                    edit_button(mut v, s, "remove", "Remove")
+                }
+            } else { label(mut v, "Choose a clip") }
+        }
+        .Connection => {
+            label(mut v, "Local MCP", 16.0, 2)
+            if s.connected {
+                label(mut v, "Use the command printed at launch.")
+                label(mut v, "Access ends when this window closes.")
+                label(mut v, "The client can read and edit this cut.")
+            } else { label(mut v, "Launch with --connect to enable MCP.") }
+        }
+        .History => {
+            label(mut v, "Edit history", 16.0, 2)
+            for entry in s.history { label(mut v, entry) }
+        }
+        .Shortcuts => {
+            label(mut v, "Keyboard shortcuts", 16.0, 2)
+            label(mut v, "Space     Play or pause")
+            label(mut v, "←  →       Step one frame")
+            label(mut v, "Home     Return to start")
+            label(mut v, "⌘ Z         Undo")
+            label(mut v, "⇧ ⌘ Z     Redo")
+        }
+    }
+    if s.panel != .Agent { button(mut v, s, "done", "Done", "", .Panel { panel: .Agent }, 78.0, 31.0, "Done", CONTROL) }
+}
+
+pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
+    v.col("agent", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, WHITE) }) { mut v =>
+        v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            button(mut v, s, "hide", "Collapse agent", "PanelRightClose", .Sidebar { left: false })
+            label(mut v, "Agent", 14.0, 2)
+            label(mut v, if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
+            v.rect("space", ui.Box { w: .Fill })
+            button(mut v, s, "history", "History", "History", .Panel { panel: .History })
+            button(mut v, s, "write", "Add a note", "SquarePen", .Describe { title: false })
+            button(mut v, s, "settings", "MCP connection", "Settings", .Panel { panel: .Connection })
+        }
+        line(mut v, "line")
+        v.scroll("details", ui.Box { h: .Fill, gap: 7.0, pad: ui.Insets.xy(18.0, 23.0) }) { mut v =>
+            details(mut v, s)
+            if s.connected && s.activity != "Waiting for a client" {
+                v.rect("pad", ui.Box { h: fixed(16.0) })
+                line(mut v, "edge")
+                label(mut v, "MCP activity", 12.0, 2, 0x006a4f)
+                label(mut v, s.activity, 13.0)
+            }
+            if s.status != "Project opened" { label(mut v, s.status, 12.0, 0, DIM) }
+        }
+        v.col("composer", ui.Box { h: fixed(197.0), pad: ui.Insets.all(12.0) }) { mut v =>
+            v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+                field(mut v, "entry", if s.title { "Enter title text…" } else { "Add a timeline note…" }, s.input, width-48.0, false)
+                v.rect("space", ui.Box { h: .Fill })
+                v.row("modes", ui.Box { gap: 3.0, h: fixed(36.0), align: .Center }) { mut v =>
+                    button(mut v, s, "context", "View timeline context", "ListVideo", .Panel { panel: .Summary }, 124.0, 31.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0)
+                    button(mut v, s, "new", "Switch entry type", if s.title { "MessageSquarePlus" } else { "Type" },
+                        .Describe { title: !s.title }, 75.0, 31.0, if s.title { "Note" } else { "Title" }, TRANSPARENT, TRANSPARENT, 15.0)
+                    if width > 325.0 { button(mut v, s, "beat", "Add story beat", "Flag", .Edit { op: "beat" }, 80.0, 31.0, "Beat", TRANSPARENT, TRANSPARENT, 15.0) }
+                }
+                line(mut v, "edge")
+                v.row("send", ui.Box { h: fixed(38.0), align: .End, gap: 8.0 }) { mut v =>
+                    v.row("mode", ui.Box { w: .Fill, h: fixed(30.0), align: .Center, style: paint(mut v, CONTROL, 5.0, OUTLINE), gap: 7.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: paint(mut v, 0x006a4f, 3.0) })
+                        label(mut v, if s.title { "Title card   ·   3 seconds" } else { "Note   ·   ${timecode(s.frame)}" }, 12.0)
+                    }
+                    button(mut v, s, "send", "Insert", "ArrowUp", .Edit { op: if s.title { "card" } else { "comment" } }, 30.0, 30.0, "", CONTROL, OUTLINE)
+                }
+            }
+        }
+    }
+}

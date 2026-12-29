@@ -30,58 +30,109 @@ priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std
 }
 
 priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
-    sh.window(ui.app.MAIN, "Clawcut", 1180.0, 748.0)
+    sh.window(ui.app.MAIN, "Clawcut", 1400.0, 900.0)
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut _cmds: ui.Cmds<Action>) {
     act(mut s, move msg)
 }
 
-priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.ImageId>,
+    count: u64, prefix: str) needs { std.sys.Fs, ui.WindowHost } {
+    if items.len() >= count { return }
+    let file = "$prefix${items.len()}.rgba"
+    if !(std.sys.Fs.exists(file) ?? false) { return }
+    let pixels = std.sys.Fs.read(file) ?? return
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        items.push(if pixels.len() == 240*150*4 {
+            w.upload_image(pixels.view_of(), 240, 150)
+        } else { ui.ImageId.none() })
+    }
+    r.invalidate_all()
+}
+
+priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
+    match s.storage {
+        .Idle => {}
+        .Saving => {
+            s.status = save_copy(root, doc, s.project.cut)
+            s.storage = .Idle
+        }
+        .Exporting => {
+            if submit(s, session, "export", s.frame) {
+                s.storage = .Rendering
+                s.status = "Exporting…"
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Transfer { promote, index } => {
+            let target = if promote { "global" } else { "project" }
+            if write("$session/transfer.json", "[\"$target\",$index]") {
+                s.storage = .Copying { promote }
+                s.status = "Copying media…"
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Copying { promote } => {
+            if move take("$session/transfer-result") is .Some(raw) {
+                finish_transfer(mut s, mut doc, promote, raw)
+                s.storage = .Idle
+            }
+        }
+        .Rendering => {
+            if move take("$session/result") is .Some(status) {
+                s.status = move status
+                s.storage = .Idle
+            }
+        }
+    }
+}
+
+priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, ui.WindowHost } {
     let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
-    let project = std.json.decode<Project>(info) ?? return 3
-    if !clawcut.validate(project.cut, project.assets).is_empty() { return 4 }
-    let s = Editor { project: move project }
+    let .Some(doc) = document(info) else { return 3 }
+    let .Some(project) = project(doc) else { return 4 }
+    let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
+    let s = Editor { project: move project, connected: mcp }
+    s.library_enabled = std.sys.Fs.exists("$session/library") ?? false
+    if s.library_enabled {
+        s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
+    }
     let r = ui.app.Runner.open<ui.app.Main, Action>()
     defer r.close()
     r.set_idle_wait_ms(16)
+    for weight in 0..4 {
+        r.font(16u8+weight.to_u8(), "Inter", weight.to_u8())
+    }
     shell(s, mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 5 }
+    let pixels = std.sys.Fs.read("$session/icons.rgba") ?? return 6
+    let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$session/icons.json") ?? return 6) ?? return 6
+    if pixels.len() != names.len()*16384 { return 6 }
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        for i in 0..names.len() {
+            let image = w.upload_image(pixels.view_range(i*16384, (i+1)*16384), 64, 64)
+            s.icons.insert(names[i].clone(), image)
+        }
+    }
     let last = ""
     let requested = ""
     let shown = ""
     let tick = std.time.Timer.start()
     let record = std.time.Timer.start()
-    let storage = Storage.Idle
     while r.next(mut s, shell, draw, update) {
         if mcp { poll(mut s, session) }
-        if s.storage != storage {
-            storage = s.storage
-            let op = if storage == .Saving { "save" } else { "export" }
-            s.status = if storage == .Saving { "Saving a copy…" } else { "Exporting…" }
-            if !submit(s, session, op, s.frame) {
-                s.status = "Worker unavailable"
-                storage = .Idle
-                s.storage = .Idle
-            }
-        }
-        if storage != .Idle {
-            if move take("$session/result") is .Some(status) {
-                s.status = move status
-                storage = .Idle
-                s.storage = .Idle
-            }
-        }
+        thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
+        thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
+        storage(mut s, mut doc, root, session)
         let key = "${s.rev}-${s.frame}"
         if key != shown {
             let file = "$session/$key.rgba"
             if std.sys.Fs.exists(file) ?? false {
                 let pixels = std.sys.Fs.read(file) ?? []
-                if pixels.len() == 640*360*4 {
+                if pixels.len() == 1280*720*4 {
                     let image = s.image
                     let _ = r.with_window(ui.app.MAIN) { mut w =>
-                        image = w.replace_image(image, pixels.view_of(), 640, 360)
+                        image = w.replace_image(image, pixels.view_of(), 1280, 720)
                     }
                     s.image = image
                     shown = key.clone()
@@ -123,4 +174,34 @@ pub fn main() -> u8 {
         if session.is_empty() { std.sys.Stdio.eprintln("Launch with python -m backend.studio"); return 1 }
         run(session, std.sys.Env.var("CLAWCUT_CAPTURE") ?? "", args.contains("--connect"))
     }
+}
+
+priv fn screen(s: Editor, mut v: ui.View<Action>) {
+    draw(ui.app.MAIN, s, mut v)
+}
+
+test "the native editor routes pointer taps to the media grid, transport and timeline" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Project\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let scene = ui.Scene.open<Action>(1024, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 61.0, y: 201.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 61.0, y: 201.0 }, screen, handle)
+    assert (s.picked ?? 9) == 0
+    scene.input_with(mut s, .Down { x: 222.0, y: 138.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 222.0, y: 138.0 }, screen, handle)
+    assert duration(s) == 120
+    scene.input_with(mut s, .Down { x: 656.0, y: 571.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 656.0, y: 571.0 }, screen, handle)
+    assert s.playback == .Playing
+    scene.input_with(mut s, .Down { x: 180.0, y: 627.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 180.0, y: 627.0 }, screen, handle)
+    assert duration(s) == 0
+}
+
+priv fn handle(mut s: Editor, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    act(mut s, move msg)
+    move cmds
 }

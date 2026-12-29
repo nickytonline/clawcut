@@ -1,0 +1,76 @@
+namespace studio
+
+// Retain the complete asset metadata, including peaks and portable paths, in
+// the editor only. The engine and MCP receive a smaller Source projection.
+@derive(std.Json)
+pub struct Document {
+    version: i64
+    name: str
+    assets: Vec<std.json.Value>
+    @std.Json(omit_empty)
+    cardDefaults: Option<std.json.Value> = .None
+    @std.Json(flatten)
+    cut: clawcut.Cut
+}
+
+priv fn defaults() -> std.json.Value {
+    std.json.decode<std.json.Value>("{\"family\":\"System\",\"size\":78,\"subtitleSize\":42,\"weight\":\"Bold\",\"italic\":false,\"color\":\"#ffffff\",\"subtitleColor\":\"#cccccc\",\"background\":\"#000000\"}") ?? .Null
+}
+
+pub fn document(raw: str) -> Option<Document> {
+    let doc = std.json.decode<Document>(raw) ?? return .None
+    if doc.version != 1 || doc.assets.len() > 500 || doc.cut.clips.len() > 500 ||
+        doc.cut.markers.len() > 5000 || doc.cut.notes.len() > 500 { return .None }
+    for clip in doc.cut.clips {
+        if clip.frames < 1 || clip.frames > 648000 || clip.offset < 0 || clip.offset > 648000 ||
+            clip.start < 0 || clip.start > 648000 { return .None }
+    }
+    .Some(move doc)
+}
+
+pub fn project(doc: Document) -> Option<Project> {
+    let assets = std.json.decode<Vec<clawcut.Source>>(std.json.encode(doc.assets)) ?? return .None
+    for a in assets { if a.frames < 1 || a.frames > 648000 { return .None } }
+    if !clawcut.validate(doc.cut, assets).is_empty() { return .None }
+    .Some(Project { name: doc.name.clone(), assets: move assets,
+        defaults: doc.cardDefaults.clone() ?? defaults(), cut: doc.cut.clone() })
+}
+
+pub fn save_copy(root: str, original: Document, current: clawcut.Cut) -> str needs { std.sys.Fs, std.sys.Random } {
+    let uid = std.Uuid.v4() ?? return "Could not allocate revision"
+    let name = "project-${uid.text()}.json"
+    let doc = original.clone()
+    doc.cut = current.clone()
+    let data = std.bytes.Bytes.new()
+    data.push_str(std.json.encode(doc))
+    let file = std.sys.Fs.open(std.path.join(root, name), .CreateNew) ?? return "Could not create a project copy"
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, data.view_of()) catch { std.sys.IoError { .. } => return "Could not write the copy" }
+    "Saved $name"
+}
+
+test "version one manifests round trip portable cuts" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Example\",\"portrait\":false,\"assets\":[],\"clips\":[],\"notes\":[],\"markers\":[]}") else { assert false; return }
+    assert !doc.cut.portrait && doc.cut.clips.is_empty()
+    assert document(std.json.encode(doc)).is_some()
+    assert project(doc).is_some()
+}
+
+pub fn finish_transfer(mut s: Editor, mut doc: Document, promote: bool, raw: str) {
+    s.status = "Could not copy media"
+    let a = std.json.decode<clawcut.Source>(raw) ?? return
+    let metadata = std.json.decode<std.json.Value>(raw) ?? return
+    if promote {
+        s.shared.push(move a)
+        s.status = "Copied to Global assets"
+    } else {
+        doc.assets.push(move metadata)
+        s.project.assets.push(move a)
+        s.rev += 1
+        s.status = "Added to project"
+        s.tab = .Assets
+        s.picked = .Some(s.project.assets.len()-1)
+        s.filter = ""
+        s.query = ""
+    }
+}

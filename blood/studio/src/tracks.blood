@@ -1,0 +1,153 @@
+namespace studio
+
+priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
+    v.row("bar", ui.Box { h: fixed(48.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        gap(mut v, "a", 6.0)
+        label(mut v, timecode(s.frame), 14.0, 4, 0x285211)
+        gap(mut v, "b", 5.0)
+        button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" })
+        button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" })
+        button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip })
+        gap(mut v, "c", 5.0)
+        divider(mut v, "edge", 21.0)
+        gap(mut v, "d", 5.0)
+        button(mut v, s, "snap", "Snap to cuts", "Magnet", .Snap, 31.0, 31.0, "", if s.snap { SELECTED } else { WHITE }, OUTLINE)
+        if width > 860.0 {
+            button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE)
+        }
+        button(mut v, s, "review", "Review edit history", "ListChecks", .Panel { panel: .History }, 108.0, 32.0, "Review cuts", TOOLBAR, LINE)
+        button(mut v, s, "flag", "Add a story beat", "Flag", .Edit { op: "beat" })
+        button(mut v, s, "note", "Add a note", "MessageSquarePlus", .Describe { title: false })
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "out", "Zoom out", "ZoomOut", .Zoom { delta: -1 })
+        v.row("scale", ui.Box { w: fixed(100.0), h: fixed(15.0), align: .Center }) { mut v =>
+            let left = (s.zoom-1).to_f32() * 18.0
+            v.rect("on", ui.Box { w: fixed(left), h: fixed(3.0), style: paint(mut v, ACTIVE) })
+            v.rect("knob", ui.Box { w: fixed(11.0), h: fixed(11.0), style: paint(mut v, ACTIVE, 6.0) })
+            v.rect("off", ui.Box { w: .Fill, h: fixed(3.0), style: paint(mut v, OUTLINE) })
+        }
+        button(mut v, s, "in", "Zoom in", "ZoomIn", .Zoom { delta: 1 })
+        button(mut v, s, "fit", "Fit timeline", "Maximize", .Zoom { delta: -6 })
+    }
+}
+
+priv fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f32, starts: Vec<i64>) {
+    let step = 30i64
+    while span.to_f32()/step.to_f32() > width/80.0 { step *= 2 }
+    let count = (span+step-1)/step
+    v.row("ruler", ui.Box { h: fixed(35.0), align: .End }) { mut v =>
+        gap(mut v, "margin", 144.0)
+        for i in 0..count.to_u64() {
+            let at = i.to_i64()*step
+            let length = std.num.min(step, span-at)
+            let w = length.to_f32()*width/span.to_f32()
+            v.col_ix(i, ui.Box { w: fixed(w), h: fixed(35.0), justify: .End, gap: 8.0, style: paint(mut v, TRACK) }) { mut v =>
+                if w >= 45.0 { label(mut v, stamp(start+at), 10.0, 4, DIM) }
+                v.row("ticks", ui.Box { h: fixed(7.0) }) { mut v =>
+                    for k in 0..10 {
+                        let t = start+at+k.to_i64()*length/10
+                        let target = t
+                        if s.snap {
+                            for pos in starts {
+                                if pos >= t-3 && pos <= t+3 { target = pos }
+                            }
+                        }
+                        v.stack_ix(k, ui.Box { w: fixed(w/10.0), h: fixed(7.0) }) { mut v =>
+                            v.rect("tick", ui.Box { w: fixed(1.0), h: fixed(7.0), style: paint(mut v, OUTLINE) })
+                            hit(mut v, timecode(target), .Seek { frame: target })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64) {
+    let c = s.project.cut.clips[i]
+    let title = name(s.project, c)
+    let bg = if lane == 0 { 0xdce7ffu32 } else { 0xd7f2ffu32 }
+    let border = if i == s.selected && s.frame > 0 { ACTIVE } else { 0x516ba7u32 }
+    let index = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.thumbs.len()
+    let thumb = s.thumbs.get(index) ?? ui.ImageId.none()
+    v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, bg, 5.0, border) }) { mut v =>
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(1.0) }) { mut v =>
+            v.row("name", ui.Box { h: fixed(20.0), pad: ui.Insets.xy(7.0, 0.0), align: .Center }) { mut v =>
+                label(mut v, title, 11.0, 1, ACTIVE)
+            }
+            let tile = (h-22.0)*16.0/9.0
+            v.row("strip", ui.Box { h: .Fill, style: paint(mut v, if c.card.is_some() { 0x101114u32 } else { bg }, 2.0) }) { mut v =>
+                if !thumb.is_none() {
+                    let x: f32 = 0.0
+                    for j in 0..64 {
+                        if x >= w { break }
+                        v.image("tile-$j", ui.Size { w: tile, h: h-22.0 }, thumb)
+                        x += tile
+                    }
+                } else if c.card.is_some() {
+                    gap(mut v, "g", 7.0)
+                    label(mut v, title, 10.0, 1, WHITE)
+                }
+            }
+        }
+        hit(mut v, "Select $title", .Select { index: i })
+    }
+}
+
+pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let span = std.num.max(1, (plan.duration+s.zoom-1)/s.zoom)
+    let start = (s.frame/span)*span
+    let scale = (width-160.0)/span.to_f32()
+    let lanes: Vec<str> = ["video", "clipAudio", "voice", "music"]
+    let titles: Vec<str> = ["Video", "Clip audio", "Voice", "Music"]
+    let glyphs: Vec<str> = ["Film", "AudioLines", "Mic", "Music"]
+    let linked = false
+    for c in s.project.cut.clips { if c.track == "clipAudio" { linked = true } }
+    v.col("timeline", ui.Box { h: fixed(298.0), style: paint(mut v, WHITE) }) { mut v =>
+        line(mut v, "edge")
+        bar(mut v, s, width)
+        line(mut v, "bar-edge")
+        v.stack("canvas", ui.Box { h: .Fill, style: paint(mut v, TRACK) }) { mut v =>
+            v.col("lanes", ui.Box { h: .Fill }) { mut v =>
+                ruler(mut v, s, start, span, width-160.0, plan.starts)
+                for lane in 0..4 {
+                    if lane == 1 && !linked { continue }
+                    let h: f32 = if lane == 0 { if linked { 62.0 } else { 81.0 } } else { if linked { 43.0 } else { 58.0 } }
+                    line(mut v, "lane-$lane")
+                    v.stack_ix(lane, ui.Box { h: fixed(h) }) { mut v =>
+                        v.row("label", ui.Box { w: fixed(144.0), h: .Fill, align: .Center, gap: 9.0 }) { mut v =>
+                            gap(mut v, "a", 11.0)
+                            icon(mut v, s, glyphs[lane], 15.0)
+                            label(mut v, titles[lane], 12.0)
+                            v.rect("space", ui.Box { w: .Fill })
+                            icon(mut v, s, if lane == 0 { "Volume2" } else { "VolumeX" }, 14.0)
+                            gap(mut v, "b", 1.0)
+                            divider(mut v, "edge", h)
+                        }
+                        for i in 0..s.project.cut.clips.len() {
+                            let c = s.project.cut.clips[i]
+                            if c.track != lanes[lane] { continue }
+                            let from = std.num.max(start, plan.starts[i])
+                            let end = std.num.min(start+span, plan.starts[i]+c.frames)
+                            if end <= from { continue }
+                            let x = 144.0+(from-start).to_f32()*scale
+                            let w = std.num.max(2.0, (end-from).to_f32()*scale)
+                            v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
+                                gap(mut v, "offset", x)
+                                block(mut v, s, i, w, h-8.0, lane)
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("cursor", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+                gap(mut v, "offset", 143.0+(s.frame-start).to_f32()*scale)
+                v.col("playhead", ui.Box { w: fixed(8.0), h: .Fill }) { mut v =>
+                    v.rect("cap", ui.Box { w: fixed(8.0), h: fixed(14.0), style: paint(mut v, 0xa91321, 2.0) })
+                    v.rect("stem", ui.Box { w: fixed(2.0), h: .Fill, style: paint(mut v, 0xa91321) })
+                }
+            }
+        }
+    }
+}

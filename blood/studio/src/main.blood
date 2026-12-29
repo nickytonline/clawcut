@@ -12,9 +12,35 @@ pub struct Project {
 pub enum Playback { Paused, Playing }
 
 @derive(Copy, Eq)
-pub enum Storage { Idle, Saving, Exporting }
+pub enum Storage {
+    Idle
+    Saving
+    Exporting
+    Rendering
+    Transfer { promote: bool, index: u64 }
+    Copying { promote: bool }
+}
+
+@derive(Copy, Eq)
+pub enum Panel { Agent, Clip, Summary, Connection, Shortcuts, History }
+
+@derive(Copy, Eq)
+pub enum Library { Assets, Global, Notes }
 
 pub enum Action {
+    Panel { panel: Panel }
+    Library { tab: Library }
+    Search { value: str }
+    Filter
+    Transfer { promote: bool, index: u64 }
+    Pick { index: u64 }
+    Reveal { index: u64 }
+    Zoom { delta: i64 }
+    Sidebar { left: bool }
+    Full
+    Snap
+    Describe { title: bool }
+    NextShot { forward: bool }
     Step { frames: i64 }
     Seek { frame: i64 }
     Select { index: u64 }
@@ -41,6 +67,24 @@ pub struct Editor {
     status: str = "Project opened"
     activity: str = "Waiting for a client"
     image: ui.ImageId = ui.ImageId.none()
+    icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    thumbs: Vec<ui.ImageId> = []
+    shared: Vec<clawcut.Source> = []
+    shared_thumbs: Vec<ui.ImageId> = []
+    library_enabled: bool = false
+    panel: Panel = .Agent
+    tab: Library = .Assets
+    query: str = ""
+    filter: str = ""
+    picked: Option<u64> = .None
+    zoom: i64 = 1
+    left: bool = true
+    right: bool = true
+    full: bool = false
+    snap: bool = true
+    connected: bool = false
+    history: Vec<str> = []
+    title: bool = false
 }
 
 pub fn duration(s: Editor) -> i64 { clawcut.plan(s.project.cut.clips, s.project.assets).duration }
@@ -63,6 +107,7 @@ priv fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     s.project.cut = move next
     s.rev += 1
     s.status = message.clone()
+    s.history.push("r${s.rev}    $message")
     s.playback = .Paused
     let at = s.frame
     seek(mut s, at)
@@ -101,8 +146,8 @@ priv fn operate(mut s: Editor, op: str, index: u64) -> str {
         e.asset = .Some(a.id.clone())
         e.track = .Some(if a.kind == "audio" { "voice" } else { "video" })
     } else if op == "card" || op == "comment" || op == "beat" {
-        if s.input.trim().is_empty() || s.input.len() > 160 { return "Enter up to 160 bytes of text" }
-        e.text = .Some(s.input.trim().clone())
+        if (op != "beat" && s.input.trim().is_empty()) || s.input.len() > 160 { return "Enter up to 160 bytes of text" }
+        e.text = .Some(if s.input.trim().is_empty() { "Beat" } else { s.input.trim().clone() })
         e.at = .Some(s.frame)
         e.frames = .Some(90)
     } else if op == "portrait" {
@@ -126,6 +171,52 @@ priv fn operate(mut s: Editor, op: str, index: u64) -> str {
 
 pub fn act(mut s: Editor, move msg: Action) {
     match move msg {
+        .Panel { panel } => { s.right = true; s.panel = panel }
+        .Library { tab } => { s.tab = tab; s.picked = .None; s.query = ""; s.filter = "" }
+        .Transfer { promote, index } => {
+            if !s.library_enabled { s.status = "Choose a folder with --global-assets"; return }
+            let count = if promote { s.project.assets.len() } else { s.shared.len() }
+            if s.storage == .Idle && index < count {
+                s.storage = .Transfer { promote, index }
+            }
+        }
+        .Search { value } => { s.query = move value; s.picked = .None }
+        .Filter => {
+            s.filter = match s.filter { "" => "video", "video" => "image", "image" => "audio", _ => "" }
+            s.picked = .None
+        }
+        .Pick { index } => s.picked = .Some(index)
+        .Zoom { delta } => s.zoom = std.num.clamp(s.zoom+delta, 1, 6)
+        .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
+        .Full => s.full = !s.full
+        .Snap => s.snap = !s.snap
+        .Describe { title } => { s.title = title; s.panel = .Agent; s.right = true; s.input = "" }
+        .Reveal { index } => {
+            if index >= s.project.assets.len() { return }
+            for i in 0..s.project.cut.clips.len() {
+                if (s.project.cut.clips[i].asset ?? "") == s.project.assets[index].id {
+                    let at = clawcut.plan(s.project.cut.clips, s.project.assets).starts[i]
+                    s.playback = .Paused
+                    seek(mut s, at)
+                    s.selected = i
+                    return
+                }
+            }
+            s.picked = .Some(index)
+            s.status = "Select Add to append this asset"
+        }
+        .NextShot { forward } => {
+            let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+            let at = if forward { plan.duration-1 } else { 0i64 }
+            for i in 0..plan.starts.len() {
+                if s.project.cut.clips[i].track != "video" { continue }
+                let pos = plan.starts[i]
+                if forward && pos > s.frame { at = std.num.min(at, pos) }
+                if !forward && pos < s.frame { at = std.num.max(at, pos) }
+            }
+            s.playback = .Paused
+            seek(mut s, at)
+        }
         .Toggle => {
             s.playback = if s.playback == .Paused && duration(s) > 0 { .Playing } else { .Paused }
         }

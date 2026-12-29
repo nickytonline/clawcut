@@ -2,19 +2,60 @@
 import argparse
 import json
 import os
+import shutil
+from uuid import UUID, uuid4
+from collections import deque
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
-from uuid import uuid4
+from PIL import Image, ImageDraw, ImageOps
 
 from . import media
 
 BINARY = Path(__file__).resolve().parents[1] / "out" / (
     "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
-DEFAULTS = dict(family="System", size=78, subtitleSize=42, weight="Bold", italic=False,
-                color="#ffffff", subtitleColor="#cccccc", background="#000000")
+ART = Path(__file__).resolve().parents[1] / "blood" / "studio"
+WIDTH, HEIGHT = 1280, 720
+
+
+def icons(session):
+    names = json.loads((ART/"icons.json").read_bytes())
+    with Image.open(ART/"icons.png") as atlas:
+        pieces, keys = [], []
+        for i, name in enumerate(names):
+            x, y = i % 10 * 64, i // 10 * 64
+            cell = atlas.crop((x, y, x+64, y+64)).convert("RGBA")
+            if not i:
+                cell = cell.crop((0, 10, 64, 54)).resize((64, 64))
+            pieces.append(cell.tobytes())
+            keys.append(name)
+            if name in ("Play", "Pause", "Plus", "Eye", "BookPlus"):
+                white = Image.new("RGBA", cell.size, "white")
+                white.putalpha(cell.getchannel("A"))
+                pieces.append(white.tobytes())
+                keys.append(name+"White")
+    (session/"icons.json").write_text(json.dumps(keys))
+    (session/"icons.rgba").write_bytes(b"".join(pieces))
+
+
+def thumbnail(root, session, index, asset):
+    if asset["kind"] == "audio":
+        image = Image.new("RGBA", (240, 150), "#18243c")
+        draw = ImageDraw.Draw(image)
+        peaks = asset["peaks"]
+        if peaks:
+            for x in range(0, 240, 3):
+                level = round(70*peaks[x*len(peaks)//240])
+                draw.line((x, 75-level, x, 75+level), fill="#92c4fc", width=2)
+    else:
+        path = media.source(root, asset["path"])
+        raw = media.ff(*media.input_options(path), "-i", path, "-an", "-vf",
+                       "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2",
+                       "-frames:v", 1, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1")
+        image = ImageOps.fit(Image.frombytes("RGBA", (320, 180), raw), (240, 150))
+    publish(session/f"thumb-{index}.rgba", image.tobytes())
 
 
 def publish(path, data):
@@ -23,8 +64,8 @@ def publish(path, data):
     staging.replace(path)
 
 
-def open_project(root):
-    path = root / "project.json"
+def open_project(root, filename="project.json"):
+    path = root / filename
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 32 << 20:
         raise ValueError("Choose a project folder with a regular project.json")
     project = json.loads(path.read_bytes())
@@ -43,9 +84,9 @@ def preview(root, session, plan, at):
     clip = next((c for c in plan["clips"] if c["track"] == "video"
                  and c["start"] <= at < c["start"] + c["frames"]), None)
     if not clip:
-        return bytes(640*360*4)
+        return bytes(WIDTH*HEIGHT*4)
     portrait = plan["height"] > plan["width"]
-    w, h = (360, 640) if portrait else (640, 360)
+    w, h = (HEIGHT, WIDTH) if portrait else (WIDTH, HEIGHT)
     still = "card" in clip or clip.get("kind") == "image"
     if "card" in clip:
         path = session / "title.png"
@@ -55,11 +96,11 @@ def preview(root, session, plan, at):
     elapsed = at - clip["start"]
     # Cache a short run of adjacent frames. Respect holds, fades and timing
     # from the same graph used by export, including at clip boundaries.
-    count = min(24, clip["frames"]-elapsed)
+    count = min(12, clip["frames"]-elapsed)
     args, seek = (["-loop", "1", "-framerate", 30], 0) if still else media.seek_input(path, clip["offset"])
     graph = media.picture(clip, w, h, 30, seek) + f",trim=start_frame={elapsed}"
     if portrait:
-        graph += ",scale=202:360,pad=640:360:(ow-iw)/2:0:color=0x0d101a"
+        graph += ",scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a"
     return media.ff(*media.input_options(path), *args, "-i", path, "-an", "-vf", graph,
                     "-frames:v", count, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1")
 
@@ -67,11 +108,6 @@ def preview(root, session, plan, at):
 def service(root, session, original, job):
     op, rev = job["op"], job["rev"]
     project = {**original, **job["cut"]}
-    if op == "save":
-        name = f"project-{uuid4().hex[:12]}.json"
-        with (root/name).open("x", encoding="utf8") as f:
-            json.dump(project, f, indent=2, ensure_ascii=False)
-        return "Saved " + name
     paths = {a["id"]: a["path"] for a in original["assets"]}
     plan = job["plan"]
     for c in plan["clips"]:
@@ -86,29 +122,112 @@ def service(root, session, original, job):
         raise ValueError("Unknown operation")
     at = job["frame"]
     data = preview(root, session, plan, at)
-    size = 640*360*4
+    size = WIDTH*HEIGHT*4
     if not data or len(data) % size:
         raise ValueError("No picture")
     for i in reversed(range(len(data)//size)):
         publish(session/f"{rev}-{at+i}.rgba", data[i*size:(i+1)*size])
-    for old in sorted(session.glob("*.rgba"), key=lambda p: p.stat().st_mtime)[:-72]:
+    for old in sorted(session.glob("[0-9]*-*.rgba"), key=lambda p: p.stat().st_mtime)[:-36]:
         old.unlink()
 
 
-def launch(root, session, connect, capture):
-    original = open_project(root)
-    cut = {k: original[k] for k in ("clips", "portrait", "cards", "markers", "notes") if k in original}
-    info = dict(name=original["name"], assets=original["assets"], cut=cut,
-                defaults=original.get("cardDefaults", DEFAULTS))
-    (session/"input.json").write_text(json.dumps(info), encoding="utf8")
-    env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_CAPTURE=str(capture or ""))
+def global_assets(folder):
+    if folder:
+        for path in sorted(folder.glob("*.json")):
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1 << 20:
+                continue
+            try:
+                if str(UUID(path.stem)) != path.stem:
+                    continue
+                item = json.loads(path.read_bytes())
+                if item["id"] == path.stem and item["path"].startswith("media/"+path.stem+"."):
+                    media.source(folder, item["path"])
+                    yield item
+            except (KeyError, TypeError, OSError, ValueError, AttributeError):
+                continue
+
+
+def import_file(root, source, title, *, library=False):
+    # Only the user-supplied startup arguments or an existing library entry
+    # can choose a source. Never interpret MCP text as a file name.
+    if not source.is_file() or source.is_symlink():
+        raise ValueError("Choose a regular media file")
+    suffix = source.suffix.lower()
+    if suffix.lstrip(".") not in {*media.upload_formats, "jpg", "jpeg", "png", "webp"}:
+        raise ValueError("Unsupported media type")
+    ident = str(uuid4())
+    folder = root / "media"
+    folder.mkdir(exist_ok=True)
+    if folder.resolve() != folder:
+        raise ValueError("Unsafe media folder")
+    relative = "media/"+ident+suffix
+    dest = root/relative
+    with dest.open("xb") as target:
+        try:
+            with source.open("rb") as src:
+                shutil.copyfileobj(src, target)
+            target.flush()
+        except Exception:
+            target.close()
+            dest.unlink(missing_ok=True)
+            raise
+    try:
+        info = media.process(root, {"op": "prepare", "path": relative})
+        if info["frames"] > 648000:
+            raise ValueError("Recording exceeds the project limit")
+        item = dict(id=ident, name=title[:255], path=relative, **info)
+        if library:
+            with (root/(ident+".json")).open("x", encoding="utf8") as out:
+                json.dump(item, out)
+        return item
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+def launch(project, session, connect, capture, shared=None, imports=()):
+    root, filename = (project, "project.json") if project.is_dir() else (project.parent, project.name)
+    original = open_project(root, filename)
+    if len(original["assets"])+len(imports) > 500:
+        raise ValueError("Project asset limit reached")
+    for file in imports:
+        original["assets"].append(import_file(root, file, file.name))
+    library = list(global_assets(shared))[:500]
+    (session/"global.json").write_text(json.dumps(library), encoding="utf8")
+    if shared:
+        (session/"library").touch()
+    icons(session)
+    (session/"input.json").write_text(json.dumps(original), encoding="utf8")
+    pending = deque((root, i, asset) for i, asset in enumerate(original["assets"]))
+    pending.extend((shared, f"g{i}", a) for i, a in enumerate(library))
+    env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_PROJECT=str(root), CLAWCUT_CAPTURE=str(capture or ""))
     args = [BINARY]
     if connect:
         args.append("--connect")
         print("MCP command", json.dumps([str(BINARY), "--mcp", str(session)]), flush=True)
     with subprocess.Popen(args, env=env) as app:
         while app.poll() is None:
-            for op in ("save", "export", "frame"):
+            if shared and (session/"transfer.json").exists():
+                request = session/"transfer.json"
+                try:
+                    target, idx = json.loads(request.read_bytes())
+                    if target not in ("global", "project") or type(idx) != int or idx < 0:
+                        raise ValueError("Unknown transfer")
+                    promote = target == "global"
+                    src, dest = (root, shared) if promote else (shared, root)
+                    assets, receiving = (original["assets"], library) if promote else (library, original["assets"])
+                    if len(receiving) >= 500:
+                        raise ValueError("Asset limit reached")
+                    source = assets[idx]
+                    asset = import_file(dest, media.source(src, source["path"]), source["name"], library=promote)
+                    pending.appendleft((dest, ("g" if promote else "")+str(len(receiving)), asset))
+                    receiving.append(asset)
+                    response = json.dumps(asset).encode()
+                except (OSError, KeyError, TypeError, ValueError, IndexError, subprocess.SubprocessError):
+                    response = b"null"
+                request.unlink()
+                publish(session/"transfer-result", response)
+            for op in ("export", "frame"):
                 path = session/(op+".json")
                 if not path.exists():
                     continue
@@ -121,6 +240,12 @@ def launch(root, session, connect, capture):
                 except Exception as exc:
                     print(exc, file=sys.stderr)
                     publish(session/("error" if op == "frame" else "result"), (op+" failed").encode())
+            item = pending.popleft() if pending else None
+            if item is not None:
+                try:
+                    thumbnail(item[0], session, item[1], item[2])
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    publish(session/f"thumb-{item[1]}.rgba", b"")
             time.sleep(.01)
     return app.returncode
 
@@ -128,13 +253,21 @@ def launch(root, session, connect, capture):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project", type=Path)
+    parser.add_argument("--global-assets", type=Path, help="Opt into an existing shared library")
+    parser.add_argument("--new", action="store_true", help="Create a new empty project folder")
+    parser.add_argument("--import", dest="imports", action="append", default=[], type=Path)
     parser.add_argument("--connect", action="store_true", help="Enable local MCP for this session")
     parser.add_argument("--capture", type=Path, help="Capture window frames in a new folder")
     args = parser.parse_args()
+    if args.new:
+        args.project.mkdir(mode=0o700)
+        doc = dict(version=1, name=args.project.name[:100], assets=[], clips=[], portrait=False, notes=[], markers=[])
+        (args.project/"project.json").write_text(json.dumps(doc), encoding="utf8")
     if args.capture:
         args.capture.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="clawcut-studio-") as tmp:
-        return launch(args.project.resolve(strict=True), Path(tmp), args.connect, args.capture)
+        shared = args.global_assets.resolve(strict=True) if args.global_assets else None
+        return launch(args.project.resolve(strict=True), Path(tmp), args.connect, args.capture, shared, args.imports)
 
 
 if __name__ == "__main__":
