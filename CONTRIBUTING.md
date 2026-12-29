@@ -162,6 +162,11 @@ projects.
 
 Run live evaluations locally on a machine with enough memory for the model.
 
+Write eval prompts in everyday language, such as “Can you find the
+awkward pauses so I can review the cuts?” Set the selection and playhead
+in the fixture. Keep tool names, internal IDs and revisions out of the
+request. Assert which tool the model chose and which clips it would affect.
+
 ### Local planner evals
 
 Run `mise exec -- npm run eval:planner` with Ollama running and
@@ -194,6 +199,26 @@ the desktop UI and OpenShell. Run with an idle machine for comparisons.
 - `CLAWCUT_EVAL_RUNS` repeats each case 1–20 times. Use multiple runs
   for latency estimates. With fewer than 20 samples, p95 is the slowest
   observation.
+
+## Pull request demos
+
+When a demo is requested, try the workflow in Electron on a disposable
+project with representative synthetic media. If you have permission to
+use a real project, work on a copy. Try the original media first and
+disclose any preparation that affected the result, such as noise reduction.
+
+For a shared agent workflow, start both runs with the same timeline,
+selection and playhead. Show one natural request in the Agent panel and
+one in the actual external client. For a CLI, record the launch, input,
+approvals and reply in the terminal. Save scripted MCP calls for integration
+tests. Show the resulting review or edit in Clawcut. When sound matters,
+play the same passage before and after the edit with audio.
+
+Combine multiple takes in Clawcut. Check the export for private information
+in the picture, terminal and audio. Get explicit permission before sharing
+anyone’s footage or voice. From the PR branch, attach the approved export
+to the description with `gh pr edit --attach ./demo.mp4`. Verify playback
+on GitHub.
 
 ## OpenShell integration tests
 
