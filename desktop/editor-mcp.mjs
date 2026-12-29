@@ -65,6 +65,10 @@ import {
   captionSources,
   defaultCaptionSource,
   compile,
+  pauseTargets,
+  reviewScope,
+  pauseCost,
+  assetSchema,
   projectSchema,
   reportSchema,
   exportResolution,
@@ -81,7 +85,7 @@ import { connectSocket, socketPath, listenWindows } from "./mcp-socket.mjs";
 const revision = z.uuid();
 const videoSetup =
   "Before building a video, call get_editor_state with prepareVideo: {} in the intended project to confirm resolution and frame rate before generating any assets, including external renders. Put explicit choices in prepareVideo without asking again. If status is needs_confirmation, ask assetTarget.question in chat. Wait for their answer even in direct mode. Stop on cancelled. Use the confirmed assetTarget for this video. Omit prepareVideo on routine reads. Match generated visuals and export_video to the agreed format. Explain any tool limits before proceeding. Top-level fps is the timeline timebase.";
-const instructions = `Prefer Clawcut tools for project work. ${videoSetup} Read get_editor_state before each edit or command. Use propose_edits for ordinary timeline edits. Use propose_composition for new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut. If a preview fails, read get_editor_state. When renderLimit.adjustable is true, offer open_render_limits for that failure. When false, direct the person to the explanation in Clawcut. Keep the proposal open for Retry preview. Relay nextStep after confirmation.`;
+const instructions = `Prefer Clawcut tools for project work. ${videoSetup} Read get_editor_state before each edit or command. For reviews, follow reviewScope unless the user names another target. With no selection review the entire timeline. The playhead alone does not select a clip. For quiet intervals use review_cuts without clipId to follow this scope. Use propose_edits for ordinary timeline edits. Use propose_composition for new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut. If a preview fails, read get_editor_state. When renderLimit.adjustable is true, offer open_render_limits for that failure. When false, direct the person to the explanation in Clawcut. Keep the proposal open for Retry preview. Relay nextStep after confirmation.`;
 const filename = z
   .string()
   .min(1)
@@ -174,7 +178,7 @@ export function catalog(local = false) {
       {
         name: "review_cuts",
         description:
-          "Scan a timeline video for new pause suggestions locally. For existing splits or trims, use request_action with action timelineCuts. Read get_editor_state first. Clawcut asks the person to review or apply the batch via MCP form, or opens review directly when forms are unavailable. Stop on cancelled. For pending_review, read get_editor_state for cutReview.",
+          "Find pauses locally in selected video clips, or across the video timeline if nothing is selected. Supply clipId for one specific video. Set includeEdges to true to include quiet starts and ends. For existing splits or trims, use request_action with action timelineCuts. Read get_editor_state first. Clawcut asks the person to review or apply the batch via MCP form, or opens review directly when forms are unavailable. Stop on cancelled. For pending_review, read get_editor_state for cutReview.",
         inputSchema: z.toJSONSchema(reviewCuts.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
@@ -311,6 +315,7 @@ export function catalog(local = false) {
 const state = z.strictObject({
   revision,
   cutReview: cutReviewStatus.optional(),
+  batch: z.array(assetSchema.shape.id).max(500).optional(),
   renderLimit: renderLimitStatus.optional(),
   direct: z.boolean(),
   unsaved: z.boolean(),
@@ -373,6 +378,7 @@ export function publicState(value) {
     cards: project.cards,
     playhead: at,
     selected,
+    reviewScope: reviewScope(selected, current.batch),
     assets: project.assets.map(
       ({ id, name, frames, kind, width, height, audio, audioStreams }) => ({
         id,
@@ -641,22 +647,28 @@ export function editorBridge(active, send, inspect, web, scan) {
             throw new EditorError("The timeline or review changed. Read the editor state again.");
           }
           const { project } = current;
-          const { clipId } = call.arguments;
+          const { clipId, includeEdges } = call.arguments;
+          const ids = pauseTargets(
+            compile(project).clips,
+            clipId ?? current.selected,
+            clipId ? [] : current.batch,
+          );
           let cuts;
           try {
-            cuts = await scan(session, project, clipId, signal);
+            cuts = await scan(session, project, ids, signal, includeEdges);
           } catch (error) {
             throw error instanceof PauseScanError ? new EditorError(error.message) : error;
           }
           if (active() !== session) {
             throw new EditorError("The open project changed.");
           }
-          const linked = project.clips.some((c) => c.linkedTo === clipId);
+          const cost = pauseCost(project);
           return {
             cuts,
             included: cuts.ranges.length,
             removedFrames: cuts.ranges.reduce((sum, r) => sum + r.end - r.start, 0),
-            withinLimit: project.clips.length + cuts.ranges.length * (linked ? 2 : 1) <= 500,
+            withinLimit:
+              project.clips.length + cuts.ranges.reduce((sum, r) => sum + cost(r), 0) <= 500,
             independent: project.clips.some((c) => c.track !== "video" && !c.linkedTo),
           };
         }

@@ -34,7 +34,7 @@ type Event =
   | { type: "GO"; index: number; mode?: Mode }
   | { type: "SELECT"; index: number; included: boolean }
   | { type: "SELECT_ALL"; included: boolean }
-  | { type: "FIT"; ranges: Array<Range>; limit: number }
+  | { type: "FIT"; ranges: Array<Range>; limit: number; costs: Array<number> }
   | { type: "RESTORE_SELECTION" }
   | { type: "MODE"; mode: Mode }
   | { type: "DECIDE"; choice: Decision; index?: number }
@@ -246,8 +246,15 @@ export const cutReview = setup({
             !context.timeline &&
             event.ranges.length === context.count &&
             Number.isInteger(event.limit) &&
-            event.limit > 0 &&
-            event.limit < chosenRanges(event.ranges, context).length,
+            event.limit >= 0 &&
+            event.costs.length === context.count &&
+            event.costs.some(
+              (cost, i) => cost <= event.limit && decisionFor(context.choices[i]) !== "Keep",
+            ) &&
+            event.costs.reduce(
+              (total, cost, i) => total + (decisionFor(context.choices[i]) === "Keep" ? 0 : cost),
+              0,
+            ) > event.limit,
           target: ".paused",
           actions: assign(({ context, event }) => {
             const ranked = event.ranges
@@ -260,7 +267,14 @@ export const cutReview = setup({
                 return [{ i, frames: end - start }];
               })
               .sort((a, b) => b.frames - a.frames);
-            const checked = new Set(ranked.slice(0, event.limit).map(({ i }) => i));
+            const checked = new Set<number>();
+            let remaining = event.limit;
+            for (const { i } of ranked) {
+              if (event.costs[i] <= remaining) {
+                checked.add(i);
+                remaining -= event.costs[i];
+              }
+            }
             return {
               ...changedSelection(context),
               previous: context.choices,
@@ -403,9 +417,14 @@ export const cutReview = setup({
 });
 
 export function adjusted(range: Range, choice?: Decision): Range {
-  // The scan already leaves three frames at each end. Leave three more per
-  // side for a gentler join without widening the proposed removal.
-  return choice === "Shorten" ? { start: range.start + 3, end: range.end - 3 } : range;
+  // An edge trim has only one side next to speech.
+  return choice === "Shorten"
+    ? {
+        ...range,
+        start: range.start + (range.edge === "start" ? 0 : 3),
+        end: range.end - (range.edge === "end" ? 0 : 3),
+      }
+    : range;
 }
 
 export function chosenRanges(ranges: Array<Range>, { choices }: Pick<Context, "choices">) {
@@ -415,41 +434,56 @@ export function chosenRanges(ranges: Array<Range>, { choices }: Pick<Context, "c
   });
 }
 
-// Split only the affected recording and its linked audio. Work in original
-// clip coordinates throughout so earlier cuts cannot shift a later decision.
-export function cutProject(p: Project, clipId: string, ranges: Array<Range>) {
-  const video = p.clips.find((clip) => clip.id === clipId && clip.track === "video");
-  if (!video || !p.assets.some((a) => a.id === video.asset && a.kind === "video")) {
-    throw Error("Select a recording to review.");
-  }
-  if (video.fade) {
-    throw Error("Turn off the video fade before reviewing pauses.");
-  }
-  const parts: Array<{ from: number; frames: number }> = [];
-  let from = 0;
-  for (const { start, end } of ranges) {
-    if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(end) ||
-      start <= from ||
-      end <= start ||
-      end >= video.frames
-    ) {
-      throw Error("These cuts no longer fit the recording.");
+// Work in original timeline coordinates. Split the video and its linked
+// audio together, retaining their original IDs on the first kept segment.
+export function cutProject(p: Project, ranges: Array<Range>) {
+  const videos = new Map(
+    compile(p)
+      .clips.filter((c) => c.kind === "video")
+      .map((c) => [c.id, c]),
+  );
+  const segments = new Map<string, Array<{ from: number; frames: number; id: string }>>();
+  for (const [clipId, cuts] of Map.groupBy(ranges, (r) => r.clipId)) {
+    const video = videos.get(clipId);
+    if (!video || video.fade) {
+      throw Error("Choose an available recording without a fade.");
     }
-    parts.push({ from, frames: start - from });
-    from = end;
+    const parts = [];
+    let from = 0;
+    for (const cut of cuts) {
+      const start = cut.start - video.start;
+      const end = cut.end - video.start;
+      if (
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < from ||
+        (start === from && start !== 0) ||
+        end <= start ||
+        end > video.frames ||
+        (start === 0) !== (cut.edge === "start") ||
+        (end === video.frames) !== (cut.edge === "end")
+      ) {
+        throw Error("These cuts no longer fit the recording.");
+      }
+      if (start > from) {
+        parts.push({ from, frames: start - from, id: parts.length ? uid() : clipId });
+      }
+      from = end;
+    }
+    if (from < video.frames) {
+      parts.push({ from, frames: video.frames - from, id: parts.length ? uid() : clipId });
+    }
+    segments.set(clipId, parts);
   }
-  parts.push({ from, frames: video.frames - from });
-  const ids = parts.map((_, i) => (i ? uid() : clipId));
   const clips = p.clips.flatMap((c) => {
-    if (c.id !== clipId && c.linkedTo !== clipId) {
+    const parts = segments.get(c.linkedTo ?? c.id);
+    if (!parts) {
       return [c];
     }
-    return parts.map(({ from, frames }, i) => ({
+    return parts.map(({ from, frames, id }, i) => ({
       ...c,
-      id: c.linkedTo ? (i ? uid() : c.id) : ids[i],
-      linkedTo: c.linkedTo ? ids[i] : undefined,
+      id: c.linkedTo ? (i ? uid() : c.id) : id,
+      linkedTo: c.linkedTo ? id : undefined,
       offset: c.offset + from,
       frames,
       openingHold: shiftedHold(c, from),
@@ -460,24 +494,13 @@ export function cutProject(p: Project, clipId: string, ranges: Array<Range>) {
 
 // Preview the same selection Apply will use. A kept pause stays in the
 // preview, and earlier cuts shift both the join and its surrounding audio.
-export function cutExample(
-  p: Project,
-  clipId: string,
-  range: Range,
-  mode: Mode,
-  included: Array<Range> = [range],
-) {
-  const original = compile(p);
-  const clip = original.clips.find((c) => c.id === clipId);
-  if (!clip) {
-    throw Error("Missing recording.");
-  }
+export function cutExample(p: Project, range: Range, mode: Mode, included: Array<Range> = [range]) {
   const proposed = mode === "Proposed";
-  const plan = proposed && included.length ? compile(cutProject(p, clipId, included)) : original;
+  const plan = compile(proposed && included.length ? cutProject(p, included) : p);
   const shift = proposed
     ? included.reduce((total, r) => (r.end <= range.start ? total + r.end - r.start : total), 0)
     : 0;
-  const join = clip.start + range.start - shift;
+  const join = range.start - shift;
   const removed = proposed && included.some((r) => r.start === range.start && r.end === range.end);
   const end = removed ? join : join + range.end - range.start;
   const context = mode === "Removed only" ? 0 : 2 * fps;

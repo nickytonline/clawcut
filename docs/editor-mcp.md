@@ -60,9 +60,17 @@ On macOS and Linux the adapter checks ownership and permissions on `~/.clawcut-m
 
 ## Review pauses
 
-Call `get_editor_state`, then `review_cuts` with the current `revision` and a video
-`clipId`. If the client supports MCP form elicitation, Clawcut scans the clip
-locally and offers **Review in Clawcut** (the default) or **Apply** with the
+Read `reviewScope` in `get_editor_state` for the default review target. It
+contains the selected `clipIds` or specifies the entire timeline. A playhead
+position alone does not select a clip.
+
+Call `review_cuts` with the current `revision`. Omit
+`clipId` to scan the selected recordings or, with no selection, the full video
+timeline. Pass a video `clipId` to target just that clip. Set
+`includeEdges` to `true` to include quiet starts and ends alongside interior
+pauses. All scans run locally.
+
+If the client supports MCP form elicitation, Clawcut offers **Review in Clawcut** (the default) or **Apply** with the
 number of cuts and time saved. Declining or cancelling leaves the project
 unchanged. A scan with no matches returns `no_pauses`. Batches above the
 project clip limit open in Clawcut so the person can narrow the selection.
@@ -73,7 +81,7 @@ suggestions in Clawcut. The scan may still be running. Check the editor for
 errors and empty results.
 
 Read `get_editor_state` again before each control request. When the list is
-ready, `cutReview` includes the current one-based cut number, count, included
+ready, `cutReview` includes the current cut's `clipId`, one-based cut number, count, included
 count, `batchId`, `removedFrames` and `withinLimit`. Send the current `revision` and `batchId` to
 `control_cut_review` with one of these actions.
 

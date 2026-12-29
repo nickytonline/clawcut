@@ -32,7 +32,15 @@ import {
   Diamond,
 } from "lucide-react";
 import { audioRows } from "./audio";
-import { updateClip, fps, time, reorder, shiftedHold, pauseTarget } from "./model";
+import {
+  updateClip,
+  fps,
+  time,
+  reorder,
+  shiftedHold,
+  pauseTargets,
+  samePauseTargets,
+} from "./model";
 import type { Project, Clip, Asset, LibraryAsset, compile, PauseReview } from "./model";
 import { Button, Wave } from "./ui";
 import { isElement } from "./dom";
@@ -580,18 +588,19 @@ function TimelineTrack({
 
 function CutTools({
   plan,
-  clock,
+  batch,
   selected,
   cutCount,
   suggestions,
   command,
 }: { cutCount?: number } & Pick<
   TimelineProps,
-  "plan" | "clock" | "selected" | "suggestions" | "command"
+  "plan" | "batch" | "selected" | "suggestions" | "command"
 >) {
-  const video = useStore(clock, (at) => pauseTarget(plan.clips, selected, at));
-  const count = suggestions && suggestions.clipId === video?.id ? suggestions.ranges.length : 0;
-  const sound = plan.clips.find((c) => c.linkedTo && c.linkedTo === video?.id) ?? video;
+  const ids = pauseTargets(plan.clips, selected, batch);
+  const count = suggestions && samePauseTargets(suggestions, ids) ? suggestions.ranges.length : 0;
+  const audible = new Set(plan.clips.filter((c) => c.audio).map((c) => c.linkedTo ?? c.id));
+  const available = plan.clips.some((c) => ids.includes(c.id) && !c.fade && audible.has(c.id));
   const scan = count ? "Review " + count + (count === 1 ? " pause" : " pauses") : "Find pauses";
   const review = cutCount ? "Review cuts (" + cutCount + ")" : "Review cuts";
   return (
@@ -600,11 +609,13 @@ function CutTools({
         label={scan}
         variant="secondary"
         className="pause-trigger"
-        disabled={!count && (video?.kind !== "video" || !!video.fade || !sound?.audio)}
+        disabled={!count && !available}
         title={
           count
             ? "Review suggested pause removals"
-            : "Find pauses in a recording with audible sound and no fade"
+            : selected
+              ? "Find pauses in selected recordings with audible sound and no fade"
+              : "Find pauses across the video timeline"
         }
         onClick={() => command("reviewCuts")}
       >
@@ -646,7 +657,7 @@ function TimelineTools({
   command,
   canReviewCuts,
   plan,
-  clock,
+  batch,
   selected,
   cutCount,
   suggestions,
@@ -654,7 +665,7 @@ function TimelineTools({
   setSnap,
 }: { cutCount?: number } & Pick<
   TimelineProps,
-  "command" | "canReviewCuts" | "plan" | "clock" | "selected" | "suggestions"
+  "command" | "canReviewCuts" | "plan" | "batch" | "selected" | "suggestions"
 > &
   Pick<ReturnType<typeof useTimelineCanvas>, "snap" | "setSnap">) {
   return (
@@ -662,7 +673,7 @@ function TimelineTools({
       <Button label="Snap to cuts and markers" aria-pressed={snap} onClick={() => setSnap(!snap)}>
         <Magnet />
       </Button>
-      {canReviewCuts && <CutTools {...{ plan, clock, selected, cutCount, suggestions, command }} />}
+      {canReviewCuts && <CutTools {...{ plan, batch, selected, cutCount, suggestions, command }} />}
       <Button label="Add story beat (M)" onClick={() => command("beat")}>
         <Flag />
       </Button>
@@ -780,7 +791,7 @@ export function Timeline({
               command,
               canReviewCuts,
               plan,
-              clock,
+              batch,
               selected,
               cutCount: cuts?.length,
               suggestions,

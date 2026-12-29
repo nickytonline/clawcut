@@ -62,6 +62,59 @@ function fixture(question, responses, project = sample(), history = []) {
       ),
   };
 }
+it.each([
+  [undefined, [], { kind: "timeline" }],
+  ["c2", ["c1", "c2"], { kind: "selection", clipIds: ["c1", "c2"] }],
+])(
+  "keeps review scope consistent through a general timeline read with selection %s",
+  async (selected, batch, scope) => {
+    const project = sample();
+    const question = "Review the pacing and transitions.";
+    const prompt = context(
+      project,
+      question,
+      800,
+      selected,
+      undefined,
+      undefined,
+      undefined,
+      batch,
+    );
+    const ask = vi
+      .fn()
+      .mockResolvedValueOnce(call("get_editor_state"))
+      .mockResolvedValueOnce({ answer: "Review complete.", edits: [] });
+    await runEditorAgent(
+      prompt,
+      { project, question, selected, batch, signal: AbortSignal.timeout(5000) },
+      { ask, status: vi.fn() },
+    );
+    for (const [step] of ask.mock.calls) {
+      const instructions = plannerInstructions(step);
+      expect(instructions).toContain(
+        scope.kind === "selection"
+          ? "exactly 2 selected clips"
+          : "current review scope is the entire timeline",
+      );
+    }
+    const initial = JSON.parse(ask.mock.calls[0][0]);
+    const state = JSON.parse(ask.mock.calls[1][0]).observations[0].result;
+    for (const input of [initial, state]) {
+      expect(input.reviewScope).toEqual(scope);
+      expect(input.clips.filter((clip) => clip.inReview !== false).map((clip) => clip.id)).toEqual(
+        scope.clipIds ?? project.clips.map((clip) => clip.id),
+      );
+      expect(input.clips.map((clip) => clip.id)).toEqual(project.clips.map((clip) => clip.id));
+    }
+  },
+);
+
+it("resolves a review on the host and rejects a model-supplied clip override", async () => {
+  const f = fixture("Tighten up long gaps between sentences.", [call("review_cuts")]);
+  expect(await f.run()).toEqual({ pauseScan: { clipIds: ["c1"], includeEdges: false } });
+  expect(agentCall.safeParse(call("review_cuts", { clipId: "c0" }).agentCall).success).toBe(false);
+});
+
 const question = "Look for the word Projects in this clip and change it to Tutorials.";
 const inspect = call("inspect_clip", { clipId: "c1", word: "Projects" });
 const edit = call("propose_clip_edit", {
@@ -97,6 +150,21 @@ it("resolves this clip before incidental file name matches", () => {
   const project = sample();
   expect(visualTarget(project, question, "c2", 0).id).toBe("c2");
   expect(visualTarget(project, question, undefined, 0)).toBeUndefined();
+});
+it("does not silently target the playhead for a general review or a single picture edit", async () => {
+  const project = sample();
+  expect(visualTarget(project, "Review this video.", undefined, 400)).toBeUndefined();
+  expect(visualTarget(project, "Blur the logo.", undefined, 400)).toBeUndefined();
+  expect(visualTarget(project, "Blur the logo at the playhead.", undefined, 400).id).toBe("c1");
+  const f = fixture("Remove my name from Dashboard.mov.", [
+    call("propose_clip_edit", {
+      clipId: "c0",
+      description: "Blur",
+      script: "def edit(image, i): return image",
+    }),
+  ]);
+  expect((await f.run()).answer).toContain("ten seconds");
+  expect(f.render).not.toHaveBeenCalled();
 });
 it("limits render retries and reports uncertain checks", async () => {
   const f = fixture(question, [inspect, edit, edit, edit]);

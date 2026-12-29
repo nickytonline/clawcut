@@ -104,7 +104,15 @@ shorter cut in the viewer and timeline. Use **Show original** to compare,
 You can follow a duration trim with “I mean 0,75 seconds”
 or “Actually, make it seven seconds instead.”
 
-Ambiguous targets, multi-step requests and audio analysis still use OpenClaw.
+For a general review the Agent uses the current selection. Clear the selection
+to review the whole timeline, regardless of the playhead position. A request
+for a specific clip still takes precedence. The ten-second limit for custom
+visual edits does not apply to timeline reviews.
+
+For natural language requests the selected provider can ask Clawcut to find
+quiet intervals, including quiet starts and ends. Clawcut checks each recording
+locally within its current source range. One Undo restores the entire batch.
+
 Select a clip on the video, voice or music track and ask “Trim the dead air
 from this clip.” Clawcut uses the selection when you send the message, even
 if the last edit was on a different clip. Check **Timeline context** to see
@@ -112,7 +120,7 @@ the selected filename and track. The analysis checks both ends and preserves
 pauses in the middle. In the demo, select the voiceover because the Overview
 video has no embedded audio.
 
-Use “Find pauses” to propose cuts from a local scan, or “Review cuts” to
+Use “Find pauses” to propose cuts for interior pauses only, or “Review cuts” to
 replay splits and trims already on the timeline. Both work without a model.
 See [Review cuts already on the timeline](../FEATURES.md#review-cuts-already-on-the-timeline).
 

@@ -35,7 +35,16 @@ import {
 import type { Range } from "./cut-review";
 import { navigateCuts, useActiveCutRow } from "./cut-navigation";
 import { isElement } from "./dom";
-import { compile, fps, pauseReview, pauseTarget, time, uid } from "./model";
+import {
+  compile,
+  fps,
+  pauseReview,
+  pauseTargets,
+  samePauseTargets,
+  pauseCost,
+  time,
+  uid,
+} from "./model";
 import type { Project, PauseReview } from "./model";
 import { TimelinePreview } from "./TimelinePreview";
 import { Button, Modal } from "./ui";
@@ -49,29 +58,39 @@ const elapsed = (frames: number) =>
     ? seconds(frames)
     : Math.floor(frames / (60 * fps)) + "m " + seconds(frames % (60 * fps));
 const duration = (range: Range) => seconds(range.end - range.start);
+const padding = (range: Range, shorten: boolean) =>
+  seconds((range.edge ? 3 : 6) * (shorten ? 2 : 1));
 const modes = ["Proposed", "Original", "Removed only"] as const;
 
 export function ReviewCuts({ workspace, session }: Props) {
-  const { revision, preview, p, selected, clientClipId } = workspace;
+  const { revision, preview, p, selected, batch, pauseSource } = workspace;
   const [source] = useState(() => {
-    const at = preview.clock.getState();
-    const { clips } = compile(p);
-    const target = pauseTarget(clips, selected, at);
+    const mcp = pauseSource?.kind === "mcp" ? pauseSource : undefined;
+    const clipIds = pauseTargets(
+      compile(p).clips,
+      mcp?.clipId ?? selected,
+      mcp?.clipId ? [] : batch,
+    );
     const pending = preview.pending;
+    // Opening the Agent's proposal keeps its exact snapshot even if the user
+    // has since selected another clip. Toolbar scans follow the live selection.
+    const proposal =
+      !mcp &&
+      pending?.revision === revision &&
+      pending.cuts &&
+      (pauseSource?.kind === "agent" || samePauseTargets(pending.cuts, clipIds))
+        ? pending
+        : undefined;
+    const cached =
+      !pauseSource && samePauseTargets(workspace.lastScan, clipIds)
+        ? workspace.lastScan
+        : undefined;
     return {
       revision,
-      at,
-      selected: clientClipId ?? selected,
-      cached:
-        !clientClipId && workspace.lastScan?.clipId === target?.id ? workspace.lastScan : undefined,
-      // An Agent suggestion for another recording must not replace this scan.
-      proposal:
-        !clientClipId &&
-        pending?.revision === revision &&
-        pending.cuts &&
-        pending.cuts.clipId === target?.id
-          ? pending
-          : undefined,
+      clipIds,
+      includeEdges: mcp?.includeEdges ?? false,
+      cuts: mcp?.prepared ?? proposal?.cuts ?? cached,
+      request: proposal?.request,
     };
   });
   const scan = useQuery({
@@ -79,15 +98,14 @@ export function ReviewCuts({ workspace, session }: Props) {
       "reviewPauses",
       session,
       source.revision,
-      source.selected,
-      source.at,
-      source.proposal?.request,
+      source.clipIds,
+      source.includeEdges,
+      source.request,
     ],
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
-    enabled:
-      revision === source.revision && !source.proposal && !source.cached && !workspace.preparedCuts,
+    enabled: revision === source.revision && !source.cuts && pauseSource?.kind !== "agent",
     queryFn: async ({ signal }) => {
       const request = uid();
       const cancel = () =>
@@ -99,8 +117,8 @@ export function ReviewCuts({ workspace, session }: Props) {
             id: session,
             request,
             project: p,
-            selected: source.selected,
-            at: source.at,
+            clipIds: source.clipIds,
+            includeEdges: source.includeEdges,
           }),
         );
       } finally {
@@ -108,10 +126,10 @@ export function ReviewCuts({ workspace, session }: Props) {
       }
     },
   });
-  if (revision !== source.revision) {
+  if (revision !== source.revision || (pauseSource?.kind === "agent" && !source.cuts)) {
     return <p role="alert">The timeline changed. Close and reopen Review cuts.</p>;
   }
-  const cuts = workspace.preparedCuts ?? source.proposal?.cuts ?? source.cached ?? scan.data;
+  const cuts = source.cuts ?? scan.data;
   if (!cuts) {
     if (scan.error) {
       return (
@@ -126,16 +144,9 @@ export function ReviewCuts({ workspace, session }: Props) {
     return <p role="status">Finding pauses locally… Close to cancel.</p>;
   }
   if (!cuts.ranges.length) {
-    return <p role="status">No pauses found in this clip. Your timeline is unchanged.</p>;
+    return <p role="status">No pauses found. Your timeline is unchanged.</p>;
   }
-  return (
-    <CutList
-      workspace={workspace}
-      session={session}
-      cuts={cuts}
-      request={source.proposal?.request}
-    />
-  );
+  return <CutList workspace={workspace} session={session} cuts={cuts} request={source.request} />;
 }
 
 function CutList({
@@ -144,8 +155,8 @@ function CutList({
   cuts,
   request,
 }: Props & { cuts: PauseReview; request?: string }) {
-  const { p, edit, history, show, preview, revision, projectStore, clientClipId } = workspace;
-  const { ranges, clipId } = cuts;
+  const { p, edit, history, show, preview, revision, projectStore, pauseSource } = workspace;
+  const { ranges } = cuts;
   const client = useQueryClient();
   const [state, send, actor] = useMachine(
     cutReview.provide({
@@ -162,7 +173,10 @@ function CutList({
     { input: { count: ranges.length } },
   );
   const { index, mode, choices, auto } = state.context;
-  const clip = useMemo(() => compile(p).clips.find((c) => c.id === clipId), [p, clipId]);
+  const clipId = ranges[index].clipId;
+  const clips = useMemo(() => compile(p).clips, [p]);
+  const clip = clips.find((c) => c.id === clipId);
+  const frames = clips.reduce((sum, c) => sum + (cuts.clipIds.includes(c.id) ? c.frames : 0), 0);
   const region = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     region.current?.querySelector<HTMLButtonElement>(".cut-play")?.focus({ preventScroll: true });
@@ -170,16 +184,16 @@ function CutList({
   const asset = p.assets.find((a) => a.id === clip?.asset);
   const included = useMemo(() => chosenRanges(ranges, { choices }), [ranges, choices]);
   const removed = included.reduce((total, r) => total + r.end - r.start, 0);
-  const limit = Math.floor(
-    (500 - p.clips.length) / (p.clips.some((c) => c.linkedTo === clipId) ? 2 : 1),
-  );
+  const cost = useMemo(() => pauseCost(p), [p]);
+  const limit = 500 - p.clips.length;
+  const withinLimit = included.reduce((sum, range) => sum + cost(range), 0) <= limit;
   const independent = p.clips.some((c) => c.track !== "video" && !c.linkedTo);
   const current = adjusted(ranges[index], decisionFor(choices[index]));
   const kept = decisionFor(choices[index]) === "Keep";
   const example = useMemo(() => {
     const range = adjusted(ranges[index], decisionFor(choices[index]));
-    return clip && cutExample(p, clipId, range, mode, included);
-  }, [clip, p, clipId, ranges, index, choices, mode, included]);
+    return clip && cutExample(p, range, mode, included);
+  }, [clip, p, ranges, index, choices, mode, included]);
   const busy = !!workspace.files.busy;
   function requestClose() {
     send({ type: "REQUEST_CLOSE" });
@@ -194,7 +208,7 @@ function CutList({
           current: index + 1,
           included: included.length,
           removedFrames: removed,
-          withinLimit: included.length <= limit,
+          withinLimit,
         }
       : undefined,
     control(input) {
@@ -226,8 +240,8 @@ function CutList({
       return {
         status: input.action === "play" ? "playing" : "inspected",
         cut: i + 1,
-        start: clip.start + range.start,
-        end: clip.start + range.end,
+        start: range.start,
+        end: range.end,
         decision: decision ?? "undecided",
         included: decision !== "Keep",
       };
@@ -237,15 +251,10 @@ function CutList({
     return <p role="alert">This recording is no longer available.</p>;
   }
   function apply() {
-    if (
-      busy ||
-      !included.length ||
-      included.length > limit ||
-      projectStore.getState().revision !== revision
-    ) {
+    if (busy || !included.length || !withinLimit || projectStore.getState().revision !== revision) {
       return;
     }
-    if (!edit(cutProject(p, clipId, included))) {
+    if (!edit(cutProject(p, included))) {
       return false;
     }
     if (request) {
@@ -294,7 +303,8 @@ function CutList({
     event.stopPropagation();
   }
   const next = ranges[index + 1];
-  const currentStart = clip.start + current.start;
+  const shorter = padding(current, true);
+  const normal = padding(current, false);
   return (
     <div
       className="cut-review"
@@ -307,8 +317,13 @@ function CutList({
         <div className="cut-viewer flex min-w-0 flex-col gap-3">
           <div className="row">
             <div className="min-w-0 truncate text-(--dim)">
-              {clientClipId ? "MCP proposal · " : request ? "Agent proposal · " : "Proposed · "}
+              {pauseSource?.kind === "mcp"
+                ? "MCP proposal · "
+                : request
+                  ? "Agent proposal · "
+                  : "Proposed · "}
               {asset?.name} · {ranges.length} {ranges.length === 1 ? "pause" : "pauses"} found
+              {cuts.skipped > 0 && " · " + cuts.skipped + " skipped"}
             </div>
             <PlaySequence {...{ auto, send }} />
           </div>
@@ -317,7 +332,7 @@ function CutList({
               Cut {index + 1} of {ranges.length}
             </strong>
             <span className="font-mono text-(--dim)">
-              {time(currentStart)} – {time(clip.start + current.end)} · {duration(current)}
+              {time(current.start)} – {time(current.end)} · {duration(current)}
             </span>
           </div>
           <Example
@@ -335,8 +350,8 @@ function CutList({
                     choice === "Keep"
                       ? "Keep the entire pause (K)"
                       : choice === "Shorten"
-                        ? "Leave 0.4s of the pause"
-                        : "Leave 0.2s of the pause (C)"
+                        ? "Leave " + shorter + " of the pause"
+                        : "Leave " + normal + " of the pause (C)"
                   }
                   aria-keyshortcuts={choice === "Keep" ? "K" : choice === "Cut" ? "C" : undefined}
                   aria-pressed={(decisionFor(choices[index]) ?? "Cut") === choice}
@@ -345,21 +360,22 @@ function CutList({
                   {choice === "Keep"
                     ? "Keep footage"
                     : choice === "Shorten"
-                      ? "Leave 0.4s"
-                      : "Leave 0.2s"}
+                      ? "Leave " + shorter
+                      : "Leave " + normal}
                 </button>
               ))}
             </div>
           </NavigateCuts>
           <div className="row text-xs text-(--dim)">
             <span>← → Navigate · K Keep · C Cut · O Compare</span>
-            <span>{next ? "Up next · " + time(clip.start + next.start) : "Last cut"}</span>
+            <span>{next ? "Up next · " + time(next.start) : "Last cut"}</span>
           </div>
         </div>
         <CutSelection
           ranges={ranges}
-          start={clip.start}
-          frames={clip.frames}
+          frames={frames}
+          cost={cost}
+          withinLimit={withinLimit}
           selected={included.length}
           context={state.context}
           {...{ send, removed, limit, independent, apply, busy }}
@@ -387,7 +403,7 @@ function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
     <Modal guardEscape title="Leave cut review?" descriptionId={description} close={stay}>
       <p id={description}>
         {changed && "Leaving discards your cut choices. "}
-        Your timeline will stay unchanged. Select this recording to reopen the suggestions.
+        Your timeline will stay unchanged. Reopen these suggestions from the same selection.
       </p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button type="button" className="primary" ref={keep} onClick={stay}>
@@ -411,7 +427,8 @@ function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
 
 function CutSelection({
   ranges,
-  start,
+  cost,
+  withinLimit,
   frames,
   selected,
   context,
@@ -424,7 +441,8 @@ function CutSelection({
   cancel,
 }: {
   ranges: Array<Range>;
-  start: number;
+  cost: (range: Range) => number;
+  withinLimit: boolean;
   frames: number;
   selected: number;
   context: SnapshotFrom<typeof cutReview>["context"];
@@ -494,9 +512,9 @@ function CutSelection({
           const choice = decisionFor(choices[i]);
           const keep = choice === "Keep";
           const removal = adjusted(range, choice);
-          const at = time(start + removal.start);
+          const at = time(removal.start);
           const name = "cut " + (i + 1) + " at " + at;
-          const decision = keep ? "Kept" : choice === "Shorten" ? "Leave 0.4s" : "Leave 0.2s";
+          const decision = keep ? "Kept" : "Leave " + padding(range, choice === "Shorten");
           return (
             <li key={range.start} value={i + 1} data-current={i === index} data-kept={keep}>
               <label
@@ -547,7 +565,7 @@ function CutSelection({
           </strong>
           <div className="mt-1 text-(--dim)">
             <span className="sr-only">
-              {selected} of {ranges.length} cuts selected. Clip length changes from{" "}
+              {selected} of {ranges.length} cuts selected. Video length changes from{" "}
             </span>
             {elapsed(frames)} <span aria-hidden="true">→</span>
             <span className="sr-only">to</span> {elapsed(frames - removed)}
@@ -561,26 +579,28 @@ function CutSelection({
             Independent audio stays in place and may go out of sync.
           </div>
         )}
-        {selected > limit && (
+        {!withinLimit && (
           <div role="alert" className="text-(--warning)">
-            {limit ? (
+            These cuts would exceed the 500-clip limit. Uncheck some cuts
+            {ranges.some(
+              (range, i) => decisionFor(choices[i]) !== "Keep" && cost(range) <= limit,
+            ) && (
               <>
-                Room for {limit} {limit === 1 ? "cut" : "cuts"}. Uncheck {selected - limit} or{" "}
+                {" "}
+                or{" "}
                 <button
                   type="button"
                   className="cut-restore"
                   onClick={() => {
-                    send({ type: "FIT", ranges, limit });
+                    send({ type: "FIT", ranges, limit, costs: ranges.map(cost) });
                     all.current?.focus();
                   }}
                 >
-                  select the {limit} longest {limit === 1 ? "cut" : "cuts"}
-                </button>{" "}
-                among those checked.
+                  select the longest checked cuts that fit
+                </button>
               </>
-            ) : (
-              "The timeline is full. Remove a clip before adding cuts."
             )}
+            .
           </div>
         )}
         <div className="flex gap-2">
@@ -590,7 +610,7 @@ function CutSelection({
           <button
             type="button"
             className="primary flex-1"
-            disabled={busy || !selected || selected > limit}
+            disabled={busy || !selected || !withinLimit}
             aria-describedby={summary}
             onClick={apply}
           >

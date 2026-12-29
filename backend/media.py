@@ -261,6 +261,13 @@ def edge_silence(root, job):
     if first is None:
         return {"reason": "silent"}
     if job["op"] == "review-pauses":
+        # Match the edge_silence trim thresholds without
+        # decoding the same recording twice. Ordinary pause scans stay interior.
+        if job.get("includeEdges") is True:
+            if first >= 9:
+                pauses.insert(0, dict(start=0, end=first - 3))
+            if frames - last - 1 >= 9:
+                pauses.append(dict(start=last + 4, end=frames))
         return {"ranges": pauses}
     return {"leading": first, "trailing": frames - last - 1}
 

@@ -42,8 +42,13 @@ project, try *“Keep the first five seconds of Overview.mp4.”*
 
 ### Preview suggested pause cuts
 
-Select a video and choose **Find pauses** above the timeline, or ask the Agent to
-*“Remove pauses.”* Clawcut scans the recording locally. Jump to any suggestion
+Choose **Find pauses** above the timeline or ask the Agent to *“Remove pauses.”*
+Both scan for interior pauses locally without a model. The Agent can also
+request a scan that includes quiet starts and ends.
+
+With no selection, reviews cover the whole timeline. Select a video or
+Shift-click several to limit the review. Pause scans use the current source ranges
+and skip videos with fades or unusable audio. Jump to any suggestion
 to hear the join with up to two seconds on each side. **After cuts** plays
 the result of your current selection, including nearby edits and pauses you
 chose to keep. **Original** plays the unedited recording. **Removed only**
@@ -56,10 +61,12 @@ Choose its timecode to preview it without changing the selection.
 **Select all cuts** controls the entire list. A dash means only some cuts are
 selected. Use **Restore selection** to recover the selection you had before
 a bulk change. **Leave 0.4s** keeps a longer pause than the default **Leave 0.2s**.
+For a quiet start or end, the choices leave 0.1s or 0.2s next to the sound.
 **Cancel**, **Esc** and the close button ask before leaving a list of suggestions.
 **Keep reviewing** preserves your choices. **Leave review** discards the choices
-and leaves the timeline alone. To reopen the latest scan, select the recording and
-choose the button showing the pause count, such as **Review 8 pauses**.
+and leaves the timeline alone. To reopen the latest scan, restore the same
+selection (or clear it for the full timeline) and choose the button showing
+the pause count, such as **Review 8 pauses**.
 Editing or closing the project clears the scan.
 
 Use **←** and **→** to jump between suggestions, **O** to compare, **K** to

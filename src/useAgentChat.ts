@@ -132,7 +132,7 @@ function requestRoute(
     plain && /^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$/i.test(question);
   const localOnly =
     timelineCuts ||
-    findPauses ||
+    !!findPauses ||
     !!search ||
     !!extracting ||
     (!!web && !webChoice) ||
@@ -184,7 +184,16 @@ function useRequestContext(
   );
   const { web, customEdit } = route;
 
-  const prompt = context(project, question, at, selected, memory, activeSkill, reference?.id);
+  const prompt = context(
+    project,
+    question,
+    at,
+    selected,
+    memory,
+    activeSkill,
+    reference?.id,
+    batch,
+  );
   const composing = z.object({ composition: z.object({}) }).safeParse(JSON.parse(prompt)).success;
   const animationMode = !web && !composing && !customEdit && animationIntent(question, memory);
   const placement = composing && sequenceIntent(question);
@@ -625,6 +634,7 @@ export function useAgentChat(panel: AgentProps) {
                 memory,
                 activeSkill,
                 reference?.id,
+                batch,
               ),
         names:
           remote && shareNames && !localOnly

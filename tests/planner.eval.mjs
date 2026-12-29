@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
-import { compile, context, empty, modelName, projectSchema, reply } from "../out/model.js";
+import {
+  chatContext,
+  compile,
+  context,
+  empty,
+  modelName,
+  projectSchema,
+  reply,
+} from "../out/model.js";
 import { localModels, modelRequest } from "../desktop/openclaw.mjs";
 import { planningDecision } from "../desktop/media-mcp.mjs";
 import { findTimelineSpeech } from "../desktop/transcript-access.mjs";
@@ -133,6 +141,28 @@ const workflows = [
     },
   },
 ];
+// Repeated uses of one source. The playhead is inside the 12-second first
+// clip even when the primary selection is elsewhere.
+const reviewProject = projectSchema.parse({
+  ...project,
+  clips: [360, 240, 180].map((frames, i) => ({
+    ...project.clips[0],
+    id: "v" + (i + 1),
+    frames,
+  })),
+});
+const reviewQuestion =
+  "Review the pacing. List only the video clip IDs in the current review scope. No edits.";
+const reviews = [
+  { name: "long selection", selected: "v1", expected: ["v1"] },
+  { name: "multiple selections", selected: "v3", batch: ["v2", "v3"], expected: ["v2", "v3"] },
+  {
+    name: "cleared selection after an earlier review",
+    history: [{ question: reviewQuestion, answer: "v1" }],
+    expected: ["v1", "v2", "v3"],
+  },
+];
+
 const decision = z.union([planningDecision, reply]);
 const transcriptStatus = () => ({
   available: true,
@@ -193,6 +223,54 @@ function verify(expected, choice) {
   }
 }
 
+// Grade the model's answer, not just the scope sent to it. Allow a state
+// read, but never dispatch a model-generated edit in a live evaluation.
+async function evaluateReview(example, effort, sample, turn) {
+  const { selected, batch, history, expected } = example;
+  const question = reviewQuestion;
+  const memory = chatContext(reviewProject, history ?? [], question);
+  const prompt = context(
+    reviewProject,
+    question,
+    100,
+    selected,
+    memory,
+    undefined,
+    undefined,
+    batch,
+  );
+  let readState = false;
+  const result = await runEditorAgent(
+    prompt,
+    {
+      project: reviewProject,
+      selected,
+      batch,
+      question,
+      memory,
+      signal: new AbortController().signal,
+    },
+    {
+      status() {},
+      async ask(input) {
+        const choice = await choose(input, effort);
+        if (choice.tool) {
+          assert.equal(choice.tool, "media__get_editor_state");
+          assert.equal(readState, false, "Repeated state read");
+          readState = true;
+          return { agentCall: choice };
+        }
+        assert.deepEqual(choice.edits, []);
+        sample.tool = true;
+        return choice;
+      },
+    },
+  );
+  turn.diagnostic(result.answer);
+  const ids = result.answer.match(/\bv\d+\b/g) ?? [];
+  assert.deepEqual(ids.toSorted(), expected);
+}
+
 // Let the real broker build the next prompt from the validated read. Stop before
 // dispatching any proposal, including unexpected tools and generated programs.
 async function evaluate(example, effort, sample, turn) {
@@ -229,9 +307,10 @@ async function evaluate(example, effort, sample, turn) {
   assert.equal(steps, example.proposal ? 2 : 1);
 }
 
-for (const [suite, examples] of [
-  ["decisions", cases],
-  ["workflows", workflows],
+for (const [suite, examples, score] of [
+  ["decisions", cases, evaluate],
+  ["workflows", workflows, evaluate],
+  ["review scope", reviews, evaluateReview],
 ]) {
   await test("Local planner " + suite + " with " + model, async (t) => {
     assert((await localModels()).includes(model), "Choose an installed local Ollama model");
@@ -240,18 +319,21 @@ for (const [suite, examples] of [
     for (let run = 0; run < repeats; run++) {
       for (const [i, example] of examples.entries()) {
         for (const effort of (i + run) % 2 ? modes.toReversed() : modes) {
-          await t.test([effort, run + 1, example.question].join(" · "), async (turn) => {
-            const sample = { tool: false, pass: false };
-            samples[effort].push(sample);
-            const start = performance.now();
-            try {
-              await evaluate(example, effort, sample, turn);
-              sample.pass = true;
-            } finally {
-              sample.ms = Math.round(performance.now() - start);
-              turn.diagnostic(sample.ms + " ms");
-            }
-          });
+          await t.test(
+            [effort, run + 1, example.name ?? example.question].join(" · "),
+            async (turn) => {
+              const sample = { tool: false, pass: false };
+              samples[effort].push(sample);
+              const start = performance.now();
+              try {
+                await score(example, effort, sample, turn);
+                sample.pass = true;
+              } finally {
+                sample.ms = Math.round(performance.now() - start);
+                turn.diagnostic(sample.ms + " ms");
+              }
+            },
+          );
         }
       }
     }

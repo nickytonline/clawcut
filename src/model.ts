@@ -15,8 +15,9 @@ const length = frame.min(1);
 const assetName = z.string().min(1).max(255);
 export const friendlyName = assetName.trim().min(1, "Enter an asset name.");
 const streamIndex = z.int().min(0).max(255);
+const clipIds = z.array(id).min(1).max(500);
 export const extraction = z.strictObject({
-  clipIds: z.array(id).min(1).max(500),
+  clipIds,
   stream: streamIndex.optional(),
 });
 export type Extraction = z.infer<typeof extraction>;
@@ -685,15 +686,17 @@ export function transcriptSearch(question: string) {
 }
 
 export function inspectClipIntent(question = "") {
-  return /^(?:(?:inspect|analy[sz]e|scan) (?:the |this |my |that |selected |first )*(?:clip|video|picture|image|frame)(?: for text)?|where (?:is|does) .{1,80} (?:appear |show up )?(?:in|on) (?:this |the |my |that |first |selected )*(?:clip|image|video|picture))[?.!]*$/i.test(
+  // A video can be the entire project. Only preselect the local picture
+  // inspector for requests about a specific clip, still or frame.
+  return /^(?:(?:inspect|analy[sz]e|scan) (?:the |this |my |that |selected |first )*(?:clip|(?:first|selected) video|picture|image|frame)(?: for text)?|where (?:is|does) .{1,80} (?:appear |show up )?(?:in|on) (?:this |the |my |that |first |selected )*(?:clip|image|(?:first|selected) video|picture))[?.!]*$/i.test(
     commandText(question),
   );
 }
 
 export function videoEditIntent(question = "") {
-  const text = commandText(question);
-  // The explicit prefix accepts any brief. These verbs only route a request
-  // to the creative renderer. The model decides how to implement the effect.
+  const text = commandText(question).replaceAll(/\s+/g, " ");
+  // An explicit prefix accepts any brief. For ambiguous removal requests,
+  // the medium alone says nothing about which tool should handle the edit.
   if (/^(?:edit|edit clip|effect):\s*\S/.test(text)) {
     return true;
   }
@@ -709,12 +712,9 @@ export function videoEditIntent(question = "") {
       text,
     ) ||
     /^(?:move|nudge|shift)\b.*(?:\b(?:up|down|left|right)|\d\s*(?:pixels?|px))\b/.test(text) ||
-    (/^(?:hide|remove)\s+\S/.test(text) &&
-      !/\b(?:seconds?|frames?|clips?) (?:from|of)\b/.test(text) &&
-      (/\bfrom (?:the |my |this |that )?(?:clip|video|picture|image)\b/.test(text) ||
-        /^(?:hide|remove) (?:my |the |a )?(?:name|lettering|logo|watermark|face|text|username|email|address)\b/.test(
-          text,
-        )))
+    /^(?:hide|remove) (?:my |the |a )?(?:name|lettering|logo|watermark|face|text|username|email|address)\b/.test(
+      text,
+    )
   );
 }
 
@@ -795,13 +795,26 @@ export function validAction(p: Project, command: EditorAction) {
   return true;
 }
 // Literal local commands use the same analysis as the timeline's Find pauses button.
-export const findPausesIntent = (text: string) =>
-  /^(?:please )?(?:review|remove|find|cut(?: out)?) (?:all |the |all the )?(?:pauses|internal pauses|silent gaps|interior pauses)(?: (?:in|from) (?:this clip|the selected clip|this video|my video|the video clip at the playhead))?[.!]?$/i.test(
-    text.trim(),
-  );
+export function findPausesIntent(question: string) {
+  const match =
+    /^(?:review|remove|find|cut(?: out)?) (?:all |the |all the )?(?:pauses|internal pauses|silent gaps|interior pauses)(?: (?:in|from|across) ((?:this|the selected|the|my) (?:video )?clips?|(?:this|my|the) video|(?:the |my )?(?:whole |entire )?(?:timeline|video)|the video clip at the playhead))?[.!?]?$/.exec(
+      commandText(question).replaceAll(/\s+/g, " "),
+    );
+  if (!match) {
+    return;
+  }
+  const target = match[1] ?? "";
+  const scope = target.endsWith("playhead")
+    ? "playhead"
+    : target.includes("clip")
+      ? "selection"
+      : /timeline|whole|entire/.test(target)
+        ? "timeline"
+        : "default";
+  return { scope } as const;
+}
 
-// Manual scans and pending suggestions must resolve the same recording, even
-// when the editor has selected its linked audio or only set the playhead.
+// An explicit playhead request or a linked audio selection resolves to its video.
 export function pauseTarget(
   clips: ReturnType<typeof compile>["clips"],
   selected: string | undefined,
@@ -813,11 +826,64 @@ export function pauseTarget(
   return target?.linkedTo ? clips.find((c) => c.id === target.linkedTo) : target;
 }
 
+// The playhead is a position, not an implicit selection. Keep this default
+// consistent across the planner, external agents and local review tools.
+export function reviewScope(selected?: string, batch: Array<string> = []) {
+  return selected
+    ? ({ kind: "selection", clipIds: batch.includes(selected) ? batch : [selected] } as const)
+    : ({ kind: "timeline" } as const);
+}
+
+export function pauseTargets(
+  clips: ReturnType<typeof compile>["clips"],
+  selected?: string,
+  batch?: Array<string>,
+  scope: NonNullable<ReturnType<typeof findPausesIntent>>["scope"] = "default",
+  at = 0,
+) {
+  if (scope === "playhead") {
+    const video = pauseTarget(clips, undefined, at);
+    return video?.kind === "video" ? [video.id] : [];
+  }
+  const target = reviewScope(selected, batch);
+  if (scope === "selection" && target.kind === "timeline") {
+    return [];
+  }
+  const ids =
+    scope !== "timeline" && target.kind === "selection"
+      ? new Set(target.clipIds.map((id) => pauseTarget(clips, id, at)?.id))
+      : undefined;
+  return clips.filter((c) => c.kind === "video" && (!ids || ids.has(c.id))).map((c) => c.id);
+}
+
+// The worker reports clip-relative frames. A batch always uses original
+// timeline frames, including for a single video after a title or another take.
 export const pauseReview = z.strictObject({
-  clipId: id,
-  ranges: z.array(z.strictObject({ start: frame, end: frame })).max(43_200),
+  clipIds,
+  skipped: z.int().min(0).max(500),
+  ranges: z
+    .array(
+      z.strictObject({
+        clipId: id,
+        start: z.int().nonnegative(),
+        end: z.int().positive(),
+        edge: z.enum(["start", "end"]).optional(),
+      }),
+    )
+    .max(43_200),
 });
 export type PauseReview = z.infer<typeof pauseReview>;
+
+export function samePauseTargets(scan: PauseReview | undefined, ids: Array<string>) {
+  return (
+    !!scan && scan.clipIds.length === ids.length && scan.clipIds.every((id, i) => id === ids[i])
+  );
+}
+export function pauseCost(p: Project) {
+  const linked = new Set(p.clips.map((c) => c.linkedTo));
+  return (range: PauseReview["ranges"][number]) =>
+    range.edge ? 0 : linked.has(range.clipId) ? 2 : 1;
+}
 
 export const editorReply = proposalReply.extend({
   cuts: pauseReview.optional(),
@@ -1076,6 +1142,7 @@ export function context(
   memory?: ChatContext,
   skill?: Skill,
   referenceId?: string,
+  batch?: Array<string>,
 ) {
   const brief =
     !skill && !referenceId && !videoEditIntent(question) && !inspectClipIntent(question)
@@ -1092,6 +1159,7 @@ export function context(
   if (referenceId !== undefined && !reference) {
     throw Error("This asset is no longer in Media. Choose another asset.");
   }
+  const scope = reviewScope(selected, batch);
   return JSON.stringify({
     playhead,
     selected,
@@ -1130,6 +1198,7 @@ export function context(
         openingHold,
         audio: !!audio,
         id,
+        inReview: scope.kind === "selection" ? scope.clipIds.includes(id) : undefined,
         start,
         frames,
         offset,
@@ -1152,6 +1221,7 @@ export function context(
       instructions: skill.instructions,
       recipe: skill.recipe,
     },
+    reviewScope: scope,
     question,
   });
 }

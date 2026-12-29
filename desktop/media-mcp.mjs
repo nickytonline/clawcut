@@ -105,8 +105,18 @@ export const allowedTools = tools.map(({ name }) => "media__" + name);
 function editorResult(options, { tool, arguments: args }) {
   const { project, question, memory } = options;
   if (tool === stateToolName) {
-    const { fps, duration, portrait, playhead, selected, clips, notes, beats, reference } =
-      options.context;
+    const {
+      fps,
+      duration,
+      portrait,
+      playhead,
+      selected,
+      reviewScope,
+      clips,
+      notes,
+      beats,
+      reference,
+    } = options.context;
     const state = {
       revision: options.editorRevision ?? randomUUID(),
       fps,
@@ -114,6 +124,7 @@ function editorResult(options, { tool, arguments: args }) {
       portrait,
       playhead,
       selected,
+      reviewScope,
       clips,
       notes,
       beats,

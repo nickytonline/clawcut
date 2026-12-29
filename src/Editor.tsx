@@ -243,6 +243,7 @@ function EditorConnection({
   p,
   id,
   mcp,
+  batch,
   picked,
   cutControls,
   show,
@@ -269,10 +270,11 @@ function EditorConnection({
           project={p}
           clock={clock}
           selected={picked?.id}
+          batch={batch}
           cutControls={modal === "reviewCuts" ? cutControls : undefined}
-          reviewCuts={(clipId, prepared) => {
+          reviewCuts={(target) => {
             stop();
-            show("reviewCuts", clipId, prepared);
+            show("reviewCuts", undefined, target);
           }}
           revision={revision}
           busy={
@@ -486,7 +488,6 @@ function WorkspaceAgent({
   modelPreference,
   composer,
   selected,
-  select,
   batch,
   preview,
   files,
@@ -528,11 +529,7 @@ function WorkspaceAgent({
                 ? { open: () => command("timelineCuts") }
                 : undefined
       }
-      reviewCuts={() => {
-        // Select the scanned recording in case the selection changed since the request.
-        select(preview.pending?.cuts?.clipId ?? selected);
-        command("reviewCuts");
-      }}
+      reviewCuts={() => command("reviewCuts", undefined, { kind: "agent" })}
       togglePreview={togglePreview}
       pausePlayback={stop}
       key={id}

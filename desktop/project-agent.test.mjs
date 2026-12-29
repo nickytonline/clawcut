@@ -65,6 +65,7 @@ function fixture() {
               { name: "propose_sequence" },
               { name: "get_transcript" },
               { name: "seek_to_speech" },
+              { name: "review_cuts" },
             ],
           },
         });

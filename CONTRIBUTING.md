@@ -176,6 +176,12 @@ read. The next decision must propose the requested sequence or the
 combined trim and mute. Scoring stops before dispatching any proposal.
 A wrong decision fails the case without a retry.
 
+The review scope suite asks the same pacing question with one selected
+clip, several selected clips and a cleared selection after a previous
+review. It checks the clip IDs in the actual answer. Run just this suite
+after building the model with
+`mise exec -- node --test --test-name-pattern="Local planner review scope" tests/planner.eval.mjs`.
+
 Each suite reports correct tool choices, full checks passed, median and
 p95 elapsed time. A two-step case needs both tools in order. Check the
 full score for correct ranges, clip IDs and audio choices. Timing includes

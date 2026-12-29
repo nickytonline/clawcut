@@ -20,7 +20,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Editor } from "../src/Editor";
-import { empty, modelName, findPausesIntent } from "../src/model";
+import { empty, modelName, findPausesIntent, compile, pauseTargets } from "../src/model";
 import { placeAudio, planAudio } from "../src/audio";
 import { sample } from "../src/sample";
 import { editorBridge, listenEditor } from "./editor-mcp.mjs";
@@ -36,6 +36,19 @@ export const toolbar = 'header button[title="Connect an agent or manage local MC
 export const title = { op: "card", text: "Demo", frames: 90, position: "start" };
 export const live = process.env.CLAWCUT_LIVE_EDITOR_MCP === "1";
 const model = modelName.parse((live && process.env.CLAWCUT_EVAL_MODEL) || "qwen3:14b");
+
+const scanFixture = (project, ids, includeEdges) =>
+  scanPauses(
+    project,
+    ids,
+    async () => ({
+      ranges: [
+        { start: 40, end: 70 },
+        { start: 130, end: 165 },
+      ],
+    }),
+    includeEdges,
+  );
 
 // Only the native window/IPC and unrelated desktop services are simulated.
 // The real SDK client spawns the adapter and talks to the React editor.
@@ -86,13 +99,7 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
       ),
     web,
     scan ??
-      (async (_session, _project, clipId) => ({
-        clipId,
-        ranges: [
-          { start: 40, end: 70 },
-          { start: 130, end: 165 },
-        ],
-      })),
+      ((_session, project, ids, _signal, includeEdges) => scanFixture(project, ids, includeEdges)),
   );
   const stop = await listenEditor((...args) => bridge.call(...args), home);
   const client = new Client(
@@ -240,13 +247,7 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
         case "agentStatus":
           return agent?.status() ?? "ready";
         case "reviewPauses":
-          return {
-            clipId: data.selected,
-            ranges: [
-              { start: 40, end: 70 },
-              { start: 130, end: 165 },
-            ],
-          };
+          return scanFixture(data.project, data.clipIds, data.includeEdges);
         case "previewComposition":
           return { token: randomUUID(), scenes: data.edit.scenes, audio: false };
         case "previewClipEdit":
@@ -262,14 +263,18 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
         case "compareClip":
         case "compareOpening":
           return ["YQ==", "Yg=="];
-        case "ask":
-          if (findPausesIntent(data.question)) {
-            const cuts = await scanPauses(data.project, data.selected, data.at, async () => ({
-              ranges: [
-                { start: 40, end: 70 },
-                { start: 130, end: 165 },
-              ],
-            }));
+        case "ask": {
+          const pauses = findPausesIntent(data.question);
+          if (pauses) {
+            const { scope } = pauses;
+            const ids = pauseTargets(
+              compile(data.project).clips,
+              data.selected,
+              data.batch,
+              scope,
+              data.at,
+            );
+            const cuts = await scanFixture(data.project, ids, false);
             return { answer: "Review the pauses.", edits: [], cuts };
           }
           if (data.question === "Fix the clipped opening of the first clip") {
@@ -280,6 +285,7 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
             editorRevision: data.revision,
             signal: AbortSignal.timeout(150_000),
           });
+        }
         case "changed":
           return false;
         default:

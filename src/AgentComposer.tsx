@@ -215,7 +215,14 @@ function RequestNotice(chat: Chat) {
       )}
       {chat.intent.findPauses && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
-          Find pauses locally and review before applying. No model request.
+          Find pauses locally{" "}
+          {chat.intent.findPauses.scope === "playhead"
+            ? "in the clip at the playhead"
+            : chat.intent.findPauses.scope === "timeline" ||
+                (chat.intent.findPauses.scope === "default" && !chat.panel.selected)
+              ? "across the video timeline"
+              : "in the selection"}
+          . Review before applying. No model request.
         </p>
       )}
       {extracting && (
@@ -319,7 +326,6 @@ function ComposerTools(chat: Chat) {
   const canTrim = asset && asset.kind !== "image";
   const target = selected ? "the selected clip" : "the video clip at the playhead";
   const clipPrompts = [
-    { Icon: ScanSearch, label: "Find pauses", prompt: "Find pauses" },
     { Icon: ListVideo, label: "New video sequence", prompt: "Compose: " },
     ...(asset && asset.kind !== "audio"
       ? [
@@ -428,6 +434,12 @@ function ComposerTools(chat: Chat) {
                 onClick={() => insertPrompt("Review cuts")}
               >
                 <ListChecks /> Review cuts
+              </Menu.Item>
+              <Menu.Item
+                disabled={!!text.trim() || !!chat.draft.referenceId}
+                onClick={() => insertPrompt("Find pauses")}
+              >
+                <ScanSearch /> Find pauses
               </Menu.Item>
               {starters.map(({ Icon, label }) => (
                 <Menu.Item
