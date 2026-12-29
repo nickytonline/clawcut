@@ -65,16 +65,16 @@ function media({ root }, job, signal) {
 
 const store = transcriptStore(home);
 const sessionInfo = { root, network: await projectNetwork(root, home) };
-let speech;
-speech = startTranscription(
+const speech = startTranscription(
   {
     store,
     resolve: inside,
     engine: { ...whisperEngine(sessionInfo, media), suspension: undefined },
     access: { local: true, shared: false },
   },
-  () => {
-    if (speech?.status().revision) {
+  ({ revision }) => {
+    // SYNC supplies the first revision after the actor starts. Only publish public status.
+    if (revision) {
       publish("coverage", speech.status());
     }
   },
@@ -192,7 +192,9 @@ async function perform(job, signal) {
 const lines = createInterface({ input: process.stdin });
 try {
   for await (const id of lines) {
-    if (!z.uuid().safeParse(id).success) continue;
+    if (!z.uuid().safeParse(id).success) {
+      continue;
+    }
     const file = local("domain-" + id);
     try {
       const job = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -203,11 +205,13 @@ try {
         speech.send({ type: "SYNC", project, revision: job.revision, busy: false });
         continue;
       }
-      publish("done-" + id, await perform(job, AbortSignal.timeout(300000)));
-    } catch (err) {
-      let info = { error: err instanceof WebError ? err.message : "Local service unavailable." };
+      publish("done-" + id, await perform(job, AbortSignal.timeout(300_000)));
+    } catch (error) {
+      let info = {
+        error: error instanceof WebError ? error.message : "Local service unavailable.",
+      };
       try {
-        info = renderLimitReply(err);
+        info = renderLimitReply(error);
       } catch {
         // All other errors stay private.
       }
