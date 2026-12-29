@@ -31,12 +31,15 @@ pub enum Storage {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Agent, Clip, Summary, Connection, Shortcuts, History }
+pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History }
 
 @derive(Copy, Eq)
 pub enum Library { Assets, Global, Notes }
 
 pub enum Action {
+    Question { text: str }
+    Ask
+    CancelQuestion
     Decide { approve: bool }
     Import
     Drop { index: u64, frame: i64, lane: str }
@@ -84,6 +87,11 @@ pub struct Editor {
     project: Project
     popup: Popup = .Closed
     review: Review = .Idle
+    model: str = ""
+    question: str = ""
+    messages: Vec<str> = []
+    sequence: u64 = 0
+    chat: Chat = .Idle
     draft: str = ""
     removed: Vec<u64> = []
     retired: Vec<u64> = []
@@ -241,6 +249,9 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     match move msg {
+        .Question { text } => s.question = move text
+        .Ask => ask(mut s)
+        .CancelQuestion => cancel(mut s)
         .Decide { .. } => {}
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)

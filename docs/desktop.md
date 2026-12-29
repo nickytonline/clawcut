@@ -48,6 +48,19 @@ Single edits, playback and history commands run immediately. To review changes f
 
 Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a graphical session. It opens a synthetic project, connects a real stdio client and verifies editing, stale revisions, history, seeking, preview generation and review protection. For local diagnostics, `--capture NEW_DIR` records screenshots of the window. Only capture disposable projects for publication.
 
+### Ask OpenClaw from the native panel
+
+Use the [OpenShell setup](openclaw.md#openshell-setup) and an installed local Ollama model. Build the desktop model files from the repository root, then opt in when opening the disposable project.
+
+```sh
+mise exec -- npm run build:model
+mise exec -- .venv/bin/python -m backend.studio "$demo" --openclaw qwen3:8b
+```
+
+In the Agent panel, enter a question about the timeline and choose **Ask OpenClaw**. The [Blood panel](../blood/studio/src/agent.blood) sends the current question and project snapshot to a local [Node host](../desktop/studio-agent.mjs). That host validates the snapshot and uses the desktop's context builder, project agent and OpenShell sandbox. The local model receives text context such as clip timing, selection and notes. The native panel offers no remote provider, file commands or web access. If OpenShell or Ollama is unavailable, editing remains available offline.
+
+A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. The panel currently shows one exchange at a time. Choose **Timeline tools** to add notes and cards. The separate `--connect` flag controls external MCP clients.
+
 ### How the native window communicates
 
 The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
@@ -55,7 +68,7 @@ The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, c
 - An external client speaks JSON-RPC over stdio to [the Blood adapter](../blood/studio/src/mcp.blood). It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The adapter checks for a reply every 25 ms for about ten seconds. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
 - The [project broker](../backend/studio.py) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 
-The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.
+The native window is experimental. Full OpenClaw tool and conversation coverage, the transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.
 
 ## Ubuntu sandbox
 

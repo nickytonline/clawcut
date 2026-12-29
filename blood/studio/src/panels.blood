@@ -203,10 +203,12 @@ priv fn edit_button(mut v: ui.View<Action>, s: Editor, op: str, text: str) {
 
 priv fn details(mut v: ui.View<Action>, s: Editor) {
     match s.panel {
+        .Chat => chat_panel(mut v, s)
         .Agent => {
             v.rect("space", ui.Box { h: fixed(14.0) })
             label(mut v, "What would you like to edit?", 16.0, 2)
             v.rect("gap", ui.Box { h: fixed(4.0) })
+            if !s.model.is_empty() { suggestion(mut v, s, "SquarePen", "Ask OpenClaw", .Chat) }
             suggestion(mut v, s, "ListVideo", "Summarize this cut", .Summary)
             suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Clip)
             suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Connection)
@@ -261,7 +263,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, "⇧ ⌘ Z     Redo")
         }
     }
-    if s.panel != .Agent { button(mut v, s, "done", "Done", "", .Panel { panel: .Agent }, 78.0, 31.0, "Done", CONTROL) }
+    if s.panel != .Agent && s.panel != .Chat { button(mut v, s, "done", "Done", "", .Panel { panel: .Agent }, 78.0, 31.0, "Done", CONTROL) }
 }
 
 pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
@@ -269,7 +271,7 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             button(mut v, s, "hide", "Collapse agent", "PanelRightClose", .Sidebar { left: false })
             label(mut v, "Agent", 14.0, 2)
-            label(mut v, if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
+            label(mut v, if s.panel == .Chat { "Local Ollama" } else if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
             v.rect("space", ui.Box { w: .Fill })
             button(mut v, s, "history", "History", "History", .Panel { panel: .History })
             button(mut v, s, "write", "Add a note", "SquarePen", .Describe { title: false })
@@ -286,6 +288,7 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
             }
             if s.status != "Project opened" { label(mut v, s.status, 12.0, 0, DIM) }
         }
+        if s.panel == .Chat { chat_box(mut v, s); return }
         v.col("composer", ui.Box { h: fixed(197.0), pad: ui.Insets.all(12.0) }) { mut v =>
             v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
                 field(mut v, "entry", if s.title { "Enter title text…" } else { "Add a timeline note…" }, s.input, width-48.0, false)

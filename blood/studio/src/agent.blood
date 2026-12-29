@@ -1,0 +1,209 @@
+namespace studio
+
+// The host owns OpenShell and model access. Only the Blood window can
+// submit a question, review edits or commit a proposed cut.
+@derive(Copy)
+pub enum Chat {
+    Idle
+    Queued { id: u64, revision: i64 }
+    Waiting { id: u64, revision: i64, since: u64 }
+    Cancelling { id: u64 }
+}
+
+@derive(std.Json)
+priv struct Question {
+    revision: i64
+    question: str
+    frame: i64
+    @std.Json(omit_empty)
+    selected: Option<str>
+    project: Document
+}
+
+@derive(std.Json)
+priv struct Answer {
+    answer: str
+    edits: Vec<std.json.Value>
+}
+
+pub fn ask(mut s: Editor) {
+    if s.model.is_empty() || !(s.chat is .Idle) || s.storage != .Idle || !(s.popup is .Closed) { return }
+    let text = s.question.trim()
+    if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
+    s.sequence += 1
+    s.chat = .Queued { id: s.sequence, revision: s.rev }
+    s.status = "Contacting OpenClaw…"
+}
+
+pub fn cancel(mut s: Editor) {
+    match s.chat {
+        .Idle | .Cancelling { .. } => return,
+        .Queued { .. } => s.chat = .Idle,
+        .Waiting { id, .. } => s.chat = .Cancelling { id },
+    }
+    s.status = "Question cancelled"
+}
+
+priv fn received(mut s: Editor, id: u64, raw: str) {
+    let .Waiting { id: active, revision, .. } = s.chat else { return }
+    if id != active { return }
+    s.chat = .Idle
+    if revision != s.rev {
+        s.status = "The cut changed. Ask again with the current timeline."
+        return
+    }
+    s.status = "Invalid OpenClaw reply"
+    let response = std.json.decode<Answer>(raw) ?? return
+    if response.answer.len() > 16000 || response.edits.len() > 10 { return }
+    if !s.messages.is_empty() && s.question.trim() == s.messages[0] { s.question = "" }
+    s.messages.push(response.answer.clone())
+    s.status = "OpenClaw replied"
+    if response.edits.is_empty() { return }
+    if !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
+        s.status = "Finish the current action and ask for the edits again."
+        return
+    }
+    let value = "{\"revision\":$revision,\"edits\":${std.json.encode(response.edits)}}"
+    let args = std.json.decode<Params>(value) ?? return
+    let data = std.json.decode<std.json.Value>(value) ?? return
+    let error = propose(mut s, "openclaw", data, args)
+    if !error.is_empty() { s.status = move error }
+}
+
+pub fn start_agent(model: str) -> Option<std.sys.PipeChild> needs { std.sys.Env, std.sys.Process } {
+    if model.is_empty() { return .None }
+    std.sys.Process.ignore_sigpipe()
+    let script = std.sys.Env.var("CLAWCUT_AGENT_HOST") ?? return .None
+    let cmd = std.sys.command("node")
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    std.sys.arg(mut cmd, script)
+    let child = std.sys.spawn_stdin(cmd) ?? return .None
+    .Some(move child)
+}
+
+priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.Process } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bytes.push_str("\n")
+    pipe.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: std.sys.PipeChild, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    match s.chat {
+        .Idle => {},
+        .Queued { id, revision } => {
+            s.chat = .Idle
+            if revision != s.rev { s.status = "The cut changed. Ask again."; return }
+            let selected: Option<str> = if s.selected < s.project.cut.clips.len() {
+                .Some(s.project.cut.clips[s.selected].id.clone())
+            } else { .None }
+            let request = Question { revision, frame: s.frame, selected,
+                question: s.question.trim().clone(), project: snapshot_document(s, doc) }
+            if !write("$session/ask-$id", std.json.encode(request)) || !signal(mut host, "ask $id") {
+                s.status = "OpenClaw host unavailable. Check the desktop model build."
+                return
+            }
+            s.messages.clear()
+            s.messages.push(request.question.clone())
+            s.chat = .Waiting { id, revision, since: now }
+            s.status = "Waiting for OpenClaw…"
+        },
+        .Waiting { id, revision, since } => {
+            if revision != s.rev || now-since >= 185000 {
+                s.chat = .Cancelling { id }
+                s.status = if revision != s.rev { "Cut changed. Ask again." } else { "OpenClaw timed out." }
+            } else if move take("$session/reply-$id") is .Some(raw) {
+                received(mut s, id, raw)
+            }
+        },
+        .Cancelling { id } => {
+            let _ = signal(mut host, "cancel $id")
+            let _ = take("$session/reply-$id")
+            s.chat = .Idle
+        },
+    }
+}
+
+pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
+    label(mut v, "OpenClaw", 16.0, 2)
+    label(mut v, "Ollama   ·   ${s.model}", 12.0, 1, DIM)
+    label(mut v, "Sends your question and timeline context to the local model. Review edits before applying.", 12.0, 0, DIM)
+    line(mut v, "separator")
+    for i in 0..s.messages.len() {
+        label(mut v, if i == 0 { "You" } else { "OpenClaw" }, 12.0, 2)
+        let style = v.style(ui.Style { font: face(13.0, 0), color: ink(TEXT) })
+        v.item_styled(i, s.messages[i], style)
+    }
+}
+
+pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
+    let idle = s.chat is .Idle
+    v.col("composer", ui.Box { h: fixed(140.0), pad: ui.Insets.all(12.0) }) { mut v =>
+        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+            let style = v.style(ui.Style { color: ink(TEXT), bg: ink(TRANSPARENT), font: face(13.0, 0) })
+            let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
+            v.field("question", "Ask about this cut…", s.question, spec) { move value => Action.Question { text: move value } }
+            v.rect("space", ui.Box { h: .Fill })
+            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                button(mut v, s, "back", "Timeline tools", "", .Panel { panel: .Agent }, 101.0, 32.0, "Timeline tools", WHITE, LINE)
+                v.rect("space", ui.Box { w: .Fill })
+                if idle {
+                    button(mut v, s, "ask", "Ask OpenClaw", "ArrowUp", .Ask, 112.0, 32.0, "Ask OpenClaw", SELECTED, OUTLINE, 14.0,
+                        !s.question.trim().is_empty() && s.storage == .Idle)
+                } else {
+                    button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
+                }
+            }
+        }
+    }
+}
+
+test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a cancelled request" {
+    let .Some(s) = example() else { assert false; return }
+    s.question = "Split at frame 45"
+    act(mut s, .Ask)
+    assert s.chat is .Idle
+    s.model = "local"
+    act(mut s, .Ask)
+    assert s.chat is .Queued { id: 1, .. }
+    let raw = r#"{"answer":"Review this split.","edits":[{"op":"split","id":"clip","at":45}]}"#
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    act(mut s, .CancelQuestion)
+    received(mut s, 1, raw)
+    assert s.chat is .Cancelling { .. } && s.review is .Idle
+    s.chat = .Waiting { id: 2, revision: 1, since: 0 }
+    received(mut s, 1, raw)
+    assert s.chat is .Waiting { id: 2, .. }
+    s.rev += 1
+    received(mut s, 2, raw)
+    assert s.chat is .Idle && s.review is .Idle
+    s.chat = .Waiting { id: 3, revision: 2, since: 0 }
+    received(mut s, 3, raw)
+    assert s.review is .Pending { .. } && s.rev == 2 && s.project.cut.clips.len() == 1
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 3 && s.project.cut.clips[0].frames == 45
+}
+
+test "native composer sends only an explicit click and the cancel button stops the pending turn" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1310.0, 861.0)
+    assert s.chat is .Idle
+    act(mut s, .Question { text: "How long is the cut?" })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1310.0, 861.0)
+    assert s.chat is .Queued { id: 1, .. }
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1340.0, 861.0)
+    assert s.chat is .Cancelling { id: 1 } && s.rev == 1
+}

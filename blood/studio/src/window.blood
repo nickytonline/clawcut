@@ -125,7 +125,7 @@ priv fn next_cut(s: Editor) -> i64 {
     duration(s)
 }
 
-priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, ui.WindowHost } {
+priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost } {
     let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
     let .Some(doc) = document(info) else { return 3 }
     let .Some(project) = project(doc) else { return 4 }
@@ -153,6 +153,12 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             s.icons.insert(names[i].clone(), image)
         }
     }
+    let model = std.sys.Env.var("CLAWCUT_AGENT_MODEL") ?? ""
+    let host = start_agent(model)
+    if host.is_some() {
+        s.model = model.clone()
+        s.panel = .Chat
+    } else if !model.is_empty() { s.status = "Could not launch the OpenClaw host" }
     let last = ""
     let requested = ""
     let shown = ""
@@ -167,6 +173,10 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
         storage(mut s, mut doc, root, session)
         let now = tick.elapsed_ms()
+        if move host is .Some(child) {
+            chat_io(mut s, doc, session, mut child, now)
+            host = .Some(move child)
+        } else { host = .None }
         transport(mut s, mut clock, session, now)
         let key = "${s.rev}-${s.frame}"
         if key != shown {
@@ -220,6 +230,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
         }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }
+    if move host is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
     0
 }
 

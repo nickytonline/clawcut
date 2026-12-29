@@ -4,26 +4,27 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { revision: i64, cut: clawcut.Cut, steps: Vec<str> }
+    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str> }
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
-    let .Pending { revision, cut, .. } = s.review else { return }
+    let .Pending { revision, cut, origin, .. } = s.review else { return }
     if !approve || revision != s.rev {
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
         s.activity = s.status.clone()
         return
     }
+    let subject = "Applied $origin proposal"
     let next = cut.clone()
     s.review = .Idle
     remember(mut s)
-    changed(mut s, move next, "Applied MCP proposal")
+    changed(mut s, move next, subject)
     s.activity = "Approved   /   r${s.rev}"
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { revision, cut, steps } = s.review else { return }
+    let .Pending { origin, revision, cut, steps } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     v.button_box("shade", "Review in progress", .Fill, .Fill,
@@ -31,7 +32,7 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("paper", ui.Box { w: fixed(540.0), h: fixed(420.0), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, WHITE, 12.0, LINE) }) { mut v =>
-            label(mut v, "Review MCP changes", 18.0, 2)
+            label(mut v, "Review $origin changes", 18.0, 2)
             label(mut v, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
             line(mut v, "before")
             v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
@@ -275,8 +276,9 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> s
         (cut.cards ?? []).len() > 500 || duration(draft) > 648000 { return "Project limit reached." }
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
-    s.review = .Pending { revision: s.rev, cut: cut.clone(), steps: move steps }
+    let origin = if name == "openclaw" { "OpenClaw" } else { "MCP" }
+    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps }
     s.activity = "Awaiting review   /   r${s.rev}"
-    s.status = "Review MCP changes"
+    s.status = "Review $origin changes"
     ""
 }
