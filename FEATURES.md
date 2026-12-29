@@ -46,6 +46,12 @@ Choose **Find pauses** above the timeline or ask the Agent to *“Remove pauses.
 Both scan for interior pauses locally without a model. The Agent can also
 request a scan that includes quiet starts and ends.
 
+For an interior pause, Clawcut looks for at least half a second of quiet
+between sounds. Room noise or music in the recording can hide a gap in
+speech. To remove a missed pause, select the clip, move the playhead to
+the start of the pause and press <kbd>S</kbd> to split. Then
+[trim the start of the second clip](docs/editing.md#edit-the-timeline).
+
 With no selection, reviews cover the whole timeline. Select a video or
 Shift-click several to limit the review. Pause scans use the current source ranges
 and skip videos with fades or unusable audio. Jump to any suggestion

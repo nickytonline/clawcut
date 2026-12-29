@@ -43,6 +43,8 @@ binary and the versions in mise.toml. Avoid changing pins to suit a shell.
 - Run the smallest relevant test first. For focused renderer or desktop tests, run `mise exec -- npm run build:desktop` once, then `mise exec -- node_modules/.bin/vp test run <test-file>`. Rebuild after changing shared model sources or the Go adapter.
 - For code changes, run `mise exec -- npm run check` and `mise exec -- npm test`. The default suite includes Vitest and Python tests using synthetic media. It needs neither Docker nor a model.
 - For agent behavior, use `mise exec -- npm run test:conversation`. For live sandbox or provider tests, see [integration checks](CONTRIBUTING.md#openshell-integration-tests). Report any checks you could not run.
+- Reproduce a reported agent issue with the original request, then test a paraphrase to catch fixes tied to specific words. Use natural language for user messages in [evals](CONTRIBUTING.md#conversation-checks).
+- For behavior shared by the built-in Agent and external MCP, check both paths from the same editor state. Verify the targets and outcome in Clawcut, including whether an edit is pending or applied.
 - For local MCP, start with `desktop/mcp-adapter.test.mjs`, `desktop/mcp-socket.test.mjs`, `src/McpSetup.test.ts` and `desktop/editor-mcp.test.jsx`. The last uses a real stdio client. Run `mise run mcp:check` for Go changes.
 - For documentation, check relative links, anchors, screenshots and command names against [setup](setup) and [package.json](package.json). Run `git diff --cached --check` and inspect the staged diff before committing.
 
@@ -62,6 +64,7 @@ Several agents and worktrees often share one computer, one Ollama server and one
 - The editor includes an in-product agent panel powered by OpenClaw; this is the primary agent interaction for V1.
 - Use a local Ollama endpoint as the default model route. Frontier providers are user-selected; make the provider and the text sent to a remote model clear.
 - Keep agent actions understandable, bounded, visible, reversible, and reviewable by the person editing.
+- Let shared editor code resolve defaults such as [review scope](docs/editor-mcp.md#review-pauses) from the current state. Respect explicit targets. If the target is ambiguous, ask about what the person sees in the editor. Keep IDs and revisions out of the question.
 - The editor should remain useful without an agent or model.
 - Keep media local by default. Any model interaction must be explicit about the limited text it sends.
 - Treat turning repeated agent workflows into deterministic editor operations as a stretch goal. First learn which workflows are useful; then promote stable ones into named, predictable, testable tools.
@@ -70,10 +73,11 @@ Several agents and worktrees often share one computer, one Ollama server and one
 
 ## Working agreements
 
-- Use Conventional Commits (`feat:`, `fix:`, `docs:`, and related types).
+- Use Conventional Commits (`feat:`, `fix:`, `docs:`, and related types). Sign agent-assisted commits and verify each signature before pushing.
 - Always include a `Co-authored-by` trailer on every agent-assisted commit. For Codex, use `Co-authored-by: Codex (MODEL, EFFORT) <199175422+chatgpt-codex-connector[bot]@users.noreply.github.com>`. Replace the placeholders with the actual model and reasoning effort for that change. Omit any unverified detail. Preserve other co-authors and check the committed trailers before pushing.
 - Keep the PRD current as product decisions are made. Keep [README.md](README.md) focused on getting started. Put user workflows in [FEATURES.md](FEATURES.md), technical detail in [docs](docs/) and contributor instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Capture screenshots from the running editor using sample projects. Check for usernames, absolute paths, private notes and account details before publishing. Use the live MCP Tools tab for discovery instead of duplicating the tool catalog.
+- For requested [PR demos](CONTRIBUTING.md#pull-request-demos) of external MCP, default to the interactive Codex CLI unless the person specifies another client. Keep demo recordings out of Git.
 - Prefer small, inspectable changes that can be undone and reviewed.
 - Do not send footage, audio, or personal details to outside services.
 
