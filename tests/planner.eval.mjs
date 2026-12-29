@@ -151,14 +151,21 @@ const reviewProject = projectSchema.parse({
     frames,
   })),
 });
-const reviewQuestion =
-  "Review the pacing. List only the video clip IDs in the current review scope. No edits.";
 const reviews = [
-  { name: "long selection", selected: "v1", expected: ["v1"] },
-  { name: "multiple selections", selected: "v3", batch: ["v2", "v3"], expected: ["v2", "v3"] },
   {
-    name: "cleared selection after an earlier review",
-    history: [{ question: reviewQuestion, answer: "v1" }],
+    question: "Remove the dead air from the video.",
+    selected: "v1",
+    expected: ["v1"],
+  },
+  {
+    question: "Can you find the awkward pauses so I can review the cuts?",
+    selected: "v3",
+    batch: ["v2", "v3"],
+    expected: ["v2", "v3"],
+  },
+  {
+    question: "Show me where I could cut out long silences.",
+    history: [{ question: "How long is the intro?", answer: "The intro is 12 seconds long." }],
     expected: ["v1", "v2", "v3"],
   },
 ];
@@ -223,11 +230,9 @@ function verify(expected, choice) {
   }
 }
 
-// Grade the model's answer, not just the scope sent to it. Allow a state
-// read, but never dispatch a model-generated edit in a live evaluation.
+// Let the broker resolve the scan targets. Stop before reading media or applying edits.
 async function evaluateReview(example, effort, sample, turn) {
-  const { selected, batch, history, expected } = example;
-  const question = reviewQuestion;
+  const { question, selected, batch, history, expected } = example;
   const memory = chatContext(reviewProject, history ?? [], question);
   const prompt = context(
     reviewProject,
@@ -254,21 +259,19 @@ async function evaluateReview(example, effort, sample, turn) {
       status() {},
       async ask(input) {
         const choice = await choose(input, effort);
-        if (choice.tool) {
-          assert.equal(choice.tool, "media__get_editor_state");
+        turn.diagnostic(choice.tool ?? "answer");
+        if (choice.tool === "media__get_editor_state") {
           assert.equal(readState, false, "Repeated state read");
           readState = true;
-          return { agentCall: choice };
+        } else {
+          assert.equal(choice.tool, "media__review_cuts");
+          sample.tool = true;
         }
-        assert.deepEqual(choice.edits, []);
-        sample.tool = true;
-        return choice;
+        return { agentCall: choice };
       },
     },
   );
-  turn.diagnostic(result.answer);
-  const ids = result.answer.match(/\bv\d+\b/g) ?? [];
-  assert.deepEqual(ids.toSorted(), expected);
+  assert.deepEqual(result.pauseScan?.clipIds, expected);
 }
 
 // Let the real broker build the next prompt from the validated read. Stop before
@@ -319,21 +322,18 @@ for (const [suite, examples, score] of [
     for (let run = 0; run < repeats; run++) {
       for (const [i, example] of examples.entries()) {
         for (const effort of (i + run) % 2 ? modes.toReversed() : modes) {
-          await t.test(
-            [effort, run + 1, example.name ?? example.question].join(" · "),
-            async (turn) => {
-              const sample = { tool: false, pass: false };
-              samples[effort].push(sample);
-              const start = performance.now();
-              try {
-                await score(example, effort, sample, turn);
-                sample.pass = true;
-              } finally {
-                sample.ms = Math.round(performance.now() - start);
-                turn.diagnostic(sample.ms + " ms");
-              }
-            },
-          );
+          await t.test([effort, run + 1, example.question].join(" · "), async (turn) => {
+            const sample = { tool: false, pass: false };
+            samples[effort].push(sample);
+            const start = performance.now();
+            try {
+              await score(example, effort, sample, turn);
+              sample.pass = true;
+            } finally {
+              sample.ms = Math.round(performance.now() - start);
+              turn.diagnostic(sample.ms + " ms");
+            }
+          });
         }
       }
     }

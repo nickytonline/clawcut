@@ -69,6 +69,7 @@ it("leaves general removal requests for the planner, with visual edits still ava
   for (const question of [
     "Remove dead air from the video.",
     "Remove repeated takes from my video.",
+    "Remove the logo clip from the video.",
     "Remove false starts from this clip.",
     "Remove unnecessary introductions from the video.",
   ]) {

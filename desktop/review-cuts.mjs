@@ -21,16 +21,17 @@ export async function scanPauses(project, clipIds, analyze, includeEdges = false
   const ranges = [];
   let skipped = 0;
   let reason;
-  // Use one worker at a time. A failed decode or cancellation aborts the
+  const linkedAudio = new Map(clips.filter((c) => c.linkedTo).map((c) => [c.linkedTo, c]));
+  // Array.fromAsync runs one worker at a time. A failed decode or cancellation aborts the
   // request. Only known ineligible recordings may be skipped.
-  for (const video of videos) {
-    const audio = clips.find((c) => c.linkedTo === video.id) ?? video;
+  await Array.fromAsync(videos, async (video) => {
+    const audio = linkedAudio.get(video.id) ?? video;
     if (video.fade || !audio.audio) {
       reason = video.fade
         ? "Turn off the video fade before reviewing pauses. Splitting would repeat it at every cut."
         : "Choose a video with audible embedded or linked audio.";
       skipped++;
-      continue;
+      return;
     }
     const result = analysis.parse(
       await analyze({
@@ -48,7 +49,7 @@ export async function scanPauses(project, clipIds, analyze, includeEdges = false
         incomplete: "The audio does not cover the selected video.",
       }[result.reason];
       skipped++;
-      continue;
+      return;
     }
     let previous = -1;
     for (const { start, end } of result.ranges) {
@@ -68,7 +69,7 @@ export async function scanPauses(project, clipIds, analyze, includeEdges = false
       ranges.push({ clipId: video.id, start: video.start + start, end: video.start + end, edge });
       previous = end;
     }
-  }
+  });
   if (skipped === videos.length) {
     throw new PauseScanError(
       videos.length === 1

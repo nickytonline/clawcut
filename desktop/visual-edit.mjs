@@ -15,7 +15,10 @@ export function visualTarget(project, question, selected, at, reference) {
     const matches = clips.filter((c) => (reference ? c.asset === reference.id : names.has(c.id)));
     return matches.length === 1 ? matches[0] : matches.find((c) => c.id === selected);
   }
-  if (/\b(?:first (?:video(?: clip)?|clip)|intro)\b/i.test(question)) {
+  if (/\bfirst video\b/i.test(question)) {
+    return clips.find((c) => c.kind === "video");
+  }
+  if (/\b(?:first clip|intro)\b/i.test(question)) {
     return clips[0];
   }
   if (selected) {

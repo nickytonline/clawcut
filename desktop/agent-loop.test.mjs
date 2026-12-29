@@ -115,6 +115,36 @@ it("resolves a review on the host and rejects a model-supplied clip override", a
   expect(agentCall.safeParse(call("review_cuts", { clipId: "c0" }).agentCall).success).toBe(false);
 });
 
+it.each([
+  [
+    "Find quiet gaps across the entire timeline, including the ends.",
+    "c1",
+    ["c0", "c1", "c2", "c3"],
+  ],
+  ["Find quiet gaps in the video clip at the playhead.", "c1", ["c0"]],
+  ["Find pauses in the selected clips and include quiet starts and ends.", undefined, []],
+  ["Check these clips for awkward silences.", undefined, []],
+])("respects explicit review targets in a planner request: %s", async (question, selected, ids) => {
+  const project = sample();
+  const result = await runEditorAgent(
+    context(project, question, 120, selected),
+    { project, question, selected, signal: AbortSignal.timeout(5000) },
+    { ask: async () => call("review_cuts"), status: vi.fn() },
+  );
+  if (ids.length) {
+    expect(result.pauseScan.clipIds).toEqual(ids);
+  } else {
+    expect(result).toEqual({ answer: "Which video clips should I review?", edits: [] });
+  }
+});
+
+it("distinguishes the first video from a still at the start of the timeline", () => {
+  const p = sample();
+  p.assets[0].kind = "image";
+  expect(visualTarget(p, "Inspect the first video.", "c2", 0).id).toBe("c1");
+  expect(visualTarget(p, "Inspect the first clip.", "c2", 0).id).toBe("c0");
+});
+
 const question = "Look for the word Projects in this clip and change it to Tutorials.";
 const inspect = call("inspect_clip", { clipId: "c1", word: "Projects" });
 const edit = call("propose_clip_edit", {

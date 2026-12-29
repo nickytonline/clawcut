@@ -176,7 +176,8 @@ function CutList({
   const clipId = ranges[index].clipId;
   const clips = useMemo(() => compile(p).clips, [p]);
   const clip = clips.find((c) => c.id === clipId);
-  const frames = clips.reduce((sum, c) => sum + (cuts.clipIds.includes(c.id) ? c.frames : 0), 0);
+  const targets = new Set(cuts.clipIds);
+  const frames = clips.reduce((sum, c) => sum + (targets.has(c.id) ? c.frames : 0), 0);
   const region = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     region.current?.querySelector<HTMLButtonElement>(".cut-play")?.focus({ preventScroll: true });

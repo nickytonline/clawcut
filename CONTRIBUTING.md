@@ -176,9 +176,9 @@ read. The next decision must propose the requested sequence or the
 combined trim and mute. Scoring stops before dispatching any proposal.
 A wrong decision fails the case without a retry.
 
-The review scope suite asks the same pacing question with one selected
-clip, several selected clips and a cleared selection after a previous
-review. It checks the clip IDs in the actual answer. Run just this suite
+The review scope suite asks for cuts in everyday language with one selected
+clip, several selected clips and no selection after a previous question.
+It checks the tool choice and the clips Clawcut would scan. Run just this suite
 after building the model with
 `mise exec -- node --test --test-name-pattern="Local planner review scope" tests/planner.eval.mjs`.
 

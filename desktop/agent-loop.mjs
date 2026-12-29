@@ -5,6 +5,7 @@ import {
   compile,
   namedClips,
   pauseTargets,
+  reviewTarget,
   prepareReply,
   time,
   validAction,
@@ -323,6 +324,8 @@ export async function runEditorAgent(
     }
     status("Step " + step + " · " + labels[name]);
     if (name === "get_editor_state") {
+      const inReview =
+        input.reviewScope?.kind === "selection" ? new Set(input.reviewScope.clipIds) : undefined;
       remember(name, {
         selected,
         reviewScope: input.reviewScope,
@@ -332,10 +335,7 @@ export async function runEditorAgent(
         transcript: transcriptStatus?.(),
         clips: plan.clips.map(({ id, asset, audio, kind, start, frames }) => ({
           id,
-          inReview:
-            input.reviewScope?.kind === "selection"
-              ? input.reviewScope.clipIds.includes(id)
-              : undefined,
+          inReview: inReview?.has(id),
           asset,
           audio: !!audio,
           kind: kind ?? "card",
@@ -348,12 +348,14 @@ export async function runEditorAgent(
     if (name === "review_cuts") {
       // Only the host resolves the target. A missing explicit reference must
       // never silently broaden the review to unrelated clips.
-      const selection = !reference && refersToSelection(question);
-      const named = selection ? undefined : (input.reference?.clipIds ?? input.namedClipIds);
+      const targetScope = reviewTarget(question);
+      const scope =
+        targetScope === "default" && refersToSelection(question) ? "selection" : targetScope;
+      const named = new Set(input.reference?.clipIds ?? input.namedClipIds);
       const clipIds =
-        reference || named?.length
-          ? plan.clips.filter((c) => c.kind === "video" && named?.includes(c.id)).map((c) => c.id)
-          : pauseTargets(plan.clips, selected, options.batch, selection ? "selection" : "default");
+        reference || (scope === "default" && named.size)
+          ? plan.clips.filter((c) => c.kind === "video" && named.has(c.id)).map((c) => c.id)
+          : pauseTargets(plan.clips, selected, options.batch, scope, input.playhead);
       if (!clipIds.length) {
         return answer("Which video clips should I review?");
       }

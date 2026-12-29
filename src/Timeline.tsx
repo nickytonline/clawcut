@@ -600,7 +600,8 @@ function CutTools({
   const ids = pauseTargets(plan.clips, selected, batch);
   const count = suggestions && samePauseTargets(suggestions, ids) ? suggestions.ranges.length : 0;
   const audible = new Set(plan.clips.filter((c) => c.audio).map((c) => c.linkedTo ?? c.id));
-  const available = plan.clips.some((c) => ids.includes(c.id) && !c.fade && audible.has(c.id));
+  const targets = new Set(ids);
+  const available = plan.clips.some((c) => targets.has(c.id) && !c.fade && audible.has(c.id));
   const scan = count ? "Review " + count + (count === 1 ? " pause" : " pauses") : "Find pauses";
   const review = cutCount ? "Review cuts (" + cutCount + ")" : "Review cuts";
   return (

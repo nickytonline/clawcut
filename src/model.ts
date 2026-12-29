@@ -712,9 +712,10 @@ export function videoEditIntent(question = "") {
       text,
     ) ||
     /^(?:move|nudge|shift)\b.*(?:\b(?:up|down|left|right)|\d\s*(?:pixels?|px))\b/.test(text) ||
-    /^(?:hide|remove) (?:my |the |a )?(?:name|lettering|logo|watermark|face|text|username|email|address)\b/.test(
+    (/^(?:hide|remove) (?:my |the |a )?(?:name|lettering|logo|watermark|face|text|username|email|address)\b/.test(
       text,
-    )
+    ) &&
+      !/\b(?:seconds?|frames?|clips?) (?:from|of)\b/.test(text))
   );
 }
 
@@ -803,15 +804,28 @@ export function findPausesIntent(question: string) {
   if (!match) {
     return;
   }
-  const target = match[1] ?? "";
-  const scope = target.endsWith("playhead")
-    ? "playhead"
-    : target.includes("clip")
-      ? "selection"
-      : /timeline|whole|entire/.test(target)
-        ? "timeline"
-        : "default";
-  return { scope } as const;
+  return { scope: reviewTarget(match[1] ?? "") };
+}
+
+// Explicit scope works for both local commands and longer planner requests.
+export function reviewTarget(text: string): "playhead" | "timeline" | "selection" | "default" {
+  if (/\b(?:video )?clip at the playhead\b/i.test(text)) {
+    return "playhead";
+  }
+  if (/\b(?:this|these|selected) (?:video |audio )?clips?\b/i.test(text)) {
+    return "selection";
+  }
+  if (
+    /\b(?:(?:whole|entire) (?:video|timeline)|all (?:the )?(?:video )?clips)\b/i.test(text) ||
+    /^(?:the |my )?timeline$/i.test(text) ||
+    /\b(?:across|throughout) (?:the |my )?timeline\b/i.test(text)
+  ) {
+    return "timeline";
+  }
+  if (/^(?:my|the) (?:video )?clips?$/i.test(text)) {
+    return "selection";
+  }
+  return "default";
 }
 
 // An explicit playhead request or a linked audio selection resolves to its video.
@@ -838,7 +852,7 @@ export function pauseTargets(
   clips: ReturnType<typeof compile>["clips"],
   selected?: string,
   batch?: Array<string>,
-  scope: NonNullable<ReturnType<typeof findPausesIntent>>["scope"] = "default",
+  scope: ReturnType<typeof reviewTarget> = "default",
   at = 0,
 ) {
   if (scope === "playhead") {
@@ -1160,6 +1174,7 @@ export function context(
     throw Error("This asset is no longer in Media. Choose another asset.");
   }
   const scope = reviewScope(selected, batch);
+  const inReview = scope.kind === "selection" ? new Set(scope.clipIds) : undefined;
   return JSON.stringify({
     playhead,
     selected,
@@ -1198,7 +1213,7 @@ export function context(
         openingHold,
         audio: !!audio,
         id,
-        inReview: scope.kind === "selection" ? scope.clipIds.includes(id) : undefined,
+        inReview: inReview?.has(id),
         start,
         frames,
         offset,
