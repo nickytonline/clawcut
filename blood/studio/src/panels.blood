@@ -238,6 +238,27 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
                 }
             } else { label(mut v, s, "Choose a clip") }
         }
+        .Cuts => {
+            label(mut v, s, "Timeline cuts", 16.0, 2)
+            let joins = boundaries(s)
+            for i in 0..joins.len() {
+                let item = joins[i]
+                let label = "${timecode(item.at)}    ${item.label}"
+                button(mut v, s, "join-$i", label, "", .Seek { frame: item.at }, 266.0, 30.0, label, CONTROL, LINE)
+            }
+        }
+        .Settings => {
+            label(mut v, s, "Agent settings", 16.0, 2)
+            label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable." } else { "Local Ollama   •   ${s.model}" })
+            label(mut v, s, "Project sandbox   •   OpenShell")
+            suggestion(mut v, s, "Plug", "Local client permissions", .Connection)
+        }
+        .Speech => {
+            label(mut v, s, "Background transcript", 16.0, 2)
+            label(mut v, s, "Status   •   ${value(s.speech, "status")}")
+            label(mut v, s, "Sources ready   •   ${prop(s.speech, "ready").as_i64() ?? 0} / ${prop(s.speech, "sources").as_i64() ?? 0}")
+            suggestion(mut v, s, "Plug", "Transcript access", .Connection)
+        }
         .Connection => {
             label(mut v, s, "Local MCP", 16.0, 2)
             if s.connected {

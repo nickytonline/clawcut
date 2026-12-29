@@ -13,7 +13,7 @@ import { projectWeb, WebError } from "./web.mjs";
 import { createProjectAgent, resolveOpenShell } from "./openclaw.mjs";
 import { makeAnimation } from "./animation.mjs";
 import { renderComposition } from "./composition.mjs";
-import { projectLimits, renderLimitReply } from "./media-sandbox.mjs";
+import { renderLimitReply } from "./media-sandbox.mjs";
 import { startTranscription } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { whisperEngine } from "./transcript-engine.mjs";
@@ -142,7 +142,7 @@ async function perform(job, signal) {
   if (op === "scene" || op === "effect") {
     const project = projectSchema.parse(job.project);
     const cli = await resolveOpenShell(root);
-    const limits = projectLimits(job.limits);
+    const limits = { overrides: job.limits };
     let result, clips;
     if (op === "scene") {
       result = await renderComposition(
@@ -182,8 +182,9 @@ async function perform(job, signal) {
       fs.writeFileSync(local(id + ".mp4"), bytes, { flag: "wx" });
       return { id, name };
     });
-    fs.writeFileSync(local("preview.mp4"), result.bytes, { flag: "wx" });
-    return { files };
+    const preview = randomUUID();
+    fs.writeFileSync(local(preview + ".mp4"), result.bytes, { flag: "wx" });
+    return { files, preview };
   }
   throw Error("Unknown service");
 }

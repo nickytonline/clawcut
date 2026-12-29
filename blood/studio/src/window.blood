@@ -181,6 +181,10 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             if move take("$session/opened") is .Some(file) {
                 let _ = write("$session/answer-$file", std.json.encode(result(r#"{"status":"opened"}"#)))
             }
+            if !s.watch.is_empty() {
+                let _ = write("$session/watch", s.watch)
+                s.watch = ""
+            }
             sync(mut s, doc, session, mut previous, mut services)
             poll(mut s, mut doc, session)
             if s.work is .Switching { break }
@@ -194,6 +198,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             host = .Some(move child)
         } else { host = .None }
         transport(mut s, mut clock, session, now)
+        audition(mut s, mut clock)
         let key = "${s.rev}-${s.frame}"
         if key != shown {
             let file = "$session/$key.rgba"

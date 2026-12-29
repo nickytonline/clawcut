@@ -9,6 +9,10 @@ priv struct Snapshot {
     direct: bool
     unsaved: bool
     theme: str
+    @std.Json(omit_empty)
+    renderLimit: Option<std.json.Value>
+    @std.Json(omit_empty)
+    cutReview: Option<CutStatus>
     transcript: std.json.Value
     assetTarget: std.json.Value
     exportDefaults: std.json.Value
@@ -31,7 +35,7 @@ pub fn state(s: Editor) -> str {
     let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
     std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
         name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
-        transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
+        renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
         cardDefaults: s.project.defaults.clone(), selected, playing: s.playback == .Playing, data: move data })
 }
 
@@ -49,6 +53,8 @@ pub struct Params {
 pub struct Call {
     name: str
     arguments: Option<std.json.Value>
+    @std.Json(omit_empty)
+    failure: Option<std.json.Value> = .None
 }
 
 @derive(std.Json)
@@ -95,7 +101,14 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
             let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
             act(mut s, .Panel { panel })
         },
-        "projectSettings" | "agentSettings" | "transcript" => { s.full = false; act(mut s, .Panel { panel: .Connection }) },
+        "projectSettings" | "agentSettings" | "transcript" | "timelineCuts" => {
+            let panel = match action {
+                "transcript" => Panel.Speech, "timelineCuts" => Panel.Cuts,
+                "agentSettings" => Panel.Settings, _ => Panel.Connection,
+            }
+            s.full = false
+            act(mut s, .Panel { panel })
+        },
         "beat" => act(mut s, .Edit { op: "beat" }),
         "save" => act(mut s, .Save),
         "import" => act(mut s, .Import),
@@ -121,6 +134,7 @@ priv fn execute(mut s: Editor, call: Call) -> Reply {
         s.status = "Appearance   /   ${s.theme}"
         return result(r#"{"status":"applied"}"#)
     }
+    if call.name == "install_preview" { return queue_job(mut s, call) }
     if !domain(call.name).is_empty() { return queue_job(mut s, call) }
     if file_tool(call.name) { return queue_job(mut s, call) }
     if call.name == "request_action" { return command(mut s, raw, args) }
@@ -130,7 +144,7 @@ priv fn execute(mut s: Editor, call: Call) -> Reply {
 priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>) -> Reply {
     s.playback = .Paused
     s.review = .Pending { origin: "MCP", revision: s.rev, cut: s.project.cut.clone(),
-        steps: steps.clone(), command: .Some(call.clone()) }
+        steps: steps.clone(), command: .Some(call.clone()), batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     result(r#"{"status":"pending_review"}"#)
 }
@@ -163,8 +177,11 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
     if !(s.work is .Idle) { return result("Editor busy. Try again.", true) }
+    if name == "open_render_limits" { return show_limits(s, raw) }
+    if name == "control_cut_review" || name == "accept_pauses" || name == "cancel_pauses" { return control(mut s, name, raw) }
     if !(s.review is .Idle) { return result("Wait for the person to finish review.", true) }
     if !(s.popup is .Closed) || s.storage != .Idle { return result("Finish the current editor action first.", true) }
+    if creative(name) { return preview_request(mut s, call, raw) }
     if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
     if name == "set_theme" {
         if !s.direct { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
@@ -185,6 +202,8 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     }
     if name == "request_action" {
         let action = args.action ?? ""
+        if (action == "play" || action == "export") && duration(s) == 0 { return result("The timeline is empty.", true) }
+        if action == "timelineCuts" && boundaries(s).is_empty() { return result("There are no splits or trims to review.", true) }
         let keys: Vec<str> = ["revision", "action"]
         if action == "seek" {
             keys.push("frame")

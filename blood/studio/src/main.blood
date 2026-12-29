@@ -31,12 +31,14 @@ pub enum Storage {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History }
+pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History, Cuts, Speech, Settings }
 
 @derive(Copy, Eq)
 pub enum Library { Assets, Global, Notes }
 
 pub enum Action {
+    Preview
+    Limit { file: bool }
     ToggleDirect
     ToggleSpeech
     Question { text: str }
@@ -125,6 +127,10 @@ pub struct Editor {
     right: bool = true
     full: bool = false
     snap: bool = true
+    file_mib: i64 = 64
+    memory_mib: i64 = 2048
+    watch: str = ""
+    audition: Audition = .Idle
     work: Work = .Idle
     connected: bool = false
     direct: bool = false
@@ -261,10 +267,19 @@ priv fn operate(mut s: Editor, op: str) -> str {
 pub fn act(mut s: Editor, move msg: Action) {
     if !(s.work is .Idle) { return }
     if !(s.review is .Idle) {
+        if msg is .Limit { file } { adjust(mut s, file) }
+        if msg is .Preview {
+            if s.review is .Pending { command, .. } {
+                if command is .Some(call) {
+                    if call.name == "install_preview" { s.watch = value(call.arguments ?? json("{}"), "preview") }
+                }
+            }
+        }
         if msg is .Decide { approve } { decide(mut s, approve) }
         return
     }
     match move msg {
+        .Preview | .Limit { .. } => {}
         .ToggleDirect => s.direct = !s.direct
         .ToggleSpeech => s.share_speech = !s.share_speech
         .Question { text } => s.question = move text

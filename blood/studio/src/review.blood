@@ -4,11 +4,12 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call> }
+    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, batch: Option<Batch> }
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
     let .Pending { revision, cut, origin, command, .. } = s.review else { return }
+    if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
     if !approve || revision != s.rev {
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
@@ -32,7 +33,7 @@ pub fn decide(mut s: Editor, approve: bool) {
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps, command } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command, .. } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     v.button_box("shade", "Review in progress", .Fill, .Fill,
@@ -47,12 +48,16 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
                 let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
                 for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
             }
+            review_buttons(mut v, s, command)
+            let caption = if command is .Some(call) {
+                if call.failure.is_some() { "Retry preview" } else if creative(call.name) { "Render preview" } else { "Apply changes" }
+            } else { "Apply changes" }
             line(mut v, s, "after")
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 label(mut v, s, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
                 v.rect("space", ui.Box { w: .Fill })
                 button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
-                button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 115.0, 34.0, "Apply changes", SELECTED, OUTLINE, 14.0)
+                button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
             }
         }
     }
@@ -286,7 +291,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> s
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
     let origin = if name == "openclaw" { "OpenClaw" } else { "MCP" }
-    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None }
+    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     s.status = "Review $origin changes"
     ""

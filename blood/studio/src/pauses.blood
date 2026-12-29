@@ -1,0 +1,237 @@
+namespace studio
+
+@derive(Copy, std.Json)
+pub struct Pause { start: i64, end: i64 }
+
+@derive(std.Json)
+pub struct CutStatus {
+    batchId: str
+    clipId: str
+    count: u64
+    current: u64
+    included: u64
+    removedFrames: i64
+    withinLimit: bool
+}
+
+pub struct Batch { status: CutStatus, ranges: Vec<Pause> }
+
+priv fn current_batch(s: Editor) -> Option<CutStatus> {
+    let .Pending { batch, .. } = s.review else { return .None }
+    let .Some(b) = batch else { return .None }
+    .Some(b.status.clone())
+}
+
+priv fn scan_job(s: Editor, id: str) -> str {
+    let timeline = clawcut.compile(s.project.cut.clips, s.project.assets)
+    let i = clawcut.clip_index(s.project.cut.clips, id)
+    if i >= timeline.clips.len() { return "" }
+    let v = timeline.clips[i]
+    if v.clip.track != "video" || (v.kind ?? "") != "video" || (v.clip.fade.as_bool() ?? true) { return "" }
+    let source = i
+    for j in 0..timeline.clips.len() {
+        if (timeline.clips[j].clip.linkedTo ?? "") == id { source = j }
+    }
+    let audio = timeline.clips[source]
+    if !(audio.audio ?? false) { return "" }
+    "{\"op\":\"scan\",\"asset\":${std.json.encode(audio.clip.asset)},\"offset\":${audio.clip.offset},\"frames\":${audio.clip.frames}}"
+}
+
+priv fn pause_draft(s: Editor, clip_id: str, ranges: Vec<Pause>, batch_id: str) -> Reply {
+    let invalid = result("These cuts no longer fit the recording.", true)
+    let idx = clawcut.clip_index(s.project.cut.clips, clip_id)
+    if idx >= s.project.cut.clips.len() { return invalid }
+    let total = s.project.cut.clips[idx].frames
+    let last = 0i64
+    let removed = 0i64
+    let parts = Vec.new<Pause>()
+    for span in ranges {
+        if span.start <= last || span.end-span.start < 9 || span.end >= total { return invalid }
+        parts.push(Pause { start: last, end: span.start })
+        removed += span.end-span.start
+        last = span.end
+    }
+    parts.push(Pause { start: last, end: total })
+    let cut = s.project.cut.clone()
+    cut.clips.clear()
+    for c in s.project.cut.clips {
+        let linked = (c.linkedTo ?? "") == clip_id
+        if c.id != clip_id && !linked { cut.clips.push(c.clone()); continue }
+        for i in 0..parts.len() {
+            let piece = c.clone()
+            let start = parts[i].start
+            piece.frames = parts[i].end - start
+            piece.offset += start
+            if i > 0 {
+                let id = "$batch_id-$i"
+                piece.id = if linked { "$id-a" } else { id.clone() }
+                if linked { piece.linkedTo = .Some(id.clone()) }
+            }
+            let hold = clawcut.shift_hold((c.openingHold ?? 0).to_i32(), start.to_i32())
+            piece.openingHold = if hold > 0 { .Some(hold.to_i64()) } else { .None }
+            cut.clips.push(move piece)
+        }
+    }
+    if cut.clips.len() > 500 || !clawcut.validate(cut, s.project.assets).is_empty() { return invalid }
+    result(std.json.encode(cut))
+}
+
+priv fn scanned(mut s: Editor, raw: std.json.Value, response: std.json.Value, id: str) -> Reply {
+    let ranges = std.json.decode<Vec<Pause>>(prop(response, "ranges").encode()) ?? return result("Choose a clip with audible dialogue.", true)
+    let count = ranges.len()
+    if count == 0 { return result(r#"{"status":"no_pauses","count":0}"#) }
+    let clip = value(raw, "clipId")
+    let draft = pause_draft(s, clip, ranges, id)
+    if draft.error { return draft }
+    let cut = std.json.decode<clawcut.Cut>(draft.text) ?? return result("Invalid changes.", true)
+    let steps = Vec.new<str>()
+    let removed = 0i64
+    for span in ranges {
+        removed += span.end-span.start
+        steps.push("Remove ${span.end-span.start} frames • ${timecode(span.start)} – ${timecode(span.end)} in the recording")
+    }
+    steps.push("Independent audio stays in place and may go out of sync.")
+    let status = CutStatus { batchId: id.clone(), clipId: clip.clone(), count, current: 1, included: count, removedFrames: removed, withinLimit: true }
+    let batch = Batch { status: move status, ranges: move ranges }
+    s.review = .Pending { origin: "pause", revision: s.rev, cut: move cut, steps: move steps,
+        command: .None, batch: .Some(move batch) }
+    result("{\"status\":\"pending_review\",\"count\":$count,\"removedFrames\":$removed,\"batchId\":\"$id\"}")
+}
+
+priv fn control(mut s: Editor, name: str, raw: std.json.Value) -> Reply {
+    let changed = result(r#"{"status":"review_changed"}"#)
+    let .Some(status) = current_batch(s) else { return changed }
+    if status.batchId != value(raw, "batchId") { return changed }
+    if name == "accept_pauses" || name == "cancel_pauses" {
+        let yes = name == "accept_pauses"
+        decide(mut s, yes)
+        return result(if yes { r#"{"status":"applied"}"# } else { r#"{"status":"cancelled"}"# })
+    }
+    let action = value(raw, "action")
+    if action == "apply" {
+        if !prop(raw, "cut").is_null() || !prop(raw, "mode").is_null() { return result("Invalid apply arguments.", true) }
+        return result("{\"status\":\"pending_review\",\"count\":${status.included},\"removedFrames\":${status.removedFrames},\"batchId\":\"${status.batchId}\"}")
+    }
+    let n = prop(raw, "cut").as_u64() ?? 0
+    if n < 1 || n > status.count || action != "play" && !prop(raw, "mode").is_null() { return result("Choose an available cut.", true) }
+    let .Pending { batch, origin, revision, cut, steps, .. } = s.review else { return changed }
+    let .Some(b) = batch else { return changed }
+    let span = b.ranges[n-1]
+    let i = clawcut.clip_index(s.project.cut.clips, status.clipId)
+    let at = clawcut.plan(s.project.cut.clips, s.project.assets).starts[i]
+    let start = span.start+at
+    let end = span.end+at
+    let next = b.clone()
+    next.status.current = n
+    s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: steps.clone(), command: .None, batch: .Some(move next) }
+    let mode = value(raw, "mode")
+    let only = mode == "Removed only"
+    let play = action == "play"
+    let frame = if play && !only { std.num.max(at, start-30) } else { start }
+    seek(mut s, frame)
+    s.playback = if play { .Playing } else { .Paused }
+    s.audition = if play {
+        .Playing { stop: if only { end } else { end+30 }, skip: if only || mode == "Original" { .None } else { .Some(Pause { start, end }) } }
+    } else { .Idle }
+    s.activity = "Reviewing pause $n"
+    let state = if play { "playing" } else { "inspected" }
+    result("{\"status\":\"$state\",\"cut\":$n,\"start\":${span.start},\"end\":${span.end},\"decision\":\"undecided\",\"included\":true}")
+}
+
+pub enum Audition { Idle, Playing { stop: i64, skip: Option<Pause> } }
+
+priv fn audition(mut s: Editor, mut clock: Transport) {
+    let .Playing { stop, skip } = s.audition else { return }
+    if s.frame >= stop || s.playback != .Playing {
+        s.audition = .Idle
+        s.playback = .Paused
+    } else if skip is .Some(span) {
+        if s.frame >= span.start {
+            let end = span.end
+            s.audition = .Playing { stop, skip: .None }
+            seek(mut s, end)
+            clock.mode = .Paused
+        }
+    }
+}
+
+priv fn cuts(mut client: Connection, id: str, params: std.json.Value, modern: bool, call: Call,
+    pending: Option<Prompt>, answer: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let raw = call.arguments ?? json("{}")
+    let version = value(raw, "revision")
+    if pending is .Some(prompt) {
+        let batch = json(prompt.target)
+        let content = prop(answer, "content")
+        let choice = value(content, "choice")
+        let accepted = value(answer, "action") == "accept" && shape(content, ["choice"], [])
+        if accepted && choice == "Review in Clawcut" { return content_result(id, result(r#"{"status":"pending_review"}"#), modern) }
+        let yes = accepted && choice == apply_label(batch)
+        if call.name != "review_cuts" && !yes { return cancelled(id, modern) }
+        let args = json("{\"revision\":\"$version\",\"batchId\":${prop(batch, "batchId").encode()}}")
+        let tool = if yes { "accept_pauses" } else { "cancel_pauses" }
+        let reply = forward(client.session, Call { name: tool.clone(), arguments: .Some(move args) })
+        return content_result(id, reply, modern)
+    }
+    let reply = forward(client.session, call)
+    let batch = json(reply.text)
+    if reply.error || value(batch, "status") != "pending_review" { return content_result(id, reply, modern) }
+    if !supports(params, modern, client.elicitation) { return content_result(id, result(r#"{"status":"pending_review"}"#), modern) }
+    let frames = prop(batch, "removedFrames").as_i64() ?? 0
+    let label = apply_label(batch)
+    let form = json("{\"mode\":\"form\",\"message\":\"Remove $frames frames? Independent audio stays in place. You can undo this batch in one step.\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"choice\":{\"type\":\"string\",\"enum\":[\"Review in Clawcut\",\"$label\"],\"default\":\"Review in Clawcut\"}},\"required\":[\"choice\"]}}")
+    offer(mut client, id, params, "cuts", form, version, batch.encode(), modern)
+}
+
+priv fn apply_label(batch: std.json.Value) -> str {
+    let count = prop(batch, "count").as_u64() ?? 0
+    if count == 1 { "Apply 1 cut" } else { "Apply $count cuts" }
+}
+
+priv struct Boundary { at: i64, label: str }
+
+priv fn boundaries(s: Editor) -> Vec<Boundary> {
+    let picture = Vec.new<clawcut.View>()
+    let plan = clawcut.compile(s.project.cut.clips, s.project.assets)
+    for item in plan.clips { if item.clip.track == "video" { picture.push(item.clone()) } }
+    let sources = clawcut.source_index(s.project.assets)
+    let out = Vec.new<Boundary>()
+    for i in 0..(picture.len()+1) {
+        let at = if i < picture.len() { picture[i].clip.start } else { plan.duration }
+        let incoming = i < picture.len() && (picture[i].kind ?? "") == "video" && picture[i].clip.offset > 0
+        let outgoing = false
+        let title = if incoming { "Trimmed start" } else { "Trimmed end" }
+        if i > 0 {
+            let left = picture[i-1]
+            let end = left.clip.frames+left.clip.offset
+            let key = left.clip.asset ?? ""
+            if sources.lookup(key) is .Some(idx) {
+                outgoing = (left.kind ?? "") == "video" && end < s.project.assets[idx].frames
+            }
+            if incoming && outgoing { title = "Join" }
+            if i < picture.len() && (picture[i].clip.asset ?? "") == key {
+                let gap = picture[i].clip.offset-end
+                if gap == 0 { title = "Split" } else if gap > 0 { title = "Source gap • $gap frames" }
+            }
+        }
+        if incoming || outgoing { out.push(Boundary { at, label: title.clone() }) }
+    }
+    move out
+}
+
+test "review preserves linked audio and rejects stale batch ids" {
+    let .Some(s) = example() else { assert false; return }
+    let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}"#)?
+    s.project.assets.push(move audio)
+    link_audio(mut s, 0, 1)
+    assert boundaries(s).is_empty()
+    let target = json(r#"{"clipId":"clip"}"#)
+    let ranges = json(r#"{"ranges":[{"start":25,"end":45},{"start":80,"end":99}]}"#)
+    assert !scanned(mut s, target, ranges, "a1").error
+    assert control(mut s, "accept_pauses", json(r#"{"batchId":"old"}"#)).text.contains("review_changed")
+    assert duration(s) == 120 && s.project.cut.clips.len() == 2
+    assert !control(mut s, "accept_pauses", json(r#"{"batchId":"a1"}"#)).error
+    assert duration(s) == 81 && s.project.cut.clips.len() == 6 && boundaries(s).len() == 2
+    assert (s.project.cut.clips[5].linkedTo ?? "") == s.project.cut.clips[2].id
+    act(mut s, .Undo)
+    assert duration(s) == 120 && s.project.cut.clips.len() == 2
+}

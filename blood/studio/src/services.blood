@@ -8,6 +8,8 @@ priv fn domain(name: str) -> str {
         "fetch_webpage" => "document",
         "discover_web_assets" => "discover",
         "import_web_asset" => "download",
+        "propose_composition" => "scene",
+        "propose_clip_edit" => "effect",
         "web_search" => "search",
         "allow_domain" => "grant",
         _ => "",
@@ -26,6 +28,7 @@ priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     put(mut job, "revision", string(s.version))
     put(mut job, "input", input)
     if op == "effect" || op == "scene" {
+        put(mut job, "limits", json("{\"fileMiB\":${s.file_mib},\"memoryMiB\":${s.memory_mib}}"))
         put(mut job, "project", json(std.json.encode(snapshot_document(s, doc))))
     }
     job.encode()

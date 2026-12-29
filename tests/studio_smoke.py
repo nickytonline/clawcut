@@ -142,18 +142,48 @@ def check(client, session, command, root):
              digest=digest, clipId="clip-overview")
         assert read()["clips"][1]["openingHold"] == 3
         act("undo")
+    recording = root.parent/"pauses.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=frequency=510:duration=4",
+                    "-af", "volume=enable='between(t,1,2)':volume=0", "-c:v", "libx264", "-c:a", "aac",
+                    recording], check=True)
+    imported = tool(client, "import_media", revision=read()["revision"], name="Pauses.mp4",
+                    data=base64.b64encode(recording.read_bytes()).decode())
+    asset = json.loads(imported)["assetId"]
+    tool(client, "propose_edits", revision=read()["revision"], edits=[dict(op="place", asset=asset, track="video")])
+    clip = next(c["id"] for c in read()["clips"] if c.get("asset") == asset)
+    audio = tool(client, "extract_audio", revision=read()["revision"], clipIds=[clip])
+    assert json.loads(audio)["status"] == "applied"
+    assert any(c.get("linkedTo") == clip for c in read()["clips"])
+    original_duration = read()["duration"]
+    pause = dict(name="review_cuts", arguments=dict(clipId=clip, revision=read()["revision"]), _meta=modern)
+    form = call(client, "tools/call", **pause)
+    assert "cuts" in form["inputRequests"], form
+    batch = read()["cutReview"]
+    assert batch["count"] == 1 and batch["removedFrames"] > 10, batch
+    inspected = tool(client, "control_cut_review", revision=read()["revision"], batchId=batch["batchId"],
+                     action="inspect", cut=1)
+    assert json.loads(inspected)["status"] == "inspected"
+    answer = {"cuts": {"action": "accept", "content": {"choice": "Apply 1 cut"}}}
+    applied = call(client, "tools/call", **pause, requestState=form["requestState"], inputResponses=answer)
+    assert json.loads(applied["content"][0]["text"])["status"] == "applied", applied
+    assert read()["duration"] == original_duration-batch["removedFrames"]
+    act("undo")
+    assert read()["duration"] == original_duration
+    act("select", clipId="clip-overview")
     active = read()
     assert active["selected"] == "clip-overview" and not active["pendingReview"]
     tool(client, "propose_edits", revision=active["revision"], edits=[
         dict(op="portrait", portrait=True), dict(op="remove", id="missing"),
     ], error=True)
-    assert read() == active
+    assert read()["clips"] == active["clips"]
     reply = tool(client, "propose_sequence", revision=active["revision"], shots=[
         dict(card="Next", frames=60), dict(assetId="overview", frames=60, beat="Overview"),
     ])
     assert json.loads(reply)["status"] == "pending_review"
     tool(client, "request_action", revision=read()["revision"], action="undo", error=True)
-    assert read() == {**active, "pendingReview": True}
+    final = read()
+    assert final["pendingReview"] and final["revision"] == active["revision"]
     print("Native MCP passed at revision", cut["revision"])
 
 

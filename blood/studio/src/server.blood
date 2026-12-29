@@ -4,6 +4,7 @@ priv struct Connection {
     session: str
     streams: Vec<Stream> = []
     last: str = ""
+    limit: str = ""
     read: str = ""
     forms: Vec<Prompt> = []
     elicitation: bool = false
@@ -55,6 +56,12 @@ priv fn invoke(mut client: Connection, id: str, params: std.json.Value, modern: 
     if pending.is_none() {
         if client.read.is_empty() || client.read != revision { return problem(id, "Read the current editor state first.", modern) }
         client.read = ""
+    }
+    if name == "open_render_limits" {
+        return limits(mut client, id, params, modern, call, pending, answer)
+    }
+    if name == "review_cuts" || name == "control_cut_review" {
+        return cuts(mut client, id, params, modern, call, pending, answer)
     }
     if name == "export_video" && prop(args, "path").is_null() {
         if pending.is_some() {
@@ -152,6 +159,14 @@ priv fn emit(response: str) -> bool needs { std.sys.Stdio } {
 }
 
 pub fn serve(session: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    if std.os.target() != .Windows {
+        let info = std.os.lstat(session) ?? return 1
+        let .Some(uid) = std.os.current_euid() else { return 1 }
+        if !session.starts_with("/") || std.sys.stat_uid(info) != uid || (std.sys.stat_mode(info) & 0xf03f) != 0x4000 {
+            std.sys.Stdio.eprintln("Clawcut requires a private editor session directory.")
+            return 1
+        }
+    }
     if !(std.sys.Fs.exists("$session/input.json") ?? false) { return 1 }
     let client = Connection { session: session.clone() }
     pump(mut client)

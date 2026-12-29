@@ -287,6 +287,20 @@ def receive_import(request, root, assets, pending):
 
 def media_job(root, session, original, pending, job):
     assets = original["assets"]
+    if job["op"] == "rendered":
+        files = job["files"]
+        if not 1 <= len(files) <= min(10, 500-len(assets)):
+            raise ValueError("Too many scenes")
+        prepared = [import_file(root, session/(str(UUID(item["id"]))+".mp4"), item["name"])
+                    for item in files]
+        for asset in prepared:
+            pending.appendleft((root, len(assets), asset))
+            assets.append(asset)
+        return dict(assets=prepared)
+    if job["op"] == "scan":
+        asset = next(a for a in assets if a["id"] == job["asset"])
+        return media.process(root, dict(op="review-pauses", path=asset["path"],
+                                         offset=job["offset"], frames=job["frames"]))
     if job["op"] == "folder":
         folder = studio_files.folder(job["path"], job["create"])
         doc = open_project(folder)
@@ -367,6 +381,13 @@ def window(project, session, connect, capture, shared, imports, model, direct):
     picker = None
     with studio_audio.monitor(session, root, shared, original["assets"], library), subprocess.Popen(args, env=env) as app:
         while app.poll() is None:
+            if (session/"watch").is_file():
+                preview = session/(str(UUID((session/"watch").read_text()))+".mp4")
+                (session/"watch").unlink()
+                if shutil.which("ffplay") and preview.is_file() and not preview.is_symlink():
+                    subprocess.Popen(["ffplay", "-v", "error", "-autoexit", "-window_title",
+                                      "Clawcut preview", "-protocol_whitelist", "file", str(preview)],
+                                     stdin=subprocess.DEVNULL)
             for key in ("theme", "resolution"):
                 if (session/key).exists():
                     publish(home/key, (session/key).read_bytes())

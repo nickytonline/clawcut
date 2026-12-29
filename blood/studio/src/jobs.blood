@@ -12,7 +12,7 @@ pub enum Work {
 priv fn file_tool(name: str) -> bool {
     match name {
         "import_image" | "import_media" | "export_video" | "extract_audio" |
-        "open_project" | "create_project" => true,
+        "open_project" | "create_project" | "review_cuts" => true,
         _ => false,
     }
 }
@@ -45,6 +45,10 @@ priv fn queue_job(mut s: Editor, call: Call) -> Reply {
 priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     let path = value(raw, "path")
     let name = call.name
+    if name == "review_cuts" {
+        if scan_job(s, value(raw, "clipId")).is_empty() { return result("Select a video without a fade and with audible embedded or linked audio.", true) }
+        return queue_job(mut s, call)
+    }
     if name == "open_project" || name == "create_project" {
         if !absolute(path) { return result("Supply an absolute or ~/ folder path.", true) }
         if s.rev != s.saved { return result("Save the current project before switching projects.", true) }
@@ -104,6 +108,7 @@ priv fn export_options(s: Editor, raw: std.json.Value) -> std.json.Value {
 priv fn worker_job(s: Editor, call: Call) -> str {
     let raw = call.arguments ?? return ""
     let name = call.name
+    if name == "review_cuts" { return scan_job(s, value(raw, "clipId")) }
     if name == "extract_audio" {
         let .Some(plan) = extract_plan(s, raw) else { return "" }
         let stream = prop(raw, "stream").as_i64() ?? 0
@@ -119,6 +124,7 @@ priv fn worker_job(s: Editor, call: Call) -> str {
     if name == "open_project" || name == "create_project" {
         return "{\"op\":\"folder\",\"create\":${name == "create_project"},\"path\":${prop(raw, "path").encode()}}"
     }
+    if name == "install_preview" { return "{\"op\":\"rendered\",\"files\":${prop(raw, "files").encode()}}" }
     let image = name == "import_image"
     "{\"op\":\"upload\",\"image\":$image,\"name\":${prop(raw, "name").encode()},\"data\":${prop(raw, "data").encode()}}"
 }
@@ -165,12 +171,13 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
     let assets = prop(response, "assets")
     let items = std.json.decode<Vec<clawcut.Source>>(assets.encode()) ?? return error
     if s.project.assets.len()+items.len() > 500 { return error }
-    if !(plan.is_some() || items.len() == 1) { return error }
+    if !(plan.is_some() || items.len() == 1 || call.name == "install_preview") { return error }
     for i in 0..items.len() {
         let metadata = assets.at(i) ?? return error
         doc.assets.push(move metadata)
         s.project.assets.push(items[i].clone())
     }
+    if call.name == "install_preview" { return install_preview(mut s, raw, items) }
     if plan is .Some(batch) { return install_audio(mut s, batch, prop(raw, "stream").as_i64() ?? 0) }
     s.rev += 1
     s.picked = .Some(s.project.assets.len()-1)
@@ -201,6 +208,7 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             let expired = !domain(call.name).is_empty() && std.sys.Clock.now() - since >= 310000000000
             let text = take("$dir/done-$id") ?? if expired { r#"{"error":"Project service timed out."}"# } else { return }
             let data = json(text)
+            let job_id = id.clone()
             let original = call.clone()
             let client = file.clone()
             s.work = .Idle
@@ -214,7 +222,11 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                     return
                 }
             }
-            let reply = if !domain(original.name).is_empty() {
+            let reply = if creative(original.name) {
+                render_ready(mut s, original, data, job_id)
+            } else if original.name == "review_cuts" {
+                scanned(mut s, original.arguments ?? json("{}"), data, job_id)
+            } else if !domain(original.name).is_empty() {
                 finish_service(mut s, original, data)
             } else { finish_job(mut s, mut doc, original, data) }
             if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, client); return }
