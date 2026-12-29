@@ -31,7 +31,7 @@ def icons(session):
                 cell = cell.crop((0, 10, 64, 54)).resize((64, 64))
             pieces.append(cell.tobytes())
             keys.append(name)
-            if name in ("Play", "Pause", "Plus", "Eye", "BookPlus"):
+            if name in ("Play", "Pause", "Plus", "Trash2", "BookPlus"):
                 white = Image.new("RGBA", cell.size, "white")
                 white.putalpha(cell.getchannel("A"))
                 pieces.append(white.tobytes())
@@ -115,6 +115,9 @@ def service(root, session, original, job):
             c["path"] = paths[c["asset"]]
     plan["width"], plan["height"] = (1080, 1920) if project["portrait"] else (1920, 1080)
     if op == "export":
+        if "assets" in job:
+            metadata = {a["id"]: a for a in original["assets"]}
+            project["assets"] = [dict(metadata[a["id"]], name=a["name"]) for a in job["assets"]]
         result = media.process(root, dict(op="export", plan=plan, project=project,
                                           options=dict(fps=30, formats=[], source="markers")))
         return "Exported to exports/" + result["version"]
@@ -185,6 +188,95 @@ def import_file(root, source, title, *, library=False):
         raise
 
 
+def update_entry(folder, source, name=None):
+    """Retire a library manifest or update its display name. Keep the media."""
+    key = source["id"]
+    if str(UUID(key)) != key:
+        raise ValueError("Invalid library key")
+    entry = folder/(key+".json")
+    if entry.is_symlink() or entry.stat().st_size > 1 << 20 or json.loads(entry.read_bytes()) != source:
+        raise ValueError("Library entry changed. Reopen the library.")
+    if name is None:
+        entry.rename(folder/(key+"."+str(uuid4())+".removed"))
+    else:
+        updated = dict(source, name=name)
+        staging = folder/(str(uuid4())+".tmp")
+        with staging.open("x", encoding="utf8") as out:
+            json.dump(updated, out)
+        staging.replace(entry)
+        source["name"] = name
+    return source
+
+
+def transfer(root, shared, assets, library, pending, job):
+    op, global_source, idx = job["op"], job["shared"], job["index"]
+    if type(global_source) is not bool or type(idx) is not int or idx < 0:
+        raise ValueError("Unknown source")
+    name = job["name"].strip()
+    if (op == "rename" and not name) or len(name) > 255:
+        raise ValueError("Invalid asset name")
+    if op == "extract" and not global_source:
+        video = assets[idx]
+        if len(assets) >= 500 or video["kind"] != "video" or not video["audio"]:
+            raise ValueError("Choose a video with audio")
+        if (root/"media").is_symlink():
+            raise ValueError("Unsafe media folder")
+        (root/"media").mkdir(exist_ok=True)
+        ident = str(uuid4())
+        info = media.process(root, dict(op="extract_audio", path=video["path"], id=ident, stream=0))
+        asset = dict(info, id=ident, path="media/"+ident+".wav", name=name[:240]+" audio",
+                     extractedFrom=dict(asset=video["id"], stream=0))
+        pending.appendleft((root, len(assets), asset))
+        assets.append(asset)
+        return asset
+    if shared is None:
+        raise ValueError("Choose a global library")
+    if global_source and op in ("delete", "rename"):
+        return update_entry(shared, library[idx], name if op == "rename" else None)
+    if op not in ("move", "copy"):
+        raise ValueError("Unknown transfer")
+    src, dest = (shared, root) if global_source else (root, shared)
+    source, receiving = (library[idx], assets) if global_source else (assets[idx], library)
+    if len(receiving) >= 500:
+        raise ValueError("Asset limit reached")
+    asset = import_file(dest, media.source(src, source["path"]), name, library=not global_source)
+    if op == "move" and global_source:
+        update_entry(shared, source)
+    pending.appendleft((dest, ("" if global_source else "g")+str(len(receiving)), asset))
+    receiving.append(asset)
+    return asset
+
+
+def pick_file():
+    # A separate process keeps the native window responsive while the
+    # system picker owns the foreground. MCP has no import operation.
+    from tkinter import Tk, filedialog
+    app = Tk()
+    app.withdraw()
+    try:
+        print(json.dumps(filedialog.askopenfilename(parent=app, title="Add media")))
+    finally:
+        app.destroy()
+
+
+def receive_import(request, root, assets, pending):
+    if request.returncode != 0:
+        return b"null"
+    try:
+        path = json.loads(request.stdout.read())
+        if not path:
+            return b"cancel"
+        if len(assets) >= 500:
+            raise ValueError("Asset limit reached")
+        source = Path(path)
+        item = import_file(root, source, source.name)
+        pending.appendleft((root, len(assets), item))
+        assets.append(item)
+        return json.dumps(item).encode()
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return b"null"
+
+
 def launch(project, session, connect, capture, shared=None, imports=()):
     root, filename = (project, "project.json") if project.is_dir() else (project.parent, project.name)
     original = open_project(root, filename)
@@ -205,23 +297,23 @@ def launch(project, session, connect, capture, shared=None, imports=()):
     if connect:
         args.append("--connect")
         print("MCP command", json.dumps([str(BINARY), "--mcp", str(session)]), flush=True)
+    picker = None
     with subprocess.Popen(args, env=env) as app:
         while app.poll() is None:
-            if shared and (session/"transfer.json").exists():
+            if picker is None and (session/"import").exists():
+                (session/"import").unlink()
+                picker = subprocess.Popen([sys.executable, "-m", "backend.studio", "--pick-file"],
+                                          stdout=subprocess.PIPE, text=True)
+            if picker is not None and picker.poll() is not None:
+                with picker:
+                    result = receive_import(picker, root, original["assets"], pending)
+                    publish(session/"import-result", result)
+                picker = None
+            if (session/"transfer.json").exists():
                 request = session/"transfer.json"
                 try:
-                    target, idx = json.loads(request.read_bytes())
-                    if target not in ("global", "project") or type(idx) != int or idx < 0:
-                        raise ValueError("Unknown transfer")
-                    promote = target == "global"
-                    src, dest = (root, shared) if promote else (shared, root)
-                    assets, receiving = (original["assets"], library) if promote else (library, original["assets"])
-                    if len(receiving) >= 500:
-                        raise ValueError("Asset limit reached")
-                    source = assets[idx]
-                    asset = import_file(dest, media.source(src, source["path"]), source["name"], library=promote)
-                    pending.appendleft((dest, ("g" if promote else "")+str(len(receiving)), asset))
-                    receiving.append(asset)
+                    asset = transfer(root, shared, original["assets"], library, pending,
+                                     json.loads(request.read_bytes()))
                     response = json.dumps(asset).encode()
                 except (OSError, KeyError, TypeError, ValueError, IndexError, subprocess.SubprocessError):
                     response = b"null"
@@ -247,6 +339,9 @@ def launch(project, session, connect, capture, shared=None, imports=()):
                 except (OSError, ValueError, subprocess.SubprocessError):
                     publish(session/f"thumb-{item[1]}.rgba", b"")
             time.sleep(.01)
+    if picker is not None:
+        with picker:
+            picker.terminate()
     return app.returncode
 
 
@@ -271,4 +366,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:] == ["--pick-file"]:
+        pick_file()
+    else:
+        sys.exit(main())

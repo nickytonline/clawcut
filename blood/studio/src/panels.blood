@@ -15,36 +15,65 @@ priv fn tab(mut v: ui.View<Action>, s: Editor, title: str, which: Library, width
 
 priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
     let shared = s.tab == .Global
-    let a = if shared { s.shared[i] } else { s.project.assets[i] }
-    let title = a.name ?? a.id
+    let title = ""
+    let frames = 0i64
+    let kind = ""
+    let card_text = ""
+    if title_at(s, i) is .Some(card) {
+        title = card.name.clone()
+        frames = card.frames
+        kind = "card"
+        card_text = card.card.clone()
+    } else {
+        let a = if shared { s.shared[i] } else { s.project.assets[i] }
+        title = a.name.clone() ?? a.id.clone()
+        frames = a.frames
+        kind = a.kind.clone()
+    }
+    let target = Target.Asset { index: i, shared }
     let pic = if shared { s.shared_thumbs.get(i) ?? ui.ImageId.none() } else { s.thumbs.get(i) ?? ui.ImageId.none() }
     v.col_ix(i, ui.Box { w: fixed(119.0), gap: 7.0, style: paint(mut v, WHITE) }) { mut v =>
-        let border = if (s.picked ?? s.project.assets.len()) == i { ACTIVE } else { LINE }
+        let border = if (s.picked ?? 1001) == i { ACTIVE } else { LINE }
         v.stack("thumb", ui.Box { w: fixed(119.0), h: fixed(75.0), style: paint(mut v, 0x101114, 6.0, border) }) { mut v =>
-            if !pic.is_none() {
+            if kind == "card" {
+                v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, card_text, 10.0, 2, WHITE)
+                }
+            } else if !pic.is_none() {
                 v.image_styled("image", ui.Size { w: 119.0, h: 75.0 }, pic, paint(mut v, 0x101114, 6.0))
             }
             v.col("time", ui.Box { h: .Fill, pad: ui.Insets.all(4.0), align: .End, justify: .End }) { mut v =>
                 v.row("duration", ui.Box { w: .Hug, style: paint(mut v, 0x08090c, 3.0), pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-                    label(mut v, stamp(a.frames), 10.0, 1, WHITE)
+                    label(mut v, stamp(frames), 10.0, 1, WHITE)
                 }
             }
             hit(mut v, "Select $title", .Pick { index: i })
+            let width = v.width()
+            let height = v.height()
+            if !shared { v.on_drag(|e| drop_asset(s, i, width, height, e)) }
+            v.on_key(.Delete, ui.Mods {}, .Prompt { task: .Delete, target })
+            v.on_key(.Backspace, ui.Mods {}, .Prompt { task: .Delete, target })
+            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 90.0, y: 240.0, frame: -1 })
+            v.on_key(.F { n: 2 }, ui.Mods {}, .Prompt { task: .Rename, target })
             v.row("tools", ui.Box { pad: ui.Insets.all(4.0), justify: .SpaceBetween }) { mut v =>
                 if shared {
                     button(mut v, s, "import", "Copy $title into project", "PlusWhite", .Transfer { index: i, promote: false }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
                 } else {
-                    button(mut v, s, "copy", "Copy $title to global assets", "BookPlusWhite", .Transfer { index: i, promote: true }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
-                    button(mut v, s, "show", "Reveal $title on timeline", "EyeWhite", .Reveal { index: i }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
+                    if kind != "card" {
+                        button(mut v, s, "move", "Move $title to global assets", "BookPlusWhite", .Prompt { task: .Move, target }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
+                    } else { v.rect("space", ui.Box { w: .Fill }) }
                 }
+                button(mut v, s, "delete", "Delete $title", "Trash2White", .Prompt { task: .Delete, target }, 25.0, 25.0, "", 0x101114, TRANSPARENT, 15.0)
             }
         }
         v.row("filename", ui.Box { h: fixed(15.0), align: .Center, gap: 5.0 }) { mut v =>
-            let glyph = match a.kind { "video" => "Film", "image" => "Image", _ => "AudioLines" }
+            let glyph = match kind { "card" => "Type", "video" => "Film", "image" => "Image", _ => "AudioLines" }
             icon(mut v, s, glyph, 13.0)
             label(mut v, title, 11.0, 0, 0x273142)
         }
+        v.on_click(.Prompt { task: .Rename, target })
     }
+    v.on_input(|move e| context_event(target, 0, 0, move e))
 }
 
 priv fn grid(mut v: ui.View<Action>, s: Editor) {
@@ -53,10 +82,20 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
     let query = std.text.lower(s.query)
     let items_source = if shared { s.shared } else { s.project.assets }
     for i in 0..items_source.len() {
+        if shared && s.retired.contains(i) || !shared && s.removed.contains(i) { continue }
         let a = items_source[i]
         if !s.filter.is_empty() && s.filter != a.kind { continue }
         if !query.is_empty() && !std.text.lower(a.name ?? a.id).contains(query) { continue }
         items.push(i)
+    }
+    if !shared && (s.filter.is_empty() || s.filter == "card") {
+        if s.project.cut.cards is .Some(cards) {
+            for i in 0..cards.len() {
+                let c = cards[i]
+                if !query.is_empty() && !std.text.lower("${c.name} ${c.card}").contains(query) { continue }
+                items.push(CARD_BASE+i)
+            }
+        }
     }
     v.row("search", ui.Box { h: fixed(54.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
         v.row("query", ui.Box { w: fixed(141.0), h: fixed(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0),
@@ -66,22 +105,39 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
         }
         button(mut v, s, "filter", "Cycle media type", "Funnel", .Filter, 32.0, 32.0, "",
             if s.filter.is_empty() { CONTROL } else { SELECTED }, OUTLINE, 15.0)
-        let index = s.picked ?? (items.get(0) ?? items_source.len())
+        let index = s.picked ?? items_source.len()
         if shared {
             button(mut v, s, "add", "Copy into project", "Plus", .Transfer { index, promote: false }, 62.0, 32.0, "Copy", CONTROL, OUTLINE, 15.0)
         } else {
-            button(mut v, s, "add", "Append selected asset", "Plus", .Add { index }, 62.0, 32.0, "Add", CONTROL, OUTLINE, 15.0)
+            button(mut v, s, "add", "Add media", "Plus", .Import, 62.0, 32.0, "Add", CONTROL, OUTLINE, 15.0)
         }
     }
     v.scroll("grid", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 0.0), gap: 16.0 }) { mut v =>
         if shared && !s.library_enabled {
             label(mut v, "Choose a shared library at launch", 12.0, 1)
             label(mut v, "--global-assets <folder>", 12.0, 4, DIM)
-        } else if items.is_empty() { label(mut v, "No matching media", 12.0, 0, DIM) }
+        } else if items.is_empty() {
+            if !shared && query.is_empty() && s.filter.is_empty() {
+                button(mut v, s, "import", "Add media", "Plus", .Import, 245.0, 60.0, "Add recordings, audio or images", CONTROL)
+            } else { label(mut v, "No matching media", 12.0, 0, DIM) }
+        }
         for row in 0..((items.len()+1)/2) {
             v.row_ix(row, ui.Box { gap: 9.0 }) { mut v =>
                 tile(mut v, s, items[row*2])
                 if row*2+1 < items.len() { tile(mut v, s, items[row*2+1]) }
+            }
+        }
+    }
+    if s.picked is .Some(index) {
+        if items.contains(index) {
+            v.row("append", ui.Box { h: fixed(48.0), justify: .Center, align: .Center }) { mut v =>
+                if shared {
+                    button(mut v, s, "copy", "Copy to project", "Plus", .Transfer { index, promote: false }, 245.0, 32.0, "Copy to project", CONTROL, LINE)
+                } else {
+                    let voice = index < CARD_BASE && s.project.assets[index].kind == "audio"
+                    let text = if voice { "Append to Voice" } else { "Append to timeline" }
+                    button(mut v, s, "append", text, "Plus", .Add { index }, 245.0, 32.0, text, CONTROL, LINE)
+                }
             }
         }
     }
@@ -115,7 +171,7 @@ pub fn library(mut v: ui.View<Action>, s: Editor) {
                 button(mut v, s, "card", "Add title card", "Type", .Describe { title: true }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)
                 button(mut v, s, "note", "New timeline note", "MessageSquarePlus", .Describe { title: false }, 102.0, 31.0, "Add note", TRANSPARENT, TRANSPARENT, 15.0)
             }
-            button(mut v, s, "summary", "Summarize project", "ListVideo", .Panel { panel: .Summary }, 167.0, 31.0, "Project summary", TRANSPARENT, TRANSPARENT, 15.0)
+            button(mut v, s, "clear", "Delete all assets", "Trash2", .Prompt { task: .Delete, target: .All }, 167.0, 31.0, "Delete all assets", TRANSPARENT, TRANSPARENT, 15.0)
         }
     }
 }
@@ -147,7 +203,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
         .Summary => {
             label(mut v, "Cut summary", 16.0, 2)
             label(mut v, "${s.project.cut.clips.len()} clips   ·   ${duration(s)} frames   ·   30 fps")
-            label(mut v, "${s.project.assets.len()} assets   ·   ${s.project.cut.notes.len()} notes")
+            label(mut v, "${s.project.assets.len()-s.removed.len()} assets   ·   ${s.project.cut.notes.len()} notes")
             label(mut v, "Duration   ${timecode(duration(s))}", 13.0, 4)
         }
         .Clip => {
@@ -186,6 +242,10 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, "Space     Play or pause")
             label(mut v, "←  →       Step one frame")
             label(mut v, "Home     Return to start")
+            label(mut v, "Shift F10    Show actions")
+            label(mut v, "F2    Rename selected media")
+            label(mut v, "S    Split at playhead")
+            label(mut v, "N    Note       M    Story beat")
             label(mut v, "⌘ Z         Undo")
             label(mut v, "⇧ ⌘ Z     Redo")
         }

@@ -3,6 +3,10 @@
 **Status:** Draft  
 **Date:** 2026-12-16
 
+## Native migration
+
+Move the editor and MCP to Blood while preserving the version 1 project format and keeping the existing app usable. The [native preview](desktop.md#blood-editor-preview) is a migration target. Before replacing Electron, verify the same sample projects against both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.
+
 ## Background
 
 Making a polished work demo video takes more than recording a screen. The editor has to choose and order takes, trim pauses, line up narration, keep the story clear, handle different screen shapes, add branded cards, and review the result repeatedly. Small changes often mean another round of manual timeline work and another export.

@@ -11,7 +11,7 @@ priv struct Snapshot {
 }
 
 pub fn state(s: Editor) -> str {
-    std.json.encode(Snapshot { revision: s.rev, frame: s.frame, data: clawcut.snapshot(s.project.cut, s.project.assets) })
+    std.json.encode(Snapshot { revision: s.rev, frame: s.frame, data: clawcut.snapshot(s.project.cut, visible_assets(s)) })
 }
 
 @derive(std.Json)

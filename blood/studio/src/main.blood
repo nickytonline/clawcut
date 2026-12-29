@@ -15,10 +15,14 @@ pub enum Playback { Paused, Playing }
 pub enum Storage {
     Idle
     Saving
+    Picking
+    Importing
     Exporting
     Rendering
     Transfer { promote: bool, index: u64 }
     Copying { promote: bool }
+    Request { task: Task, target: Target, revision: i64 }
+    Pending { task: Task, target: Target, revision: i64 }
 }
 
 @derive(Copy, Eq)
@@ -28,13 +32,24 @@ pub enum Panel { Agent, Clip, Summary, Connection, Shortcuts, History }
 pub enum Library { Assets, Global, Notes }
 
 pub enum Action {
+    Import
+    Drop { index: u64, frame: i64, lane: str }
+    Position { index: u64, frame: i64 }
+    Context { target: Target, x: f32, y: f32, frame: i64 }
+    Choose { row: u64 }
+    Focus { delta: i64 }
+    Dismiss
+    Prompt { task: Task, target: Target }
+    Draft { value: str }
+    Confirm
+    Music { index: u64 }
+    Extract
     Panel { panel: Panel }
     Library { tab: Library }
     Search { value: str }
     Filter
     Transfer { promote: bool, index: u64 }
     Pick { index: u64 }
-    Reveal { index: u64 }
     Zoom { delta: i64 }
     Sidebar { left: bool }
     Full
@@ -56,11 +71,15 @@ pub enum Action {
 
 pub struct Editor {
     project: Project
-    past: Vec<clawcut.Cut> = []
-    future: Vec<clawcut.Cut> = []
+    popup: Popup = .Closed
+    draft: str = ""
+    removed: Vec<u64> = []
+    retired: Vec<u64> = []
+    past: Vec<Version> = []
+    future: Vec<Version> = []
     rev: i64 = 1
     frame: i64 = 0
-    selected: u64 = 0
+    selected: u64 = 500
     playback: Playback = .Paused
     storage: Storage = .Idle
     input: str = ""
@@ -100,10 +119,37 @@ pub fn seek(mut s: Editor, frame: i64) {
             return
         }
     }
-    s.selected = 0
+    s.selected = s.project.cut.clips.len()
 }
 
-priv fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
+pub struct Version {
+    cut: clawcut.Cut
+    names: Vec<Option<str>>
+    removed: Vec<u64>
+}
+
+priv fn version(s: Editor) -> Version {
+    let names = Vec.new<Option<str>>()
+    for a in s.project.assets { names.push(a.name.clone()) }
+    Version { cut: s.project.cut.clone(), names: move names, removed: s.removed.clone() }
+}
+
+priv fn restore(mut s: Editor, move item: Version, title: str) {
+    for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
+    s.removed = item.removed.clone()
+    s.picked = .None
+    changed(mut s, item.cut.clone(), title)
+}
+
+pub fn remember(mut s: Editor) {
+    let current = version(s)
+    s.past.push(move current)
+    if s.past.len() > 100 { let _ = s.past.remove(0) ?? return }
+    s.future.clear()
+}
+
+pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
+    s.popup = .Closed
     s.project.cut = move next
     s.rev += 1
     s.status = message.clone()
@@ -124,12 +170,22 @@ pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
     let next = s.project.cut.clone()
     let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, .None)
     if !error.is_empty() { return error }
+    if e.op == "card" {
+        let cards = next.cards.clone() ?? []
+        if cards.len() >= 500 { return "Card limit reached" }
+        let title = e.text.clone() ?? ""
+        let id = "native-$salt-b"
+        for clip in mut next.clips {
+            if clip.id == "native-$salt-a" { clip.asset = .Some(id.clone()) }
+        }
+        cards.push(clawcut.Card { id, kind: "card", name: title.clone(), originalName: .None, card: move title, subtitle: .None,
+            cardStyle: s.project.defaults.clone(), cardTiming: .None, frames: e.frames ?? 90, fade: .Bool { value: true } })
+        next.cards = .Some(move cards)
+    }
     if next.clips.len() > 500 || next.notes.len() > 500 || next.markers.len() > 5000 { return "Project limit reached" }
     let errors = clawcut.validate(next, s.project.assets)
     if !errors.is_empty() { return errors[0].clone() }
-    s.past.push(s.project.cut.clone())
-    if s.past.len() > 100 { let _ = s.past.remove(0) ?? return "Cannot trim history" }
-    s.future.clear()
+    remember(mut s)
     changed(mut s, move next, "Edited • ${e.op}")
     ""
 }
@@ -139,13 +195,9 @@ pub fn operation(op: str) -> Option<clawcut.Edit> {
     .Some(move e)
 }
 
-priv fn operate(mut s: Editor, op: str, index: u64) -> str {
+priv fn operate(mut s: Editor, op: str) -> str {
     let .Some(e) = operation(op) else { return "Invalid edit" }
-    if op == "place" {
-        let a = s.project.assets[index]
-        e.asset = .Some(a.id.clone())
-        e.track = .Some(if a.kind == "audio" { "voice" } else { "video" })
-    } else if op == "card" || op == "comment" || op == "beat" {
+    if op == "card" || op == "comment" || op == "beat" {
         if (op != "beat" && s.input.trim().is_empty()) || s.input.len() > 160 { return "Enter up to 160 bytes of text" }
         e.text = .Some(if s.input.trim().is_empty() { "Beat" } else { s.input.trim().clone() })
         e.at = .Some(s.frame)
@@ -171,40 +223,46 @@ priv fn operate(mut s: Editor, op: str, index: u64) -> str {
 
 pub fn act(mut s: Editor, move msg: Action) {
     match move msg {
+        .Import => { if s.storage == .Idle { s.storage = .Picking } }
+        .Drop { index, frame, lane } => place(mut s, index, frame, lane)
+        .Position { index, frame } => position(mut s, index, frame)
+        .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
+        .Dismiss => s.popup = .Closed
+        .Choose { row } => choose(mut s, row)
+        .Focus { delta } => navigate(mut s, delta)
+        .Draft { value } => s.draft = move value
+        .Prompt { task, target } => prompt(mut s, task, target)
+        .Confirm => confirm(mut s)
+        .Music { index } => {
+            if index >= s.project.assets.len() || s.removed.contains(index) { return }
+            let .Some(e) = operation("place") else { return }
+            e.asset = .Some(s.project.assets[index].id.clone())
+            e.track = .Some("music")
+            let error = apply(mut s, move e)
+            if !error.is_empty() { s.status = move error }
+        }
+        .Extract => extract(mut s)
         .Panel { panel } => { s.right = true; s.panel = panel }
         .Library { tab } => { s.tab = tab; s.picked = .None; s.query = ""; s.filter = "" }
         .Transfer { promote, index } => {
             if !s.library_enabled { s.status = "Choose a folder with --global-assets"; return }
             let count = if promote { s.project.assets.len() } else { s.shared.len() }
+            if promote && s.removed.contains(index) || !promote && s.retired.contains(index) { return }
             if s.storage == .Idle && index < count {
                 s.storage = .Transfer { promote, index }
             }
         }
         .Search { value } => { s.query = move value; s.picked = .None }
         .Filter => {
-            s.filter = match s.filter { "" => "video", "video" => "image", "image" => "audio", _ => "" }
+            s.filter = match s.filter { "" => "video", "video" => "image", "image" => "audio", "audio" => if s.tab == .Global { "" } else { "card" }, _ => "" }
             s.picked = .None
         }
-        .Pick { index } => s.picked = .Some(index)
+        .Pick { index } => { s.picked = .Some(index); s.selected = s.project.cut.clips.len() }
         .Zoom { delta } => s.zoom = std.num.clamp(s.zoom+delta, 1, 6)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap
         .Describe { title } => { s.title = title; s.panel = .Agent; s.right = true; s.input = "" }
-        .Reveal { index } => {
-            if index >= s.project.assets.len() { return }
-            for i in 0..s.project.cut.clips.len() {
-                if (s.project.cut.clips[i].asset ?? "") == s.project.assets[index].id {
-                    let at = clawcut.plan(s.project.cut.clips, s.project.assets).starts[i]
-                    s.playback = .Paused
-                    seek(mut s, at)
-                    s.selected = i
-                    return
-                }
-            }
-            s.picked = .Some(index)
-            s.status = "Select Add to append this asset"
-        }
         .NextShot { forward } => {
             let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
             let at = if forward { plan.duration-1 } else { 0i64 }
@@ -231,24 +289,22 @@ pub fn act(mut s: Editor, move msg: Action) {
         }
         .Undo => {
             let cut = s.past.pop() ?? return
-            s.future.push(s.project.cut.clone())
-            changed(mut s, move cut, "Undid edit")
+            let current = version(s)
+            s.future.push(move current)
+            restore(mut s, move cut, "Undid edit")
         }
         .Redo => {
             let cut = s.future.pop() ?? return
-            s.past.push(s.project.cut.clone())
-            changed(mut s, move cut, "Redid edit")
+            let current = version(s)
+            s.past.push(move current)
+            restore(mut s, move cut, "Redid edit")
         }
         .Edit { op } => {
-            let error = operate(mut s, op, 0)
+            let error = operate(mut s, op)
             if !error.is_empty() { s.status = move error }
             else if op == "card" || op == "comment" || op == "beat" { s.input = "" }
         }
-        .Add { index } => {
-            if index >= s.project.assets.len() { return }
-            let error = operate(mut s, "place", index)
-            if !error.is_empty() { s.status = move error }
-        }
+        .Add { index } => place(mut s, index, -1, "")
         .Save => { if s.storage == .Idle { s.storage = .Saving } }
         .Export => { if s.storage == .Idle { s.storage = .Exporting } }
     }
@@ -257,7 +313,7 @@ pub fn act(mut s: Editor, move msg: Action) {
 test "native workflow rejects invalid cuts and restores history without reusing ids" {
     let clip = clawcut.Clip { id: "native-1-a", card: .Some("Test"), frames: 90, fade: .Bool { value: false } }
     let cut = clawcut.Cut { clips: [move clip], notes: [], markers: [], cards: .None, portrait: false }
-    let s = Editor { project: Project { name: "Test", assets: [], cut: move cut, defaults: .Null } }
+    let s = Editor { selected: 0, project: Project { name: "Test", assets: [], cut: move cut, defaults: .Null } }
     act(mut s, .Edit { op: "split" })
     assert s.rev == 1 && s.past.is_empty()
     act(mut s, .Seek { frame: 42 })

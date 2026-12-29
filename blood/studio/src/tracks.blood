@@ -5,9 +5,10 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         gap(mut v, "a", 6.0)
         label(mut v, timecode(s.frame), 14.0, 4, 0x285211)
         gap(mut v, "b", 5.0)
-        button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" })
-        button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" })
-        button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip })
+        let active = s.selected < s.project.cut.clips.len()
+        tool_button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" }, active)
+        tool_button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" }, active)
+        tool_button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip }, active)
         gap(mut v, "c", 5.0)
         divider(mut v, "edge", 21.0)
         gap(mut v, "d", 5.0)
@@ -63,11 +64,11 @@ priv fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f
     }
 }
 
-priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64) {
+priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64) {
     let c = s.project.cut.clips[i]
     let title = name(s.project, c)
     let bg = if lane == 0 { 0xdce7ffu32 } else { 0xd7f2ffu32 }
-    let border = if i == s.selected && s.frame > 0 { ACTIVE } else { 0x516ba7u32 }
+    let border = if i == s.selected { ACTIVE } else { 0x516ba7u32 }
     let index = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.thumbs.len()
     let thumb = s.thumbs.get(index) ?? ui.ImageId.none()
     v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, bg, 5.0, border) }) { mut v =>
@@ -91,6 +92,9 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
             }
         }
         hit(mut v, "Select $title", .Select { index: i })
+        let target = Target.Clip { index: i }
+        v.on_input(|move e| context_event(target, from, frames, move e))
+        v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 240.0, y: 690.0, frame: -1 })
     }
 }
 
@@ -109,6 +113,11 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32) {
         bar(mut v, s, width)
         line(mut v, "bar-edge")
         v.stack("canvas", ui.Box { h: .Fill, style: paint(mut v, TRACK) }) { mut v =>
+            v.row("background", ui.Box { h: .Fill }) { mut v =>
+                gap(mut v, "gutter", 144.0)
+                v.rect("bed", ui.Box { w: fixed(width-160.0), h: .Fill })
+                v.on_input(|move e| context_event(.Lane, start, span, move e))
+            }
             v.col("lanes", ui.Box { h: .Fill }) { mut v =>
                 ruler(mut v, s, start, span, width-160.0, plan.starts)
                 for lane in 0..4 {
@@ -135,7 +144,7 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32) {
                             let w = std.num.max(2.0, (end-from).to_f32()*scale)
                             v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
                                 gap(mut v, "offset", x)
-                                block(mut v, s, i, w, h-8.0, lane)
+                                block(mut v, s, i, w, h-8.0, lane, from, end-from)
                             }
                         }
                     }

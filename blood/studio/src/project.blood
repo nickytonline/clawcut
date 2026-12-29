@@ -36,11 +36,9 @@ pub fn project(doc: Document) -> Option<Project> {
         defaults: doc.cardDefaults.clone() ?? defaults(), cut: doc.cut.clone() })
 }
 
-pub fn save_copy(root: str, original: Document, current: clawcut.Cut) -> str needs { std.sys.Fs, std.sys.Random } {
+pub fn save_copy(root: str, doc: Document) -> str needs { std.sys.Fs, std.sys.Random } {
     let uid = std.Uuid.v4() ?? return "Could not allocate revision"
     let name = "project-${uid.text()}.json"
-    let doc = original.clone()
-    doc.cut = current.clone()
     let data = std.bytes.Bytes.new()
     data.push_str(std.json.encode(doc))
     let file = std.sys.Fs.open(std.path.join(root, name), .CreateNew) ?? return "Could not create a project copy"
@@ -72,5 +70,84 @@ pub fn finish_transfer(mut s: Editor, mut doc: Document, promote: bool, raw: str
         s.picked = .Some(s.project.assets.len()-1)
         s.filter = ""
         s.query = ""
+    }
+}
+
+pub fn visible_assets(s: Editor) -> Vec<clawcut.Source> {
+    let result = Vec.new<clawcut.Source>()
+    for i in 0..s.project.assets.len() {
+        if !s.removed.contains(i) { result.push(s.project.assets[i].clone()) }
+    }
+    move result
+}
+
+pub fn snapshot_document(s: Editor, original: Document) -> Document {
+    let current = original.clone()
+    current.cut = s.project.cut.clone()
+    current.assets.clear()
+    for i in 0..original.assets.len() {
+        if s.removed.contains(i) { continue }
+        let asset = original.assets[i].clone()
+        if s.project.assets[i].name is .Some(title) {
+            if move asset is .Object { keys, values } {
+                for j in 0..keys.len() {
+                    if keys[j] == "name" { values[j] = .Str { value: title.clone() } }
+                }
+                current.assets.push(.Object { keys: move keys, values: move values })
+            }
+        } else { current.assets.push(move asset) }
+    }
+    move current
+}
+
+@derive(std.Json)
+pub struct LibraryJob {
+    op: str
+    shared: bool
+    index: u64
+    name: str
+}
+
+pub fn request(s: Editor, task: Task, target: Target) -> str {
+    if target is .Clip { index } {
+        let key = s.project.cut.clips[index].asset ?? ""
+        let source = clawcut.source_index(s.project.assets).get(key) ?? s.project.assets.len()
+        return std.json.encode(LibraryJob { op: "extract", shared: false, index: source, name: s.project.assets[source].name.clone() ?? "Clip" })
+    }
+    if target is .Asset { index, shared } {
+        let op = match task { .Rename => "rename", .Move => "move", _ => "delete" }
+        return std.json.encode(LibraryJob { op, shared, index, name: s.draft.trim().clone() })
+    }
+    ""
+}
+
+pub fn finish_request(mut s: Editor, mut doc: Document, task: Task, target: Target, rev: i64, raw: str) {
+    s.status = "Could not update media"
+    let source = std.json.decode<clawcut.Source>(raw) ?? return
+    if target is .Clip { index } {
+        let data = std.json.decode<std.json.Value>(raw) ?? return
+        let audio = s.project.assets.len()
+        doc.assets.push(move data)
+        s.project.assets.push(move source)
+        if s.rev == rev {
+            link_audio(mut s, index, audio)
+        } else {
+            s.rev += 1
+            s.status = "Clip changed • audio added to Assets"
+        }
+        return
+    }
+    if target is .Asset { index, shared } {
+        if task == .Move { finish_transfer(mut s, mut doc, !shared, raw) }
+        if shared {
+            if task == .Rename {
+                s.shared[index].name = source.name.clone()
+                s.status = "Renamed global asset"
+            } else {
+                s.retired.push(index)
+                if task == .Delete { s.status = "Removed global asset"; s.picked = .None }
+            }
+        } else if s.rev == rev { remove_assets(mut s, target) }
+        else { s.status = "Project changed • copied to Global assets" }
     }
 }

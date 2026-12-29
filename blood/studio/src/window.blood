@@ -21,11 +21,14 @@ priv struct Job {
     frame: i64
     cut: clawcut.Cut
     plan: clawcut.Timeline
+    @std.Json(omit_empty)
+    assets: Option<Vec<clawcut.Source>> = .None
 }
 
 priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std.sys.Fs } {
     let job = Job { op: op.clone(), rev: s.rev, frame, cut: s.project.cut.clone(),
-        plan: clawcut.compile(s.project.cut.clips, s.project.assets) }
+        plan: clawcut.compile(s.project.cut.clips, s.project.assets),
+        assets: if op == "export" { .Some(visible_assets(s)) } else { .None } }
     write("$session/$op.json", std.json.encode(job))
 }
 
@@ -54,8 +57,21 @@ priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.I
 priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
     match s.storage {
         .Idle => {}
+        .Picking => {
+            if write("$session/import", "pick") {
+                s.storage = .Importing
+                s.status = "Choose media…"
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Importing => {
+            if move take("$session/import-result") is .Some(raw) {
+                if raw == "cancel" { s.status = "Import cancelled" }
+                else { finish_transfer(mut s, mut doc, false, raw) }
+                s.storage = .Idle
+            }
+        }
         .Saving => {
-            s.status = save_copy(root, doc, s.project.cut)
+            s.status = save_copy(root, snapshot_document(s, doc))
             s.storage = .Idle
         }
         .Exporting => {
@@ -65,8 +81,9 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
             } else { s.status = "Worker unavailable"; s.storage = .Idle }
         }
         .Transfer { promote, index } => {
-            let target = if promote { "global" } else { "project" }
-            if write("$session/transfer.json", "[\"$target\",$index]") {
+            let a = if promote { s.project.assets[index] } else { s.shared[index] }
+            let job = LibraryJob { op: "copy", shared: !promote, index, name: a.name.clone() ?? a.id.clone() }
+            if write("$session/transfer.json", std.json.encode(job)) {
                 s.storage = .Copying { promote }
                 s.status = "Copying media…"
             } else { s.status = "Worker unavailable"; s.storage = .Idle }
@@ -74,6 +91,18 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
         .Copying { promote } => {
             if move take("$session/transfer-result") is .Some(raw) {
                 finish_transfer(mut s, mut doc, promote, raw)
+                s.storage = .Idle
+            }
+        }
+        .Request { task, target, revision } => {
+            if write("$session/transfer.json", request(s, task, target)) {
+                s.storage = .Pending { task, target, revision }
+                s.status = if task == .Extract { "Extracting audio…" } else { "Updating library…" }
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Pending { task, target, revision } => {
+            if move take("$session/transfer-result") is .Some(raw) {
+                finish_request(mut s, mut doc, task, target, revision, raw)
                 s.storage = .Idle
             }
         }
@@ -190,9 +219,11 @@ test "the native editor routes pointer taps to the media grid, transport and tim
     scene.input_with(mut s, .Down { x: 61.0, y: 201.0 }, screen, handle)
     scene.input_with(mut s, .Up { x: 61.0, y: 201.0 }, screen, handle)
     assert (s.picked ?? 9) == 0
-    scene.input_with(mut s, .Down { x: 222.0, y: 138.0 }, screen, handle)
-    scene.input_with(mut s, .Up { x: 222.0, y: 138.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 122.0, y: 494.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 122.0, y: 494.0 }, screen, handle)
     assert duration(s) == 120
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Down { x: 656.0, y: 571.0 }, screen, handle)
     scene.input_with(mut s, .Up { x: 656.0, y: 571.0 }, screen, handle)
     assert s.playback == .Playing
@@ -204,4 +235,97 @@ test "the native editor routes pointer taps to the media grid, transport and tim
 priv fn handle(mut s: Editor, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
     act(mut s, move msg)
     move cmds
+}
+
+priv fn right_click(mut sh: ui.Window, mut scene: ui.Scene<Action>, mut s: Editor, x: i32, y: i32) needs { ui.WindowHost } {
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let e = ui.engine.HostEvent { kind, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: x*16, b: y*16, t_ns: 1_000_000 }
+        assert sh.route_event_with(e, mut scene, mut s, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+}
+
+priv fn click(mut scene: ui.Scene<Action>, mut s: Editor, x: f32, y: f32) {
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    scene.input_with(mut s, .Up { x, y }, screen, handle)
+}
+
+test "right-click targets the asset and clip under the pointer without firing left-click actions" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Demo\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        right_click(mut sh, mut scene, mut s, 63, 210)
+        assert s.popup is .Menu { target: .Asset { index: 0, shared: false }, .. }
+        assert s.rev == 1
+        click(mut scene, mut s, 117.0, 232.0)
+        assert s.popup is .Closed
+        assert s.rev == 2 && duration(s) == 120
+        right_click(mut sh, mut scene, mut s, 584, 730)
+        assert s.popup is .Menu { target: .Clip { index: 0 }, .. }
+        assert s.frame == 60
+        click(mut scene, mut s, 661.0, 797.0)
+        assert s.project.cut.clips.len() == 2
+        assert s.project.cut.clips[0].frames == 60
+        right_click(mut sh, mut scene, mut s, 990, 790)
+        assert s.popup is .Menu { target: .Lane, .. }
+        click(mut scene, mut s, 656.0, 571.0)
+        assert s.popup is .Closed && s.playback == .Paused
+    }
+}
+
+test "keyboard menu, escape and disabled rows leave the current revision untouched" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Project\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 63.0, 210.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } }, screen, handle)
+    assert s.popup is .Menu { target: .Asset { index: 0, .. }, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.popup is .Menu { focus: 1, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.popup is .Menu { focus: 4, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.rev == 1
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .F { n: 2 } }, screen, handle)
+    assert s.popup is .Confirm { task: .Rename, .. }
+    act(mut s, .Draft { value: "Renamed" })
+    act(mut s, .Confirm)
+    assert (s.project.assets[0].name ?? "") == "Renamed"
+    let saved = snapshot_document(s, doc)
+    let .Some(reopened) = project(saved) else { assert false; return }
+    assert (reopened.assets[0].name ?? "") == "Renamed"
+    act(mut s, .Add { index: 0 })
+    act(mut s, .Add { index: 0 })
+    open_menu(mut s, .Clip { index: 0 }, 0.0, 0.0, 120)
+    assert s.frame == 119 && s.selected == 0
+    open_menu(mut s, .Clip { index: 1 }, 0.0, 0.0, 119)
+    assert s.frame == 120 && s.selected == 1
+    act(mut s, .Choose { row: 2 })
+    assert s.rev == 4 && s.popup is .Menu { .. }
+    act(mut s, .Dismiss)
+    act(mut s, .Prompt { task: .Delete, target: .Asset { index: 0, shared: false } })
+    act(mut s, .Dismiss)
+    assert s.rev == 4 && duration(s) == 240
+    act(mut s, .Prompt { task: .Delete, target: .All })
+    act(mut s, .Confirm)
+    assert duration(s) == 0 && snapshot_document(s, doc).assets.is_empty()
+    assert !state(s).contains("Renamed")
+    act(mut s, .Undo)
+    assert duration(s) == 240 && state(s).contains("Renamed")
+    act(mut s, .Redo)
+    assert duration(s) == 0 && visible_assets(s).is_empty()
 }

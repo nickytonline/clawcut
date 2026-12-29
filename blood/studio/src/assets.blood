@@ -1,0 +1,83 @@
+namespace studio
+
+// The project format caps imported media at 500. Cards occupy the next
+// indices in the grid and stay in Cut so undo preserves linked placements.
+pub const CARD_BASE: u64 = 500
+
+pub fn title_at(s: Editor, index: u64) -> Option<clawcut.Card> {
+    if index < CARD_BASE { return .None }
+    let .Some(cards) = s.project.cut.cards else { return .None }
+    if index-CARD_BASE >= cards.len() { return .None }
+    .Some(cards[index-CARD_BASE].clone())
+}
+
+pub fn available(s: Editor, index: u64) -> bool {
+    if index >= CARD_BASE { return title_at(s, index).is_some() }
+    index < s.project.assets.len() && !s.removed.contains(index)
+}
+
+pub fn place(mut s: Editor, index: u64, frame: i64, lane: str) {
+    if !available(s, index) { return }
+    let .Some(e) = operation("place") else { return }
+    let audio = false
+    if title_at(s, index) is .Some(card) {
+        e.asset = .Some(card.id.clone())
+        e.title = .Some(card.clone())
+    } else {
+        let a = s.project.assets[index]
+        e.asset = .Some(a.id.clone())
+        audio = a.kind == "audio"
+    }
+    if frame >= 0 { e.at = .Some(frame) }
+    e.track = .Some(if lane.is_empty() { if audio { "voice" } else { "video" } } else { lane.clone() })
+    let error = apply(mut s, move e)
+    if !error.is_empty() { s.status = move error }
+}
+
+pub fn drop_asset(s: Editor, index: u64, w: f32, h: f32, e: ui.DragEvent) -> Option<Action> {
+    if e.kind == .Start { return .Some(.Pick { index }) }
+    if e.kind != .End || s.full || s.tab != .Assets { return .None }
+    let width = w-160.0-if s.right { std.num.min(360.0, w*0.27) } else { 0.0 }
+    let y = e.y - (h-212.0)
+    if e.x < 144.0 || e.x >= 144.0+width || y < 0.0 || y >= 200.0 { return .None }
+    let video: f32 = 82.0
+    let voice: f32 = 82.0
+    let music: f32 = 141.0
+    for c in s.project.cut.clips {
+        if c.track == "clipAudio" { video = 63.0; voice = 107.0; music = 151.0 }
+    }
+    if y >= video && y < voice { return .None }
+    let lane = if y < video { "video" } else if y < music { "voice" } else { "music" }
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let span = std.num.max(1, (plan.duration+s.zoom-1)/s.zoom)
+    let frame = (s.frame/span)*span + ((e.x-144.0)*span.to_f32()/width+0.5).to_i64()
+    if s.snap {
+        for at in plan.starts {
+            if frame >= at-3 && frame <= at+3 { frame = at; break }
+        }
+    }
+    .Some(.Drop { index, frame, lane })
+}
+
+test "title cards can be appended, edited across placements, removed and restored from the library" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Cards\",\"assets\":[],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, input: "Hello" }
+    act(mut s, .Edit { op: "card" })
+    assert available(s, CARD_BASE)
+    let target = Target.Asset { index: CARD_BASE, shared: false }
+    open_menu(mut s, target, 40.0, 200.0, 0)
+    choose(mut s, 0)
+    assert s.project.cut.clips.len() == 2 && duration(s) == 180
+    open_menu(mut s, target, 40.0, 200.0, 0)
+    choose(mut s, 1)
+    act(mut s, .Draft { value: "Welcome" })
+    act(mut s, .Confirm)
+    assert (s.project.cut.clips[0].card ?? "") == "Welcome" && (s.project.cut.clips[1].card ?? "") == "Welcome"
+    act(mut s, .Prompt { task: .Delete, target })
+    act(mut s, .Confirm)
+    assert !available(s, CARD_BASE) && s.project.cut.clips.is_empty()
+    act(mut s, .Undo)
+    assert available(s, CARD_BASE) && duration(s) == 180
+    assert project(snapshot_document(s, doc)).is_some()
+}

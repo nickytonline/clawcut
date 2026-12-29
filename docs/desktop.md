@@ -2,6 +2,49 @@
 
 Use the [setup instructions](../README.md#desktop-setup) in a normal user account. Setup uses [mise.toml](../mise.toml) for Node, Python and Go, installs [Pillow](../requirements.txt) in the checkout's virtual environment and installs locked npm dependencies including Electron. Use an x64 or arm64 toolchain matching the host. Native CI covers Windows x64, Ubuntu x64 and macOS arm64. Other combinations need their own native checks.
 
+## Blood editor preview
+
+The desktop build uses the Blood workspace for its shared editing engine. The renderer loads WebAssembly and the Python media worker loads the same engine as a native library. On Unix the desktop MCP adapter is built with Blood. Windows keeps the Go adapter for named pipes. The separate `studio.main` target opens a native Blood window without starting Electron.
+
+### Toolchain
+
+Install the matching Blood 0.0.25 compiler and standard library, then run `blood pkg fetch` from [blood](../blood). The [CI installer](../.github/actions/blood/action.yml) records release checksums and tool paths. For the Electron build, Clang needs a wasm32 target and the build needs `wasm-ld`. The build checks PATH and the Rust toolchain for the linker. On macOS with Homebrew, use these settings if the system Clang or linker lacks WebAssembly support.
+
+```sh
+brew install llvm lld
+export BLOOD_CC="$(brew --prefix llvm)/bin/clang"
+export BLOOD_WASM_LD="$(brew --prefix lld)/bin/wasm-ld"
+```
+
+### Run a disposable sample
+
+These commands target macOS arm64. They require FFmpeg, the project Python environment with Pillow and the Blood toolchain. Use a Python build with Tk for the Add file picker. The window requests Inter from the OS, so install Inter locally for matching metrics.
+
+```sh
+mkdir -p out
+cd blood
+blood pkg fetch
+blood --frozen test
+blood --frozen build clawcut --emit cdylib -o ../out/clawcut.dylib
+blood --frozen build studio.main -o ../out/clawcut-native
+cd ..
+demo="$(mktemp -d)/Flight analytics"
+.venv/bin/python -m tests.studio_project "$demo"
+.venv/bin/python -m backend.studio "$demo" --connect
+```
+
+Use a project folder containing `project.json` or the path to a saved project copy. To create an empty project, pass a new folder with `--new`. Repeat `--import FILE` to bring in local media. Save writes a new `project-<uuid>.json` beside the original. Export writes a version in `exports`. Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. The first embedded audio stream is available through Extract audio.
+
+An existing directory passed with `--global-assets DIR` enables the preview's separate shared library. Copy and move create new media files. Deletion removes the entry and leaves media on disk. Project edits support undo. Global library changes persist outside project history. Use a disposable library while testing.
+
+### Verify the native client
+
+Only use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Access lasts for this window and allows reading project text and applying timeline edits without a confirmation dialog. Start with `get_editor_state`, refresh the revision before each write and use `tools/list` for discovery. Media paths stay out of the response. This preview has a smaller tool set and a separate session from the [desktop MCP](editor-mcp.md). Keep session paths private.
+
+Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a graphical session. It opens a synthetic project, connects a real stdio client and verifies editing, stale revisions, history, seeking and preview generation. For local diagnostics, `--capture NEW_DIR` records screenshots of the window. Only capture disposable projects for publication.
+
+The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, audio monitoring, complete desktop shortcuts, packaging and host coverage still need work. The Python worker handles imports, thumbnails, frame preparation and FFmpeg export. Keep using the packaged editor for production projects.
+
 ## Ubuntu sandbox
 
 [Ubuntu 24.04 restricts user namespaces](https://documentation.ubuntu.com/release-notes/24.04/), which Chromium needs for sandboxing. If Electron reports that its sandbox helper is incorrectly configured, have an administrator allow user namespaces for the exact trusted executable paths. For a standard x64 checkout, review the following profile and run it from the checkout root. Use only a trusted directory you control. For an extracted app, use only the second profile and substitute its absolute executable path.

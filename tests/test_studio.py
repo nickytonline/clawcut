@@ -55,3 +55,56 @@ class TestStudio(unittest.TestCase):
         (self.project/"project.json").write_text(json.dumps(doc))
         with self.assertRaises(ValueError):
             studio.open_project(self.project)
+
+    def test_library_rename_move_and_delete_preserve_original_files(self):
+        from collections import deque
+        project = [studio.import_file(self.project, self.source, "Original")]
+        shared = []
+        def submit(op, name, global_source=True):
+            return studio.transfer(self.project, self.library, project, shared, deque(),
+                                   dict(op=op, shared=global_source, index=0, name=name))
+        item = submit("move", "Shared", False)
+        submit("rename", "Renamed")
+        self.assertEqual(list(studio.global_assets(self.library))[0]["name"], "Renamed")
+        copy = submit("move", "Renamed")
+        self.assertEqual(list(studio.global_assets(self.library)), [])
+        self.assertEqual(len(project), 2)
+        self.assertEqual(copy["name"], "Renamed")
+        self.assertTrue((self.library/item["path"]).is_file())
+        self.assertTrue((self.project/project[0]["path"]).is_file())
+        with self.assertRaises(OSError):
+            submit("delete", "")
+        with self.assertRaises(ValueError):
+            submit("delete", "", False)
+
+    def test_extract_audio_from_video(self):
+        from collections import deque
+        video = self.base/"demo.mp4"
+        studio.media.ff("-f", "lavfi", "-i", "color=black:s=160x90:r=30:d=1",
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1",
+                        "-c:v", "libx264", "-c:a", "aac", video)
+        assets = [studio.import_file(self.project, video, "Demo")]
+        audio = studio.transfer(self.project, None, assets, [], deque(),
+                                dict(op="extract", shared=False, index=0, name="Demo"))
+        self.assertEqual(len(assets), 2)
+        self.assertEqual(audio["kind"], "audio")
+        self.assertEqual(audio["frames"], assets[0]["frames"])
+        self.assertEqual(audio["extractedFrom"], dict(asset=assets[0]["id"], stream=0))
+        self.assertTrue((self.project/audio["path"]).is_file())
+
+    def test_file_picker_cancel_and_accepted_selection(self):
+        from collections import deque
+        from io import StringIO
+        from types import SimpleNamespace
+        assets, pending = [], deque()
+
+        def choose(name):
+            request = SimpleNamespace(returncode=0, stdout=StringIO(json.dumps(name)))
+            return studio.receive_import(request, self.project, assets, pending)
+
+        self.assertEqual(choose(""), b"cancel")
+        self.assertEqual(choose(str(self.base/"missing.jpg")), b"null")
+        self.assertFalse(assets)
+        selected = json.loads(choose(str(self.source)))
+        self.assertEqual(assets, [selected])
+        self.assertEqual(pending.pop(), (self.project, 0, selected))

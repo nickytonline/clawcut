@@ -14,7 +14,7 @@ in the editor, or connect your own agent over MCP.
 
 ## Desktop setup
 
-Install [mise](https://mise.jdx.dev/) and FFmpeg. Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
+Install [mise](https://mise.jdx.dev/), FFmpeg, [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [LLVM with WebAssembly support](docs/desktop.md#toolchain). Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
 
 | Platform | Prerequisites |
 | --- | --- |
@@ -28,7 +28,12 @@ Clone the repository and review [mise.toml](mise.toml) before trusting it.
 git clone https://github.com/nickytonline/clawcut.git
 cd clawcut
 mise trust
+cd blood
+blood pkg fetch
+cd ..
 ```
+
+To try the separate native window with a synthetic project, follow the [Blood editor preview](docs/desktop.md#blood-editor-preview).
 
 If Windows blocks scripts, review [setup.ps1](setup.ps1) and follow the [PowerShell execution policy guidance](docs/troubleshooting.md#powershell-blocks-setup).
 

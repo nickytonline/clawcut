@@ -59,15 +59,23 @@ pub fn hit(mut v: ui.View<Action>, title: str, move msg: Action) {
 
 pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: str,
     move msg: Action, width: f32 = 31.0, height: f32 = 31.0, caption: str = "",
-    bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0) {
+    bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0, enabled: bool = true) {
     let radius = if glyph == "PlayWhite" || glyph == "PauseWhite" { 20.0 } else { 6.0 }
     v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, bg, radius, edge) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
             if !glyph.is_empty() { icon(mut v, s, glyph, size) }
             if !caption.is_empty() { label(mut v, caption, 12.0) }
         }
-        hit(mut v, title, msg.clone())
+        if enabled { hit(mut v, title, msg.clone()) }
+        else {
+            let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(WHITE, 0.6)) })
+            v.rect("disabled", ui.Box { w: .Fill, h: .Fill, style: veil })
+        }
     }
+}
+
+pub fn tool_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: str, move msg: Action, enabled: bool) {
+    button(mut v, s, key, title, glyph, move msg, 31.0, 31.0, "", TRANSPARENT, TRANSPARENT, 17.0, enabled)
 }
 
 pub fn field(mut v: ui.View<Action>, key: str, placeholder: str, input: str, width: f32, search: bool) {
@@ -105,8 +113,8 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         v.rect("space", ui.Box { w: .Fill, h: fixed(1.0) })
         let mcp = if s.connected { "MCP · Local" } else { "MCP · Off" }
         button(mut v, s, "mcp", "Local MCP settings", "", .Panel { panel: .Connection }, 87.0, 23.0, mcp, TOOLBAR, LINE)
-        button(mut v, s, "undo", "Undo", "Undo2", .Undo)
-        button(mut v, s, "redo", "Redo", "Redo2", .Redo)
+        tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
+        tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
         divider(mut v, "sep2", 21.0)
         button(mut v, s, "keys", "Keyboard shortcuts", "Keyboard", .Panel { panel: .Shortcuts })
         button(mut v, s, "history", "Edit history", "History", .Panel { panel: .History })
@@ -158,18 +166,20 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
 }
 
 pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
+    v.stack("workspace", ui.Box { h: .Fill }) { mut v =>
+        editor(s, mut v)
+        popup(s, mut v)
+    }
+}
+
+priv fn editor(s: Editor, mut v: ui.View<Action>) {
     let width = std.num.max(1000.0, v.width())
     let height = std.num.max(680.0, v.height())
     let right = if s.right && !s.full { std.num.min(360.0, width*0.27) } else { 0.0 }
     let left: f32 = if s.left && !s.full { 272.0 } else { 0.0 }
     let bottom: f32 = if s.full { 0.0 } else { 298.0 }
     v.col("editor", ui.Box { h: .Fill, style: paint(mut v, WHITE) }) { mut v =>
-        v.key(.Space, ui.Mods {}, .Toggle)
-        v.key(.Left, ui.Mods {}, .Step { frames: -1 })
-        v.key(.Right, ui.Mods {}, .Step { frames: 1 })
-        v.key(.Home, ui.Mods {}, .Seek { frame: 0 })
-        v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
-        v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
+        if s.popup is .Closed { shortcuts(mut v) }
         toolbar(mut v, s)
         v.row("workspace", ui.Box { h: .Fill }) { mut v =>
             v.col("desk", ui.Box { w: fixed(width-right), h: .Fill }) { mut v =>
