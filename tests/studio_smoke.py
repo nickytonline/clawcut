@@ -5,10 +5,12 @@ from hashlib import sha256
 import os
 from pathlib import Path
 from uuid import UUID
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 from .studio_project import sample
 
@@ -33,6 +35,30 @@ def wait_frame(session, key):
             return
         time.sleep(.025)
     raise TimeoutError(key)
+
+
+def cached_speech(root, config):
+    # One unused take, with the original Electron speech schema and no hash
+    # table. Restoring it must not require Whisper or expose its words.
+    audio = root/"media"/"take.wav"
+    with wave.open(str(audio), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(32000))
+    manifest = root/"project.json"
+    project = json.loads(manifest.read_bytes())
+    project["assets"].append(dict(id="take", path="media/take.wav", name="Take", kind="audio",
+                                  audio=True, frames=30, width=0, height=0, peaks=[]))
+    manifest.write_text(json.dumps(project))
+    key = "whisper-base-a0-v1:3600:30:"+sha256(audio.read_bytes()).hexdigest()
+    db = sqlite3.connect(config/"clawcut.sqlite")
+    try:
+        db.execute("CREATE TABLE speech (source TEXT NOT NULL, first_frame INTEGER NOT NULL, "
+                   "words TEXT NOT NULL, PRIMARY KEY(source, first_frame)) WITHOUT ROWID")
+        db.execute("INSERT INTO speech VALUES (?, 0, ?)",
+                   (key, json.dumps([dict(start=20, end=300, text="Private test phrase")])))
+        db.commit()
+    finally:
+        db.close()
 
 
 def check(client, session, command, root):
@@ -69,6 +95,15 @@ def check(client, session, command, root):
     assert UUID(revision).version == 4 and before["duration"] == 360
     assert "path" not in before["assets"][0] and before["direct"] and not before["unsaved"]
     wait_frame(session, "1-0")
+    if (Path("out")/"model.js").is_file():
+        for _ in range(100):
+            current = read()
+            assert current["revision"] == revision and not current["unsaved"]
+            assert "Private test phrase" not in json.dumps(current)
+            if current["transcript"]["status"] == "complete":
+                break
+            time.sleep(.05)
+        assert current["transcript"]["ready"] == 1 and not current["transcript"]["shared"]
     new = root.parent/"another"
     assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
     empty = read()
@@ -130,7 +165,7 @@ def check(client, session, command, root):
     resources = call(client, "resources/list")["resources"]
     uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
     coverage = call(client, "resources/read", uri=uri)["contents"][0]["text"]
-    assert not json.loads(coverage)["shared"] and "phrases" not in coverage
+    assert not json.loads(coverage)["shared"] and "phrases" not in coverage and "Private test phrase" not in coverage
     if (Path("out")/"model.js").is_file():
         entries = call(client, "skills/list")["skills"]
         assert entries, resources
@@ -191,9 +226,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)/"demo"
         sample(root)
-        original = (root/"project.json").read_bytes()
         config = root.parent/"config"
         config.mkdir()
+        cached_speech(root, config)
+        original = (root/"project.json").read_bytes()
         library = root.parent/"Shared"
         library.mkdir()
         (config/"settings.json").write_text(json.dumps({"globalAssetsDirectory": str(library.resolve())}))

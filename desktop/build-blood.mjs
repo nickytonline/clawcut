@@ -58,5 +58,7 @@ execFileSync(
   options,
 );
 
-const preview = process.platform === "win32" ? "clawcut-preview.exe" : "clawcut-preview";
-execFileSync("blood", ["build", "preview.main", "-o", path.join(out, preview)], options);
+for (const worker of ["preview", "transcripts"]) {
+  const binary = `clawcut-${worker}${process.platform === "win32" ? ".exe" : ""}`;
+  execFileSync("blood", ["build", `${worker}.main`, "-o", path.join(out, binary)], options);
+}

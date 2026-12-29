@@ -11,6 +11,7 @@ import {
 } from "./transcript-access.mjs";
 import { startTranscription, transcriptionMachine } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
+import { studioTranscriptStore } from "./studio-transcripts.mjs";
 import { readSpeech, exportSpeech, progress, locateSpeech } from "./transcript-view.mjs";
 import { compile, transcriptSearch } from "../out/model.js";
 const asset = { id: "a", frames: 120, audio: true, path: "media/a.wav", kind: "audio" };
@@ -65,9 +66,9 @@ it("keeps old local grants without granting speech to new providers", () => {
   });
 });
 
-async function fixture(t) {
+async function fixture(t, open = transcriptStore) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "speech-"));
-  const store = transcriptStore(home);
+  const store = open(home);
   const file = path.join(home, "audio");
   await fs.writeFile(file, "synthetic");
   const engine = { version: "test", transcribe: vi.fn(async () => words) };
@@ -87,18 +88,24 @@ async function fixture(t) {
   await wait(actor, "queued");
   return { actor, engine, store, tick, file };
 }
-it("restores committed SQLite chunks after edits and reuses identical content", async (t) => {
-  const { actor, engine, tick } = await fixture(t);
-  tick();
-  await wait(actor, "complete");
-  actor.send({ ...sync, revision: "b", project: { assets: [], clips: [] } });
-  expect(actor.getSnapshot().value).toBe("idle");
-  actor.send({ ...sync, revision: "c" });
-  tick();
-  const { context } = await wait(actor, "complete");
-  expect(engine.transcribe).toHaveBeenCalledOnce();
-  expect(context.cache.get("a").chunks.get(0)).toEqual(words);
-});
+it.each([
+  ["Electron", transcriptStore],
+  ["Blood", studioTranscriptStore],
+])(
+  "restores committed %s SQLite chunks after edits and reuses identical content",
+  async (_, open) => {
+    const { actor, engine, tick } = await fixture({ onTestFinished }, open);
+    tick();
+    await wait(actor, "complete");
+    actor.send({ ...sync, revision: "b", project: { assets: [], clips: [] } });
+    expect(actor.getSnapshot().value).toBe("idle");
+    actor.send({ ...sync, revision: "c" });
+    tick();
+    const { context } = await wait(actor, "complete");
+    expect(engine.transcribe).toHaveBeenCalledOnce();
+    expect(context.cache.get("a").chunks.get(0)).toEqual(words);
+  },
+);
 it("restores every saved recording without idle time but still waits before Whisper", async (t) => {
   const { actor, engine, store, tick } = await fixture(t);
   tick();

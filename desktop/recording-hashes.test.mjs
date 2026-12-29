@@ -6,6 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { contentKey, fingerprint } from "./transcript-engine.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
+import { studioTranscriptStore } from "./studio-transcripts.mjs";
 import { startTranscription } from "./transcription.mjs";
 
 vi.mock("node:fs", async (original) => {
@@ -35,8 +36,8 @@ async function precise(target) {
     await fs.utimes(target, atime, mtime);
   }
 }
-function open() {
-  const store = transcriptStore(home);
+function open(factory = transcriptStore) {
+  const store = factory(home);
   stores.push(store);
   return store;
 }
@@ -120,6 +121,18 @@ reuses("restores saved words after a restart without reading the recording again
   const store = open();
   await store.put(await remembered(store), 0, words);
   expect(await restore()).toEqual({ status: "complete", text: ["First"] });
+  expect(createReadStream).not.toHaveBeenCalled();
+});
+
+reuses("reuses a recording across Blood and Electron without rereading it", async () => {
+  const native = open(studioTranscriptStore);
+  await native.put(await remembered(native), 0, words);
+  await native.close();
+  expect(await restore()).toEqual({ status: "complete", text: ["First"] });
+  expect(await restore(open(studioTranscriptStore))).toEqual({
+    status: "complete",
+    text: ["First"],
+  });
   expect(createReadStream).not.toHaveBeenCalled();
 });
 
