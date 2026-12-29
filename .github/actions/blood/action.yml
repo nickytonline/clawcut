@@ -29,7 +29,28 @@ runs:
           throw 'Blood checksum mismatch'
         }
         Expand-Archive -Path $archive -DestinationPath $dest
-        Add-Content -Path $env:GITHUB_PATH -Value $dest
+        $compiler = Get-ChildItem $dest -Recurse -File -Filter blood.exe | Select-Object -First 1
+        if (!$compiler) { throw 'Blood binary missing from archive' }
+        Add-Content -Path $env:GITHUB_PATH -Value $compiler.Directory.FullName
+        Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_PKG_CACHE=$env:RUNNER_TEMP\blood-packages"
+    - if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Development smoke tests replace HOME with a disposable profile.
+        echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-packages" >> "$GITHUB_ENV"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          if ! clang --print-targets | grep -q wasm32; then
+            if [[ ! -x "$(brew --prefix llvm)/bin/clang" ]]; then brew install llvm; fi
+            echo "BLOOD_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          fi
+          if [[ ! -x "$(brew --prefix lld)/bin/wasm-ld" ]]; then brew install lld; fi
+          linker="$(brew --prefix lld)/bin/wasm-ld"
+        else
+          linker="$(rustc --print target-libdir)/../bin/gcc-ld/wasm-ld"
+        fi
+        test -x "$linker"
+        echo "BLOOD_WASM_LD=$linker" >> "$GITHUB_ENV"
     - shell: bash
       working-directory: blood
       run: |
