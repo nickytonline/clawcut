@@ -1,0 +1,126 @@
+namespace studio
+
+pub fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(text)
+    std.sys.Fs.write_atomic(path, buf.view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn take(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let value = std.sys.Fs.read_text(path) ?? return .None
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(move value)
+}
+
+@derive(std.Json)
+priv struct Job {
+    op: str
+    rev: i64
+    frame: i64
+    cut: clawcut.Cut
+    plan: clawcut.Timeline
+}
+
+priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std.sys.Fs } {
+    let job = Job { op: op.clone(), rev: s.rev, frame, cut: s.project.cut.clone(),
+        plan: clawcut.compile(s.project.cut.clips, s.project.assets) }
+    write("$session/$op.json", std.json.encode(job))
+}
+
+priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
+    sh.window(ui.app.MAIN, "Clawcut", 1180.0, 748.0)
+}
+
+priv fn update(mut s: Editor, move msg: Action, mut _cmds: ui.Cmds<Action>) {
+    act(mut s, move msg)
+}
+
+priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
+    let project = std.json.decode<Project>(info) ?? return 3
+    if !clawcut.validate(project.cut, project.assets).is_empty() { return 4 }
+    let s = Editor { project: move project }
+    let r = ui.app.Runner.open<ui.app.Main, Action>()
+    defer r.close()
+    r.set_idle_wait_ms(16)
+    shell(s, mut r.sh)
+    r.reconcile_windows()
+    if !r.is_open(ui.app.MAIN) { return 5 }
+    let last = ""
+    let requested = ""
+    let shown = ""
+    let tick = std.time.Timer.start()
+    let record = std.time.Timer.start()
+    let storage = Storage.Idle
+    while r.next(mut s, shell, draw, update) {
+        if mcp { poll(mut s, session) }
+        if s.storage != storage {
+            storage = s.storage
+            let op = if storage == .Saving { "save" } else { "export" }
+            s.status = if storage == .Saving { "Saving a copy…" } else { "Exporting…" }
+            if !submit(s, session, op, s.frame) {
+                s.status = "Worker unavailable"
+                storage = .Idle
+                s.storage = .Idle
+            }
+        }
+        if storage != .Idle {
+            if move take("$session/result") is .Some(status) {
+                s.status = move status
+                storage = .Idle
+                s.storage = .Idle
+            }
+        }
+        let key = "${s.rev}-${s.frame}"
+        if key != shown {
+            let file = "$session/$key.rgba"
+            if std.sys.Fs.exists(file) ?? false {
+                let pixels = std.sys.Fs.read(file) ?? []
+                if pixels.len() == 640*360*4 {
+                    let image = s.image
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        image = w.replace_image(image, pixels.view_of(), 640, 360)
+                    }
+                    s.image = image
+                    shown = key.clone()
+                    tick = std.time.Timer.start()
+                }
+            } else if key != requested {
+                requested = key.clone()
+                let _ = submit(s, session, "frame", s.frame)
+            }
+        } else if s.playback == .Playing && tick.elapsed_ms() >= 32 {
+            let next = s.frame + 1
+            if next >= duration(s) { s.playback = .Paused }
+            else { seek(mut s, next) }
+        }
+        if move take("$session/error") is .Some(error) {
+            s.status = move error
+            s.playback = .Paused
+        }
+        let view = "$key/$shown/${s.status}/${s.activity}/${s.selected}/${s.input}/${s.playback == .Playing}"
+        if view != last {
+            r.invalidate_all()
+            last = move view
+        }
+        if !capture.is_empty() && record.elapsed_ms() >= 90 {
+            let path = "$capture/${std.sys.Clock.now()}.png"
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
+            record = std.time.Timer.start()
+        }
+        if std.sys.Fs.exists("$session/quit") ?? false { break }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.contains("--mcp") { return serve(args[args.len()-1]) }
+        let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""
+        if session.is_empty() { std.sys.Stdio.eprintln("Launch with python -m backend.studio"); return 1 }
+        run(session, std.sys.Env.var("CLAWCUT_CAPTURE") ?? "", args.contains("--connect"))
+    }
+}

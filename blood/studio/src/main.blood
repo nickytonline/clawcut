@@ -1,0 +1,185 @@
+namespace studio
+
+@derive(std.Json)
+pub struct Project {
+    name: str
+    assets: Vec<clawcut.Source>
+    cut: clawcut.Cut
+    defaults: std.json.Value
+}
+
+@derive(Copy, Eq)
+pub enum Playback { Paused, Playing }
+
+@derive(Copy, Eq)
+pub enum Storage { Idle, Saving, Exporting }
+
+pub enum Action {
+    Step { frames: i64 }
+    Seek { frame: i64 }
+    Select { index: u64 }
+    Add { index: u64 }
+    Input { value: str }
+    Edit { op: str }
+    Toggle
+    Undo
+    Redo
+    Save
+    Export
+}
+
+pub struct Editor {
+    project: Project
+    past: Vec<clawcut.Cut> = []
+    future: Vec<clawcut.Cut> = []
+    rev: i64 = 1
+    frame: i64 = 0
+    selected: u64 = 0
+    playback: Playback = .Paused
+    storage: Storage = .Idle
+    input: str = ""
+    status: str = "Project opened"
+    activity: str = "Waiting for a client"
+    image: ui.ImageId = ui.ImageId.none()
+}
+
+pub fn duration(s: Editor) -> i64 { clawcut.plan(s.project.cut.clips, s.project.assets).duration }
+
+pub fn seek(mut s: Editor, frame: i64) {
+    let cut = s.project.cut
+    let plan = clawcut.plan(cut.clips, s.project.assets)
+    s.frame = std.num.clamp(frame, 0, std.num.max(0, plan.duration - 1))
+    for i in 0..cut.clips.len() {
+        let c = cut.clips[i]
+        if c.track == "video" && plan.starts[i] <= s.frame && s.frame < plan.starts[i]+c.frames {
+            s.selected = i
+            return
+        }
+    }
+    s.selected = 0
+}
+
+priv fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
+    s.project.cut = move next
+    s.rev += 1
+    s.status = message.clone()
+    s.playback = .Paused
+    let at = s.frame
+    seek(mut s, at)
+}
+
+pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
+    // A project reopened from a saved copy may already contain IDs minted
+    // by a previous session. Allocate only against the current snapshot.
+    let used = clawcut.ids(s.project.cut, s.project.assets)
+    let salt = s.rev
+    while used.contains("native-$salt-a") || used.contains("native-$salt-b") { salt += 1 }
+    e.fresh = .Some("native-$salt-a")
+    e.second = .Some("native-$salt-b")
+    let next = s.project.cut.clone()
+    let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, .None)
+    if !error.is_empty() { return error }
+    if next.clips.len() > 500 || next.notes.len() > 500 || next.markers.len() > 5000 { return "Project limit reached" }
+    let errors = clawcut.validate(next, s.project.assets)
+    if !errors.is_empty() { return errors[0].clone() }
+    s.past.push(s.project.cut.clone())
+    if s.past.len() > 100 { let _ = s.past.remove(0) ?? return "Cannot trim history" }
+    s.future.clear()
+    changed(mut s, move next, "Edited • ${e.op}")
+    ""
+}
+
+pub fn operation(op: str) -> Option<clawcut.Edit> {
+    let e = std.json.decode<clawcut.Edit>("{\"op\":${std.json.encode(op)}}") ?? return .None
+    .Some(move e)
+}
+
+priv fn operate(mut s: Editor, op: str, index: u64) -> str {
+    let .Some(e) = operation(op) else { return "Invalid edit" }
+    if op == "place" {
+        let a = s.project.assets[index]
+        e.asset = .Some(a.id.clone())
+        e.track = .Some(if a.kind == "audio" { "voice" } else { "video" })
+    } else if op == "card" || op == "comment" || op == "beat" {
+        if s.input.trim().is_empty() || s.input.len() > 160 { return "Enter up to 160 bytes of text" }
+        e.text = .Some(s.input.trim().clone())
+        e.at = .Some(s.frame)
+        e.frames = .Some(90)
+    } else if op == "portrait" {
+        e.portrait = .Some(!s.project.cut.portrait)
+    } else {
+        if s.selected >= s.project.cut.clips.len() { return "Choose a clip" }
+        let clip = s.project.cut.clips[s.selected]
+        e.id = .Some(clip.id.clone())
+        e.at = .Some(s.frame)
+        e.muted = .Some(!clip.muted)
+        e.fade = .Some(!(clip.fade.as_bool() ?? true))
+        e.layout = .Some(match clip.layout { "fit" => "fill", "fill" => "inset", _ => "fit" })
+        if op == "trim" {
+            if clip.frames <= 1 { return "Keep at least one frame" }
+            e.offset = .Some(clip.offset)
+            e.frames = .Some(clip.frames - 1)
+        }
+    }
+    apply(mut s, move e)
+}
+
+pub fn act(mut s: Editor, move msg: Action) {
+    match move msg {
+        .Toggle => {
+            s.playback = if s.playback == .Paused && duration(s) > 0 { .Playing } else { .Paused }
+        }
+        .Input { value } => s.input = move value
+        .Seek { frame } => { s.playback = .Paused; seek(mut s, frame) }
+        .Step { frames } => { s.playback = .Paused; let at = s.frame + frames; seek(mut s, at) }
+        .Select { index } => {
+            if index >= s.project.cut.clips.len() { return }
+            s.playback = .Paused
+            s.frame = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
+            s.selected = index
+        }
+        .Undo => {
+            let cut = s.past.pop() ?? return
+            s.future.push(s.project.cut.clone())
+            changed(mut s, move cut, "Undid edit")
+        }
+        .Redo => {
+            let cut = s.future.pop() ?? return
+            s.past.push(s.project.cut.clone())
+            changed(mut s, move cut, "Redid edit")
+        }
+        .Edit { op } => {
+            let error = operate(mut s, op, 0)
+            if !error.is_empty() { s.status = move error }
+            else if op == "card" || op == "comment" || op == "beat" { s.input = "" }
+        }
+        .Add { index } => {
+            if index >= s.project.assets.len() { return }
+            let error = operate(mut s, "place", index)
+            if !error.is_empty() { s.status = move error }
+        }
+        .Save => { if s.storage == .Idle { s.storage = .Saving } }
+        .Export => { if s.storage == .Idle { s.storage = .Exporting } }
+    }
+}
+
+test "native workflow rejects invalid cuts and restores history without reusing ids" {
+    let clip = clawcut.Clip { id: "native-1-a", card: .Some("Test"), frames: 90, fade: .Bool { value: false } }
+    let cut = clawcut.Cut { clips: [move clip], notes: [], markers: [], cards: .None, portrait: false }
+    let s = Editor { project: Project { name: "Test", assets: [], cut: move cut, defaults: .Null } }
+    act(mut s, .Edit { op: "split" })
+    assert s.rev == 1 && s.past.is_empty()
+    act(mut s, .Seek { frame: 42 })
+    act(mut s, .Edit { op: "split" })
+    assert s.rev == 2 && s.project.cut.clips.len() == 2 && duration(s) == 90
+    act(mut s, .Undo)
+    assert s.rev == 3 && s.project.cut.clips.len() == 1
+    act(mut s, .Redo)
+    assert s.rev == 4 && s.project.cut.clips[1].frames == 48
+    act(mut s, .Undo)
+    act(mut s, .Edit { op: "trim" })
+    assert s.future.is_empty() && duration(s) == 89
+    act(mut s, .Export)
+    act(mut s, .Save)
+    assert s.storage == .Exporting
+}

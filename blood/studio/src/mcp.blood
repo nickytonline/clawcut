@@ -1,0 +1,169 @@
+namespace studio
+
+// This surface is explicitly enabled per window. Only the editor can commit
+// an edit. A stdio client cannot name a media path, save or export a project.
+@derive(std.Json)
+priv struct Snapshot {
+    revision: i64
+    frame: i64
+    @std.Json(flatten)
+    data: clawcut.Snapshot
+}
+
+pub fn state(s: Editor) -> str {
+    std.json.encode(Snapshot { revision: s.rev, frame: s.frame, data: clawcut.snapshot(s.project.cut, s.project.assets) })
+}
+
+@derive(std.Json)
+pub struct Params {
+    revision: Option<i64>
+    text: Option<str>
+    frame: Option<i64>
+    frames: Option<i64>
+    clip: Option<str>
+}
+
+@derive(std.Json)
+pub struct Call {
+    name: str
+    arguments: Option<Params>
+}
+
+@derive(std.Json)
+priv struct Reply { text: str, error: bool }
+
+priv fn result(text: str, error: bool = false) -> Reply { Reply { text: text.clone(), error } }
+
+priv fn perform(mut s: Editor, call: Call) -> Reply {
+    let name = call.name
+    if name == "get_editor_state" {
+        s.activity = "Read timeline   /   r${s.rev}"
+        return result(state(s))
+    }
+    let .Some(args) = call.arguments else { return result("Missing arguments", true) }
+    if (args.revision ?? -1) != s.rev { return result("Stale revision. Call get_editor_state.", true) }
+    let at = args.frame ?? -1
+    if name == "seek" || name == "split_clip" || name == "add_note" {
+        if at < 0 || at >= duration(s) || at > 648000 { return result("Frame outside timeline", true) }
+    }
+    if name == "seek" {
+        act(mut s, .Seek { frame: at })
+        s.activity = "Seek   /   ${timecode(at)}"
+        return result("Playhead at frame $at")
+    }
+    if name == "undo" || name == "redo" {
+        let before = s.rev
+        if name == "undo" { act(mut s, .Undo) } else { act(mut s, .Redo) }
+        if s.rev == before { return result("No more history", true) }
+    } else {
+        let op = match name {
+            "add_title_card" => "card", "split_clip" => "split", "add_note" => "comment",
+            _ => return result("Unknown tool", true),
+        }
+        let .Some(e) = operation(op) else { return result("Invalid edit", true) }
+        if op == "split" {
+            e.id = args.clip.clone()
+            e.at = .Some(at)
+        } else {
+            let text = (args.text ?? "").trim()
+            if text.is_empty() || text.len() > 160 { return result("Enter up to 160 bytes", true) }
+            e.text = .Some(text.clone())
+            if op == "card" {
+                let frames = args.frames ?? 90
+                if frames < 1 || frames > 300 { return result("Title must be 1 to 300 frames", true) }
+                e.frames = .Some(frames)
+                e.position = .Some("start")
+            } else { e.at = .Some(at) }
+        }
+        let error = apply(mut s, move e)
+        if !error.is_empty() { return result(error, true) }
+        if op == "card" { seek(mut s, std.num.min(15, (args.frames ?? 90) - 1)) }
+        else { seek(mut s, at) }
+    }
+    s.activity = "$name   /   r${s.rev}"
+    s.status = "MCP   /   $name"
+    result("Applied $name. Revision ${s.rev}, ${s.project.cut.clips.len()} clips, ${duration(s)} frames.")
+}
+
+pub fn poll(mut s: Editor, dir: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? return
+    for entry in entries {
+        let file = entry.name
+        if !file.starts_with("request-") || file.len() != 44 { continue }
+        let .Some(raw) = take("$dir/$file") else { continue }
+        let call = std.json.decode<Call>(raw) ?? continue
+        let response = perform(mut s, call)
+        let _ = write("$dir/answer-$file", std.json.encode(response))
+    }
+}
+
+priv fn forward(dir: str, call: Call) -> Reply needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let uid = std.Uuid.v4() ?? return result("Session unavailable", true)
+    let file = "request-${uid.text()}"
+    if !write("$dir/$file", std.json.encode(call)) { return result("Editor disconnected", true) }
+    for _ in 0..400 {
+        if move take("$dir/answer-$file") is .Some(text) {
+            return std.json.decode<Reply>(text) ?? result("Invalid editor response", true)
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let _ = take("$dir/$file")
+    result("Editor did not reply. Refresh state before retrying.", true)
+}
+
+priv fn catalog() -> str {
+    let rev = "\"revision\":{\"type\":\"integer\",\"description\":\"Current revision from get_editor_state\"}"
+    let at = "\"frame\":{\"type\":\"integer\",\"minimum\":0}"
+    let text = "\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":160}"
+    let tools = "{\"tools\":["
+    tools.push(tool("get_editor_state", "Read the active timeline and current revision before editing.", "", ""))
+    tools.push(tool("add_title_card", "Insert an opening title at the start of the timeline. Reversible.", "$rev,$text,\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":300}", "\"revision\",\"text\",\"frames\""))
+    tools.push(tool("split_clip", "Split a clip at an absolute timeline frame.", "$rev,$at,\"clip\":{\"type\":\"string\"}", "\"revision\",\"frame\",\"clip\""))
+    tools.push(tool("add_note", "Leave feedback at a timeline frame.", "$rev,$at,$text", "\"revision\",\"frame\",\"text\""))
+    tools.push(tool("seek", "Show the given frame in the viewer.", "$rev,$at", "\"revision\",\"frame\""))
+    tools.push(tool("undo", "Undo the most recent edit.", rev, "\"revision\""))
+    tools.push(tool("redo", "Restore the most recently undone edit.", rev, "\"revision\""))
+    tools.push("]}")
+    tools
+}
+
+priv fn tool(name: str, description: str, fields: str, required: str) -> str {
+    let comma = if name == "get_editor_state" { "" } else { "," }
+    "$comma{\"name\":\"$name\",\"description\":\"$description\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required],\"additionalProperties\":false}}"
+}
+
+@derive(std.Json)
+priv struct Request { method: str, id: Option<std.json.Value>, params: Option<std.json.Value> }
+
+priv fn respond(session: str, message: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let request = std.json.decode<Request>(message) ?? return "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
+    let .Some(id) = request.id else { return "" }
+    let prefix = "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},"
+    let body = match request.method {
+        "initialize" => "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"clawcut-native\",\"version\":\"0.1.0\"}}",
+        "ping" => "{}",
+        "tools/list" => catalog(),
+        "tools/call" => {
+            let call = std.json.decode<Call>(std.json.encode(request.params)) ?? return "$prefix\"error\":{\"code\":-32602,\"message\":\"Invalid tool parameters\"}}"
+            let reply = forward(session, call)
+            "{\"isError\":${reply.error},\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(reply.text)}}]}"
+        },
+        _ => return "$prefix\"error\":{\"code\":-32601,\"message\":\"Unknown method\"}}",
+    }
+    "$prefix\"result\":$body}"
+}
+
+pub fn serve(session: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    if !(std.sys.Fs.exists("$session/input.json") ?? false) { return 1 }
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 65536 })
+    loop {
+        let line = reader.next_line() ?? return 2
+        let .Some(msg) = line else { return 0 }
+        let response = respond(session, msg)
+        if response.is_empty() { continue }
+        let out = std.bytes.Bytes.new()
+        out.push_str(response)
+        out.push_str("\n")
+        std.sys.Stdio.write_out(out.view_of()) catch { std.sys.IoError { .. } => return 3 }
+    }
+}

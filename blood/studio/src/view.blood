@@ -1,0 +1,158 @@
+namespace studio
+
+priv fn ink(hex: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(hex, 1.0)) }
+priv fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt } }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn timecode(f: i64) -> str { "${two(f/1800)}:${two(f/30%60)}:${two(f%30)}" }
+
+priv fn label(mut v: ui.View<Action>, text: str, size: f32 = 14.0, color: u32 = 0xdce1ee) {
+    v.label_styled(text, v.style(ui.Style { color: ink(color), font: ui.Font { size_pt: size, tabular_digits: true } }))
+}
+
+priv fn heading(mut v: ui.View<Action>, text: str) { label(mut v, text, 11.0, 0x97a7c2) }
+
+priv fn control(mut v: ui.View<Action>, key: str, label: str, move action: Action,
+    bg: u32 = 0x282e40, width: ui.Sizing = .Hug, height: f32 = 32.0) {
+    let style = v.style(ui.Style {
+        bg: ink(bg), hover_bg: ink(0x495877), pressed_bg: ink(0x6b7392),
+        radius: 6.0, color: ink(0xffffff), font: ui.Font { size_pt: 13.0 },
+        pad: ui.Insets.xy(10.0, 4.0), clip_children: true
+    })
+    v.button_box(key, label, width, fixed(height), style, move action)
+}
+
+priv fn name(p: Project, clip: clawcut.Clip) -> str {
+    if clip.card is .Some(title) { return title.clone() }
+    for asset in p.assets {
+        if asset.id == (clip.asset ?? "") { return asset.name.clone() ?? asset.id.clone() }
+    }
+    "Clip"
+}
+
+priv fn edit_button(mut v: ui.View<Action>, op: str, text: str) {
+    control(mut v, op, text, .Edit { op: op.clone() })
+}
+
+priv fn inspector(mut v: ui.View<Action>, s: Editor) {
+    heading(mut v, "INSPECTOR")
+    if s.selected < s.project.cut.clips.len() {
+        let clip = s.project.cut.clips[s.selected]
+        label(mut v, name(s.project, clip), 16.0)
+        label(mut v, "${clip.frames} frames   /   ${clip.layout}", 13.0, 0xa6b6d3)
+        v.row("edit", ui.Box { gap: 6.0 }) { mut v =>
+            edit_button(mut v, "split", "Split")
+            edit_button(mut v, "trim", "Trim 1f")
+            edit_button(mut v, "remove", "Remove")
+        }
+        v.row("fx", ui.Box { gap: 6.0 }) { mut v =>
+            edit_button(mut v, "layout", "Layout")
+            edit_button(mut v, "fade", "Fade")
+            edit_button(mut v, "mute", if clip.muted { "Unmute" } else { "Mute" })
+        }
+    }
+    heading(mut v, "ANNOTATE")
+    v.field("entry", "Title or note", s.input, ui.FieldSpec {}) { move value => Action.Input { value: move value } }
+    v.row("add", ui.Box { gap: 6.0 }) { mut v =>
+        edit_button(mut v, "card", "Title")
+        edit_button(mut v, "comment", "Note")
+        edit_button(mut v, "beat", "Beat")
+    }
+    heading(mut v, "MCP   /   LOCAL")
+    label(mut v, s.activity, 13.0, 0x69e2bf)
+    for note in s.project.cut.notes {
+        control(mut v, "note-${note.id}", "${timecode(note.at)}   ${note.text}", .Seek { frame: note.at }, 0x36304d, .Fill)
+    }
+    for m in s.project.cut.markers {
+        control(mut v, "beat-${m.id}", "${timecode(m.at)}   ${m.text}", .Seek { frame: m.at }, 0x453545, .Fill)
+    }
+}
+
+priv fn timeline(mut v: ui.View<Action>, s: Editor) {
+    let clips = s.project.cut.clips
+    let plan = clawcut.plan(clips, s.project.assets)
+    let span = std.num.max(plan.duration, 1)
+    let x = 975.0 * s.frame.to_f32() / span.to_f32()
+    v.row("progress", ui.Box { pad: ui.Insets.xy(96.0, 0.0) }) { mut v =>
+        v.rect("elapsed", ui.Box { w: fixed(x), h: fixed(3.0), style: v.style(ui.Style { bg: ink(0xef586c) }) })
+        v.rect("needle", ui.Box { w: fixed(7.0), h: fixed(7.0), style: v.style(ui.Style { bg: ink(0xff7d8c) }) })
+        v.rect("left", ui.Box { w: fixed(975.0-x), h: fixed(3.0), style: v.style(ui.Style { bg: ink(0x333949) }) })
+    }
+    let lanes: Vec<str> = ["video", "clipAudio", "voice", "music"]
+    let titles: Vec<str> = ["Video", "Clip audio", "Voice", "Music"]
+    for lane in 0..lanes.len() {
+        v.row_ix(lane, ui.Box { h: fixed(32.0), align: .Center, gap: 0.0 }) { mut v =>
+            v.col("lane", ui.Box { w: fixed(96.0) }) { mut v => label(mut v, titles[lane], 13.0, 0xb0bdd2) }
+            let last = 0i64
+            for i in 0..clips.len() {
+                let c = clips[i]
+                if c.track != lanes[lane] { continue }
+                let gap = plan.starts[i] - last
+                if gap > 0 { v.rect("gap-$i", ui.Box { w: fixed(975.0*gap.to_f32()/span.to_f32()) }) }
+                let w = std.num.max(3.0, 975.0*c.frames.to_f32()/span.to_f32())
+                let color = if i == s.selected { 0xb63855u32 } else if lane == 0 { 0x3d4b82u32 } else { 0x196659u32 }
+                control(mut v, "clip-$i", name(s.project, c), .Select { index: i }, color, fixed(w-2.0), 31.0)
+                last = plan.starts[i]+c.frames
+            }
+            if last < span {
+                v.rect("empty", ui.Box { w: fixed(975.0*(span-last).to_f32()/span.to_f32()), h: fixed(31.0),
+                    style: v.style(ui.Style { bg: ink(0x202637), radius: 5.0 }) })
+            }
+        }
+    }
+}
+
+pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
+    let panel = v.style(ui.Style { bg: ink(0x191e2c), radius: 9.0, clip_children: true })
+    let root = v.style(ui.Style { bg: ink(0x0d101a), color: ink(0xffffff) })
+    let rail = ui.Box { style: panel, w: fixed(242.0), h: .Fill, gap: 12.0, pad: ui.Insets.all(14.0) }
+    v.col("studio", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0), style: root }) { mut v =>
+        v.key(.Space, ui.Mods {}, .Toggle)
+        v.key(.Left, ui.Mods {}, .Step { frames: -1 })
+        v.key(.Right, ui.Mods {}, .Step { frames: 1 })
+        v.key(.Home, ui.Mods {}, .Seek { frame: 0 })
+        v.row("bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            label(mut v, "CLAWCUT", 19.0, 0xff647c)
+            label(mut v, " /   ${s.project.name}", 16.0)
+            v.rect("space", ui.Box { w: .Fill })
+            control(mut v, "undo", "Undo", .Undo)
+            control(mut v, "redo", "Redo", .Redo)
+            edit_button(mut v, "portrait", if s.project.cut.portrait { "9 : 16" } else { "16 : 9" })
+            control(mut v, "save", "Save copy", .Save)
+            control(mut v, "export", "Export MP4", .Export, 0xb63855)
+        }
+        v.row("desk", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            v.scroll("assets", rail) { mut v =>
+                heading(mut v, "MEDIA   /   ${s.project.assets.len()}")
+                for i in 0..s.project.assets.len() {
+                    let a = s.project.assets[i]
+                    let title = a.name ?? a.id
+                    control(mut v, "a$i", "+   $title", .Add { index: i }, 0x293249, .Fill, 42.0)
+                    heading(mut v, "${a.kind}    •    ${timecode(a.frames)}")
+                }
+            }
+            v.col("viewer", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+                if s.image.is_none() {
+                    label(mut v, "Clawcut   /   Viewer")
+                } else {
+                    v.image("frame", ui.Size { w: 608.0, h: 342.0 }, s.image)
+                }
+                v.row("transport", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                    control(mut v, "home", "Start", .Seek { frame: 0 })
+                    control(mut v, "back", "−1f", .Step { frames: -1 })
+                    control(mut v, "play", if s.playback == .Playing { "Pause" } else { "Play" }, .Toggle, 0x44568c)
+                    control(mut v, "next", "+1f", .Step { frames: 1 })
+                    label(mut v, timecode(s.frame), 16.0, 0xff8295)
+                    label(mut v, "/  ${timecode(duration(s))}", 14.0, 0xb0bdd2)
+                }
+            }
+            v.scroll("inspector", rail) { mut v => inspector(mut v, s) }
+        }
+        v.col("timeline", ui.Box { gap: 6.0, pad: ui.Insets.all(14.0), style: panel }) { mut v =>
+            v.row("title", ui.Box { justify: .SpaceBetween }) { mut v =>
+                heading(mut v, "TIMELINE    /    30 FPS    •    ${s.project.cut.clips.len()} CLIPS")
+                label(mut v, "${s.status}     /     r${s.rev}", 13.0, 0x9dd6d1)
+            }
+            timeline(mut v, s)
+        }
+    }
+}
