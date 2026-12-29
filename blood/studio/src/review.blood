@@ -36,20 +36,20 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     v.button_box("shade", "Review in progress", .Fill, .Fill,
-        v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: ink(TRANSPARENT) }), .Dismiss)
+        v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("paper", ui.Box { w: fixed(540.0), h: fixed(420.0), pad: ui.Insets.all(22.0),
-            gap: 14.0, style: paint(mut v, WHITE, 12.0, LINE) }) { mut v =>
-            label(mut v, "Review $origin changes", 18.0, 2)
-            label(mut v, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
-            line(mut v, "before")
+            gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            label(mut v, s, "Review $origin changes", 18.0, 2)
+            label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
+            line(mut v, s, "before")
             v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-                let style = v.style(ui.Style { font: face(13.0, 0), color: ink(TEXT) })
+                let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
                 for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
             }
-            line(mut v, "after")
+            line(mut v, s, "after")
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                label(mut v, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
+                label(mut v, s, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
                 v.rect("space", ui.Box { w: .Fill })
                 button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
                 button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 115.0, 34.0, "Apply changes", SELECTED, OUTLINE, 14.0)

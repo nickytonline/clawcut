@@ -12,7 +12,7 @@ import tempfile
 import time
 from PIL import Image, ImageDraw, ImageOps
 
-from . import media, studio_audio
+from . import media, studio_audio, studio_files
 
 BINARY = Path(__file__).resolve().parents[1] / "out" / (
     "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
@@ -32,6 +32,11 @@ def icons(session):
                 cell = cell.crop((0, 10, 64, 54)).resize((64, 64))
             pieces.append(cell.tobytes())
             keys.append(name)
+            if i:
+                white = Image.new("RGBA", cell.size, "white")
+                white.putalpha(cell.getchannel("A"))
+                pieces.append(white.tobytes())
+                keys.append(name+"-white")
             if name in ("Play", "Pause", "Plus", "Trash2", "BookPlus"):
                 white = Image.new("RGBA", cell.size, "white")
                 white.putalpha(cell.getchannel("A"))
@@ -121,6 +126,12 @@ def service(root, session, original, job):
         if "assets" in job:
             metadata = {a["id"]: a for a in original["assets"]}
             project["assets"] = [dict(metadata[a["id"]], name=a["name"]) for a in job["assets"]]
+        if "options" in job:
+            result = studio_files.export(root, project, plan, job["options"])
+            if result["status"] == "exported" and job["options"]["rememberResolution"]:
+                publish(session/"resolution", result["resolution"].encode())
+                result["remembered"] = True
+            return result
         result = media.process(root, dict(op="export", plan=plan, project=project,
                                           options=dict(fps=30, formats=[], source="markers")))
         return "Exported to exports/" + result["version"]
@@ -220,9 +231,9 @@ def transfer(root, shared, assets, library, pending, job):
             raise ValueError("Unsafe media folder")
         (root/"media").mkdir(exist_ok=True)
         ident = str(uuid4())
-        info = media.process(root, dict(op="extract_audio", path=video["path"], id=ident, stream=0))
+        info = media.process(root, dict(op="extract_audio", path=video["path"], id=ident, stream=job.get("stream", 0)))
         asset = dict(info, id=ident, path="media/"+ident+".wav", name=name[:240]+" audio",
-                     extractedFrom=dict(asset=video["id"], stream=0))
+                     extractedFrom=dict(asset=video["id"], stream=job.get("stream", 0)))
         pending.appendleft((root, len(assets), asset))
         assets.append(asset)
         return asset
@@ -274,7 +285,50 @@ def receive_import(request, root, assets, pending):
         return b"null"
 
 
+def media_job(root, session, original, pending, job):
+    assets = original["assets"]
+    if job["op"] == "folder":
+        folder = studio_files.folder(job["path"], job["create"])
+        doc = open_project(folder)
+        publish(session/"candidate", str(folder).encode())
+        return dict(status="ready", project=doc)
+    if job["op"] == "export":
+        return service(root, session, original, job)
+    if job["op"] == "upload" and len(assets) < 500:
+        item = studio_files.upload(root, job)
+        pending.appendleft((root, len(assets), item))
+        assets.append(item)
+        return dict(assets=[item])
+    if job["op"] == "recordings":
+        # Publish the group together. A failed decode cannot change the
+        # indices understood by the window or its thumbnail queue.
+        working, staged = list(assets), deque()
+        for index in job["indices"]:
+            transfer(root, None, working, [], staged, dict(op="extract", index=index, shared=False,
+                     name=assets[index]["name"], stream=job["stream"]))
+        fresh = working[len(assets):]
+        assets.extend(fresh)
+        pending.extend(staged)
+        return dict(assets=fresh)
+    raise ValueError("Invalid media job")
+
+
 def launch(project, session, connect, capture, shared=None, imports=(), model=None, direct=False):
+    while True:
+        code = window(project, session, connect, capture, shared, imports, model, direct)
+        if code or not (session/"switch").is_file():
+            return code
+        project = Path((session/"candidate").read_text())
+        imports = ()
+        # Retire every project-scoped buffer before opening a new window.
+        for file in session.iterdir():
+            if (file.name not in ("switch", "input.json") and file.is_file()
+                    and not file.name.startswith(("request-", "answer-"))):
+                file.unlink()
+        (session/"switch").replace(session/"opened")
+
+
+def window(project, session, connect, capture, shared, imports, model, direct):
     root, filename = (project, "project.json") if project.is_dir() else (project.parent, project.name)
     original = open_project(root, filename)
     if len(original["assets"])+len(imports) > 500:
@@ -286,20 +340,47 @@ def launch(project, session, connect, capture, shared=None, imports=(), model=No
     if shared:
         (session/"library").touch()
     icons(session)
-    (session/"input.json").write_text(json.dumps(original), encoding="utf8")
+    publish(session/"input.json", json.dumps(original).encode())
     pending = deque((root, i, asset) for i, asset in enumerate(original["assets"]))
     pending.extend((shared, f"g{i}", a) for i, a in enumerate(library))
     env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_PROJECT=str(root), CLAWCUT_CAPTURE=str(capture or ""))
+    home = Path(os.environ.get("CLAWCUT_STUDIO_HOME", Path.home()/".config"/"clawcut"))
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    env["CLAWCUT_STUDIO_HOME"] = str(home)
+    if sys.platform == "darwin":
+        dark = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"],
+                              capture_output=True, text=True).stdout.strip() == "Dark"
+        env["CLAWCUT_OS_DARK"] = "1" if dark else "0"
+    for key, values in [("theme", ("light", "dark", "system")), ("resolution", ("4K", "1080p", "1440p"))]:
+        if (home/key).is_file() and (value := (home/key).read_text()) in values:
+            env["CLAWCUT_"+key.upper()] = value
+    if connect and shutil.which("node") and (BINARY.parent/"model.js").is_file():
+        env["CLAWCUT_SERVICES"] = str(BINARY.parents[1]/"desktop"/"studio-services.mjs")
     env["CLAWCUT_DIRECT"] = "1" if direct else "0"
     env["CLAWCUT_AGENT_MODEL"] = model or ""
     env["CLAWCUT_AGENT_HOST"] = str(BINARY.parents[1]/"desktop"/"studio-agent.mjs")
     args = [BINARY]
     if connect:
         args.append("--connect")
-        print("MCP command", json.dumps([str(BINARY), "--mcp", str(session)]), flush=True)
+        if not (session/"opened").exists():
+            print("MCP command", json.dumps([str(BINARY), "--mcp", str(session)]), flush=True)
     picker = None
     with studio_audio.monitor(session, root, shared, original["assets"], library), subprocess.Popen(args, env=env) as app:
         while app.poll() is None:
+            for key in ("theme", "resolution"):
+                if (session/key).exists():
+                    publish(home/key, (session/key).read_bytes())
+                    (session/key).unlink(missing_ok=True)
+            for request in session.glob("work-*"):
+                try:
+                    request_id = UUID(request.name[5:])
+                    job = json.loads(request.read_bytes())
+                    response = media_job(root, session, original, pending, job)
+                except Exception as exc:
+                    print("Worker failed", type(exc).__name__, file=sys.stderr)
+                    response = {"error": True}
+                request.unlink()
+                publish(session / f"done-{request_id}", json.dumps(response).encode())
             if picker is None and (session/"import").exists():
                 (session/"import").unlink()
                 picker = subprocess.Popen([sys.executable, "-m", "backend.studio", "--pick-file"],

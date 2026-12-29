@@ -2,6 +2,8 @@ namespace studio
 
 priv struct Connection {
     session: str
+    streams: Vec<Stream> = []
+    last: str = ""
     read: str = ""
     forms: Vec<Prompt> = []
     elicitation: bool = false
@@ -22,6 +24,9 @@ priv fn success(id: str, body: str, modern: bool, private_cache: bool = false) -
 priv fn content_result(id: str, reply: Reply, modern: bool) -> str {
     let text = std.json.encode(reply.text)
     let body = "{\"isError\":${reply.error},\"content\":[{\"type\":\"text\",\"text\":$text}]}"
+    if reply.error && reply.text.starts_with("To find spoken words") {
+        body = "{\"isError\":true,\"structuredContent\":{\"code\":\"transcript_access_required\",\"message\":$text},\"content\":[{\"type\":\"text\",\"text\":$text}]}"
+    }
     success(id, body, modern)
 }
 
@@ -51,10 +56,26 @@ priv fn invoke(mut client: Connection, id: str, params: std.json.Value, modern: 
         if client.read.is_empty() || client.read != revision { return problem(id, "Read the current editor state first.", modern) }
         client.read = ""
     }
+    if name == "export_video" && prop(args, "path").is_null() {
+        if pending.is_some() {
+            let action = value(answer, "action")
+            if action == "decline" || action == "cancel" { return cancelled(id, modern) }
+            let content = prop(answer, "content")
+            let path = value(content, "path")
+            if action != "accept" || !shape(content, ["path"], []) || !absolute(path) || path.len() > 4096 {
+                return problem(id, "Supply an absolute or ~/ folder or MP4 path.", modern)
+            }
+            put(mut args, "path", string(path))
+            call.arguments = .Some(move args)
+        } else if supports(params, modern, client.elicitation) {
+            let form = json(r#"{"mode":"form","message":"Where should Clawcut save the exported video on this computer?","requestedSchema":{"type":"object","properties":{"path":{"type":"string","title":"Export folder or MP4 path","minLength":1,"maxLength":4096}},"required":["path"]}}"#)
+            return offer(mut client, id, params, "destination", form, revision, "", modern)
+        }
+    }
     content_result(id, forward(client.session, call), modern)
 }
 
-priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let msg = std.json.Value.parse(message) ?? return failure("null", -32700, "Parse error")
     let key = prop(msg, "id")
     let id = key.encode()
@@ -66,6 +87,7 @@ priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Fs,
     if key.is_null() {
         if method == "notifications/cancelled" {
             let parent = prop(params, "requestId").encode()
+            client.streams.retain { stream => stream.id != parent }
             client.forms.retain { item => item.parent != parent }
         }
         return ""
@@ -76,7 +98,7 @@ priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Fs,
         return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\"],\"requested\":${version.encode()}}}}"
     }
     let identity = r#"{"name":"clawcut-editor","version":"1.0.0"}"#
-    let caps = r#"{"tools":{}}"#
+    let caps = r#"{"tools":{},"resources":{"subscribe":true},"extensions":{"io.modelcontextprotocol/skills":{}}}"#
     match method {
         "initialize" => {
             let requested = value(params, "protocolVersion")
@@ -89,6 +111,8 @@ priv fn respond(mut client: Connection, message: str) -> str needs { std.sys.Fs,
         },
         "ping" => success(id, "{}", modern),
         "server/discover" => success(id, "{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":$caps,\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$identity}}", modern, true),
+        "resources/subscribe" | "resources/unsubscribe" | "subscriptions/listen" => subscribe(mut client, method, id, params, modern),
+        "resources/list" | "resources/read" | "resources/templates/list" | "skills/list" | "skills/get" => resources(client, id, method, params, modern),
         "tools/list" => success(id, catalog(), modern, true),
         "tools/call" => {
             if prop(params, "requestState").is_null() && prop(params, "inputResponses").is_null() {
@@ -127,13 +151,8 @@ priv fn emit(response: str) -> bool needs { std.sys.Stdio } {
     std.sys.Stdio.write_out_or_broken_pipe(out.view_of()) ?? false
 }
 
-pub fn serve(session: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+pub fn serve(session: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
     if !(std.sys.Fs.exists("$session/input.json") ?? false) { return 1 }
     let client = Connection { session: session.clone() }
-    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 11184812 + 65536 })
-    loop {
-        let line = reader.next_line() ?? return 2
-        let .Some(msg) = line else { return 0 }
-        if !emit(respond(mut client, msg)) { return 3 }
-    }
+    pump(mut client)
 }

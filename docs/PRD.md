@@ -5,7 +5,7 @@
 
 ## Native migration
 
-Move the editor and MCP to Blood while preserving the version 1 project format and keeping the existing app usable. The [native preview](desktop.md#blood-editor-preview) is a migration target. Before replacing Electron, verify the same sample projects against both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.
+Replace Electron, the renderer and the local editor MCP with the [native Blood editor](desktop.md#blood-editor-preview). Preserve version 1 projects. Use the Electron implementation as a compatibility reference during migration. The finished app must work without Electron or a platform-specific MCP relay. Before replacing Electron, verify the same sample projects against both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.
 
 ## Background
 

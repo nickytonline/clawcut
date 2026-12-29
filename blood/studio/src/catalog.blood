@@ -71,7 +71,10 @@ One Python script (max 10500 characters) runs independently for every scene. Glo
 }
 
 priv fn available_tools() -> Vec<str> {
-    ["get_editor_state", "propose_edits", "request_action", "propose_sequence", "clear_annotations"]
+    ["get_editor_state", "propose_edits", "request_action", "propose_sequence", "clear_annotations",
+        "extract_audio", "import_image", "import_media", "export_video", "open_project", "create_project", "set_theme",
+        "propose_skill", "get_transcript", "seek_to_speech", "allow_domain", "fetch_webpage",
+        "discover_web_assets", "import_web_asset", "web_search"]
 }
 
 priv fn catalog() -> str {

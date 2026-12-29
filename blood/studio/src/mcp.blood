@@ -9,6 +9,7 @@ priv struct Snapshot {
     direct: bool
     unsaved: bool
     theme: str
+    transcript: std.json.Value
     assetTarget: std.json.Value
     exportDefaults: std.json.Value
     cardDefaults: std.json.Value
@@ -30,7 +31,7 @@ pub fn state(s: Editor) -> str {
     let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
     std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
         name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
-        assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
+        transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
         cardDefaults: s.project.defaults.clone(), selected, playing: s.playback == .Playing, data: move data })
 }
 
@@ -94,6 +95,8 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
             let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
             act(mut s, .Panel { panel })
         },
+        "projectSettings" | "agentSettings" | "transcript" => { s.full = false; act(mut s, .Panel { panel: .Connection }) },
+        "beat" => act(mut s, .Edit { op: "beat" }),
         "save" => act(mut s, .Save),
         "import" => act(mut s, .Import),
         "export" => act(mut s, .Export),
@@ -113,6 +116,13 @@ priv fn execute(mut s: Editor, call: Call) -> Reply {
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
     let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
+    if call.name == "set_theme" {
+        s.theme = value(raw, "theme")
+        s.status = "Appearance   /   ${s.theme}"
+        return result(r#"{"status":"applied"}"#)
+    }
+    if !domain(call.name).is_empty() { return queue_job(mut s, call) }
+    if file_tool(call.name) { return queue_job(mut s, call) }
     if call.name == "request_action" { return command(mut s, raw, args) }
     result("Unknown editor command", true)
 }
@@ -145,11 +155,22 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
         s.activity = "Read timeline   /   r${s.rev}"
         return result(state(s))
     }
+    if name == "list_skills" && s.work is .Idle {
+        if !s.services { return result("[]") }
+        return queue_job(mut s, call)
+    }
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
     let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
+    if !(s.work is .Idle) { return result("Editor busy. Try again.", true) }
     if !(s.review is .Idle) { return result("Wait for the person to finish review.", true) }
     if !(s.popup is .Closed) || s.storage != .Idle { return result("Finish the current editor action first.", true) }
+    if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
+    if name == "set_theme" {
+        if !s.direct { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
+        return execute(mut s, call)
+    }
+    if file_tool(name) { return prepare_job(mut s, call, raw) }
     if name == "propose_edits" || name == "propose_sequence" || name == "clear_annotations" {
         let error = propose(mut s, name, raw, args)
         if !error.is_empty() { return result(error, true) }
@@ -183,7 +204,9 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     result("Unknown editor tool", true)
 }
 
-pub fn poll(mut s: Editor, dir: str) needs { std.sys.Fs, std.sys.Random } {
+pub fn poll(mut s: Editor, mut doc: Document, dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    work_io(mut s, mut doc, dir, "")
+    if s.work is .Switching { return }
     let entries = std.sys.Fs.list(dir) ?? return
     for entry in entries {
         let file = entry.name
@@ -196,7 +219,8 @@ pub fn poll(mut s: Editor, dir: str) needs { std.sys.Fs, std.sys.Random } {
             s.version_rev = s.rev
         }
         let response = perform(mut s, call)
-        let _ = write("$dir/answer-$file", std.json.encode(response))
+        if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, file) }
+        else { let _ = write("$dir/answer-$file", std.json.encode(response)) }
     }
 }
 
@@ -204,7 +228,9 @@ priv fn forward(dir: str, call: Call) -> Reply needs { std.sys.Fs, std.sys.Rando
     let uid = std.Uuid.v4() ?? return result("Session unavailable", true)
     let file = "request-${uid.text()}"
     if !write("$dir/$file", std.json.encode(call)) { return result("Editor disconnected", true) }
-    for _ in 0..400 {
+    let timeout = if file_tool(call.name) || !domain(call.name).is_empty() { 72000u64 } else { 400u64 }
+    for _ in 0..timeout {
+        if !(std.sys.Fs.exists("$dir/input.json") ?? false) { return result("Editor disconnected", true) }
         if move take("$dir/answer-$file") is .Some(text) {
             return std.json.decode<Reply>(text) ?? result("Invalid editor response", true)
         }

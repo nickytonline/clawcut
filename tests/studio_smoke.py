@@ -1,5 +1,8 @@
 """Exercise a real window and its stdio client against disposable local media."""
+import base64
 import json
+from hashlib import sha256
+import os
 from pathlib import Path
 from uuid import UUID
 import subprocess
@@ -18,8 +21,8 @@ def call(client, method, **params):
     return reply["result"]
 
 
-def tool(client, name, *, error=False, **args):
-    response = call(client, "tools/call", name=name, arguments=args)
+def tool(client, tool_name, *, error=False, **args):
+    response = call(client, "tools/call", name=tool_name, arguments=args)
     assert response["isError"] == error, response
     return response["content"][0]["text"]
 
@@ -32,7 +35,7 @@ def wait_frame(session, key):
     raise TimeoutError(key)
 
 
-def check(client, session, command):
+def check(client, session, command, root):
     hello = call(client, "initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo=dict(name="smoke", version="1"))
     assert hello["serverInfo"]["name"] == "clawcut-editor"
@@ -66,11 +69,32 @@ def check(client, session, command):
     assert UUID(revision).version == 4 and before["duration"] == 360
     assert "path" not in before["assets"][0] and before["direct"] and not before["unsaved"]
     wait_frame(session, "1-0")
+    new = root.parent/"another"
+    assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
+    empty = read()
+    assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision
+    tool(client, "open_project", revision=empty["revision"], path=str(root))
+    before = read()
+    revision = before["revision"]
+    assert before["duration"] == 360
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
         tool(other, "request_action", revision=revision, action="play", error=True)
         assert json.loads(tool(other, "get_editor_state"))["revision"] == revision
+        resources = call(other, "resources/list")["resources"]
+        uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
+        watch = dict(jsonrpc="2.0", id=0, method="subscriptions/listen",
+                     params=dict(_meta=modern, notifications={"resourceSubscriptions": [uri]}))
+        other.stdin.write(json.dumps(watch)+"\n")
+        other.stdin.flush()
+        ack = json.loads(other.stdout.readline())
+        assert ack["method"] == "notifications/subscriptions/acknowledged", ack
         tool(client, "propose_edits", revision=revision, edits=[
             dict(op="card", text="Weekly results", position="start", frames=60)])
+        event = json.loads(other.stdout.readline())
+        assert event["method"] == "notifications/resources/updated", event
+        assert event["params"] == {"uri": uri, "_meta": {"io.modelcontextprotocol/subscriptionId": 0}}
+        other.stdin.write(json.dumps(dict(jsonrpc="2.0", method="notifications/cancelled",
+                                          params={"requestId": 0}))+"\n")
         tool(other, "request_action", revision=revision, action="undo", error=True)
         other.stdin.close()
         assert other.wait(timeout=5) == 0
@@ -88,6 +112,36 @@ def check(client, session, command):
     assert cut["playhead"] == 200 and cut["notes"][0]["at"] == 80 and len(cut["clips"]) == 5
     act("select", clipId="clip-overview")
     tool(client, "request_action", revision=cut["revision"], action="undo", error=True)
+    upload = base64.b64encode((root/"media"/"traffic.png").read_bytes()).decode()
+    installed = json.loads(tool(client, "import_image", revision=read()["revision"], name="Uploaded", data=upload))
+    assert read()["assets"][-1]["id"] == installed["assetId"]
+    tool(client, "open_project", revision=read()["revision"], path=str(new), error=True)
+    params = dict(name="export_video", arguments=dict(revision=read()["revision"]), _meta=modern)
+    form = call(client, "tools/call", **params)
+    assert form["resultType"] == "input_required" and "destination" in form["inputRequests"]
+    answer = dict(requestState=form["requestState"], inputResponses={"destination": {"action": "cancel"}})
+    cancelled = call(client, "tools/call", **params, **answer)
+    assert json.loads(cancelled["content"][0]["text"])["status"] == "cancelled"
+    tool(client, "set_theme", revision=read()["revision"], theme="dark")
+    assert read()["theme"] == "dark"
+    tool(client, "set_theme", revision=read()["revision"], theme="light")
+    denied = call(client, "tools/call", name="get_transcript", arguments={"revision": read()["revision"]})
+    assert denied["structuredContent"]["code"] == "transcript_access_required", denied
+    resources = call(client, "resources/list")["resources"]
+    uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
+    coverage = call(client, "resources/read", uri=uri)["contents"][0]["text"]
+    assert not json.loads(coverage)["shared"] and "phrases" not in coverage
+    if (Path("out")/"model.js").is_file():
+        entries = call(client, "skills/list")["skills"]
+        assert entries, resources
+        entry = next(item for item in entries if item["frontmatter"]["name"] == "clean-opening")
+        text = call(client, "resources/read", uri=entry["uri"])["contents"][0]["text"]
+        digest = "sha256:" + sha256(text.encode()).hexdigest()
+        assert digest == entry["resources"][0]["digest"]
+        tool(client, "propose_skill", revision=read()["revision"], uri=entry["uri"],
+             digest=digest, clipId="clip-overview")
+        assert read()["clips"][1]["openingHold"] == 3
+        act("undo")
     active = read()
     assert active["selected"] == "clip-overview" and not active["pendingReview"]
     tool(client, "propose_edits", revision=active["revision"], edits=[
@@ -109,13 +163,14 @@ def main():
         sample(root)
         original = (root/"project.json").read_bytes()
         with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", "--direct"],
-                              text=True, stdout=subprocess.PIPE) as window:
+                              text=True, stdout=subprocess.PIPE,
+                              env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(root.parent/"config"))) as window:
             command = json.loads(window.stdout.readline().removeprefix("MCP command "))
             session = Path(command[-1])
             try:
                 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True) as client:
-                    check(client, session, command)
+                    check(client, session, command, root)
                     client.stdin.close()
                     assert client.wait(timeout=5) == 0
             finally:

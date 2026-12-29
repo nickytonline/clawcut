@@ -189,7 +189,7 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
     v.key(.Escape, ui.Mods {}, .Dismiss)
     v.button_box("dismiss", "Close menu", .Fill, .Fill,
-        v.style(ui.Style { bg: ink(TRANSPARENT), color: ink(TRANSPARENT) }), .Dismiss)
+        v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
     v.on_input(|move e| if e.kind is .Down { button: .Right, .. } { .Send(.Dismiss) } else { .Pass })
     if s.popup is .Confirm { task, target } {
         dialog(s, mut v, task, target)
@@ -208,24 +208,24 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
     v.key(.Enter, ui.Mods {}, .Choose { row: focus })
     v.key(.Space, ui.Mods {}, .Choose { row: focus })
     v.col("anchor", ui.Box { h: .Fill, pad: ui.Insets { top, left } }) { mut v =>
-        v.col("actions", ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(6.0), style: paint(mut v, WHITE, 10.0, LINE) }) { mut v =>
+        v.col("actions", ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(6.0), style: paint(mut v, s, WHITE, 10.0, LINE) }) { mut v =>
             if timeline {
                 v.row("clock", ui.Box { h: fixed(27.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                    label(mut v, timecode(s.frame), 12.0, 4, 0x285211)
+                    label(mut v, s, timecode(s.frame), 12.0, 4, 0x285211)
                 }
             }
             for i in 0..items.len() {
                 let item = items[i]
                 if item.divider {
-                    v.col("divider-$i", ui.Box { h: fixed(9.0), pad: ui.Insets.all(4.0) }) { mut v => line(mut v, "line") }
+                    v.col("divider-$i", ui.Box { h: fixed(9.0), pad: ui.Insets.all(4.0) }) { mut v => line(mut v, s, "line") }
                 }
                 let bg = if focus == i && item.enabled { CONTROL } else { WHITE }
-                v.stack_ix(i, ui.Box { h: fixed(32.0), style: paint(mut v, bg, 5.0) }) { mut v =>
+                v.stack_ix(i, ui.Box { h: fixed(32.0), style: paint(mut v, s, bg, 5.0) }) { mut v =>
                     v.row("label", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                         icon(mut v, s, item.glyph, 15.0)
-                        label(mut v, item.title, 13.0, 1, if item.enabled { TEXT } else { OUTLINE })
+                        label(mut v, s, item.title, 13.0, 1, if item.enabled { TEXT } else { OUTLINE })
                         v.rect("fill", ui.Box { w: .Fill })
-                        if !item.key.is_empty() { label(mut v, item.key, 11.0, 4, DIM) }
+                        if !item.key.is_empty() { label(mut v, s, item.key, 11.0, 4, DIM) }
                     }
                     hit(mut v, item.title, .Choose { row: i })
                 }

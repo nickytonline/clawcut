@@ -3,14 +3,14 @@ namespace studio
 priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
     v.row("bar", ui.Box { h: fixed(48.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
         gap(mut v, "a", 6.0)
-        label(mut v, timecode(s.frame), 14.0, 4, 0x285211)
+        label(mut v, s, timecode(s.frame), 14.0, 4, 0x285211)
         gap(mut v, "b", 5.0)
         let active = s.selected < s.project.cut.clips.len()
         tool_button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" }, active)
         tool_button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" }, active)
         tool_button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip }, active)
         gap(mut v, "c", 5.0)
-        divider(mut v, "edge", 21.0)
+        divider(mut v, s, "edge", 21.0)
         gap(mut v, "d", 5.0)
         button(mut v, s, "snap", "Snap to cuts", "Magnet", .Snap, 31.0, 31.0, "", if s.snap { SELECTED } else { WHITE }, OUTLINE)
         if width > 860.0 {
@@ -24,9 +24,9 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.stack("scale", ui.Box { w: fixed(107.0), h: fixed(31.0) }) { mut v =>
             v.row("rail", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 let left = (s.zoom_quarters-4).to_f32() * 96.0 / 28.0
-                v.rect("on", ui.Box { w: fixed(left), h: fixed(3.0), style: paint(mut v, ACTIVE) })
-                v.rect("knob", ui.Box { w: fixed(11.0), h: fixed(11.0), style: paint(mut v, ACTIVE, 6.0) })
-                v.rect("off", ui.Box { w: .Fill, h: fixed(3.0), style: paint(mut v, OUTLINE) })
+                v.rect("on", ui.Box { w: fixed(left), h: fixed(3.0), style: paint(mut v, s, ACTIVE) })
+                v.rect("knob", ui.Box { w: fixed(11.0), h: fixed(11.0), style: paint(mut v, s, ACTIVE, 6.0) })
+                v.rect("off", ui.Box { w: .Fill, h: fixed(3.0), style: paint(mut v, s, OUTLINE) })
             }
             hit(mut v, "Timeline zoom", .SetZoom { quarters: s.zoom_quarters })
             v.describe_range(s.zoom_quarters.to_f32()/4.0, 1.0, 8.0, true, true)
@@ -51,13 +51,13 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
     let border = if i == s.selected { ACTIVE } else { 0x516ba7u32 }
     let index = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.thumbs.len()
     let thumb = s.thumbs.get(index) ?? ui.ImageId.none()
-    v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, bg, 5.0, border) }) { mut v =>
+    v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, bg, 5.0, border) }) { mut v =>
         v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(1.0) }) { mut v =>
             v.row("name", ui.Box { h: fixed(20.0), pad: ui.Insets.xy(7.0, 0.0), align: .Center }) { mut v =>
-                label(mut v, title, 11.0, 1, ACTIVE)
+                label(mut v, s, title, 11.0, 1, ACTIVE)
             }
             let tile = (h-22.0)*16.0/9.0
-            v.row("strip", ui.Box { h: .Fill, style: paint(mut v, if c.card.is_some() { 0x101114u32 } else { bg }, 2.0) }) { mut v =>
+            v.row("strip", ui.Box { h: .Fill, style: paint(mut v, s, if c.card.is_some() { 0x101114u32 } else { bg }, 2.0) }) { mut v =>
                 if !thumb.is_none() {
                     let x: f32 = 0.0
                     for j in 0..64 {
@@ -67,7 +67,7 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
                     }
                 } else if c.card.is_some() {
                     gap(mut v, "g", 7.0)
-                    label(mut v, title, 10.0, 1, WHITE)
+                    label(mut v, s, title, 10.0, 1, WHITE)
                 }
             }
         }
@@ -88,11 +88,11 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32) {
     let glyphs: Vec<str> = ["Film", "AudioLines", "Mic", "Music"]
     let linked = false
     for c in s.project.cut.clips { if c.track == "clipAudio" { linked = true } }
-    v.col("timeline", ui.Box { h: fixed(298.0), style: paint(mut v, WHITE) }) { mut v =>
-        line(mut v, "edge")
+    v.col("timeline", ui.Box { h: fixed(298.0), style: paint(mut v, s, WHITE) }) { mut v =>
+        line(mut v, s, "edge")
         bar(mut v, s, width)
-        line(mut v, "bar-edge")
-        v.stack("canvas", ui.Box { h: .Fill, style: paint(mut v, TRACK) }) { mut v =>
+        line(mut v, s, "bar-edge")
+        v.stack("canvas", ui.Box { h: .Fill, style: paint(mut v, s, TRACK) }) { mut v =>
             v.row("background", ui.Box { h: .Fill }) { mut v =>
                 gap(mut v, "gutter", GUTTER)
                 v.rect("bed", ui.Box { w: fixed(width-GUTTER-END_PAD), h: .Fill })
@@ -103,19 +103,19 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32) {
                 for lane in 0..4 {
                     if lane == 1 && !linked { continue }
                     let h: f32 = if lane == 0 { if linked { 62.0 } else { 81.0 } } else { if linked { 43.0 } else { 58.0 } }
-                    line(mut v, "lane-$lane")
+                    line(mut v, s, "lane-$lane")
                     v.stack_ix(lane, ui.Box { h: fixed(h) }) { mut v =>
                         v.row("label", ui.Box { w: fixed(GUTTER), h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
                             gap(mut v, "a", 14.0)
                             icon(mut v, s, glyphs[lane], 15.0)
-                            label(mut v, titles[lane], 12.0)
+                            label(mut v, s, titles[lane], 12.0)
                             v.rect("space", ui.Box { w: .Fill })
                             let sound = lane_sound(s.project.cut, lanes[lane])
                             let muted = sound != .Audible
                             let verb = if muted { "Unmute" } else { "Mute" }
                             button(mut v, s, "volume", "$verb ${titles[lane]}", if muted { "VolumeX" } else { "Volume2" },
                                 .TrackSound { lane: lanes[lane].clone() }, 22.0, 29.0, "", TRANSPARENT, TRANSPARENT, 14.0, sound != .Empty)
-                            divider(mut v, "edge", h)
+                            divider(mut v, s, "edge", h)
                         }
                         for i in 0..s.project.cut.clips.len() {
                             let c = s.project.cut.clips[i]

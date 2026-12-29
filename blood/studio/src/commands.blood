@@ -37,22 +37,22 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
     let editing = task == .Rename || task == .Retitle
     v.key(.Enter, ui.Mods {}, .Confirm)
     v.col("modal", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("dialog", ui.Box { w: fixed(420.0), pad: ui.Insets.all(20.0), gap: 18.0, style: paint(mut v, WHITE, 10.0, OUTLINE) }) { mut v =>
-            label(mut v, title, 16.0, 2)
+        v.col("dialog", ui.Box { w: fixed(420.0), pad: ui.Insets.all(20.0), gap: 18.0, style: paint(mut v, s, WHITE, 10.0, OUTLINE) }) { mut v =>
+            label(mut v, s, title, 16.0, 2)
             if editing {
-                let st = v.style(ui.Style { color: ink(TEXT), bg: ink(TOOLBAR), font: face(14.0, 0), border: ink(OUTLINE), border_w: 1.0 })
+                let st = v.style(ui.Style { color: ink(s, TEXT), bg: ink(s, TOOLBAR), font: face(14.0, 0), border: ink(s, OUTLINE), border_w: 1.0 })
                 let spec = ui.FieldSpec { w: .Fill, h: fixed(36.0), font: .Some(face(14.0, 0)), style: st }
                 v.field("draft", title, s.draft, spec) { move value => Action.Draft { value: move value } }
-                label(mut v, "Enter 1 to 160 bytes of text.", 12.0, 0, DIM)
+                label(mut v, s, "Enter 1 to 160 bytes of text.", 12.0, 0, DIM)
             } else {
-                if target != .All { label(mut v, s.draft) }
+                if target != .All { label(mut v, s, s.draft) }
                 let global = target is .Asset { shared: true, .. }
                 if global {
-                    label(mut v, "Remove this entry from Global assets.")
-                    label(mut v, "Existing project copies stay in place.")
+                    label(mut v, s, "Remove this entry from Global assets.")
+                    label(mut v, s, "Existing project copies stay in place.")
                 } else {
-                    label(mut v, "Also remove affected clips from the timeline.")
-                    label(mut v, "You can undo this edit. Source files stay on disk.")
+                    label(mut v, s, "Also remove affected clips from the timeline.")
+                    label(mut v, s, "You can undo this edit. Source files stay on disk.")
                 }
             }
             v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>

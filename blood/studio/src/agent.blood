@@ -127,13 +127,13 @@ pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: std.sys.Pip
 }
 
 pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
-    label(mut v, "OpenClaw", 16.0, 2)
-    label(mut v, "Ollama   ·   ${s.model}", 12.0, 1, DIM)
-    label(mut v, "Sends your question and timeline context to the local model. Review edits before applying.", 12.0, 0, DIM)
-    line(mut v, "separator")
+    label(mut v, s, "OpenClaw", 16.0, 2)
+    label(mut v, s, "Ollama   ·   ${s.model}", 12.0, 1, DIM)
+    label(mut v, s, "Sends your question and timeline context to the local model. Review edits before applying.", 12.0, 0, DIM)
+    line(mut v, s, "separator")
     for i in 0..s.messages.len() {
-        label(mut v, if i == 0 { "You" } else { "OpenClaw" }, 12.0, 2)
-        let style = v.style(ui.Style { font: face(13.0, 0), color: ink(TEXT) })
+        label(mut v, s, if i == 0 { "You" } else { "OpenClaw" }, 12.0, 2)
+        let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
         v.item_styled(i, s.messages[i], style)
     }
 }
@@ -141,8 +141,8 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
     v.col("composer", ui.Box { h: fixed(140.0), pad: ui.Insets.all(12.0) }) { mut v =>
-        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
-            let style = v.style(ui.Style { color: ink(TEXT), bg: ink(TRANSPARENT), font: face(13.0, 0) })
+        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+            let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
             let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
             v.field("question", "Ask about this cut…", s.question, spec) { move value => Action.Question { text: move value } }
             v.rect("space", ui.Box { h: .Fill })

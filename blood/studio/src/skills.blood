@@ -1,0 +1,84 @@
+namespace studio
+
+// The trusted skill loader resolves grants and manifests. Blood only
+// serializes reviewed fields, and never uses a resource URI as a path.
+priv fn skills(mut s: Editor, call: Call, response: std.json.Value) -> Reply {
+    let items = std.json.decode<Vec<std.json.Value>>(prop(response, "items").encode()) ?? return result("Skills unavailable", true)
+    let entries = Vec.new<std.json.Value>()
+    let raw = call.arguments ?? json("{}")
+    for item in items {
+        let built_in = prop(item, "builtIn").as_bool() ?? false
+        if !(prop(item, "approved").as_bool() ?? false) || !(built_in || (prop(item, "shared").as_bool() ?? false)) { continue }
+        let scope = if built_in { "builtin" } else { s.scope.clone() }
+        let name = value(item, "name")
+        let uri = "skill://clawcut/$scope/$name/SKILL.md"
+        let front = json("{}")
+        let header = "---\n"
+        for key in ["name", "description", "compatibility"] {
+            let text = prop(item, key)
+            if !text.is_str() { continue }
+            put(mut front, key, text)
+            header.push("$key: ${text.encode()}\n")
+        }
+        if !(prop(item, "automatic").as_bool() ?? false) || (prop(item, "manualOnly").as_bool() ?? false) {
+            put(mut front, "disable-model-invocation", .Bool { value: true })
+            header.push("disable-model-invocation: true\n")
+        }
+        let recipe = prop(item, "recipe")
+        if recipe.is_object() {
+            let metadata = json("{}")
+            put(mut metadata, "clawcut-recipe", string(recipe.encode()))
+            put(mut front, "metadata", metadata)
+            header.push("metadata:\n  clawcut-recipe: ${std.json.encode(recipe.encode())}\n")
+        }
+        let text = "$header---\n${value(item, "instructions")}\n"
+        let digest = "sha256:${std.enc.hex_32(std.crypto.sha256(text))}"
+        if call.name == "propose_skill" {
+            if uri != value(raw, "uri") || digest != value(raw, "digest") || !recipe.is_object() { continue }
+            let steps = std.json.decode<Vec<std.json.Value>>(prop(recipe, "steps").encode()) ?? continue
+            for step in mut steps { put(mut step, "id", prop(raw, "clipId")) }
+            let args = json("{\"revision\":\"${s.version}\",\"edits\":${std.json.encode(steps)}}")
+            if !conforms(args, json(specification("propose_edits"))) { continue }
+            return perform(mut s, Call { name: "propose_edits", arguments: .Some(move args) })
+        }
+        let entry = json("{\"uri\":\"$uri\",\"frontmatter\":${front.encode()},\"resources\":[{\"uri\":\"$uri\",\"digest\":\"$digest\",\"size\":${text.len()}}]}")
+        let pair = json("{}")
+        put(mut pair, "entry", entry)
+        put(mut pair, "text", string(text))
+        entries.push(move pair)
+    }
+    if call.name == "propose_skill" { return result("Refresh the skill and choose a replayable recipe.", true) }
+    result(std.json.encode(entries))
+}
+
+priv fn resources(client: Connection, id: str, method: str, params: std.json.Value, modern: bool) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !prop(params, "cursor").is_null() { return failure(id, -32602, "No additional pages.") }
+    let uri = value(params, "uri")
+    let status = json(std.sys.Fs.read_text("${client.session}/status") ?? "{}")
+    let speech = value(status, "uri")
+    if method == "resources/templates/list" { return success(id, r#"{"resourceTemplates":[]}"#, modern, true) }
+    if method == "resources/read" && uri == speech && !uri.is_empty() {
+        return success(id, "{\"contents\":[{\"uri\":\"$speech\",\"mimeType\":\"application/json\",\"text\":${std.json.encode(status.encode())}}]}", modern, true)
+    }
+    let list = forward(client.session, Call { name: "list_skills", arguments: .None })
+    let items = std.json.decode<Vec<std.json.Value>>(list.text) ?? []
+    let resources = Vec.new<std.json.Value>()
+    let skills = Vec.new<std.json.Value>()
+    for pair in items {
+        let entry = prop(pair, "entry")
+        let key = value(entry, "uri")
+        let front = prop(entry, "frontmatter")
+        if uri == key && method == "skills/get" { return success(id, "{\"skill\":${entry.encode()}}", modern, true) }
+        if uri == key && method == "resources/read" {
+            return success(id, "{\"contents\":[{\"uri\":\"$key\",\"mimeType\":\"text/markdown\",\"text\":${prop(pair,"text").encode()}}]}", modern, true)
+        }
+        resources.push(json("{\"uri\":\"$key\",\"name\":${prop(front, "name").encode()},\"description\":${prop(front, "description").encode()},\"mimeType\":\"text/markdown\"}"))
+        skills.push(move entry)
+    }
+    if !speech.is_empty() {
+        resources.push(json("{\"uri\":\"$speech\",\"name\":\"Transcript availability\",\"mimeType\":\"application/json\"}"))
+    }
+    if method == "skills/list" { return success(id, "{\"skills\":${std.json.encode(skills)}}", modern, true) }
+    if method == "resources/list" { return success(id, "{\"resources\":${std.json.encode(resources)}}", modern, true) }
+    failure(id, -32002, "Skill unavailable. Refresh the catalog.")
+}
