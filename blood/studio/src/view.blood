@@ -168,7 +168,7 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
 pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
     v.stack("workspace", ui.Box { h: .Fill }) { mut v =>
         editor(s, mut v)
-        popup(s, mut v)
+        if s.review is .Idle { popup(s, mut v) } else { review_dialog(mut v, s) }
     }
 }
 
@@ -179,7 +179,7 @@ priv fn editor(s: Editor, mut v: ui.View<Action>) {
     let left: f32 = if s.left && !s.full { 272.0 } else { 0.0 }
     let bottom: f32 = if s.full { 0.0 } else { 298.0 }
     v.col("editor", ui.Box { h: .Fill, style: paint(mut v, WHITE) }) { mut v =>
-        if s.popup is .Closed { shortcuts(mut v) }
+        if s.popup is .Closed && s.review is .Idle { shortcuts(mut v) }
         toolbar(mut v, s)
         v.row("workspace", ui.Box { h: .Fill }) { mut v =>
             v.col("desk", ui.Box { w: fixed(width-right), h: .Fill }) { mut v =>

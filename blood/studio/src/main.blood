@@ -37,6 +37,7 @@ pub enum Panel { Agent, Clip, Summary, Connection, Shortcuts, History }
 pub enum Library { Assets, Global, Notes }
 
 pub enum Action {
+    Decide { approve: bool }
     Import
     Drop { index: u64, frame: i64, lane: str }
     Position { index: u64, frame: i64 }
@@ -82,6 +83,7 @@ pub enum Action {
 pub struct Editor {
     project: Project
     popup: Popup = .Closed
+    review: Review = .Idle
     draft: str = ""
     removed: Vec<u64> = []
     retired: Vec<u64> = []
@@ -234,7 +236,12 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if !(s.review is .Idle) {
+        if msg is .Decide { approve } { decide(mut s, approve) }
+        return
+    }
     match move msg {
+        .Decide { .. } => {}
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)
         .Position { index, frame } => position(mut s, index, frame)

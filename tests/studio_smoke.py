@@ -36,7 +36,9 @@ def check(client, session):
                  clientInfo=dict(name="smoke", version="1"))
     assert hello["serverInfo"]["name"] == "clawcut-native"
     tools = call(client, "tools/list")["tools"]
-    assert any(t["name"] == "add_title_card" for t in tools)
+    names = {t["name"] for t in tools}
+    assert {"propose_edits", "propose_sequence", "clear_annotations", "request_action"} <= names
+    assert len(names) == len(tools)
     before = json.loads(tool(client, "get_editor_state"))
     assert before["revision"] == 1 and before["duration"] == 360
     assert "path" not in before["assets"][0]
@@ -56,6 +58,20 @@ def check(client, session):
     wait_frame(session, "6-200")
     cut = json.loads(tool(client, "get_editor_state"))
     assert cut["frame"] == 200 and cut["notes"][0]["at"] == 80 and len(cut["clips"]) == 5
+    tool(client, "request_action", revision=6, action="select", clipId="clip-overview")
+    active = json.loads(tool(client, "get_editor_state"))
+    assert active["selected"] == "clip-overview" and not active["pendingReview"]
+    tool(client, "propose_edits", revision=6, edits=[
+        dict(op="portrait", portrait=True), dict(op="remove", id="missing"),
+    ], error=True)
+    assert json.loads(tool(client, "get_editor_state")) == active
+    reply = tool(client, "propose_sequence", revision=6, shots=[
+        dict(card="Next", frames=60), dict(assetId="overview", frames=60, beat="Overview"),
+    ])
+    assert json.loads(reply)["status"] == "pending_review"
+    tool(client, "request_action", revision=6, action="approve", error=True)
+    tool(client, "undo", revision=6, error=True)
+    assert json.loads(tool(client, "get_editor_state")) == {**active, "pendingReview": True}
     print("Native MCP passed at revision", cut["revision"])
 
 

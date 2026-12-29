@@ -41,9 +41,18 @@ An existing directory passed with `--global-assets DIR` enables the preview's se
 
 ### Verify the native client
 
-Only use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Access lasts for this window and allows reading project text and applying timeline edits without a confirmation dialog. Start with `get_editor_state`, refresh the revision before each write and use `tools/list` for discovery. Media paths stay out of the response. This preview has a smaller tool set and a separate session from the [desktop MCP](editor-mcp.md). Keep session paths private.
+Only use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Access lasts for this window. Start with `get_editor_state`, refresh the revision before each write and use `tools/list` for discovery. Media paths stay out of the response. This preview has a smaller tool set and a separate session from the [desktop MCP](editor-mcp.md). Keep session paths private.
 
-Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a graphical session. It opens a synthetic project, connects a real stdio client and verifies editing, stale revisions, history, seeking and preview generation. For local diagnostics, `--capture NEW_DIR` records screenshots of the window. Only capture disposable projects for publication.
+Single edits, playback and history commands run immediately. To review changes first, ask the client to use `propose_edits` for up to ten operations, `propose_sequence` to append up to 24 shots or `clear_annotations` to remove notes and markers. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits the entire proposal in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview` during review. It cannot approve or issue another command until you decide.
+
+Run `.venv/bin/python -m tests.studio_smoke` from the repository root with a graphical session. It opens a synthetic project, connects a real stdio client and verifies editing, stale revisions, history, seeking, preview generation and review protection. For local diagnostics, `--capture NEW_DIR` records screenshots of the window. Only capture disposable projects for publication.
+
+### How the native window communicates
+
+The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
+
+- An external client speaks JSON-RPC over stdio to [the Blood adapter](../blood/studio/src/mcp.blood). It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The adapter checks for a reply every 25 ms for about ten seconds. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
+- The [media worker](../backend/studio.py) reads JSON jobs and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 
 The native window is experimental. Built-in OpenClaw, the full transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. The Python worker handles imports, thumbnails, frame preparation and FFmpeg export. Keep using the packaged editor for production projects.
 
