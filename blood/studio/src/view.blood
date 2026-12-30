@@ -127,8 +127,9 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         let status = if s.rev == s.saved { "Saved" } else { "Save" }
         button(mut v, s, "save", "Save project", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)
         v.rect("space", ui.Box { w: .Fill, h: fixed(1.0) })
-        let mcp = if s.connected { "MCP · Local" } else { "MCP · Off" }
-        button(mut v, s, "mcp", "Local MCP settings", "", .Panel { panel: .Connection }, 87.0, 23.0, mcp, TOOLBAR, LINE)
+        let mcp = if s.connected { "MCP · ${access_name(s.access)}" } else { "MCP · Off" }
+        button(mut v, s, "mcp", "Connect an agent or manage local MCP access", "", .Setup { event: .Toolbar },
+            if direct(s) { 136.0 } else { 98.0 }, 25.0, mcp, if direct(s) { SELECTED } else { TOOLBAR }, LINE)
         tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
         tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
         divider(mut v, s, "sep2", 21.0)

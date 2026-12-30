@@ -48,8 +48,10 @@ priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
     sh.on_quit(.Leave { target: .Close })
 }
 
-priv fn update(mut s: Editor, move msg: Action, mut _cmds: ui.Cmds<Action>) {
+priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    let previous = s.popup
     act(mut s, move msg)
+    setup_focus(previous, s.popup, mut cmds)
 }
 
 priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.ImageId>,
@@ -153,12 +155,14 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     s.theme = std.sys.Env.var("CLAWCUT_THEME") ?? "light"
     s.resolution = std.sys.Env.var("CLAWCUT_RESOLUTION") ?? "4K"
     s.scope = (std.Uuid.v4() ?? return 4).text()
-    s.direct = (std.sys.Env.var("CLAWCUT_DIRECT") ?? "") == "1"
+    s.setup = Setup { root: root.clone(), library: std.sys.Env.var("CLAWCUT_LIBRARY") ?? "",
+        executable: std.sys.Env.var("CLAWCUT_EXECUTABLE") ?? "", session: session.clone() }
     s.library_enabled = std.sys.Fs.exists("$session/library") ?? false
     if s.library_enabled {
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
     }
     let home = std.sys.Env.var("CLAWCUT_STUDIO_HOME") ?? return 3
+    read_access(mut s, home, root, (std.sys.Env.var("CLAWCUT_DIRECT") ?? "") == "1")
     s.workspace.dock = read_dock(home)
     let previous_dock = s.workspace.dock
     let r = ui.app.Runner.open<ui.app.Main, Action>()
@@ -200,6 +204,17 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     while r.next(mut s, shell, draw, update) {
         remember_dock(home, s.workspace.dock, mut previous_dock)
         if mcp {
+            if s.setup.effect is .Saving { .. } {
+                save_access(mut s, home)
+                r.invalidate_all()
+            }
+            if s.setup.effect is .Copying { part } {
+                let text = if part == .Config { active_guide(s).snippet } else { TEST_PROMPT }
+                let copied = false
+                let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
+                s.setup.effect = if copied { .Copied { part } } else { .CopyFailed }
+                r.invalidate_all()
+            }
             if move take("$session/opened") is .Some(client) {
                 if !client.is_empty() { let _ = write("$session/answer-$client", std.json.encode(result(r#"{"status":"opened"}"#))) }
             }
@@ -276,7 +291,8 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             r.invalidate_all()
             last = move view
         }
-        if !capture.is_empty() && record.elapsed_ms() >= 90 {
+        // Setup can display local paths and the private stdio command.
+        if !capture.is_empty() && !(s.popup is .Settings { .. }) && record.elapsed_ms() >= 90 {
             let path = "$capture/${std.sys.Clock.now()}.png"
             let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
             record = std.time.Timer.start()
@@ -326,7 +342,7 @@ test "the native editor routes pointer taps to the media grid, transport and tim
 }
 
 priv fn handle(mut s: Editor, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
-    act(mut s, move msg)
+    update(mut s, move msg, mut cmds)
     move cmds
 }
 

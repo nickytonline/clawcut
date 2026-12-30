@@ -372,6 +372,8 @@ def launch(project, session, connect, capture, shared=None, imports=(), model=No
             return code
         project = Path((session/"candidate").read_text())
         imports = ()
+        # The stdio transport survives a switch. A launch-time grant does not.
+        direct = False
         # Retire every project-scoped buffer before opening a new window.
         for file in session.iterdir():
             if (file.name not in ("switch", "input.json") and file.is_file()
@@ -403,6 +405,8 @@ def window(project, session, connect, capture, shared, imports, model, direct):
     pending.extend((shared, f"g{i}", a) for i, a in enumerate(library))
     env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_PROJECT=str(root), CLAWCUT_CAPTURE=str(capture or ""))
     env["CLAWCUT_MANIFEST"] = str(root/filename)
+    env["CLAWCUT_EXECUTABLE"] = str(BINARY)
+    env["CLAWCUT_LIBRARY"] = str(shared or "")
     env["CLAWCUT_IMPORTED"] = "1" if imports else "0"
     home = Path(os.environ.get("CLAWCUT_STUDIO_HOME", Path.home()/".config"/"clawcut"))
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -509,7 +513,7 @@ def main():
     parser.add_argument("--global-assets", type=Path, help="Override the shared library for this session")
     parser.add_argument("--new", action="store_true", help="Create a new empty project folder")
     parser.add_argument("--import", dest="imports", action="append", default=[], type=Path)
-    parser.add_argument("--direct", action="store_true", help="Allow direct MCP commands for this window")
+    parser.add_argument("--direct", action="store_true", help="Allow direct MCP commands until the first project switch or quit")
     parser.add_argument("--connect", action="store_true", help="Enable local MCP for this session")
     parser.add_argument("--openclaw", metavar="MODEL", help="Enable local OpenClaw through OpenShell")
     parser.add_argument("--capture", type=Path, help="Capture window frames in a new folder")

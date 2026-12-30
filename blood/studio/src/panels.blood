@@ -198,13 +198,13 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
     }
 }
 
-priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, panel: Panel) {
+priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, move action: Action) {
     v.stack(text, ui.Box { h: fixed(33.0) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
             icon(mut v, s, glyph, 16.0)
             label(mut v, s, text, 13.0, 1, 0x273142)
         }
-        hit(mut v, text, .Panel { panel })
+        hit(mut v, text, action.clone())
     }
 }
 
@@ -219,10 +219,10 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             v.rect("space", ui.Box { h: fixed(14.0) })
             label(mut v, s, "What would you like to edit?", 16.0, 2)
             v.rect("gap", ui.Box { h: fixed(4.0) })
-            if !s.model.is_empty() { suggestion(mut v, s, "SquarePen", "Ask OpenClaw", .Chat) }
-            suggestion(mut v, s, "ListVideo", "Summarize this cut", .Summary)
-            suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Clip)
-            suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Connection)
+            if !s.model.is_empty() { suggestion(mut v, s, "SquarePen", "Ask OpenClaw", .Panel { panel: .Chat }) }
+            suggestion(mut v, s, "ListVideo", "Summarize this cut", .Panel { panel: .Summary })
+            suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Panel { panel: .Clip })
+            suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })
         }
         .Summary => {
             label(mut v, s, "Cut summary", 16.0, 2)
@@ -270,34 +270,14 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
                 button(mut v, s, theme, title, if active { "Check" } else { "" }, .Appearance { theme: theme.clone() },
                     220.0, 32.0, title, if active { SELECTED } else { WHITE }, LINE)
             }
-            suggestion(mut v, s, "Plug", "Local client permissions", .Connection)
-        }
-        .Settings => {
-            label(mut v, s, "Agent settings", 16.0, 2)
-            label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable." } else { "Local Ollama   •   ${s.model}" })
-            label(mut v, s, "Project sandbox   •   OpenShell")
-            suggestion(mut v, s, "Plug", "Local client permissions", .Connection)
+            suggestion(mut v, s, "Plug", "Transcript access and MCP permissions", .Setup { event: .Permissions })
         }
         .Speech => {
             label(mut v, s, "Background transcript", 16.0, 2)
             label(mut v, s, "Status   •   ${value(s.speech, "status")}")
             label(mut v, s, "Sources ready   •   ${prop(s.speech, "ready").as_i64() ?? 0} / ${prop(s.speech, "sources").as_i64() ?? 0}")
-            suggestion(mut v, s, "Plug", "Transcript access", .Connection)
-        }
-        .Connection => {
-            label(mut v, s, "Local MCP", 16.0, 2)
-            if s.connected {
-                label(mut v, s, "Use the command printed at launch.")
-                label(mut v, s, "Access ends when this window closes.")
-                label(mut v, s, if s.direct { "Commands run immediately." } else { "Review each command before it runs." })
-                button(mut v, s, "access", "Change command access", "", .ToggleDirect, 214.0, 30.0,
-                    if s.direct { "Require review" } else { "Allow direct commands" }, CONTROL, LINE)
-                label(mut v, s, "Transcript access", 14.0, 2)
-                label(mut v, s, "All local MCP clients, including unused takes.")
-                button(mut v, s, "speech", "Change transcript access", "", .ToggleSpeech, 214.0, 30.0,
-                    if s.share_speech { "Block transcript access" } else { "Allow transcript access" }, CONTROL, LINE)
-                label(mut v, s, "Background transcript   •   ${value(s.speech, "status")}")
-            } else { label(mut v, s, "Launch with --connect to enable MCP.") }
+            label(mut v, s, if share_speech(s) { "Local MCP clients   •   Allowed" } else { "Local MCP clients   •   Blocked" })
+            suggestion(mut v, s, "Plug", "Transcript access", .Setup { event: .Permissions })
         }
         .History => {
             if !s.exports.is_empty() {
@@ -338,7 +318,7 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
             button(mut v, s, "history", "History", "History", .Panel { panel: .History })
             button(mut v, s, "write", "Add a note", "SquarePen", .Describe { title: false })
             dock_button(mut v, s)
-            button(mut v, s, "settings", "MCP connection", "Settings", .Panel { panel: .Connection })
+            button(mut v, s, "settings", "Agent Settings", "Settings", .Setup { event: .Agent })
         }
         line(mut v, s, "line")
         v.scroll("details", ui.Box { h: .Fill, gap: 7.0, pad: ui.Insets.xy(18.0, 23.0) }) { mut v =>

@@ -1,0 +1,86 @@
+namespace studio
+
+// These values are only shown in the local dialog or copied on request.
+// Both the binary and the private argument belong to the running window.
+priv const TEST_PROMPT: str = "Describe my Clawcut timeline without changing it."
+
+priv fn clients() -> Vec<str> {
+    ["Claude Code", "Codex", "OpenClaw", "Pi", "Cursor", "VS Code", "Gemini CLI",
+        "Claude Desktop", "GitHub Copilot CLI", "OpenCode", "Windsurf", "Other MCP client"]
+}
+
+priv fn setup_available(s: Editor) -> bool {
+    s.connected && absolute(s.setup.executable) && absolute(s.setup.session) &&
+        !s.setup.executable.starts_with("~/") && !s.setup.session.starts_with("~/")
+}
+
+priv fn quoted_arg(arg: str, windows: bool) -> str {
+    let escaped = arg.replace("'", if windows { "''" } else { r#"'\''"# })
+    "'$escaped'"
+}
+
+priv struct Guide {
+    instruction: str
+    snippet: str
+    next: str
+}
+
+priv fn guide(client: str, executable: str, session: str, windows: bool) -> Guide {
+    let cmd = quoted_arg(executable, windows)
+    let dir = quoted_arg(session, windows)
+    let launch = "$cmd --mcp $dir"
+    let server = "\"command\": ${std.json.encode(executable)}, \"args\": [\"--mcp\", ${std.json.encode(session)}]"
+    let next = "Start a new $client session."
+    let command = match client {
+        "Claude Code" => "claude mcp add --transport stdio --scope user clawcut -- $launch",
+        "Codex" => "codex mcp add clawcut -- $launch",
+        "OpenClaw" => {
+            next = "For a separate gateway, run openclaw mcp probe clawcut and start a new chat."
+            "openclaw mcp add clawcut --command $cmd --arg=--mcp --arg $dir"
+        }
+        "Pi" => "pi mcp add clawcut -- $launch",
+        "OpenCode" => "opencode mcp add --global clawcut -- $launch",
+        "Gemini CLI" => "gemini mcp add --scope user clawcut $cmd -- --mcp $dir",
+        "VS Code" => {
+            next = "Run MCP: List Servers in the Command Palette and start clawcut."
+            if windows {
+                return Guide { instruction: "Run MCP: Open User Configuration. Merge this entry into mcp.json.",
+                    snippet: "{\"servers\": {\"clawcut\": {\"type\": \"stdio\", $server}}}", next }
+            }
+            let spec = "{\"name\": \"clawcut\", \"type\": \"stdio\", $server}"
+            "code --add-mcp ${quoted_arg(spec, false)}"
+        }
+        _ => {
+            let where = match client {
+                "Claude Desktop" => "Open Settings → Developer → Edit Config.",
+                "Cursor" => "Open ~/.cursor/mcp.json.",
+                "GitHub Copilot CLI" => "Open ~/.copilot/mcp-config.json.",
+                "Windsurf" => "Open MCP configuration in Cascade settings.",
+                _ => "Add a local stdio server with this command and both arguments.",
+            }
+            let tools = if client == "GitHub Copilot CLI" { ", \"tools\": [\"*\"]" } else { "" }
+            return Guide { instruction: "$where Merge the clawcut entry with existing servers.",
+                snippet: "{\"mcpServers\": {\"clawcut\": {$server$tools}}}",
+                next: if client == "Claude Desktop" { "Save, quit and reopen Claude Desktop." } else { "Save and reconnect the client." } }
+        }
+    }
+    Guide { instruction: if windows { "Run in PowerShell." } else { "Run in a terminal." }, snippet: command, next }
+}
+
+priv fn active_guide(s: Editor) -> Guide {
+    guide(s.setup.guide, s.setup.executable, s.setup.session, std.os.target() == .Windows)
+}
+
+priv fn matching_tools(query: str, filter: ToolFilter) -> Vec<str> {
+    let needle = std.text.lower(query.trim()).replace("_", " ")
+    let names = Vec.new<str>()
+    for name in available_tools() {
+        let hints = clawcut.annotations(name)
+        if filter == .Read && !hints.readOnlyHint || filter == .Write && hints.readOnlyHint ||
+            filter == .External && !hints.openWorldHint { continue }
+        if needle.is_empty() || std.text.lower("$name ${guidance(name)}").replace("_", " ").contains(needle) {
+            names.push(name.clone())
+        }
+    }
+    move names
+}

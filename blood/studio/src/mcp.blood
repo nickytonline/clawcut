@@ -44,7 +44,7 @@ pub fn state(s: Editor) -> str {
     let data = clawcut.snapshot(s.project.cut, visible_assets(s))
     let options = export_defaults(s, data.captionSources)
     std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
-        name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
+        name: s.project.name.clone(), direct: direct(s), unsaved: s.saved != s.rev, theme: s.theme.clone(),
         renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: export_target(s), exportDefaults: move options,
         cardDefaults: s.project.defaults.clone(), selected, reviewScope: scope,
         playing: s.playback == .Playing, data: move data })
@@ -112,10 +112,11 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
             let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
             act(mut s, .Panel { panel })
         },
-        "projectSettings" | "agentSettings" | "transcript" | "timelineCuts" => {
+        "agentSettings" => act(mut s, .Setup { event: .Agent }),
+        "projectSettings" | "transcript" | "timelineCuts" => {
             let panel = match action {
                 "transcript" => Panel.Speech, "timelineCuts" => Panel.Cuts,
-                "agentSettings" => Panel.Settings, _ => Panel.Preferences,
+                _ => Panel.Preferences,
             }
             s.full = false
             act(mut s, .Panel { panel })
@@ -195,7 +196,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     if creative(name) { return preview_request(mut s, call, raw) }
     if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
     if name == "set_theme" {
-        if !s.direct { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
+        if !direct(s) { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
         return execute(mut s, call)
     }
     if file_tool(name) { return prepare_job(mut s, call, raw) }
@@ -205,7 +206,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
         if card_warning(s, args) {
             return result(r#"{"status":"pending_review","warning":"Title card durations will change. Later clips shift with their linked audio. Voice, music, unlinked audio and markers stay in place and may go out of sync."}"#)
         }
-        if s.direct && name != "propose_sequence" {
+        if direct(s) && name != "propose_sequence" {
             decide(mut s, true)
             return result(r#"{"status":"applied"}"#)
         }
@@ -225,7 +226,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
             if clawcut.clip_index(s.project.cut.clips, args.clipId ?? "") == s.project.cut.clips.len() { return result("Unknown clip", true) }
         }
         if !shape(raw, keys, []) || !conforms(raw, json(specification(name))) { return result("Invalid editor action", true) }
-        if !s.direct {
+        if !direct(s) {
             let detail = if action == "seek" { " to frame ${args.frame ?? 0}" } else { args.clipId ?? "" }
             return review_command(mut s, call, ["Run $action $detail"])
         }
@@ -393,7 +394,7 @@ test "the review dialog handles Escape and routes real clicks to decline and app
 
 test "editor commands share selection, transport and panel actions without permission to confirm or write files" {
     let .Some(s) = example() else { assert false; return }
-    s.direct = true
+    s.access = .Session
     for args in [r#"{"revision":1,"action":"approve"}"#,r#"{"revision":1,"action":"delete"}"#,
         r#"{"revision":1,"action":"seek","frame":120}"#,r#"{"revision":1,"action":"home","frame":0}"#,
         r#"{"revision":1,"action":"select","clipId":"missing"}"#] {
@@ -416,12 +417,12 @@ test "reviewed commands cannot grant themselves direct access or run after a pro
     let .Some(s) = example() else { assert false; return }
     let args = r#"{"revision":1,"action":"seek","frame":34}"#
     assert submit_tool(mut s, "request_action", args).text.contains("pending_review")
-    assert s.frame == 0 && !s.direct
+    assert s.frame == 0 && !direct(s)
     act(mut s, .Decide { approve: false })
     assert s.frame == 0
     assert !submit_tool(mut s, "request_action", args).error
     act(mut s, .Decide { approve: true })
-    assert s.frame == 34 && !s.direct
+    assert s.frame == 34 && !direct(s)
     assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"home"}"#).error
     s.rev += 1
     act(mut s, .Decide { approve: true })
@@ -430,7 +431,7 @@ test "reviewed commands cannot grant themselves direct access or run after a pro
 
 test "direct edits that trim cards still require review" {
     let .Some(s) = example() else { assert false; return }
-    s.direct = true
+    s.access = .Session
     let edit = r#"{"revision":1,"edits":[{"op":"card","text":"Title","position":"start","frames":60}]}"#
     assert submit_tool(mut s, "propose_edits", edit).text.contains("applied")
     let id = s.project.cut.clips[0].id.clone()

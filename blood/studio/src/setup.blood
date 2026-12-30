@@ -1,0 +1,199 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Access { Review, Session, Always }
+
+@derive(Copy, Eq)
+pub enum SpeechChoice { Inherit, Allow, Block }
+
+pub struct TranscriptAccess {
+    device: bool = false
+    project: SpeechChoice = .Inherit
+}
+
+priv fn direct(s: Editor) -> bool { s.connected && s.access != .Review }
+
+priv fn share_speech(s: Editor) -> bool {
+    s.connected && match s.transcript_access.project {
+        .Inherit => s.transcript_access.device, .Allow => true, .Block => false,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Permission {
+    Control { mode: Access }
+    DeviceSpeech { allow: bool }
+    ProjectSpeech { choice: SpeechChoice }
+}
+
+// A permission is local to this device. Never load it from a project, a
+// client-supplied name, or a manifest copied into another project folder.
+priv fn speech_file(home: str, root: str) -> str {
+    std.path.join(home, "mcp-speech-${std.enc.hex_32(std.crypto.sha256(root))}")
+}
+
+priv fn read_access(mut s: Editor, home: str, root: str, launch_direct: bool) needs { std.sys.Fs } {
+    if !s.connected { return }
+    let saved = std.sys.Fs.read_text(std.path.join(home, "mcp-access")) ?? ""
+    s.access = if saved == "always" { .Always } else if launch_direct { .Session } else { .Review }
+    s.transcript_access.device = (std.sys.Fs.read_text(std.path.join(home, "mcp-speech")) ?? "") == "allow"
+    let path = speech_file(home, root)
+    let choice = if std.sys.Fs.exists(path) ?? true { std.sys.Fs.read_text(path) ?? "" } else { "inherit" }
+    s.transcript_access.project = match choice { "inherit" => .Inherit, "allow" => .Allow, _ => .Block }
+}
+
+@derive(Copy, Eq)
+pub enum AgentTab { Models, Files }
+
+@derive(Copy, Eq)
+pub enum McpTab { Connect, Tools, Access }
+
+@derive(Copy, Eq)
+pub enum SetupPage {
+    Agent { tab: AgentTab }
+    Mcp { tab: McpTab, back: Option<AgentTab> }
+}
+
+@derive(Copy, Eq)
+pub enum ToolFilter { All, Read, Write, External }
+
+@derive(Copy, Eq)
+pub enum Snippet { Config, Prompt }
+
+@derive(Copy, Eq)
+pub enum SetupEffect {
+    Idle
+    Saving { change: Permission }
+    SaveFailed { change: Permission }
+    Copying { part: Snippet }
+    Copied { part: Snippet }
+    CopyFailed
+}
+
+pub struct Setup {
+    executable: str = ""
+    session: str = ""
+    root: str = ""
+    library: str = ""
+    guide: str = ""
+    query: str = ""
+    filter: ToolFilter = .All
+    expanded: str = ""
+    effect: SetupEffect = .Idle
+}
+
+pub enum SetupAction {
+    Agent
+    Toolbar
+    Connect
+    Permissions
+    AgentTab { tab: AgentTab }
+    Tab { tab: McpTab }
+    Back
+    Guide { name: str }
+    Copy { part: Snippet }
+    Search { text: str }
+    Filter { filter: ToolFilter }
+    Inspect { name: str }
+    Change { change: Permission }
+    Retry
+}
+
+priv fn open_setup(mut s: Editor, move event: SetupAction) {
+    if !(s.popup is .Closed) || s.storage != .Idle { return }
+    let page: SetupPage = match event {
+        .Agent => .Agent { tab: .Models },
+        .Toolbar => .Mcp { tab: if direct(s) { .Access } else { .Connect }, back: .None },
+        .Connect => .Mcp { tab: .Connect, back: .None },
+        .Permissions => .Mcp { tab: .Access, back: .None },
+        _ => return,
+    }
+    s.popup = .Settings { page }
+}
+
+priv fn close_setup(mut s: Editor) {
+    if s.setup.effect is .Saving { .. } { return }
+    s.setup.guide = ""
+    s.setup.query = ""
+    s.setup.filter = .All
+    s.setup.expanded = ""
+    s.setup.effect = .Idle
+    s.popup = .Closed
+}
+
+// The editor owns navigation and authorization. No setup event is a wire
+// command. Only the Access page can enqueue a permission write.
+priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
+    if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
+    if page is .Agent { tab } {
+        if event is .Connect { s.popup = .Settings { page: .Mcp { tab: .Connect, back: .Some(tab) } } }
+        if event is .AgentTab { tab: next } { s.popup = .Settings { page: .Agent { tab: next } } }
+        return
+    }
+    let .Mcp { tab, back } = page else { return }
+    if event is .Back {
+        if back is .Some(ret) { s.popup = .Settings { page: .Agent { tab: ret } } }
+        return
+    }
+    if event is .Tab { tab: next } {
+        s.popup = .Settings { page: .Mcp { tab: next, back } }
+        return
+    }
+    if !s.connected { return }
+    match tab {
+        .Connect => {
+            if event is .Guide { name } {
+                if name.is_empty() || clients().contains(name) {
+                    s.setup.guide = name.clone()
+                    s.setup.effect = .Idle
+                }
+            }
+            if event is .Copy { part } {
+                if !s.setup.guide.is_empty() && setup_available(s) { s.setup.effect = .Copying { part } }
+            }
+        }
+        .Tools => {
+            if event is .Inspect { name } {
+                if matching_tools(s.setup.query, s.setup.filter).contains(name) {
+                    s.setup.expanded = if name == s.setup.expanded { "" } else { name.clone() }
+                }
+            }
+            if event is .Filter { filter } { s.setup.filter = filter }
+            if move event is .Search { text } { s.setup.query = move text }
+        }
+        .Access => {
+            if event is .Change { change } { s.setup.effect = .Saving { change } }
+            if event is .Retry {
+                if s.setup.effect is .SaveFailed { change } { s.setup.effect = .Saving { change } }
+            }
+        }
+    }
+}
+
+// Run before the next client request. Grants require a successful write.
+// Revoking an existing grant takes effect here even on a read-only device.
+priv fn save_access(mut s: Editor, home: str) needs { std.sys.Fs } {
+    let .Saving { change } = s.setup.effect else { return }
+    let ok = match change {
+        .Control { mode } => {
+            let saved = write(std.path.join(home, "mcp-access"), if mode == .Always { "always" } else { "review" })
+            if saved { s.access = mode }
+            else if mode != .Always { s.access = .Review }
+            saved
+        }
+        .DeviceSpeech { allow } => {
+            let saved = write(std.path.join(home, "mcp-speech"), if allow { "allow" } else { "block" })
+            if saved || !allow { s.transcript_access.device = allow }
+            saved
+        }
+        .ProjectSpeech { choice } => {
+            let text = match choice { .Allow => "allow", .Block => "block", .Inherit => "inherit" }
+            let saved = write(speech_file(home, s.setup.root), text)
+            if saved || choice == .Block || choice == .Inherit && !s.transcript_access.device {
+                s.transcript_access.project = choice
+            }
+            saved
+        }
+    }
+    s.setup.effect = if ok { .Idle } else { .SaveFailed { change } }
+}

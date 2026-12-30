@@ -1008,7 +1008,7 @@ test "the timeline, local Agent and MCP queue the same selection and keep it pen
     act(mut s, .Seek { frame: 135 })
     assert state(s).contains(r#""reviewScope":{"kind":"selection","clipIds":["last","clip"]}"#)
     assert scan_plan(s, json(r#"{"clipId":"middle"}"#)).videos[0].start == 120
-    s.direct = true
+    s.access = .Session
     let data = json(r#"{"results":[{"ranges":[]},{"ranges":[{"start":25,"end":45}]}]}"#)
     for source in ["timeline","agent","mcp"] {
         if source == "timeline" { act(mut s, .FindPauses) }
