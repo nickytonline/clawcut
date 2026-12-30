@@ -13,10 +13,14 @@ pub enum LinkState {
     Failed
     Certificate
     Connected
+    ConfirmRemoval
+    Removing
+    RemoveFailed
+    SignedOut
 }
 
 @derive(Copy, Eq)
-pub enum LinkEvent { Connect, OpenTerminal, Cancel, StopWaiting }
+pub enum LinkEvent { Connect, OpenTerminal, Cancel, StopWaiting, SignOut, StopAndSignOut }
 
 pub struct Connections {
     chatgpt: LinkState = .Idle
@@ -33,19 +37,37 @@ priv fn set_link(mut s: Editor, plan: Provider, state: LinkState) {
 }
 
 priv fn linking(state: LinkState) -> bool {
-    state is .Confirm | .Opening | .Waiting { .. }
+    state is .Confirm | .Opening | .Waiting { .. } | .ConfirmRemoval | .Removing
 }
 
 priv fn link_action(mut s: Editor, event: LinkEvent) {
     let plan = s.provider_tab
-    if plan == .Ollama || !(s.chat is .Idle) || !s.setup.terminal || s.models is .Consent { .. } | .Saving { .. } { return }
+    if plan == .Ollama || s.models is .Consent { .. } | .Saving { .. } { return }
     let current = link_state(s, plan)
+    if current == .Removing { return }
+    if event is .SignOut | .StopAndSignOut {
+        if !(s.models is .Ready { .. } | .SaveFailed { .. } | .UnknownAccount) { return }
+        let active = provider_for(s.model) == plan && !(s.chat is .Idle) && !local_turn(s)
+        if event == .StopAndSignOut {
+            if current != .ConfirmRemoval { return }
+            if active { cancel(mut s) }
+        } else {
+            if linking(current) { return }
+            if active { set_link(mut s, plan, .ConfirmRemoval); return }
+        }
+        set_link(mut s, plan, .Removing)
+        return
+    }
+    if current == .ConfirmRemoval && event == .Cancel { set_link(mut s, plan, .Idle); return }
+    if !(s.chat is .Idle) || !s.setup.terminal { return }
     let state: LinkState = match event {
         .Connect => { if linking(current) || s.models is .Checking { .. } { return }; .Confirm },
         .Cancel => { if current != .Confirm { return }; .Idle },
         .OpenTerminal => { if current != .Confirm { return }; .Opening },
         .StopWaiting => { if !(current is .Waiting { .. }) { return }; .Stopped },
+        .SignOut | .StopAndSignOut => return,
     }
+    if state == .Opening { s.models = .Unavailable }
     set_link(mut s, plan, state)
 }
 
@@ -132,14 +154,31 @@ priv fn connection_tick(mut s: Editor, rt: Runtime, now: u64) -> bool
     changed
 }
 
+// Account files can still be written by a retiring CLI. Wait until its
+// owner exits, then resolve the dedicated directory again before removal.
+priv fn sign_out_tick(mut s: Editor, agent: AgentRuntime) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let plan = s.provider_tab
+    if plan == .Ollama || link_state(s, plan) != .Removing { return false }
+    if agent is .Running { model, .. } && provider_for(model) == plan { return false }
+    set_link(mut s, plan, .RemoveFailed)
+    let home = account_home(s.setup.root, plan, false) ?? return true
+    if !regular(native_path(home, "openclaw.json")) { return true }
+    std.sys.Fs.remove_tree(home) catch { std.sys.IoError { .. } => return true }
+    if std.sys.Fs.exists(home) ?? true { return true }
+    set_link(mut s, plan, .SignedOut)
+    s.models = .Unavailable
+    s.status = "Signed out of ${provider_name(plan)}"
+    true
+}
+
 priv fn login_button(mut v: ui.View<Action>, s: Editor, key: str, caption: str, event: LinkEvent) {
     button(mut v, s, key, caption, "", .Setup { event: .Models { event: .Link { event } } },
-        190.0, 33.0, caption, WHITE, LINE, 14.0, s.chat is .Idle)
+        190.0, 33.0, caption, WHITE, LINE, 14.0, s.chat is .Idle || event is .SignOut | .StopAndSignOut | .Cancel)
 }
 
 priv fn connection_view(mut v: ui.View<Action>, s: Editor) -> bool {
     let plan = s.provider_tab
-    if plan == .Ollama || !s.setup.terminal { return false }
+    if plan == .Ollama { return false }
     let title = provider_name(plan)
     let state = link_state(s, plan)
     match state {
@@ -158,6 +197,18 @@ priv fn connection_view(mut v: ui.View<Action>, s: Editor) -> bool {
             login_button(mut v, s, "stop", "Stop waiting", .StopWaiting)
             return true
         },
+        .ConfirmRemoval => {
+            label(mut v, s, "Stop the current request and sign out of $title?", 15.0, 2)
+            label(mut v, s, "Your draft stays in the message box. Clawcut will remove this account from this device.")
+            v.row("remove", ui.Box { gap: 8.0 }) { mut v =>
+                login_button(mut v, s, "cancel", "Cancel", .Cancel)
+                login_button(mut v, s, "signout", "Stop and sign out", .StopAndSignOut)
+            }
+            return true
+        },
+        .Removing => { label(mut v, s, "Signing out of $title…"); return true },
+        .RemoveFailed => label(mut v, s, "Could not remove the $title sign-in. Check folder access and try again."),
+        .SignedOut => label(mut v, s, "Signed out of $title."),
         .Certificate => label(mut v, s, "OpenClaw could not verify the sign-in certificate. Check your network before trying again."),
         .Failed => label(mut v, s, "Sign-in failed. Check Terminal and try again."),
         .Stopped => label(mut v, s, "Stopped checking. Refresh when sign-in finishes in Terminal."),
@@ -165,7 +216,15 @@ priv fn connection_view(mut v: ui.View<Action>, s: Editor) -> bool {
         _ => {},
     }
     if !(s.models is .Checking { .. }) {
-        login_button(mut v, s, "connectPlan", if s.models is .Ready { .. } | .SaveFailed { .. } { "Check connection" } else { "Connect to $title" }, .Connect)
+        let saved = s.models is .Ready { .. } | .SaveFailed { .. } | .UnknownAccount
+        if saved || s.setup.terminal {
+            v.row("account", ui.Box { gap: 8.0 }) { mut v =>
+                if s.setup.terminal {
+                    login_button(mut v, s, "connectPlan", if saved { "Check connection" } else { "Connect to $title" }, .Connect)
+                }
+                if saved { login_button(mut v, s, "removePlan", "Sign out", .SignOut) }
+            }
+        }
     }
     false
 }

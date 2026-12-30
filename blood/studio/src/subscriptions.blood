@@ -178,10 +178,15 @@ priv fn list_subscription(key: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Stdio } {
     let plan: Provider = match key { "chatgpt" => .ChatGPT, "copilot" => .Copilot, _ => return 2 }
     let root = std.sys.Env.var_non_empty("CLAWCUT_PROJECT") ?? return 2
-    let account = subscription(root, plan) ?? return 1
-    let names = inventory(account) ?? return 1
-    if !verify_subscription(account, std.sys.Clock.now()+12_000_000_000) { return 1 }
-    if emit(std.json.encode(names)) { 0 } else { 1 }
+    let home = account_home(root, plan, false) ?? return 1
+    if !regular(native_path(home, "openclaw.json")) { return 1 }
+    if subscription(root, plan) is .Some(account) && verify_subscription(account, std.sys.Clock.now()+12_000_000_000) {
+        let names = inventory(account) ?? []
+        if emit(std.json.encode(names)) { return 0 }
+    }
+    // Preserve sign-out when the CLI or inventory cannot be read.
+    let _ = emit("unknown")
+    1
 }
 
 // Recheck the explicit device choice before starting the host and before

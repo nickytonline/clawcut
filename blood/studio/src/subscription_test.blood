@@ -101,3 +101,33 @@ test "connection attempts use fresh results, survive provider tabs and stop afte
     assert link_state(s, .ChatGPT) == .Idle && link_state(s, .Copilot) == .Idle
     assert s.model == "offline" && s.question == "How many clips?" && s.chat is .Idle
 }
+
+test "subscription sign-out keeps the selected provider and cancels only its own pending request" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "@copilot/gpt-5"
+    s.provider_tab = .Copilot
+    s.models = .Ready { names: [s.model.clone()] }
+    s.composer = loaded_skills([])
+    s.question = "Switch this cut to portrait"
+    act(mut s, .Ask)
+    let .Queued { id, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision: 1, since: 0 }
+    act(mut s, .Setup { event: .Agent })
+    finish_models(mut s, s.sequence, "unknown\n")
+    assert s.models is .UnknownAccount
+    models_event(mut s, .Link { event: .StopAndSignOut })
+    assert link_state(s, .Copilot) == .Idle
+    models_event(mut s, .Link { event: .SignOut })
+    assert link_state(s, .Copilot) == .ConfirmRemoval && s.chat is .Waiting { .. }
+    models_event(mut s, .Link { event: .Cancel })
+    assert link_state(s, .Copilot) == .Idle && s.chat is .Waiting { .. }
+    models_event(mut s, .Link { event: .SignOut })
+    models_event(mut s, .Link { event: .StopAndSignOut })
+    assert link_state(s, .Copilot) == .Removing && s.chat is .Cancelling { .. }
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    act(mut s, .Dismiss)
+    assert s.popup is .Settings { .. } && s.provider_tab == .Copilot
+    received(mut s, id, r#"{"answer":"late","edits":[{"op":"portrait","portrait":true}]}"#)
+    assert s.review is .Idle && s.question == "Switch this cut to portrait" && s.model == "@copilot/gpt-5"
+    assert link_state(s, .ChatGPT) == .Idle && !model_ready(s)
+}

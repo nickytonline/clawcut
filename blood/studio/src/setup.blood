@@ -124,7 +124,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
 }
 
 priv fn close_setup(mut s: Editor) {
-    if s.models is .Saving { .. } { return }
+    if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if s.setup.effect is .Saving { .. } { return }
     s.setup.links = Connections {}
     leave_models(mut s)
@@ -141,7 +141,7 @@ priv fn close_setup(mut s: Editor) {
 // The editor owns navigation and authorization. No setup event is a wire
 // command. Global settings can change only the device transcript default.
 priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
-    if s.models is .Saving { .. } { return }
+    if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
     if page == .Global {
         if event is .Resolution { value } {

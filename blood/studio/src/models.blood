@@ -7,6 +7,7 @@ pub enum ModelList {
     Checking { id: u64 }
     Ready { names: Vec<str> }
     Unavailable
+    UnknownAccount
     Consent { names: Vec<str>, name: str }
     Saving { names: Vec<str>, name: str }
     SaveFailed { names: Vec<str> }
@@ -32,11 +33,14 @@ priv fn model_ready(s: Editor) -> bool {
 
 priv fn model_action(mut s: Editor, event: ModelAction) {
     if !(s.popup is .Settings { page: .Agent { tab: .Models } }) { return }
-    if s.models is .Saving { .. } { return }
+    if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if event is .Browse { plan } {
         if s.provider_tab != plan {
+            let current = link_state(s, s.provider_tab)
+            if current is .ConfirmRemoval | .Confirm { set_link(mut s, s.provider_tab, .Idle) }
             s.provider_tab = plan
-            refresh_models(mut s)
+            if linking(link_state(s, plan)) { s.models = .Unavailable }
+            else { refresh_models(mut s) }
         }
         return
     }
@@ -50,6 +54,7 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
         return
     }
     if event is .Refresh {
+        set_link(mut s, s.provider_tab, .Idle)
         refresh_models(mut s)
         return
     }
@@ -111,6 +116,7 @@ priv fn finish_models(mut s: Editor, id: u64, raw: str) {
     let .Checking { id: current } = s.models else { return }
     if id != current { return }
     s.models = .Unavailable
+    if s.provider_tab != .Ollama && raw.trim() == "unknown" { s.models = .UnknownAccount; return }
     let names = std.json.decode<Vec<str>>(raw) ?? return
     for name in names {
         if !valid_choice(name) || provider_for(name) != s.provider_tab { return }
@@ -170,7 +176,7 @@ priv fn model_tick(mut s: Editor, rt: Runtime, move probe: ModelProbe, now: u64)
 }
 
 priv fn model_label(s: Editor) -> str {
-    if provider_for(s.model) != s.provider_tab || s.models is .Consent { .. } {
+    if provider_for(s.model) != s.provider_tab || s.models is .Consent { .. } || linking(link_state(s, s.provider_tab)) {
         if s.model.is_empty() { return "Choose a model" }
         return "Current model · ${model_destination(s.model)}"
     }
@@ -241,6 +247,7 @@ priv fn models_page(mut v: ui.View<Action>, s: Editor) {
             else if s.setup.terminal { label(mut v, s, "Connect your $title account or refresh after setup.") }
             else { label(mut v, s, "Could not verify $title. From the Clawcut folder, run npm run setup:${subscription_key(plan)} in Terminal, then refresh.") }
         },
+        .UnknownAccount => label(mut v, s, "Could not verify this account. Check your connection or sign out."),
         .Consent { .. } => {},
         .Saving { .. } => label(mut v, s, "Saving your choice…"),
         .Ready { names } | .SaveFailed { names } => {

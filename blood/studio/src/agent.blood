@@ -401,7 +401,7 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
             } else { "Check OpenShell and Docker. Ask to retry." }
             if s.chat is .Waiting { .. } { s.chat = .Idle; failed_turn(mut s, reason) }
             else if model == s.model && s.chat is .Idle { s.status = reason.clone() }
-        } else if model != s.model || s.chat is .Cancelling { .. } {
+        } else if model != s.model || s.chat is .Cancelling { .. } || link_state(s, provider_for(model)) == .Removing {
             // Preserve a question queued for the new model until the old host exits.
             child.close_stdin()
             if s.chat is .Cancelling { .. } { s.chat = .Idle }

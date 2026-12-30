@@ -307,11 +307,12 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             save_model(mut s, home)
             r.invalidate_all()
         }
-        if s.models is .Checking { .. } {
+        if s.models is .Checking { .. } || probe is .Reading { .. } {
             probe = model_tick(mut s, rt, move probe, now)
             if !(s.models is .Checking { .. }) { r.invalidate_all() }
         }
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
+        if sign_out_tick(mut s, agent) { r.invalidate_all() }
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
         if move take("$session/error") is .Some(error) {
