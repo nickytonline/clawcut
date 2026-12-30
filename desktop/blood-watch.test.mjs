@@ -30,6 +30,8 @@ it("reloads UI modules, rebuilds other Blood sources and ignores compiler output
   expect(changeKind("studio/src/window.blood")).toBe("host");
   expect(changeKind("dev/module.c")).toBe("host");
   expect(changeKind("src/timeline.blood")).toBe("resources");
+  expect(changeKind("studio/icons.json")).toBe("resources");
+  expect(changeKind(String.raw`studio\icons.png`)).toBe("resources");
   expect(changeKind("package.lock")).toBe("resources");
   expect(changeKind(".blood/cache/source.blood")).toBeUndefined();
   expect(changeKind("studio/src/.view.blood")).toBeUndefined();

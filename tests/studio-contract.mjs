@@ -27,6 +27,21 @@ const executable = path.resolve(
 );
 const byName = (a, b) => a.name.localeCompare(b.name);
 
+test("the native editor ships visible settings tab icons for both themes", async () => {
+  const out = path.dirname(executable);
+  const names = JSON.parse(await fs.readFile(path.join(out, "icons.json"), "utf8"));
+  const atlas = await fs.readFile(path.join(out, "icons.rgba"));
+  const size = 64 * 64 * 4;
+  for (const glyph of ["Cpu", "Globe", "FolderLock", "Plug", "Wrench", "ShieldCheck"]) {
+    for (const name of [glyph, `${glyph}-white`]) {
+      const index = names.indexOf(name);
+      assert.ok(index >= 0, `Missing icon ${name}`);
+      const pixels = atlas.subarray(index * size, (index + 1) * size);
+      assert.ok(pixels.some((value, i) => i % 4 === 3 && value > 0), `Empty icon ${name}`);
+    }
+  }
+});
+
 test("platform title artwork works without a display or interpreter on PATH", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "Blood panels "));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

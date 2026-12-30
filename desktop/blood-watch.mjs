@@ -17,7 +17,11 @@ export function changeKind(file) {
   if (/^(studio|dev)\/.*\.(blood|c|m)$/.test(name)) {
     return "host";
   }
-  if (name.endsWith(".blood") || name === "package.lock") {
+  if (
+    name.endsWith(".blood") ||
+    name === "package.lock" ||
+    /^studio\/icons\.(json|png)$/.test(name)
+  ) {
     return "resources";
   }
 }
