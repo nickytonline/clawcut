@@ -74,6 +74,14 @@ class TestAudioMonitor(unittest.TestCase):
         pcm = self.listen(cues[::-1])
         self.assertEqual(pcm, b"".join(map(frame, expected)))
 
+    def test_late_offset_keeps_every_sample_across_a_window_boundary(self):
+        levels = [10 * i for i in range(390)]
+        self.recording(levels)
+        cues = [cue(0, offset=331, frames=52)]
+        cues.extend(cue(i, offset=1) for i in range(24))
+        expected = [frame(v + (10 if i < 24 else 0)) for i, v in enumerate(levels[331:383])]
+        self.assertEqual(self.listen(cues), b"".join(expected))
+
     def test_simultaneous_cues_keep_float_headroom_until_the_final_mix(self):
         self.recording([2000, -20000])
         # The first group alone exceeds the range of signed 16-bit samples.

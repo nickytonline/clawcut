@@ -50,8 +50,14 @@ def decoder(root, shared, assets, library, cues, *, frames=None, output=WAV):
     for cue in cues:
         path = source(root, shared, assets, library, cue)
         gain = 0.18 if cue["music"] else 1
-        trim = media.audio_range(cue["offset"], cue["frames"])
-        sounds.append(dict(input=[*media.input_options(path), "-i", path], start=cue["delay"],
+        # Seek in whole seconds only on indexed inputs. Leave preroll for
+        # decoder/resampler state, then trim on the rebased 48 kHz grid.
+        seconds = max(0, cue["offset"] // 30 - 2) if path.suffix.lower() in (
+            ".mp4", ".m4a", ".mov", ".wav", ".flac"
+        ) else 0
+        seek = ["-ss", str(seconds)] if seconds else []
+        trim = media.audio_range(cue["offset"] - seconds * 30, cue["frames"])
+        sounds.append(dict(input=[*media.input_options(path), *seek, "-i", path], start=cue["delay"],
                            filters=f"{trim},asetpts=PTS-STARTPTS,volume={gain}"))
     if frames is None:
         frames = max(c["delay"] + c["frames"] for c in cues)
