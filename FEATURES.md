@@ -23,6 +23,8 @@ In an empty chat, choose **Summarize this cut** or **Suggest tighter trims**. Op
 
 With Ollama selected, try “Cut Overview in half” or “Trim 1 second from the beginning of the video clip at the playhead.” **Local trim** means Clawcut can prepare the change without a model. Choose **Preview trim** to inspect the proposed first frame, **Play trim** to watch it, or **Show original** to return to the original playhead. Choose **Apply changes** to keep it or **Decline** to leave the timeline alone. Undo restores the clip and its linked audio together.
 
+Chat shows which proposals you applied, dismissed or undid. After applying a trim, try “I mean 3 seconds” to revise the duration. If you trimmed the start, “Actually, make that one second” measures from the original start. Try “Take another 1 second off” to remove more from the current start. Check for **Local trim** before sending. You can preview and decline the correction without losing the first edit.
+
 In the message field, press **Enter** to send. **Escape** or **Stop request** keeps your draft for another try. In an empty field, press **↑** to recall an answered question from this project and **↓** to move forward. Editing a question ends recall. Press Enter only when you want to send it again.
 
 For an optional subscription, see [ChatGPT and GitHub Copilot in Blood](docs/desktop.md#use-a-subscription-in-blood). Pick **OpenAI** or **GitHub Copilot** in Models. Review what the provider receives before confirming a model. Check **Timeline context** before sending. Sign out from the same tab to remove that account’s local sign-in. Clawcut keeps the selected model unavailable until you reconnect or choose another model.

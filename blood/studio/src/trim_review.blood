@@ -15,8 +15,9 @@ priv fn trim_preview(s: Editor, cut: clawcut.Cut, args: Params) -> Option<TrimPr
     if i >= cut.clips.len() || i >= s.project.cut.clips.len() { return .None }
     let clip = cut.clips[i]
     let before = s.project.cut.clips[i]
-    if before.id != clip.id || clip.card.is_some() || clip.offset < before.offset ||
-        clip.frames >= before.frames || clip.offset+clip.frames > before.offset+before.frames { return .None }
+    if before.id != clip.id || clip.card.is_some() || clip.frames == before.frames { return .None }
+    if clip.frames > before.frames && clip.offset != before.offset &&
+        clip.offset+clip.frames != before.offset+before.frames { return .None }
     let plan = clawcut.plan(cut.clips, s.project.assets)
     let start = plan.starts[i]
     let stop = std.num.min(start+clip.frames, plan.duration)
@@ -82,7 +83,9 @@ priv fn trim_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Tri
                 label(mut v, s, prefix_chars(name(s.project, before), 28), 15.0, 2)
                 label(mut v, s, "${saved_time(before.frames)} → ${saved_time(after.frames)}", 13.0, 1)
                 label(mut v, s, "Keep ${timecode(after.offset)} – ${timecode(after.offset+after.frames)}", 13.0, 1, DIM)
-                let change = if head == 0 { "Remove ${saved_time(tail)} from the end" }
+                let change = if head < 0 { "Restore ${saved_time(-head)} at the start" }
+                    else if tail < 0 { "Restore ${saved_time(-tail)} at the end" }
+                    else if head == 0 { "Remove ${saved_time(tail)} from the end" }
                     else if tail == 0 { "Remove ${saved_time(head)} from the start" }
                     else { "Remove $head frames at start, $tail at end" }
                 label(mut v, s, change, 13.0, 0, DIM)

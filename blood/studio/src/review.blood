@@ -327,7 +327,7 @@ priv fn description(e: clawcut.Edit) -> str {
     }
 }
 
-priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>) -> str {
+priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>, prior: Option<TrimMemory>) -> str {
     if items.is_empty() || items.len() > 10 { return "Provide 1 to 10 edits." }
     for item in items {
         let e = std.json.decode<clawcut.Edit>(std.json.encode(item)) ?? return "Invalid edit."
@@ -337,7 +337,13 @@ priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>
         // Resolve only against media still present in this revision.
         if e.text is .Some(text) { e.text = .Some(text.trim().clone()) }
         steps.push(description(e))
-        let error = apply(mut draft, move e)
+        let bounds: Option<clawcut.Revision> = .None
+        if prior is .Some(t) {
+            if items.len() != 1 || e.op != "trim" || (e.id ?? "") != t.id ||
+                correction_target(draft.project, t).is_none() { return "Trim target changed." }
+            bounds = .Some(clawcut.Revision { clipId: t.id.clone(), maxFrames: t.maxFrames, originalOffset: t.originalOffset })
+        }
+        let error = apply(mut draft, move e, bounds)
         if !error.is_empty() { return error }
     }
     ""
@@ -399,7 +405,7 @@ priv fn sequence(mut draft: Editor, raw: std.json.Value, items: Vec<std.json.Val
     ""
 }
 
-pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, origin: str = "MCP", turn: Option<u64> = .None) -> str {
+pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, origin: str = "MCP", turn: Option<u64> = .None, previous: Option<TrimMemory> = .None) -> str {
     if s.storage != .Idle || !(s.popup is .Closed) || !(s.review is .Idle) { return "Finish the current editor action first." }
     let project = Project { name: s.project.name.clone(), defaults: s.project.defaults.clone(),
         assets: visible_assets(s), cut: s.project.cut.clone() }
@@ -416,7 +422,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
         if !error.is_empty() { return error }
     } else {
         if !shape(raw, ["revision", "edits"], []) { return "Expected revision and edits." }
-        let error = batch(mut draft, args.edits ?? [], mut steps)
+        let error = batch(mut draft, args.edits ?? [], mut steps, previous)
         if !error.is_empty() { return error }
     }
     let cut = draft.project.cut
@@ -428,7 +434,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
     if turn is .Some(id) {
         let n = s.dialogue.turns.len()
         if n == 0 || s.dialogue.turns[n-1].id != id || s.dialogue.turns[n-1].record.is_some() { return "Request changed." }
-        let record = proposed_record(s.project, cut, trim, steps)
+        let record = proposed_record(s.project, cut, trim, steps, previous)
         s.dialogue.turns[n-1].record = .Some(move record)
     }
     s.review = .Pending { origin: origin.clone(), turn, revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, trim, batch: .None }

@@ -272,7 +272,7 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     seek(mut s, at)
 }
 
-pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
+pub fn apply(mut s: Editor, move e: clawcut.Edit, bounds: Option<clawcut.Revision> = .None) -> str {
     // A project reopened from a saved copy may already contain IDs minted
     // by a previous session. Allocate only against the current snapshot.
     let used = clawcut.ids(s.project.cut, s.project.assets)
@@ -281,7 +281,7 @@ pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
     e.fresh = .Some("native-$salt-a")
     e.second = .Some("native-$salt-b")
     let next = s.project.cut.clone()
-    let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, .None)
+    let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, bounds)
     if !error.is_empty() { return error }
     if e.op == "card" {
         let cards = next.cards.clone() ?? []

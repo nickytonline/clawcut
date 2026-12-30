@@ -91,7 +91,8 @@ priv enum ResolvedRequest {
 
 priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = false) -> Option<ResolvedRequest> {
     let input = json(raw)
-    if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], ["selected"]) { return .None }
+    let optional: Vec<str> = if local { ["selected", "priorTrim"] } else { ["selected"] }
+    if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
     if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
     // Bind even a plain request. A newly enabled match must never add
@@ -105,6 +106,11 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
     let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance) ?? return .None
+    if q.priorTrim is .Some(prior) {
+        if !local || guidance.is_some() { return .None }
+        let reply = corrected_answer(p, q.question, prior) ?? return .None
+        return .Some(.Reply { raw: std.json.encode(reply) })
+    }
     if local && guidance.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
         return .Some(.Reply { raw: trim_reply(p, trim) })
     }

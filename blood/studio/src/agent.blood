@@ -32,6 +32,7 @@ pub enum TurnSource {
     Model { name: str }
     Skill
     Trim
+    Correct { prior: TrimMemory }
     Pauses
 }
 
@@ -56,6 +57,8 @@ pub struct Dialogue {
 
 @derive(std.Json)
 priv struct Question {
+    @std.Json(omit_empty)
+    priorTrim: Option<TrimMemory> = .None
     skillStamp: str = ""
     revision: i64
     question: str
@@ -130,7 +133,7 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Model { name } => model_destination(name),
         .Skill => "Local skill",
-        .Trim => "Local trim",
+        .Trim | .Correct { .. } => "Local trim",
         .Pauses => "Local pause scan",
     }
 }
@@ -144,7 +147,7 @@ priv fn local_turn(s: Editor) -> bool {
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
     match source {
         .Skill => "Checking project skills…",
-        .Trim => "Preparing a local trim…",
+        .Trim | .Correct { .. } => "Preparing a local trim…",
         .Pauses => "Checking for pauses…",
         .Model { .. } => if queued { "Contacting OpenClaw…" } else { "Waiting for OpenClaw…" },
     }
@@ -177,6 +180,7 @@ pub fn ask(mut s: Editor) {
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
         else if route is .Trim { TurnSource.Trim }
+        else if route is .Correct { prior } { TurnSource.Correct { prior: prior.clone() } }
         else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
         else { TurnSource.Model { name: s.model.clone() } }
     s.status = pending_label(source, true)
@@ -252,11 +256,20 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     let args = std.json.decode<Params>(value) ?? return "Invalid OpenClaw proposal"
     let data = std.json.decode<std.json.Value>(value) ?? return "Invalid OpenClaw proposal"
     let n = s.dialogue.turns.len()
-    let origin = if n > 0 && s.dialogue.turns[n-1].source is .Trim { "local trim" }
-        else if local_turn(s) { "local skill" } else { "OpenClaw" }
     if n == 0 { return "No active request." }
-    let turn = s.dialogue.turns[n-1].id
-    propose(mut s, "openclaw", data, args, origin, .Some(turn))
+    let turn = s.dialogue.turns[n-1]
+    let id = turn.id
+    let origin = if turn.source is .Trim | .Correct { .. } { "local trim" }
+        else if local_turn(s) { "local skill" } else { "OpenClaw" }
+    // Only a correction frozen at send time may restore removed frames.
+    // Require the exact single edit independently reconstructed in the window.
+    let previous: Option<TrimMemory> = .None
+    if turn.source is .Correct { prior } {
+        let expected = corrected_answer(s.project, turn.question, prior) ?? return "The cut changed. Ask again."
+        if std.json.encode(expected.edits) != std.json.encode(edits) { return "The revised trim did not match the request." }
+        previous = .Some(prior.clone())
+    }
+    propose(mut s, "openclaw", data, args, origin, .Some(id), previous)
 }
 
 priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.Process } {
@@ -273,7 +286,8 @@ priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
     let .Queued { id, revision, stamp, frame, selected, batch } = s.chat else { return .None }
     let n = s.dialogue.turns.len()
     if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
-    .Some(Question { revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+    let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
+    .Some(Question { priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -605,7 +619,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 } else if idle {
                     let caption = match route {
                         .Pauses => "Find pauses",
-                        .Trim => "Local trim",
+                        .Trim | .Correct { .. } => "Local trim",
                         .ReviewCuts => "Review cuts",
                         .Skill { .. } | .Unknown => "Use skill",
                         _ => "Ask OpenClaw",
