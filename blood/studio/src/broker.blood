@@ -276,6 +276,7 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
     match value(job, "op") {
         "folder" => choose_project(b.session, job),
         "scan" => scan_batch(b, job, stop),
+        "network" => .Some(network_settings(mut b, job)),
         "grant" => .Some(grant_domain(mut b, prop(job, "input"))),
         "skills" => {
             let bundled = json(resource("skills.json", 262144) ?? "{}")

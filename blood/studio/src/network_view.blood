@@ -1,0 +1,93 @@
+namespace studio
+
+priv fn network_event(move event: NetworkAction) -> Action {
+    .Setup { event: .Network { event: move event } }
+}
+
+priv fn network_field(mut v: ui.View<Action>, s: Editor) -> ui.FieldSpec {
+    let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT), bg: ink(s, TRACK),
+        border: ink(s, LINE), border_w: 1.0, radius: 6.0 })
+    ui.FieldSpec { h: fixed(33.0), font: .Some(face(13.0, 0)), style }
+}
+
+priv fn network_rule(mut v: ui.View<Action>, s: Editor, rule: DomainRule, index: u64) {
+    let host = rule.host
+    v.col("site-$index", ui.Box { gap: 7.0 }) { mut v =>
+        line(mut v, s, "line")
+        v.row("domain", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("name", host, .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+            let active = rule.includeSubdomains
+            let style = v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT), radius: 6.0,
+                bg: ink(s, if active { SELECTED } else { WHITE }), border_w: 1.0,
+                border: ink(s, if active { OUTLINE } else { LINE }), hover_border: ink(s, OUTLINE), pressed_bg: ink(s, CONTROL) })
+            v.button_box("recursive", if active { "✓  Include subdomains" } else { "Include subdomains" },
+                fixed(170.0), fixed(31.0), style, network_event(.Subdomains { index }))
+            v.describe_label("Include subdomains of $host")
+            v.describe_switch(active)
+            button(mut v, s, "remove", "Remove $host", "", network_event(.Remove { index }), 78.0, 31.0, "Remove", WHITE, LINE)
+        }
+        v.row("path", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            label(mut v, s, "Path prefix", 13.0, 1, DIM)
+            v.field("prefix", "Whole host", rule.pathPrefix ?? "", network_field(mut v, s)) { move text =>
+                network_event(.EditPath { index, text: move text })
+            }
+            v.describe_label("Path prefix for $host")
+        }
+    }
+}
+
+priv fn network_page(mut v: ui.View<Action>, s: Editor) {
+    let form = s.setup.network
+    let busy = s.work is .NetworkQueued { .. } | .NetworkPending { .. }
+    let .Ready { saved } = form.page else {
+        v.col("loading", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            if busy { label(mut v, s, "Loading network settings…") }
+            else {
+                label(mut v, s, form.message)
+                button(mut v, s, "retry", "Retry loading network settings", "", network_event(.Reload), 86.0, 32.0, "Retry", CONTROL, LINE)
+            }
+        }
+        return
+    }
+    let next = draft_domains(form)
+    let issue = domain_error(next)
+    let add = !form.host.trim().is_empty() && issue.is_empty()
+    let clear = !form.rules.is_empty() || !form.host.is_empty() || !form.prefix.is_empty()
+    let save = issue.is_empty() && (!saved.approved || next != saved.rules)
+    v.scroll("network", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        label(mut v, s, "Saved for this project", 15.0, 2)
+        label(mut v, s, "Allow public HTTPS sites for MCP web requests in OpenShell.", 13.0, 1, DIM)
+        label(mut v, s, "Leave the path blank for the whole site.", 13.0, 1, DIM)
+        if !saved.approved {
+            label(mut v, s, "Access is blocked. Review and save this list to approve it on this device.", 13.0, 2)
+        }
+        v.row("add", ui.Box { align: .End, gap: 9.0 }) { mut v =>
+            v.col("site", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                label(mut v, s, "Allowed sites")
+                v.field("host", "e.g. example.org", form.host, network_field(mut v, s)) { move text => network_event(.Host { text: move text }) }
+                v.describe_label("Allowed site")
+                v.on_key(.Enter, ui.Mods {}, network_event(.Add))
+            }
+            v.col("path", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                label(mut v, s, "Path prefix")
+                v.field("prefix", "e.g. /images", form.prefix, network_field(mut v, s)) { move text => network_event(.Prefix { text: move text }) }
+                v.describe_label("Path prefix")
+                v.on_key(.Enter, ui.Mods {}, network_event(.Add))
+            }
+            button(mut v, s, "add", "Add site", "Plus", network_event(.Add), 78.0, 33.0, "Add", CONTROL, LINE, 15.0, add && !busy)
+        }
+        if !clear { label(mut v, s, "No saved sites.", 13.0, 1, DIM) }
+        for i in 0..form.rules.len() { network_rule(mut v, s, form.rules[i], i) }
+    }
+    let message = if !issue.is_empty() { issue.clone() } else { form.message.clone() }
+    if !message.is_empty() {
+        v.text_box("feedback", message, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+        v.describe_live_polite()
+    }
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        button(mut v, s, "clear", "Clear list", "", network_event(.Clear), 96.0, 34.0, "Clear list", WHITE, LINE, 15.0, clear && !busy)
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "save", "Save network settings", "", network_event(.Save), 90.0, 34.0,
+            if busy { "Saving…" } else { "Save" }, CONTROL, OUTLINE, 15.0, save && !busy)
+    }
+}

@@ -56,7 +56,7 @@ priv fn literal_path(path: str) -> bool {
 }
 
 @derive(std.Json, Eq)
-priv struct DomainRule {
+pub struct DomainRule {
     host: str
     includeSubdomains: bool
     @std.Json(omit_empty)
@@ -66,17 +66,29 @@ priv struct DomainRule {
 // Match src/domains.ts: reserve space for OpenShell's public CIDRs,
 // protobuf framing and GET/HEAD paths for each distinct endpoint.
 priv fn safe_domains(rules: Vec<DomainRule>, suffixes: str) -> bool {
-    if rules.len() > 64 { return false }
+    if !domain_error(rules).is_empty() { return false }
+    for rule in rules {
+        if rule.includeSubdomains && !registrable(rule.host, suffixes) { return false }
+    }
+    true
+}
+
+// The draft can check syntax and size offline. Only the broker has the
+// verified public suffix table, and repeats every check before saving.
+priv fn domain_error(rules: Vec<DomainRule>) -> str {
+    if rules.len() > 64 { return "Use up to 64 rules." }
     let names = Set.new<str>()
     let hosts = Set.new<str>()
     let bytes = 512u64
     for rule in rules {
         let host = rule.host
-        if !public_host(host) || rule.includeSubdomains && !registrable(host, suffixes) { return false }
+        if !public_host(host) { return "Enter a public HTTPS domain without a path or port." }
         let prefix = rule.pathPrefix ?? ""
-        if rule.pathPrefix.is_some() && (prefix.len() < 2 || prefix.len() > 256 || prefix.ends_with("/") || !literal_path(prefix)) { return false }
+        if rule.pathPrefix.is_some() && (prefix.len() < 2 || prefix.len() > 256 || prefix.ends_with("/") || !literal_path(prefix)) {
+            return "Use a path like /images without wildcards, a query or a fragment."
+        }
         let key = "$host$prefix"
-        if names.contains(key) { return false }
+        if names.contains(key) { return "That site and path are already listed." }
         names.insert(move key)
         for pattern in [host.clone(), "**.$host"] {
             if !hosts.contains(pattern) {
@@ -87,7 +99,8 @@ priv fn safe_domains(rules: Vec<DomainRule>, suffixes: str) -> bool {
             if !rule.includeSubdomains { break }
         }
     }
-    bytes <= 262144
+    if bytes > 262144 { return "Remove sites or turn off Include subdomains to fit the policy limit." }
+    ""
 }
 
 priv fn permitted_host(rule: DomainRule, host: str) -> bool {
@@ -154,7 +167,7 @@ priv fn replace_permission(path: str, raw: str) -> bool needs { std.sys.Fs, std.
     false
 }
 
-priv const POLICY_CHANGED: str = r#"{"error":"Review changed network permissions in Agent Settings and reopen this project."}"#
+priv const POLICY_CHANGED: str = r#"{"error":"Review changed network permissions in Agent Settings and save the list on this device."}"#
 
 priv fn suffix_table() -> str needs { std.sys.Fs, std.sys.Process } {
     let table = resource("suffixes.txt", 524288) ?? return ""
@@ -181,10 +194,50 @@ priv fn grant_domain(mut b: Broker, input: std.json.Value) -> str needs { std.sy
     }
     domains.retain { rule => rule.host != host || rule.pathPrefix.is_some() }
     domains.push(DomainRule { host, includeSubdomains: recursive })
+    save_domains(mut b, home, files, domains, suffixes)
+}
+
+// The window can review a copied or externally edited list. Reading it must
+// never refresh the active grant. Only a local Save can approve that exact
+// snapshot. External allow_domain still requires the original approved pair.
+@derive(std.Json)
+pub struct NetworkSnapshot { stamp: str, approved: bool, rules: Vec<DomainRule> }
+
+priv fn permission_stamp(files: Permissions) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(files)))
+}
+
+priv fn network_settings(mut b: Broker, job: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process } {
+    let unavailable = r#"{"error":"Cannot read network permissions. Check the project folder and reopen it."}"#
+    let home = studio_home() ?? return unavailable
+    let original = b.permissions.clone() ?? return unavailable
+    let files = network_files(b.root, home) ?? return unavailable
+    if files.key != original.key { return unavailable }
+    let suffixes = suffix_table()
+    if shape(job, ["op", "stamp", "policy"], []) {
+        if value(job, "stamp") != permission_stamp(files) { return POLICY_CHANGED }
+        let rules = domain_list(prop(job, "policy").encode()) ?? return unavailable
+        let result = save_domains(mut b, home, files, rules, suffixes)
+        if value(json(result), "status") != "applied" { return result }
+        files = b.permissions.clone() ?? return unavailable
+    } else if !shape(job, ["op"], []) { return unavailable }
+    let rules = domain_list(files.settings) ?? return unavailable
+    if !safe_domains(rules, suffixes) { return unavailable }
+    let approved = files == (b.permissions ?? return unavailable) && approved_domains(files, suffixes).is_some()
+    std.json.encode(NetworkSnapshot { stamp: permission_stamp(files), approved, rules })
+}
+
+priv fn save_domains(mut b: Broker, home: str, files: Permissions, domains: Vec<DomainRule>, suffixes: str) -> str
+    needs { std.sys.Fs, std.sys.Random } {
+    if !safe_domains(domains, suffixes) {
+        let issue = domain_error(domains)
+        return web_error(if issue.is_empty() { "Choose a specific public domain before including subdomains." } else { issue.clone() })
+    }
     let raw = "{\"allowedDomains\":${std.json.encode(domains)}}\n"
-    if raw.len() > 32768 || !safe_domains(domains, suffixes) { return r#"{"error":"This list exceeds the project network policy limits."}"# }
+    if raw.len() > 32768 { return r#"{"error":"This list exceeds the project network policy limits."}"# }
     let dir = native_path(home, "project-permissions")
-    if !subdir(dir) || network_files(b.root, home) != b.permissions { return POLICY_CHANGED }
+    if !subdir(dir) || network_files(b.root, home) != .Some(files.clone()) { return POLICY_CHANGED }
     let approval = native_path(dir, "${files.key}.json")
     let settings = native_path(native_path(b.root, ".clawcut"), "network.json")
     // Stage the portable list first. A read-only project cannot leave a new
@@ -197,8 +250,9 @@ priv fn grant_domain(mut b: Broker, input: std.json.Value) -> str needs { std.sy
         }
         return POLICY_CHANGED
     }
-    b.permissions = .Some(Permissions { key: files.key.clone(), settings: raw.clone(), approval: move raw })
-    if network_files(b.root, home) != b.permissions { return POLICY_CHANGED }
+    let saved = Permissions { key: files.key.clone(), settings: raw.clone(), approval: move raw }
+    if network_files(b.root, home) != .Some(saved.clone()) { return POLICY_CHANGED }
+    b.permissions = .Some(move saved)
     r#"{"status":"applied"}"#
 }
 

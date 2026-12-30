@@ -329,6 +329,88 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
 
+test("Agent Network reviews the exact project and device files before granting access", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood policy ")));
+  const [session, project, library, home] = ["session", "project", "library", "user"].map((p) =>
+    path.join(dir, p),
+  );
+  await Promise.all([session, project, library, home].map((p) => fs.mkdir(p, { mode: 0o700 })));
+  const child = spawn(executable, ["--media-worker"], {
+    cwd: dir,
+    env: { ...process.env, HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home },
+    stdio: ["pipe", "pipe", "inherit"],
+    timeout: 15000,
+  });
+  const exit = once(child, "exit");
+  t.after(async () => {
+    child.stdin.end();
+    await exit;
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  child.stdin.write(JSON.stringify({ session, open: { project, library, create: true } }) + "\n");
+  await Promise.race([once(child.stdout, "data"), exit.then(() => assert.fail("Worker exited"))]);
+  async function run(job) {
+    const id = randomUUID();
+    const temp = path.join(session, "new");
+    await fs.writeFile(temp, JSON.stringify(job));
+    await fs.rename(temp, path.join(session, `work-${id}`));
+    const file = path.join(session, `done-${id}`);
+    while (child.exitCode === null && child.signalCode === null) {
+      try {
+        return JSON.parse(await fs.readFile(file));
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        await delay(15);
+      }
+    }
+    assert.fail("No network response");
+  }
+  const read = () => run({ op: "network" });
+  const save = ({ stamp }, allowedDomains) =>
+    run({ op: "network", stamp, policy: { allowedDomains } });
+  const grant = () => run({ op: "grant", input: { host: "cdn.example.org" } });
+  const settings = path.join(project, ".clawcut/network.json");
+  const rules = [{ host: "example.org", includeSubdomains: true, pathPrefix: "/shots" }];
+  const initial = await read();
+  assert.equal(initial.approved, true);
+  assert.deepEqual(initial.rules, []);
+  for (const rule of [
+    { host: "github.io", includeSubdomains: true },
+    { ...rules[0], pathPrefix: "/shots/**" },
+    { ...rules[0], host: "127.0.0.1" },
+    { ...rules[0], extra: true },
+  ]) {
+    assert.ok((await save(initial, [rule])).error);
+  }
+  await assert.rejects(fs.stat(settings), { code: "ENOENT" });
+  // Simulate a list copied with a shared project. Neither a stale Save nor a
+  // direct MCP grant may approve it, even after opening the Network tab.
+  const shared = JSON.stringify({ allowedDomains: rules });
+  await fs.writeFile(settings, shared);
+  assert.ok((await save(initial, [])).error);
+  const review = await read();
+  assert.equal(review.approved, false);
+  assert.deepEqual(review.rules, rules);
+  assert.ok((await grant()).error);
+  assert.equal(await fs.readFile(settings, "utf8"), shared);
+  const saved = await save(review, rules);
+  assert.equal(saved.approved, true);
+  assert.deepEqual(await read(), saved);
+  const approvals = path.join(home, "project-permissions");
+  const [file] = await fs.readdir(approvals);
+  const approval = path.join(approvals, file);
+  assert.deepEqual(await fs.readFile(settings), await fs.readFile(approval));
+  await fs.unlink(approval);
+  assert.ok((await save(saved, rules)).error);
+  assert.ok((await grant()).error);
+  const cleared = await save(await read(), []);
+  assert.deepEqual(cleared.rules, []);
+  assert.equal(cleared.approved, true);
+  assert.deepEqual(JSON.parse(await fs.readFile(approval)), { allowedDomains: [] });
+  assert.equal((await grant()).status, "applied");
+  assert.deepEqual((await read()).rules, [{ host: "cdn.example.org", includeSubdomains: false }]);
+});
+
 test(
   "native web jobs verify isolation, recheck redirects and discard revoked results",
   {
