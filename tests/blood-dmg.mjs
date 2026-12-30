@@ -40,6 +40,22 @@ function checkContents() {
     clean,
   );
   assert.equal(id.trim(), "com.clawcut.blood");
+  const icons = path.join(tmp, "Claw.iconset");
+  execFileSync(
+    "iconutil",
+    ["-c", "iconset", path.join(resources, "Claw.icns"), "-o", icons],
+    clean,
+  );
+  for (const size of [16, 32, 128, 256, 512]) {
+    for (const scale of [1, 2]) {
+      const name = `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`;
+      const image = fs.readFileSync(path.join(icons, name));
+      assert.equal(image.readUInt32BE(16), size * scale);
+      assert.equal(image.readUInt32BE(20), size * scale);
+    }
+  }
+  assert.equal(fs.existsSync(path.join(resources, "app/out/clawcut-artwork")), false);
+  assert.ok(fs.existsSync(path.join(resources, "Licenses/character-entities.txt")));
   for (const file of audit(app)) {
     execFileSync("codesign", ["--verify", "--strict", file]);
   }
@@ -69,6 +85,11 @@ function checkRuntime() {
   const icons = JSON.parse(fs.readFileSync(path.join(out, "icons.json")));
   assert.ok(icons.length > 0);
   assert.equal(fs.statSync(path.join(out, "icons.rgba")).size, icons.length * 64 * 64 * 4);
+  const entities = new Map(JSON.parse(fs.readFileSync(path.join(out, "entities.json"))));
+  assert.equal(entities.size, 2231);
+  assert.equal(entities.get("nbsp"), "\u00a0");
+  assert.equal(entities.get("NotEqualTilde;"), "\u2242\u0338");
+  assert.equal(entities.has("NotEqualTilde"), false);
   const panel = path.join(tmp, "panel.json");
   const card = path.join(tmp, "title.png");
   fs.writeFileSync(

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { characterEntities } from "character-entities";
 import { parse } from "yaml";
 import { getDomain } from "tldts";
 import trie from "tldts/dist/cjs/src/data/trie.js";
@@ -8,7 +9,6 @@ import { createHash } from "node:crypto";
 import { blockedIPv4, publicIPv6 } from "../src/network-ranges.ts";
 import { publicCidrs } from "./public-cidrs.mjs";
 import { agentImage, mediaImage } from "./openshell-config.mjs";
-import { python } from "./python.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const out = path.join(root, "out");
@@ -89,19 +89,36 @@ if (process.env.CLAWCUT_SKIP_STUDIO_RESOURCES === "1") {
   process.exit(0);
 }
 
-// Expand the icon atlas once at build time, never on window startup.
-execFileSync(
-  python,
-  [
-    "-c",
-    `from html.entities import html5
-from backend.studio import icons, Path
-import json
-icons(Path("out"))
-Path("out/entities.json").write_text(json.dumps(list(html5.items())), encoding="utf8")`,
-  ],
-  { cwd: root },
+// Expand the icon atlas once at build time. The helper stays out of the app.
+const artwork = path.join(
+  out,
+  process.platform === "win32" ? "clawcut-artwork.exe" : "clawcut-artwork",
 );
+execFileSync(
+  "blood",
+  ["--frozen", "build", "artwork.main", "--release", "--opt", "s", "-o", artwork],
+  options,
+);
+execFileSync(artwork, ["blood/studio/icons.png", "blood/studio/icons.json", out], { cwd: root });
+
+// HTML accepts these 106 legacy references without the usual semicolon.
+const legacy = new Set(
+  `AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc Egrave Euml GT
+   Iacute Icirc Igrave Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN
+   Uacute Ucirc Ugrave Uuml Yacute aacute acirc acute aelig agrave amp aring atilde auml brvbar
+   ccedil cedil cent copy curren deg divide eacute ecirc egrave eth euml frac12 frac14 frac34
+   gt iacute icirc iexcl igrave iquest iuml laquo lt macr micro middot nbsp not ntilde oacute
+   ocirc ograve ordf ordm oslash otilde ouml para plusmn pound quot raquo reg sect shy sup1
+   sup2 sup3 szlig thorn times uacute ucirc ugrave uml uuml yacute yen yuml`.split(/\s+/),
+);
+const entities = Object.entries(characterEntities).map(([name, value]) => [name + ";", value]);
+for (const name of legacy) {
+  if (!Object.hasOwn(characterEntities, name)) {
+    throw Error(`Unknown HTML entity: ${name}`);
+  }
+  entities.push([name, characterEntities[name]]);
+}
+writeFileSync(path.join(out, "entities.json"), JSON.stringify(entities));
 // Only these trusted build inputs can confer built-in status. Project skills
 // still require a device-specific digest and explicit sharing.
 const items = ["assemble-video", "clean-opening", "extract-audio"].map((name) => {

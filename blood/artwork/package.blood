@@ -1,0 +1,6 @@
+Package {
+    name: "artwork"
+    src: "src"
+    entry: "artwork.main"
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+}
