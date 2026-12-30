@@ -18,6 +18,7 @@ await packager({
   ignore: [
     /^\/(?!(?:node_modules|desktop|dist|backend|out)(?:\/|$)|package\.json$|LICENSE$)/,
     /^\/out\/(?![^/]+\.js$|clawcut-camera$|clawcut\.(?:dylib|so|dll)$)/,
+    /^\/desktop\/(?:blood-macos(?:\/|$)|package-blood\.mjs$)/,
     /^\/desktop\/(?:.*\.(?:test|fixture)\.|(?:dev|package|build-mcp|start|prerequisites)\.mjs$)/,
     /\/__pycache__(?:\/|$)/,
   ],

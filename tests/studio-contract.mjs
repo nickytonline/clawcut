@@ -13,8 +13,9 @@ test("native stdio matches the complete editor tool contract in isolation", asyn
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "clawcut-contract-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, "input.json"), "{}");
+  const app = process.env.CLAWCUT_BLOOD_APP;
   const executable = path.resolve(
-    "out",
+    app ? path.join(app, "Contents/Resources/app/out") : "out",
     process.platform === "win32" ? "clawcut-native.exe" : "clawcut-native",
   );
   const metadata = "io.modelcontextprotocol/protocolVersion";

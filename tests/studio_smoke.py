@@ -16,6 +16,10 @@ import wave
 from .studio_project import sample
 
 
+APP = os.environ.get("CLAWCUT_BLOOD_APP")
+SERVICES = bool(APP) or Path("out/model.js").is_file()
+
+
 def call(client, method, **params):
     raw = dict(jsonrpc="2.0", id=1, method=method, params=params)
     client.stdin.write(json.dumps(raw)+"\n")
@@ -93,16 +97,54 @@ def cached_speech(root, config):
         db.close()
 
 
+def launch_services(root, config, library):
+    # Launch as Finder would, without --connect. Only inspect our own private
+    # temporary directory, and quit through the window's normal test hook.
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        args = ["/usr/bin/open", "-n", "-g", "-W", "--env", f"TMPDIR={tmp}",
+                "--env", f"HOME={tmp}", "--env", f"CLAWCUT_STUDIO_HOME={config}",
+                "--env", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", APP, "--args", root,
+                "--global-assets", library, "--import", root/"media/overview.png"]
+        with subprocess.Popen(args, cwd=tmp) as app:
+            try:
+                deadline = time.monotonic()+15
+                while time.monotonic() < deadline:
+                    frame = next(Path(tmp).glob("clawcut-studio-*/1-0.rgba"), None)
+                    if frame:
+                        project = json.loads((frame.parent/"input.json").read_bytes())
+                        assert project["name"] == "Flight analytics"
+                        assert project["assets"][-1]["name"] == "overview.png"
+                        assert frame.stat().st_size == 1280*720*4
+                        break
+                    assert app.poll() is None, "Launch Services exited before preview"
+                    time.sleep(.05)
+                else:
+                    raise TimeoutError("Launch Services preview")
+            finally:
+                for session in Path(tmp).glob("clawcut-studio-*"):
+                    (session/"quit").touch()
+                assert app.wait(timeout=10) == 0
+
+
 @contextmanager
 def editor(root, config, *options):
-    with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", *options],
-                          text=True, stdout=subprocess.PIPE,
-                          env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))) as window:
+    launcher = [sys.executable, "-m", "backend.studio"]
+    env = dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))
+    if APP:
+        launcher = [Path(APP)/"Contents/MacOS/Clawcut Blood"]
+        env = dict(HOME=str(root.parent), PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+                   SDL_AUDIODRIVER="dummy", CLAWCUT_STUDIO_HOME=str(config))
+    with subprocess.Popen([*launcher, root, "--connect", *options], text=True,
+                          stdout=subprocess.PIPE, env=env, cwd=root.parent if APP else None) as window:
         command = json.loads(window.stdout.readline().removeprefix("MCP command "))
         session = Path(command[-1])
         try:
+            if APP:
+                assert len(command) == 3 and command[1] == "--mcp"
+                assert Path(command[0]) == Path(APP).resolve()/"Contents/Resources/app/out/clawcut-native"
             assert (session/"library").is_file()
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env=env) as client:
                 try:
                     yield client, session, command
                 finally:
@@ -141,7 +183,7 @@ def check_access(root, config):
                     state = read(c)
                     assert state["direct"] and state["transcript"]["shared"]
                     assert str(session) not in str(state) and "Private test phrase" not in str(state)
-                    if (Path("out")/"model.js").is_file():
+                    if SERVICES:
                         deadline = time.monotonic()+10
                         while state["transcript"]["status"] != "complete" and time.monotonic() < deadline:
                             time.sleep(.05)
@@ -201,7 +243,7 @@ def check(client, session, command, root):
     assert UUID(revision).version == 4 and before["duration"] == 360
     assert "path" not in before["assets"][0] and before["direct"] and not before["unsaved"]
     wait_frame(session, "1-0")
-    if (Path("out")/"model.js").is_file():
+    if SERVICES:
         for _ in range(100):
             current = read()
             assert current["revision"] == revision and not current["unsaved"]
@@ -254,8 +296,16 @@ def check(client, session, command, root):
     (root.parent/"config"/"autosave").write_text("off")
     tool(client, "open_project", revision=read()["revision"], path=str(root))
     before = read()
-    revision = before["revision"]
     assert before["duration"] == 360
+    act("play")
+    deadline = time.monotonic()+5
+    while read()["playhead"] == 0 and time.monotonic() < deadline:
+        time.sleep(.05)
+    act("pause")
+    paused = read()
+    assert not paused["playing"] and 0 < paused["playhead"] < 360
+    act("home")
+    revision = read()["revision"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
         tool(other, "request_action", revision=revision, action="play", error=True)
         assert json.loads(tool(other, "get_editor_state"))["revision"] == revision
@@ -311,7 +361,7 @@ def check(client, session, command, root):
     uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
     coverage = call(client, "resources/read", uri=uri)["contents"][0]["text"]
     assert not json.loads(coverage)["shared"] and "phrases" not in coverage and "Private test phrase" not in coverage
-    if (Path("out")/"model.js").is_file():
+    if SERVICES:
         entries = call(client, "skills/list")["skills"]
         assert entries, resources
         entry = next(item for item in entries if item["frontmatter"]["name"] == "clean-opening")
@@ -445,6 +495,8 @@ def main():
         (config/"mcp-access").write_text("always")
         with editor(root, config) as (client, session, command):
             check(client, session, command, root)
+        if APP:
+            launch_services(root, config, library)
         assert (root/"project.json").read_bytes() == original
 
 

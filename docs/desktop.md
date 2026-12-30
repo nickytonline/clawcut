@@ -3,6 +3,7 @@
 | To work on… | Start here | What runs |
 | --- | --- | --- |
 | The Blood port | [Build the preview](#blood-editor-preview) | `studio.main` runs the window and serves external MCP clients in stdio mode. |
+| Apple Silicon development build | [Build and verify the Blood DMG](#apple-silicon-development-dmg) | Install `Clawcut Blood.app` alongside the Electron reference. |
 | The packaged reference | [Desktop setup](../README.md#desktop-setup) and [packaging](#build-and-launch) | Electron runs the React renderer. Its MCP adapter uses Blood on macOS and Linux, Go on Windows. |
 
 ## Blood editor preview
@@ -33,6 +34,31 @@ mise exec -- npm ci --ignore-scripts
 mise exec -- python -m venv .venv
 mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 ```
+
+### Apple Silicon development DMG
+
+On an Apple Silicon Mac, use the [toolchain](#toolchain) above, Xcode Command Line Tools, Homebrew’s `ffmpeg` formula (including `ffplay`), and mise’s standalone Python 3.15 with Tcl/Tk 9.0 and the Pillow wheel in `.venv`. Build on the macOS version you want to test. The development app uses the build host’s version as its minimum.
+
+```sh
+mise exec -- npm run build:blood-dmg
+```
+
+This writes `release/Clawcut-Blood-arm64.dmg` and, after verification, `release/Clawcut-Blood-arm64.dmg.sha256`. Check a downloaded pair with `shasum -a 256 -c Clawcut-Blood-arm64.dmg.sha256` in the download folder. Open the DMG, drag **Clawcut Blood** to **Applications**, then eject the disk. The app has its own identifier, `com.clawcut.blood`. It is ad hoc signed for development. Developer ID signing and notarization remain release work. `npm run build` still packages Electron.
+
+Open **Clawcut Blood** to choose a project folder. For a disposable [Flight analytics sample](#run-a-disposable-sample), run this after creating `$sample` and `$demo` below:
+
+```sh
+open -n -a "/Applications/Clawcut Blood.app" --env "CLAWCUT_STUDIO_HOME=$sample/settings" \
+  --args "$demo" --global-assets "$sample/library" --connect
+```
+
+Omit `--connect` to leave MCP off. With it enabled, follow [Verify the native client](#verify-the-native-client) in the installed window. Keep its session command private.
+
+The [launcher](../desktop/blood-macos/launcher.m) starts the bundled Python broker. The [packager](../desktop/package-blood.mjs) includes the Blood editor and workers, Pillow, Tk, Node service hosts, FFmpeg, FFprobe and FFplay. Media license notices and source locations are in `Contents/Resources/Licenses/media/`. Models, Whisper, Docker and [OpenShell](openclaw.md#openshell-setup) are separate installations. Editing and export work offline. The app stores settings and cache data outside the bundle; use a disposable library to avoid changing shared assets.
+
+**Verification:** [Desktop CI](../.github/workflows/desktop.yml) runs [the installer check](../tests/blood-dmg.mjs) on macOS arm64. It verifies and mounts the DMG, copies the app to a path with spaces, ejects the image, checks signatures and library paths, exercises the bundled runtimes with a system-only `PATH` and compares the installed stdio contract with Electron. It uploads the DMG and checksum together in a separate artifact.
+
+On a graphical desktop, run `mise exec -- node tests/blood-dmg.mjs --window` on the existing DMG, or append `-- --window` to the build command. This also tests `open`, media import, preview, playback with dummy audio, two clients, cached speech and revocation, review, project switches, undo, save and a 60-frame 1080p export at 30 fps. Check picker selection and cancellation by hand: cancel the opening folder prompt, reopen the sample, cancel **Add media**, then import an image and check save and reopen. Check actual sound on a physical device.
 
 ### Run a disposable sample
 

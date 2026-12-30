@@ -21,6 +21,7 @@
     "dev:web": "vp dev",
     "start": "node desktop/prerequisites.mjs --runtime && node desktop/start.mjs",
     "build": "npm run build:model && npm run build:mcp -- --production && vp build && node desktop/package.mjs",
+    "build:blood-dmg": "npm run build:model && node desktop/package-blood.mjs && node tests/blood-dmg.mjs",
     "build:desktop": "npm run build:model && npm run build:mcp",
     "build:mcp": "node desktop/build-mcp.mjs",
     "check": "tsc --noEmit && npm run lint && vp fmt --check src desktop",
