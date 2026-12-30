@@ -2,5 +2,5 @@ Package {
     name: "transcripts"
     src: "src"
     entry: "transcripts.main"
-    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
 }
