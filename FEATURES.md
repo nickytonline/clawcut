@@ -17,7 +17,7 @@ Drag a divider to resize Media, Agent or the timeline. With the divider focused,
 
 To manage public HTTPS access for MCP web requests, open the Agent gear and choose **Network**. Enter a domain and an optional path prefix such as `/images`. Choose **Add** to review the rule, then select **Include subdomains** only if needed. **Save** approves the list on this device. To revoke access, remove a rule or choose **Clear list**, then save. Closing the dialog discards unsaved changes.
 
-To use a local model, [set up OpenShell and Ollama](docs/desktop.md#ask-openclaw-from-the-native-panel), then choose **Models** in the chat composer or **Agent Settings → Models**. Pick an installed Ollama model. Your draft stays in place and Clawcut remembers the choice across projects. If the model is unavailable, start Ollama or reinstall the model and choose **Refresh**. You can still run local recipes and find pauses.
+To use a local model, [set up OpenShell and Ollama](docs/desktop.md#ask-openclaw-from-the-native-panel), then use the model selector beside the send arrow or **Agent Settings → Models**. Pick an installed Ollama model. Your draft stays in place and Clawcut remembers the choice across projects. If the model is unavailable, start Ollama or reinstall the model and choose **Refresh**. You can still run local recipes and find pauses.
 
 In an empty chat, choose **Summarize this cut** or **Suggest tighter trims**. Open **Prompts** for approved skills, timeline questions and clip prompts. Choosing a prompt puts it in the message field for you to edit. To inspect existing video splits and trims locally, start with a blank message, choose **Review cuts** and press Enter.
 

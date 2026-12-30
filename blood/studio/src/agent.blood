@@ -529,6 +529,7 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
     v.row("chats", ui.Box { gap: 5.0, align: .Center }) { mut v =>
         label(mut v, s, "OpenClaw", 15.0, 2)
         v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "tools", "Timeline tools", "SlidersHorizontal", .Panel { panel: .Agent }, 28.0, 29.0)
         button(mut v, s, "history", if history { "Back to chat" } else { "Chat history" }, "", .ChatHistory,
             57.0, 29.0, if history { "Back" } else { "History" }, WHITE, LINE, 14.0, ready && !s.dialogue.previous.is_empty())
         button(mut v, s, "new", "New chat", "", .NewChat, 68.0, 29.0, "New chat", CONTROL, LINE, 14.0, ready)
@@ -548,7 +549,6 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         }
         return
     }
-    label(mut v, s, model_label(s), 12.0, 1, DIM)
     let provider = provider_name(provider_for(s.model))
     let help = if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Place media, find pauses or run saved recipes locally. For other questions, choose a model in Agent Settings." }
         else { "For model requests, $provider receives your question, timeline context and matching skill instructions. Local asset, saved recipes and Find pauses run on this device." }
@@ -572,20 +572,66 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
     }
 }
 
+priv fn composer_model(mut v: ui.View<Action>, s: Editor) {
+    let name = model_label(s)
+    let dot = if provider_for(s.model) == .Ollama { 0x006a4fu32 }
+        else if dark_appearance(s) { 0xffbf5fu32 } else { 0x915000u32 }
+    v.stack("models", ui.Box { w: .Fill, h: fixed(30.0), style: paint(mut v, s, CONTROL, 6.0, OUTLINE) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 6.0 }) { mut v =>
+            v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: paint(mut v, s, dot, 3.0) })
+            v.text_box("model", name, .Fill, fixed(16.0), v.style(ui.Style { font: face(12.0, 0), color: ink(s, TEXT), clip_children: true }))
+            icon(mut v, s, "ChevronDown", 13.0)
+        }
+        if s.chat is .Idle {
+            hit(mut v, "Models · $name", .Setup { event: .Agent })
+            v.on_key(.Enter, ui.Mods {}, .Setup { event: .Agent })
+            v.on_key(.Space, ui.Mods {}, .Setup { event: .Agent })
+        }
+    }
+}
+
+priv fn composer_send(mut v: ui.View<Action>, s: Editor, title: str, enabled: bool) {
+    let idle = s.chat is .Idle
+    let key = if idle { "ask" } else { "cancel" }
+    let fill = if idle { CONTROL } else { TEXT }
+    v.stack(key, ui.Box { w: fixed(32.0), h: fixed(32.0), style: paint(mut v, s, fill, 16.0, OUTLINE) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if idle { icon(mut v, s, "ArrowUp", 16.0) }
+            else { v.rect("stop", ui.Box { w: fixed(12.0), h: fixed(12.0), style: paint(mut v, s, WHITE, 2.0) }) }
+        }
+        if enabled {
+            let msg = if idle { Action.Ask } else { Action.CancelQuestion }
+            hit(mut v, title, msg.clone())
+            v.on_key(.Enter, ui.Mods {}, msg.clone())
+            v.on_key(.Space, ui.Mods {}, move msg)
+        } else {
+            v.rect("disabled", ui.Box { h: .Fill, style: v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if dark_appearance(s) { 0x24252au32 } else { 0xf1f3f7u32 }, 0.6)), radius: 16.0 }) })
+        }
+    }
+}
+
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
     let route = draft_route(s)
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
-    v.col("composer", ui.Box { h: fixed(if attached { 225.0 } else { 187.0 }), pad: ui.Insets.all(12.0) }) { mut v =>
-        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
-            if attached && s.dialogue.reference is .Some(id) { reference_chip(mut v, s, id) }
-            let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
-            let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
+    let width = geometry(s, v.width(), v.height()).agent.size-54.0
+    v.col("composer", ui.Box { h: fixed(if attached { 237.0 } else { 191.0 }),
+        pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(11.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+            if attached && s.dialogue.reference is .Some(id) {
+                reference_chip(mut v, s, id)
+                v.rect("after-chip", ui.Box { h: fixed(6.0) })
+            }
+            let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(14.0, 0), pad: ui.Insets.all(0.0) })
+            let spec = ui.FieldSpec { w: .Fill, h: fixed(21.0), font: .Some(face(14.0, 0)), style }
             if idle {
                 let recall = recallable(s)
-                let hint = if recall && s.question.value.is_empty() && next_question(s.dialogue, .Older) != 0 {
-                    "Ask about this cut…  ↑ for history"
-                } else { "Ask about this cut…" }
+                let hint = if attached && s.dialogue.reference is .Some(id) && reference_index(s, id) is .Some(index) && s.project.assets[index].kind != "audio" {
+                    "Try “Add this at the start for 2 seconds”"
+                } else if recall && s.question.value.is_empty() && next_question(s.dialogue, .Older) != 0 {
+                    "Ask the agent…  ↑ for history"
+                } else { "Ask the agent…" }
                 v.text_field("question", hint, s.question, spec) { move change => Action.EditQuestion { change: move change } }
                 selectable_text(mut v)
                 if recall {
@@ -615,27 +661,27 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
             }
             v.rect("space", ui.Box { h: .Fill })
             if s.dialogue.page == .Conversation && idle {
-                v.row("inspect", ui.Box { align: .Center, gap: 5.0, h: fixed(34.0) }) { mut v =>
-                    let width = geometry(s, v.width(), v.height()).agent.size
-                    let compact = width < 444.0
+                let retry = route is .Failed && s.worker == .Running
+                let labels = width >= 255.0 && !retry
+                let asset = width >= 300.0 && !retry
+                v.row("inspect", ui.Box { align: .Center, gap: 4.0, h: fixed(28.0) }) { mut v =>
                     button(mut v, s, "context", "Timeline context", "ListVideo", .InspectContext,
-                        if width < 344.0 { 31.0 } else { 124.0 }, 30.0, if width < 344.0 { "" } else { "Timeline context" },
+                        if labels { 124.0 } else { 28.0 }, 28.0, if labels { "Timeline context" } else { "" },
+                        TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    button(mut v, s, "prompts", "Prompts", "TextQuote", .Prompts { event: .Open },
+                        if labels { 82.0 } else { 28.0 }, 28.0, if labels { "Prompts" } else { "" },
                         TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
                     button(mut v, s, "asset", "Add asset", "Paperclip", .Reference { event: .Open },
-                        86.0, 30.0, "Add asset", WHITE, LINE, 15.0, chat_ready(s))
-                    if route is .Failed && s.worker == .Running {
-                        button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, if compact { 31.0 } else { 72.0 }, 29.0, if compact { "" } else { "Retry" }, WHITE, LINE)
-                    } else {
-                        button(mut v, s, "models", model_label(s), "Cpu", .Setup { event: .Agent },
-                            if compact { 31.0 } else { 78.0 }, 30.0, if compact { "" } else { "Models" }, WHITE, LINE, 14.0)
+                        if asset { 86.0 } else { 28.0 }, 28.0, if asset { "Add asset" } else { "" },
+                        TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    if retry {
+                        button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, 72.0, 28.0, "Retry", WHITE, LINE)
                     }
-                    button(mut v, s, "prompts", "Prompts", "TextQuote", .Prompts { event: .Open },
-                        if compact { 31.0 } else { 84.0 }, 30.0, if compact { "" } else { "Prompts" }, WHITE, LINE, 15.0, chat_ready(s))
                 }
+                v.rect("after-tools", ui.Box { h: fixed(6.5) })
             }
-            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                button(mut v, s, "back", "Timeline tools", "", .Panel { panel: .Agent }, 101.0, 32.0, "Timeline tools", WHITE, LINE)
-                v.rect("space", ui.Box { w: .Fill })
+            v.row("actions", ui.Box { h: fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                if s.dialogue.page == .Conversation { composer_model(mut v, s) }
                 if s.dialogue.page == .History {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
@@ -647,11 +693,11 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                         .Skill { .. } | .Unknown => "Use skill",
                         _ => "Ask OpenClaw",
                     }
-                    button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0, can_submit(s, route))
+                    composer_send(mut v, s, caption, can_submit(s, route))
                 } else {
                     let stopping = s.chat is .Cancelling { .. }
                     let title = if stopping { "Stopping request" } else { "Stop request" }
-                    button(mut v, s, "cancel", title, "", .CancelQuestion, 122.0, 32.0, title, WHITE, OUTLINE, 14.0, !stopping)
+                    composer_send(mut v, s, title, !stopping)
                 }
             }
         }
@@ -804,6 +850,13 @@ test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a can
     assert s.project.cut.clips.len() == 1 && s.dialogue.turns.len() == 2
 }
 
+priv fn press_send(mut scene: ui.Scene<Action>, mut s: Editor) {
+    let box = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
+    let key = if s.chat is .Idle { "ask" } else { "cancel" }
+    let .Some(r) = scene.rect_of(box.child("actions").child(key)) else { assert false; return }
+    click(mut scene, mut s, r.x+r.w/2.0, r.y+r.h/2.0)
+}
+
 test "native composer sends on click and Stop request stops the pending turn" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
@@ -813,17 +866,17 @@ test "native composer sends on click and Stop request stops the pending turn" {
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1310.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Idle
     act(mut s, .Question { text: "How long is the cut?" })
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1310.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Queued { id: 1, .. }
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1340.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Cancelling { id: 1, local: false } && s.rev == 1
 }
 
@@ -840,12 +893,12 @@ test "the offline chat composer distinguishes local pause commands from model qu
     act(mut s, .Question { text: "Summarize the cut" })
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1310.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Idle
     act(mut s, .Question { text: "Find pauses" })
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1310.0, 861.0)
+    press_send(mut scene, mut s)
     assert s.chat is .Queued { id: 1, .. }
 }
 

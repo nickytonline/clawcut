@@ -196,7 +196,7 @@ After [building the model and window](#run-a-disposable-sample), run these from 
 
 ### Ask OpenClaw from the native panel
 
-Use the [OpenShell setup](openclaw.md#openshell-setup) and an installed local Ollama model. In the [sample window](#run-a-disposable-sample), open **Agent Settings → Models**. The [model chooser](../blood/studio/src/models.blood) reads local tags at `127.0.0.1:11434` and skips cloud aliases and duplicate names. The first available model is the session default. Choosing a model saves its name in the device settings directory and opens chat. **Models** in the composer returns to the same list. Refresh after installing a model or restarting Ollama. Sending pauses while the selected model is unavailable.
+Use the [OpenShell setup](openclaw.md#openshell-setup) and an installed local Ollama model. In the [sample window](#run-a-disposable-sample), open **Agent Settings → Models**. The [model chooser](../blood/studio/src/models.blood) reads local tags at `127.0.0.1:11434` and skips cloud aliases and duplicate names. The first available model is the session default. Choosing a model saves its name in the device settings directory and opens chat. The model selector beside the send arrow returns to the same list. Refresh after installing a model or restarting Ollama. Sending pauses while the selected model is unavailable.
 
 The window starts OpenShell on the first model request. To start it at launch instead, close the sample window and run the following command in the same shell. Substitute the model name from `ollama list`. The launch override lasts until you select a model or quit. Add `--connect` to test external MCP alongside the panel.
 
@@ -227,7 +227,7 @@ The [Gateway bridge](../blood/studio/src/gateway.blood) accepts one decision per
 
 For an offline review, choose **Find pauses or run a skill** in the Agent panel. Type `Find pauses in the selected clip` or `Find pauses across the whole timeline` and choose **Find pauses**. With no target, Blood uses the selection or, if nothing is selected, the whole timeline. These commands work without `--openclaw`, Node, Ollama or OpenShell. Review the proposed cuts before applying them. Undo restores the whole batch.
 
-A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. **History** reopens recent chats in this window. Choose **Timeline tools** to add notes and cards. The gear opens **Agent Settings** with the launch model, [project network rules](../FEATURES.md#try-the-blood-editor), skills and read-only folder paths. You can manage rules and skills without a model or connected client. The separate `--connect` flag controls external MCP clients.
+A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. **History** reopens recent chats in this window. Choose **Timeline tools** beside **History** to add notes and cards. The gear opens **Agent Settings** with the launch model, [project network rules](../FEATURES.md#try-the-blood-editor), skills and read-only folder paths. You can manage rules and skills without a model or connected client. The separate `--connect` flag controls external MCP clients.
 
 ### Use a subscription in Blood
 

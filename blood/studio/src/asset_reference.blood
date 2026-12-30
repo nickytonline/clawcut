@@ -70,8 +70,8 @@ priv fn reference_label(mut v: ui.View<Action>, s: Editor, i: u64, limit: u64) {
 }
 
 priv fn reference_chip(mut v: ui.View<Action>, s: Editor, id: str) {
-    v.row("reference", ui.Box { h: fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(5.0, 0.0),
-        style: paint(mut v, s, WHITE, 6.0, LINE) }) { mut v =>
+    v.row("reference", ui.Box { h: fixed(40.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(5.0, 0.0),
+        style: paint(mut v, s, CONTROL, 6.0, OUTLINE) }) { mut v =>
         if reference_index(s, id) is .Some(i) { reference_label(mut v, s, i, 18) }
         else { label(mut v, s, "Asset removed from Media", 12.0, 1) }
         v.rect("space", ui.Box { w: .Fill })
