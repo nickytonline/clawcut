@@ -10,6 +10,7 @@ pub enum Outcome { Pending, Applied, Dismissed, Undone, Stale }
 priv enum ReviewEvent { Apply, Decline, Invalidate, Undo, Redo }
 
 pub struct EditRecord {
+    summary: Vec<ChangeSummary>
     trim: Option<TrimMemory> = .None
     outcome: Outcome = .Pending
     changes: Vec<str>
@@ -55,13 +56,13 @@ priv fn record_decision(mut chat: Dialogue, turn: Option<u64>, event: ReviewEven
     }
 }
 
-priv fn proposed_record(p: Project, next: clawcut.Cut, trim: Option<TrimPreview>, steps: Vec<str>, previous: Option<TrimMemory>) -> EditRecord {
+priv fn proposed_record(p: Project, next: clawcut.Cut, trim: Option<TrimPreview>, steps: Vec<str>, move summary: Vec<ChangeSummary>, previous: Option<TrimMemory>) -> EditRecord {
     if trim is .Some(t) {
         let before = p.cut.clips[t.index]
         let after = next.clips[t.index]
         let title = prefix_chars(name(p, before), 80)
         let length = "${saved_time(before.frames)} → ${saved_time(after.frames)}"
-        return EditRecord { trim: remember_trim(before, after, previous), changes: ["$title · $length · source frames ${after.offset}–${after.offset+after.frames-1}"] }
+        return EditRecord { summary: move summary, trim: remember_trim(before, after, previous), changes: ["$title · $length · source frames ${after.offset}–${after.offset+after.frames-1}"] }
     }
-    EditRecord { changes: steps.clone() }
+    EditRecord { summary: move summary, changes: steps.clone() }
 }

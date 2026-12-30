@@ -218,7 +218,7 @@ priv fn models_page(mut v: ui.View<Action>, s: Editor) {
     }
     if s.models is .Consent { name, .. } {
         label(mut v, s, "Use ${model_destination(name)}?", 15.0, 2)
-        label(mut v, s, "When you ask, $title receives your question, matching skill instructions, timeline, notes and requested media details as text. Check Timeline context before sending. Media files stay on this device.", 13.0, 0, DIM)
+        label(mut v, s, "When you ask, $title receives your question, recent discussion, edit outcomes, matching skill instructions, timeline, notes and requested media details as text. Check Timeline context before sending. Media files stay on this device.", 13.0, 0, DIM)
         label(mut v, s, "Your plan determines model access and usage charges. This choice applies across projects.")
         v.row("choice", ui.Box { gap: 8.0 }) { mut v =>
             button(mut v, s, "keep", "Cancel", "", .Setup { event: .Models { event: .Keep } }, 90.0, 34.0, "Cancel", WHITE, LINE)

@@ -37,7 +37,9 @@ To try a recipe offline, select the Overview video and open **Find pauses or run
 
 After a split or trim, open **Review cuts** and choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
 
-With OpenClaw enabled, **New chat** keeps the previous conversation under **History**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation lets you read it again; earlier messages stay out of model requests.
+With OpenClaw enabled, **New chat** keeps the previous conversation under **History**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation restores its context.
+
+Before asking a follow-up, open **Timeline context**. **Recent discussion** shows excerpts from up to three answered turns. **Previous actions** shows the outcome of each reviewed edit in those turns. Older applied changes can also appear with the current timeline. The selected model can receive that text, even after you switch providers. Start a new chat to ask without earlier messages or outcomes.
 
 For a recording with pauses, choose **Review cuts → Find pauses**. Press Escape or **Cancel scan** to stop analysis. In the review, **Play proposal** previews one cut. Choose **Play all from start** to hear the proposals in order, or turn on **Play next** and start at any cut. **Original** always stops after one example. **Stop** or switching **Play next** off during the gap keeps you on the current cut. Only **Apply** changes the timeline.
 

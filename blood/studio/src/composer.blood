@@ -124,7 +124,7 @@ priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
         _ => return .None,
     }
     let p = Project { name: "", cut: s.project.cut.clone(), assets: visible_assets(s), defaults: .Null }
-    agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance)
+    agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance, chat_context(s, route))
 }
 
 priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
@@ -174,7 +174,7 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                     else if !model_ready(s) { "Choose an available model in Agent Settings to send this request." }
                     else if std.json.encode(ctx).len() > 131072 { "This cut is too large for model context." }
                     else if provider_for(s.model) != .Ollama { "OpenClaw sends this text and any requested media details to ${model_destination(s.model)}. Media files stay on this device." }
-                    else { "OpenClaw sends this request and timeline to Ollama (${s.model})." }
+                    else { "OpenClaw sends the text below to Ollama (${s.model})." }
                 v.text_box("disclosure", summary, .Fill, .Hug, dim)
                 if route is .Skill { item } {
                     label(mut v, s, "Skill instructions", 13.0, 2)
@@ -182,6 +182,20 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                     if recipe {
                         label(mut v, s, "Saved steps", 13.0, 2)
                         v.text_box("steps", std.json.encode_pretty(prop(item, "recipe")), .Fill, .Hug, body)
+                    }
+                }
+                if !recipe {
+                    if ctx.previousActions is .Some(actions) && ctx.conversation is .Some(discussion) {
+                        label(mut v, s, "Previous actions", 13.0, 2)
+                        v.text_box("outcomes", "For reference only. Each proposal starts from the current timeline.", .Fill, .Hug, dim)
+                        v.text_box("previous-actions", std.json.encode_pretty(actions), .Fill, .Hug, body)
+                        label(mut v, s, "Recent discussion", 13.0, 2)
+                        v.text_box("recent", "Up to three turns from this chat. Reviewed edits appear above as outcomes only.", .Fill, .Hug, dim)
+                        v.text_box("conversation", std.json.encode_pretty(discussion), .Fill, .Hug, body)
+                        ctx.previousActions = .None
+                        ctx.conversation = .None
+                    } else {
+                        v.text_box("empty", "This chat has no previous messages to share.", .Fill, .Hug, dim)
                     }
                 }
                 label(mut v, s, "Current request and timeline", 13.0, 2)

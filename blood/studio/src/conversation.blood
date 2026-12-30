@@ -1,0 +1,140 @@
+namespace studio
+
+// A descriptive snapshot for one request. It never carries tool arguments,
+// selection, media names, local revision bounds or a chat/session identifier.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ChangeSummary {
+    @std.Json(omit_empty)
+    clipId: Option<str> = .None
+    description: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PreviousAction { turn: u64, outcome: str, changes: Vec<ChangeSummary> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Exchange { turn: u64, user: str, assistant: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ChatContext {
+    previousActions: Vec<PreviousAction>
+    conversation: Vec<Exchange>
+    earlierOutcomes: Vec<ChangeSummary>
+}
+
+priv fn duration_label(frames: i64) -> str {
+    let ms = (frames%30*1000+15)/30
+    if ms == 0 { return "${frames/30}s" }
+    if ms%100 == 0 { return "${frames/30}.${ms/100}s" }
+    let digits = if ms < 100 { "0$ms" } else { "$ms" }
+    "${frames/30}.${digits}s"
+}
+
+// Build from the validated edit and the cut at this step of the proposal.
+// The review dialog's text can include private titles, filenames or comments.
+priv fn summarize_edit(cut: clawcut.Cut, e: clawcut.Edit) -> ChangeSummary {
+    let id: Option<str> = if e.op == "note" { .None } else { e.id.clone() }
+    let frames = e.frames ?? 0
+    let offset = e.offset ?? 0
+    let at = e.at ?? 0
+    let description = match e.op {
+        "card" => "Insert a $frames-frame title card at the ${e.position ?? ""}",
+        "retitle" => "Edit title card",
+        "holdOpening" => if frames == 0 { "Restore original opening frames" } else { "Hold opening for $frames frames" },
+        "fade" => if e.fade ?? false { "Enable fade" } else { "Disable fade" },
+        "split" => "Split clip at frame $at",
+        "remove" => "Remove clip",
+        "beat" => "Add a beat at frame $at",
+        "portrait" => if e.portrait ?? false { "Switch to portrait" } else { "Switch to landscape" },
+        "place" => "Place an asset on the ${e.track ?? ""} track",
+        "trim" => {
+            let i = clawcut.clip_index(cut.clips, e.id ?? "")
+            let before = if i < cut.clips.len() { "${duration_label(cut.clips[i].frames)} → " } else { "" }
+            "Duration $before${duration_label(frames)} · source frames $offset–${offset+frames-1}"
+        },
+        "mute" => if e.muted ?? false { "Mute audio" } else { "Unmute audio" },
+        "layout" => "Change layout to ${e.layout ?? ""}",
+        "move" => "Move to position ${(e.index ?? 0)+1}",
+        "note" => "Mark note ${e.id ?? ""} as ${e.status ?? ""}",
+        _ => "Add a note at frame $at",
+    }
+    ChangeSummary { clipId: move id, description: move description }
+}
+
+priv fn outcome_key(outcome: Outcome) -> str {
+    match outcome {
+        .Applied => "applied", .Dismissed => "dismissed", .Undone => "undone",
+        .Stale | .Pending => "unapplied",
+    }
+}
+
+priv fn excerpt(text: str, limit: u64) -> str {
+    if prefix_chars(text, limit).len() == text.len() { return text.clone() }
+    "${prefix_chars(text, limit-1)}…"
+}
+
+priv fn chat_context(s: Editor, route: DraftRoute) -> Option<ChatContext> {
+    if !(route is .Plain | .Skill { .. }) { return .None }
+    if route is .Skill { item } && prop(item, "recipe").is_object() { return .None }
+    let turns = s.dialogue.turns
+    let answered = Vec.new<u64>()
+    for i in 0..turns.len() {
+        if turns[i].result is .Some(.Answer { .. }) { answered.push(i) }
+    }
+    let start = answered.len()-std.num.min(3u64, answered.len())
+    let actions = Vec.new<PreviousAction>()
+    let discussion = Vec.new<Exchange>()
+    let earlier = Vec.new<ChangeSummary>()
+    for i in 0..answered.len() {
+        let turn = turns[answered[i]]
+        if i < start {
+            if turn.record is .Some(record) && record.outcome == .Applied {
+                for change in record.summary {
+                    if change.clipId is .Some(id) && clawcut.clip_index(s.project.cut.clips, id) >= s.project.cut.clips.len() { continue }
+                    earlier.push(change.clone())
+                    if earlier.len() > 12 { let _ = earlier.remove(0) ?? return .None }
+                }
+            }
+            continue
+        }
+        let number = i-start+1
+        if turn.record is .Some(record) {
+            actions.push(PreviousAction { turn: number, outcome: outcome_key(record.outcome), changes: record.summary.clone() })
+        } else if turn.result is .Some(.Answer { text, kind: .Discussion }) {
+            discussion.push(Exchange { turn: number, user: excerpt(turn.question, 500), assistant: excerpt(text, 700) })
+        }
+    }
+    if actions.is_empty() && discussion.is_empty() && earlier.is_empty() { return .None }
+    .Some(ChatContext { previousActions: move actions, conversation: move discussion, earlierOutcomes: move earlier })
+}
+
+priv fn valid_summary(change: ChangeSummary) -> bool {
+    if change.clipId is .Some(id) && !identifier(id) { return false }
+    !change.description.trim().is_empty() && change.description.len() <= 140
+}
+
+priv fn valid_chat_context(memory: ChatContext) -> bool {
+    if memory.previousActions.len()+memory.conversation.len() > 3 || memory.earlierOutcomes.len() > 12 { return false }
+    let used = Set.new<u64>()
+    let last = 0u64
+    for action in memory.previousActions {
+        if action.turn <= last || action.turn > 3 || !(action.outcome is "applied" | "dismissed" | "undone" | "unapplied") { return false }
+        if action.changes.is_empty() || action.changes.len() > 10 { return false }
+        for change in action.changes { if !valid_summary(change) { return false } }
+        last = action.turn
+        used.insert(last)
+    }
+    last = 0
+    for entry in memory.conversation {
+        if entry.turn <= last || entry.turn > 3 || used.contains(entry.turn) { return false }
+        if entry.user.is_empty() || entry.assistant.is_empty() ||
+            prefix_chars(entry.user, 500) != entry.user || prefix_chars(entry.assistant, 700) != entry.assistant { return false }
+        last = entry.turn
+    }
+    for item in memory.earlierOutcomes { if !valid_summary(item) { return false } }
+    true
+}

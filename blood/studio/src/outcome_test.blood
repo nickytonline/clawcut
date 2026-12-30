@@ -133,7 +133,7 @@ test "Agent outcome blocks changed targets, new chats, remote providers and mixe
     let .Some(second) = outcome_sample() else { assert false; return }
     act(mut second, .Decide { approve: true })
     for i in 0..3 {
-        second.dialogue.turns.push(ChatTurn { id: i+10, source: .Model { name: "local" }, question: "Timing?", result: .Some(.Answer { text: "Two seconds." }) })
+        second.dialogue.turns.push(ChatTurn { id: i+10, source: .Model { name: "local" }, question: "Timing?", result: .Some(.Answer { text: "Two seconds.", kind: .Discussion }) })
         second.question.set(question)
         if i < 2 { assert draft_route(second) is .Correct { .. } } else { assert draft_route(second) is .Plain }
     }
