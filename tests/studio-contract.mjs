@@ -23,6 +23,65 @@ const executable = path.resolve(
 );
 const byName = (a, b) => a.name.localeCompare(b.name);
 
+test("platform title artwork works without a display or interpreter on PATH", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "Blood panels "));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const helper = path.join(
+    path.dirname(executable),
+    process.platform === "win32" ? "clawcut-panels.exe" : "clawcut-panels",
+  );
+  const request = path.join(dir, "panel.json");
+  for (const [width, height] of [
+    [720, 1280],
+    [1280, 720],
+  ]) {
+    const dest = path.join(dir, `Résumé ${width}.png`);
+    await fs.writeFile(
+      request,
+      JSON.stringify({
+        op: "card",
+        width,
+        height,
+        path: dest,
+        clip: {
+          card: 'A long heading with quotes " & symbols',
+          subtitle: "Flight analytics",
+          cardStyle: {
+            family: "System",
+            size: 128,
+            subtitleSize: 70,
+            weight: "Bold",
+            italic: true,
+            color: "#ffffff",
+            subtitleColor: "#00ffff",
+            background: "#151824",
+          },
+        },
+      }),
+    );
+    const run = spawnSync(helper, [request], {
+      cwd: dir,
+      env: { ...process.env, PATH: "", DISPLAY: "" },
+      timeout: 10000,
+    });
+    assert.equal(run.status, 0, run.error?.message);
+    const png = await fs.readFile(dest);
+    assert.equal(png.readUInt32BE(16), width);
+    assert.equal(png.readUInt32BE(20), height);
+    const decoded = spawnSync(
+      "ffmpeg",
+      ["-v", "error", "-i", dest, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+      { maxBuffer: 4 << 20 },
+    );
+    assert.equal(decoded.status, 0);
+    const rgb = decoded.stdout;
+    assert.deepEqual([...rgb.subarray(0, 3)], [21, 24, 36]);
+    assert.ok(
+      rgb.includes(Buffer.from([255, 255, 255])) && rgb.includes(Buffer.from([0, 255, 255])),
+    );
+  }
+});
+
 test(
   "native Agent verifies OpenShell before discovery, reuses a Gateway and retires on hangup",
   {
@@ -100,10 +159,7 @@ test(
               path.join(dir, `ask-${id}`),
               JSON.stringify({ project, question, revision: 1, batch: [], frame: 0 }),
             );
-            await fs.writeFile(
-              path.join(dir, "next"),
-              `{"id":${id},"end":9000000000000000000}`,
-            );
+            await fs.writeFile(path.join(dir, "next"), `{"id":${id},"end":9000000000000000000}`);
             await fs.rename(path.join(dir, "next"), path.join(dir, "ask"));
             if (id === 2) break;
             const file = path.join(dir, `reply-${id}`);
@@ -169,10 +225,14 @@ test("native media worker validates project scope and exits when the owner close
   const manifest = path.join(project, "project.json");
   assert.deepEqual(JSON.parse(first.stdout), { manifest, library });
   const doc = JSON.parse(await fs.readFile(manifest));
+  const signed = `\uFEFF${JSON.stringify(doc)}`;
+  await fs.writeFile(manifest, signed);
+  open.create = false;
+  assert.equal(run({ session, open }).status, 0);
+  assert.equal(await fs.readFile(path.join(session, "baseline"), "utf8"), signed);
   doc.assets.push({ id: "escape", path: "../outside.wav", kind: "audio", audio: true, frames: 30 });
   await fs.writeFile(path.join(dir, "outside.wav"), "outside");
   await fs.writeFile(manifest, JSON.stringify(doc));
-  open.create = false;
   assert.equal(run({ session, open }).status, 1);
   if (process.platform !== "win32") {
     await fs.mkdir(path.join(project, "media"));

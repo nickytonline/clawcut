@@ -70,7 +70,7 @@ On a graphical desktop, run `mise exec -- node tests/blood-dmg.mjs --window` on 
 
 ### Run a disposable sample
 
-These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. macOS uses [AppKit](../desktop/blood-macos/panels.m) for dialogs and title artwork. Windows and Linux still require [Tk and Pillow](../backend/studio_panels.py) for those operations. The window requests Inter from the OS, so install Inter locally for matching metrics. See the [native build checks and UI limits](blood-handoff.md#blood-ui-support).
+Start at the repository root with the [toolchain](#toolchain) ready. The native editor uses [AppKit](../desktop/blood-macos/panels.m), [GTK 3 and Pango/Cairo](../desktop/blood-linux/panels.c) or [Windows Forms and GDI+](../desktop/blood-windows/Panels.cs) for dialogs and title artwork. On Ubuntu install `build-essential pkg-config libgtk-3-dev libjson-c-dev` before building. On Windows x64 use the system .NET Framework 4 compiler. `mise exec -- node desktop/build-panels.mjs` rebuilds the helper separately. Install Inter locally for matching metrics. See the [native build checks and UI limits](blood-handoff.md#blood-ui-support).
 
 Build the shared model, engine, preview and transcript workers, then the separate window executable:
 
@@ -111,7 +111,7 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
   "$demo" --global-assets "$sample/library" --connect
 ```
 
-To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. Run `out/clawcut-native --help` for launch options. On Windows and Linux the platform helper looks for Python in `.venv` beside `out/`, then on `PATH`. An absolute `CLAWCUT_PYTHON` overrides both. The older `python -m backend.studio` command forwards to Blood.
+To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. Run `out/clawcut-native --help` for launch options. On Windows use the `.exe` suffix. The sample generator and the older `python -m backend.studio` forwarding command still use Python.
 
 The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
 
