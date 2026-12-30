@@ -1,0 +1,229 @@
+namespace studio
+
+// Keep device approvals compatible with desktop/project-files.mjs. Copying
+// project files or replacing the settings directory must not carry a grant.
+priv fn project_identity(root: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = native_path(root, ".clawcut")
+    let info = std.sys.Fs.lstat(dir) ?? return .None
+    if info.kind != .Dir || info.inode_hi != 0 || info.inode == 0 || (std.sys.Fs.resolve(dir) ?? "") != dir { return .None }
+    let parts: Vec<str> = [root.clone(), "${info.dev}", "${info.inode}"]
+    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode(parts))))
+}
+
+priv fn skill_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with("-") || name.ends_with("-") || name.contains("--") { return false }
+    for c in name.chars() {
+        if !(c == 45 || c >= 48 && c <= 57 || c >= 97 && c <= 122) { return false }
+    }
+    true
+}
+
+// The approval digest covers normalized fields, including the order of keys
+// produced by the reference schema. Only these three visual edits are legal.
+priv fn skill_recipe(raw: str) -> Option<std.json.Value> {
+    if utf16_units(raw) > 2048 { return .None }
+    let data = json(raw)
+    if !unique_keys(data) || !shape(data, ["version", "steps"], []) || prop(data, "version").as_i64() != .Some(1) { return .None }
+    let steps = std.json.decode<Vec<std.json.Value>>(prop(data, "steps").encode()) ?? return .None
+    if steps.is_empty() || steps.len() > 3 { return .None }
+    let seen = Set.new<str>()
+    let edits = Vec.new<std.json.Value>()
+    for step in steps {
+        let op = value(step, "op")
+        if seen.contains(op) { return .None }
+        let field = match op {
+            "layout" => {
+                let mode = value(step, "layout")
+                if mode != "fit" && mode != "fill" && mode != "inset" { return .None }
+                "layout"
+            },
+            "fade" => { if prop(step, "fade").as_bool().is_none() { return .None }; "fade" },
+            "holdOpening" => {
+                let n = prop(step, "frames").as_i64() ?? return .None
+                if n < 0 || n > 30 { return .None }
+                "frames"
+            },
+            _ => return .None,
+        }
+        if !shape(step, ["op", field.clone()], []) { return .None }
+        let edit = json("{}")
+        put(mut edit, "op", string(op))
+        put(mut edit, field, prop(step, field))
+        edits.push(move edit)
+        seen.insert(move op)
+    }
+    .Some(json("{\"version\":1,\"steps\":${std.json.encode(edits)}}"))
+}
+
+// Read the scalar front matter written by the editor and its Markdown
+// exporter. No aliases, tags, imports or executable extensions.
+priv fn skill_scalar(raw: str) -> Option<str> {
+    if raw.starts_with("\"") { return .Some(std.json.decode<str>(raw) ?? return .None) }
+    if raw.starts_with("'") {
+        if raw.len() < 2 || !raw.ends_with("'") { return .None }
+        let body = raw[1..raw.len()-1].clone()
+        if body.replace("''", "").contains("'") { return .None }
+        return .Some(body.replace("''", "'"))
+    }
+    if raw.is_empty() || raw.contains(": ") || raw.contains(" #") || raw.ends_with(":") { return .None }
+    for c in ["!", "&", "*", "[", "{", "#", "|", ">", "%", "@", "`"] { if raw.starts_with(c) { return .None } }
+    .Some(raw.clone())
+}
+
+priv fn skill_markdown(name: str, raw: str) -> Option<std.json.Value> {
+    if raw.len() > 65536 || !skill_name(name) { return .None }
+    let text = raw.replace("\r\n", "\n")
+    if text.len() >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191 { text = text[3..text.len()].clone() }
+    let lines = text.split("\n")
+    let description = ""
+    let compatibility = ""
+    let manual = false
+    let recipe = std.json.Value.Null
+    let first = 0u64
+    if lines[0].starts_with("---") && lines[0].trim() == "---" {
+        let seen = Set.new<str>()
+        let i = 1u64
+        while i < lines.len() {
+            let line = lines[i]
+            i += 1
+            if line.trim().is_empty() || line.starts_with("#") { continue }
+            if line.starts_with("---") && line.trim() == "---" { first = i; break }
+            if line.starts_with(" ") || line.starts_with("\t") { return .None }
+            let colon = line.find_from(":", 0) ?? return .None
+            let key = line[0..colon].trim().clone()
+            if seen.contains(key) { return .None }
+            seen.insert(key.clone())
+            let field = line[colon+1..line.len()].trim().clone()
+            match key {
+                "name" => { if (skill_scalar(field) ?? return .None) != name { return .None } },
+                "disable-model-invocation" => {
+                    if field != "true" && field != "false" { return .None }
+                    manual = field == "true"
+                },
+                "metadata" => {
+                    if !field.is_empty() || i >= lines.len() || !lines[i].starts_with("  clawcut-recipe:") { return .None }
+                    let code = skill_scalar(lines[i][17..lines[i].len()].trim()) ?? return .None
+                    recipe = skill_recipe(code) ?? return .None
+                    i += 1
+                },
+                "description" | "compatibility" => {
+                    let literal = field == "|-" || field == "|"
+                    let folded = field == ">-" || field == ">"
+                    if literal || folded { field = "" }
+                    while i < lines.len() && lines[i].starts_with("  ") {
+                        if !field.is_empty() { field.push(if literal { "\n" } else { " " }) }
+                        field.push(lines[i][2..lines[i].len()])
+                        i += 1
+                    }
+                    let label = if literal || folded { field.trim().clone() } else { (skill_scalar(field) ?? return .None).trim().clone() }
+                    if label.is_empty() { return .None }
+                    if key == "description" { description = move label } else { compatibility = move label }
+                },
+                _ => return .None,
+            }
+        }
+        if first == 0 || !seen.contains("name") { return .None }
+    }
+    let instructions = std.text.join(lines.slice(first, lines.len()), "\n").trim().clone()
+    if instructions.is_empty() { return .None }
+    if first == 0 {
+        let heading = instructions.split("\n")[0].clone()
+        let i = 0u64
+        while i < heading.len() && heading.byte(i) == 35 { i += 1 }
+        description = prefix_chars(heading[i..heading.len()].trim(), 256)
+    }
+    if description.is_empty() || utf16_units(description) > 1024 || utf16_units(compatibility) > 500 { return .None }
+    let item = json("{}")
+    put(mut item, "name", string(name))
+    put(mut item, "description", string(description))
+    put(mut item, "instructions", string(instructions))
+    put(mut item, "manualOnly", .Bool { value: manual || recipe.is_object() })
+    if !compatibility.is_empty() { put(mut item, "compatibility", string(compatibility)) }
+    if recipe.is_object() { put(mut item, "recipe", recipe) }
+    .Some(move item)
+}
+
+priv fn skill_digest(item: std.json.Value) -> str {
+    let data = if prop(item, "builtIn").as_bool() ?? false { "builtin:" } else { "" }
+    let fields: Vec<std.json.Value> = [prop(item, "name"), prop(item, "description"), prop(item, "instructions"), prop(item, "manualOnly")]
+    data.push(std.json.encode(fields))
+    let extra: Vec<std.json.Value> = [prop(item, "recipe"), prop(item, "compatibility")]
+    if !extra[0].is_null() || !extra[1].is_null() { data.push(std.json.encode(extra)) }
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+priv fn skill_grants(path: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    if (std.sys.Fs.resolve(path) ?? "") != path { return [] }
+    let grants = std.json.decode<Vec<std.json.Value>>(bounded_file(path, 65536) ?? return []) ?? return []
+    if grants.len() > 24 { return [] }
+    for g in grants {
+        if !shape(g, ["name", "digest", "automatic"], ["shared"]) || !skill_name(value(g, "name")) ||
+            !prop(g, "digest").is_str() || prop(g, "automatic").as_bool().is_none() ||
+            (!prop(g, "shared").is_null() && prop(g, "shared").as_bool() != .Some(true)) { return [] }
+    }
+    move grants
+}
+
+// Resolve both the grant file and SKILL.md again for every list, read and
+// replay. An unapproved project copy shadows a built-in of the same name.
+priv fn shared_skills(root: str, home: str, bundled: std.json.Value) -> str needs { std.sys.Fs } {
+    let key = project_identity(root) ?? return r#"{"items":[]}"#
+    let grants = skill_grants(native_path(native_path(home, "project-skills"), "$key.json"))
+    let dir = native_path(root, "skills")
+    let names = Vec.new<str>()
+    if (std.sys.Fs.resolve(dir) ?? "") == dir {
+        for entry in std.sys.Fs.list(dir) ?? [] {
+            if skill_name(entry.name) { names.push(entry.name.clone()) }
+        }
+    }
+    names.sort()
+    let items = Vec.new<std.json.Value>()
+    let seen = Set.new<str>()
+    for name in names {
+        if items.len() == 24 { break }
+        let path = native_path(native_path(dir, name), "SKILL.md")
+        if (std.sys.Fs.resolve(path) ?? "") != path { continue }
+        let item = skill_markdown(name, bounded_file(path, 65536) ?? continue) ?? continue
+        seen.insert(name.clone())
+        items.push(move item)
+    }
+    for item in std.json.decode<Vec<std.json.Value>>(prop(bundled, "items").encode()) ?? [] {
+        if items.len() < 24 && !seen.contains(value(item, "name")) { items.push(item.clone()) }
+    }
+    let visible = Vec.new<std.json.Value>()
+    for item in mut items {
+        let digest = skill_digest(item)
+        let shared = false
+        let automatic = false
+        for grant in grants {
+            if value(grant, "name") != value(item, "name") || value(grant, "digest") != digest { continue }
+            shared = prop(grant, "shared").as_bool() ?? false
+            automatic = prop(grant, "automatic").as_bool() ?? false
+            break
+        }
+        if !shared && !(prop(item, "builtIn").as_bool() ?? false) { continue }
+        put(mut item, "approved", .Bool { value: true })
+        put(mut item, "shared", .Bool { value: shared })
+        put(mut item, "automatic", .Bool { value: automatic && !(prop(item, "manualOnly").as_bool() ?? true) })
+        visible.push(item.clone())
+    }
+    if project_identity(root) != .Some(key) { return r#"{"items":[]}"# }
+    "{\"items\":${std.json.encode(visible)}}"
+}
+
+test "skill digests match device approvals including optional recipe and absent compatibility" {
+    let header = "---\nname: pacing\ndescription: Review dead\n  air\n"
+    let body = "---\nCheck clip durations.\n"
+    let .Some(item) = skill_markdown("pacing", "$header$body") else { assert false; return }
+    assert skill_digest(item) == "e9a69dff3f39f7f0adb026f6a222b19da102596d2d8306fb685247d93e8246e7"
+    let recipe = r#"{"steps":[{"layout":"fit","op":"layout"},{"op":"fade","fade":false},{"op":"holdOpening","frames":2}],"version":1}"#
+    let .Some(edit) = skill_markdown("pacing", "${header}metadata:\n  clawcut-recipe: '$recipe'\n$body") else { assert false; return }
+    assert skill_digest(edit) == "2420ce388fcf68029210880b9d926fb2b6555e73fc5b03f1d0026afb19b44b5e"
+    assert value(skill_markdown("pacing", "# Sample\r\nOther") ?? .Null, "description") == "Sample"
+    assert skill_markdown("other", "$header$body").is_none()
+    assert skill_markdown("pacing", "${header}name: pacing\n$body").is_none()
+    assert skill_markdown("pacing", "${header}builtIn: true\n$body").is_none()
+    assert skill_recipe(r#"{"version":1,"steps":[{"op":"fade","fade":true,"id":"x"}]}"#).is_none()
+    assert skill_recipe(r#"{"version":1,"steps":[{"op":"holdOpening","frames":31}]}"#).is_none()
+    assert skill_recipe(r#"{"version":1,"steps":[{"op":"remove"}]}"#).is_none()
+}

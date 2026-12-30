@@ -195,7 +195,6 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let prefs = preferences(mut s, home)
     let services: Option<std.sys.PipeChild> = .None
     s.services = mcp && regular("${rt.base}/out/model.js") && std.sys.which("node", .BinaryOnly).is_some()
-    if mcp { s.builtins = json(bounded_file("${rt.base}/out/skills.json", 262144) ?? "{}") }
     let previous = Sync {}
     let host: Option<std.sys.PipeChild> = if model.is_empty() { .None } else { node_host(rt, root, model, "studio-agent") }
     if host.is_some() {

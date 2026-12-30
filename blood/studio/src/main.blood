@@ -180,7 +180,6 @@ pub struct Editor {
     speech: std.json.Value = .Null
     scope: str = ""
     services: bool = false
-    builtins: std.json.Value = .Null
     signal_id: str = ""
     history: Vec<str> = []
     title: bool = false

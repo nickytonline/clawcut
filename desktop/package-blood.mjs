@@ -75,9 +75,6 @@ async function bundleEditor() {
     "desktop/sandbox/web-request.cjs",
     "desktop/sandbox/policy.yaml",
     "desktop/media-sandbox/policy.yaml",
-    ...["assemble-video", "clean-opening", "extract-audio"].map(
-      (skill) => `desktop/sandbox/skills/${skill}/SKILL.md`,
-    ),
   ]) {
     copy(file, `app/${file}`);
   }

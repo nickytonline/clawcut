@@ -29,7 +29,7 @@ priv fn content_key(task: SpeechTask) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn cache_request(raw: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
-    let home = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
+    let home = studio_home() ?? return .None
     let worker = if std.os.target() == .Windows { "out/clawcut-transcripts.exe" } else { "out/clawcut-transcripts" }
     let cmd = std.sys.command(std.sys.Fs.resolve(worker) ?? return .None)
     std.sys.arg(mut cmd, home)

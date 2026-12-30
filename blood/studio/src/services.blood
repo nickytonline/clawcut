@@ -17,7 +17,12 @@ priv fn domain(name: str) -> str {
 }
 
 priv fn speech_tool(name: str) -> bool { name == "get_transcript" || name == "seek_to_speech" }
-priv fn host_tool(name: str) -> bool { !speech_tool(name) && !domain(name).is_empty() }
+priv fn host_tool(name: str) -> bool {
+    match domain(name) {
+        "" | "phrases" | "locate" | "skills" => false,
+        _ => true,
+    }
+}
 
 priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     let op = domain(call.name)
@@ -96,7 +101,8 @@ priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply
         if value(s.speech, "revision") != s.version { return result("Transcript is not ready.", true) }
         return queue_job(mut s, call)
     }
-    if !s.services { return result("Project services unavailable. Build the local model files and restart.", true) }
+    if domain(call.name) == "skills" { return queue_job(mut s, call) }
+    if !s.services { return result("This operation requires Node 26 and the local model files. Check your installation and restart.", true) }
     if call.name == "allow_domain" && !direct(s) {
         let rule = if prop(raw, "includeSubdomains").as_bool() ?? false { " and its subdomains" } else { "" }
         return review_command(mut s, call, ["Allow read-only HTTPS access to ${value(raw, "host")}$rule in OpenShell"])
@@ -110,7 +116,12 @@ priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply
         return result("Transcript access changed. Refresh the current project.", true)
     }
     if !prop(data, "error").is_null() { return result(value(data, "error"), true) }
-    if domain(call.name) == "skills" { return skills(mut s, call, data) }
+    if domain(call.name) == "skills" {
+        if call.name == "propose_skill" && (value(raw, "revision") != s.version || s.version_rev != s.rev) {
+            return result("The project changed. Refresh the timeline before applying the skill.", true)
+        }
+        return skills(mut s, call, data)
+    }
     if call.name == "seek_to_speech" && prop(data, "frame").is_number() {
         let frame = prop(data, "frame").as_i64() ?? -1
         let args = json("{\"action\":\"seek\",\"frame\":$frame,\"revision\":\"${s.version}\"}")

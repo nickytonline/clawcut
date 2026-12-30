@@ -270,6 +270,10 @@ priv fn broker_task(mut b: Broker, raw: str, stop: str) -> Option<str>
     match value(job, "op") {
         "folder" => choose_project(b.session, job),
         "scan" => scan_batch(b, job, stop),
+        "skills" => {
+            let bundled = json(bounded_file("out/skills.json", 262144) ?? "{}")
+            .Some(shared_skills(b.root, studio_home() ?? return .None, bundled))
+        },
         "phrases" | "locate" => .Some(speech_query(b.speech, job) ?? r#"{"error":"Transcript unavailable. Refresh the current project."}"#),
         "export" => export_media(b, raw, prop(job, "options")),
         _ => install_group(mut b, job),

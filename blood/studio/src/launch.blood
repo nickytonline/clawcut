@@ -108,13 +108,17 @@ priv fn python_path(base: str) -> str needs { std.sys.Env, std.sys.Fs } {
     move python
 }
 
+priv fn studio_home() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
+    .Some(std.sys.Fs.resolve(path) ?? return .None)
+}
+
 priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
     let flavor = std.path.host_flavor()
     let executable = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
     let out = std.path.parent_in(flavor, executable) ?? return .None
     let base = std.path.parent_in(flavor, out) ?? return .None
-    let home = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
-    home = std.sys.Fs.resolve(home) ?? return .None
+    let home = studio_home() ?? return .None
     if std.sys.Fs.exists(home) ?? false {
         if (std.sys.Fs.stat(home) ?? return .None).kind != .Dir { return .None }
     } else {

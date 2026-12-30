@@ -181,7 +181,6 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
         return result(state(s))
     }
     if name == "list_skills" && s.work is .Idle {
-        if !s.services { return builtin_skills(mut s, call) }
         return queue_job(mut s, call)
     }
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
@@ -194,7 +193,6 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
     if !(s.popup is .Closed) || s.storage != .Idle { return result("Finish the current editor action first.", true) }
     if name == "prepared_pauses" { return prepared_pauses(mut s, raw) }
     if creative(name) { return preview_request(mut s, call, raw) }
-    if name == "propose_skill" && !s.services { return builtin_skills(mut s, call) }
     if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
     if name == "set_theme" {
         if !direct(s) { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }

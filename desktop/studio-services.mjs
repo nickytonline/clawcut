@@ -7,7 +7,6 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { compile, projectSchema } from "../out/model.js";
-import { loadSkills } from "./project-skills.mjs";
 import { projectNetwork, saveNetwork } from "./project-network.mjs";
 import { projectWeb, WebError } from "./web.mjs";
 import { createProjectAgent, resolveOpenShell } from "./openclaw.mjs";
@@ -99,10 +98,6 @@ const operations = new Map([
 ]);
 async function perform(job, signal) {
   const { op, input } = job;
-  if (op === "skills") {
-    const items = await loadSkills(root, home);
-    return { items: items.filter((item) => item.approved && (item.builtIn || item.shared)) };
-  }
   if (op === "grant") {
     return changeNetwork({ host: input.host, includeSubdomains: input.includeSubdomains ?? false });
   }

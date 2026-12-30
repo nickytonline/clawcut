@@ -1,13 +1,7 @@
 namespace studio
 
-priv fn builtin_skills(mut s: Editor, call: Call) -> Reply {
-    if !s.builtins.is_object() { return result("[]") }
-    let items = s.builtins.clone()
-    skills(mut s, call, items)
-}
-
-// The trusted skill loader resolves grants and manifests. Blood only
-// serializes reviewed fields, and never uses a resource URI as a path.
+// The broker resolves grants and manifests. The window only serializes
+// reviewed fields and never uses a resource URI as a path.
 priv fn skills(mut s: Editor, call: Call, response: std.json.Value) -> Reply {
     let items = std.json.decode<Vec<std.json.Value>>(prop(response, "items").encode()) ?? return result("Skills unavailable", true)
     let entries = Vec.new<std.json.Value>()
@@ -17,6 +11,7 @@ priv fn skills(mut s: Editor, call: Call, response: std.json.Value) -> Reply {
         if !(prop(item, "approved").as_bool() ?? false) || !(built_in || (prop(item, "shared").as_bool() ?? false)) { continue }
         let scope = if built_in { "builtin" } else { s.scope.clone() }
         let name = value(item, "name")
+        if !skill_name(name) { continue }
         let uri = "skill://clawcut/$scope/$name/SKILL.md"
         let front = json("{}")
         let header = "---\n"
