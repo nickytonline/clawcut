@@ -222,6 +222,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
         if !shape(raw, keys, []) || !conforms(raw, json(specification(name))) { return result("Invalid editor action", true) }
         if !direct(s) {
             let detail = if action == "seek" { " to frame ${args.frame ?? 0}" } else { args.clipId ?? "" }
+            s.status = "Review MCP request"
             return review_command(mut s, call, ["Run $action $detail"])
         }
         return execute(mut s, call)

@@ -114,3 +114,21 @@ test "manual editor dialogs never navigate the Agent or replace its draft" {
         assert s.project.cut.clips.len() == 2 && s.rev == 5 && s.dialogue.turns.is_empty() && s.question.value == "Unsent"
     }
 }
+
+test "approved MCP cut review replaces a previous decline without reopening the Agent" {
+    let .Some(s) = example() else { assert false; return }
+    s.right = false
+    s.panel = .Chat
+    s.question.set("Leave this unsent")
+    s.project.cut.clips[0].frames = 90
+    let args = r#"{"action":"timelineCuts","revision":1}"#
+    assert !submit_tool(mut s, "request_action", args).error
+    act(mut s, .Decide { approve: false })
+    assert s.popup is .Closed && s.status == "Declined proposal"
+    assert !submit_tool(mut s, "request_action", args).error
+    assert s.review is .Pending { .. } && s.status == "Review MCP request"
+    act(mut s, .Decide { approve: true })
+    assert s.popup is .Tool { tool: .Cuts } && s.status == "MCP request approved"
+    assert s.rev == 1 && !s.right && s.panel == .Chat && s.question.value == "Leave this unsent"
+    assert s.dialogue.turns.is_empty() && s.messages.is_empty()
+}

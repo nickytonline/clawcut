@@ -27,6 +27,8 @@ pub fn decide(mut s: Editor, approve: bool) {
         let accepted = call.clone()
         if accepted.name == "install_preview" { s.watch = "stop" }
         s.review = .Idle
+        // The command may supply a more specific result, such as an edit or error.
+        if accepted.name == "request_action" { s.status = "MCP request approved" }
         let reply = execute(mut s, accepted)
         if reply.error { s.status = reply.text.clone() }
         else { s.activity = "Approved   /   ${accepted.name}" }
