@@ -1,0 +1,142 @@
+namespace studio
+
+// A single validated trim can borrow the preview worker. The review owns
+// the proposed cut, while the original project and playhead stay untouched.
+@derive(Copy)
+pub struct TrimPreview { index: u64, start: i64, stop: i64 }
+
+@derive(Copy, Eq)
+pub enum TrimAction { Preview, Original, Play, Pause }
+
+priv fn trim_preview(s: Editor, cut: clawcut.Cut, args: Params) -> Option<TrimPreview> {
+    let .Some(edits) = args.edits else { return .None }
+    if edits.len() != 1 || value(edits[0], "op") != "trim" { return .None }
+    let i = clawcut.clip_index(cut.clips, value(edits[0], "id"))
+    if i >= cut.clips.len() || i >= s.project.cut.clips.len() { return .None }
+    let clip = cut.clips[i]
+    let before = s.project.cut.clips[i]
+    if before.id != clip.id || clip.card.is_some() || clip.offset < before.offset ||
+        clip.frames >= before.frames || clip.offset+clip.frames > before.offset+before.frames { return .None }
+    let plan = clawcut.plan(cut.clips, s.project.assets)
+    let start = plan.starts[i]
+    let stop = std.num.min(start+clip.frames, plan.duration)
+    if start >= stop { return .None }
+    .Some(TrimPreview { index: i, start, stop })
+}
+
+// Original or failed -> Preview or Play. Preview -> Play or Original.
+// Play -> Pause (hold this proposed frame), Original, or end (Original).
+// Accept and decline retire the audition through the common review path.
+priv fn review_trim(mut s: Editor, event: TrimAction) {
+    let .Pending { revision, trim: .Some(t), .. } = s.review else { return }
+    if revision != s.rev || s.worker != .Running { return }
+    match event {
+        .Preview => {
+            if !(s.audition is .Idle | .Failed { .. }) { return }
+            s.sequence += 1
+            s.audition = .TrimFrame { serial: s.sequence, frame: t.start }
+        },
+        .Play => {
+            let first = match s.audition {
+                .Idle | .Failed { .. } => t.start,
+                .TrimFrame { frame, .. } => frame,
+                _ => return,
+            }
+            s.sequence += 1
+            s.audition = .Playing { mode: .Proposed, serial: s.sequence, frame: first, stop: t.stop }
+            s.playback = .Playing
+        },
+        .Pause => {
+            let .Playing { mode: .Proposed, frame, .. } = s.audition else { return }
+            s.playback = .Paused
+            s.sequence += 1
+            s.audition = .TrimFrame { serial: s.sequence, frame }
+        },
+        .Original => {
+            if !(s.audition is .Playing { mode: .Proposed, .. } | .TrimFrame { .. }) { return }
+            s.playback = .Paused
+            s.audition = .Idle
+        },
+    }
+}
+
+priv fn trim_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: TrimPreview) {
+    let before = s.project.cut.clips[t.index]
+    let after = cut.clips[t.index]
+    let head = after.offset-before.offset
+    let tail = before.frames-head-after.frames
+    let paired = !clawcut.linked(cut.clips, after.id).is_empty()
+    let playing = s.audition is .Playing { .. }
+    let preview = playing || s.audition is .TrimFrame { .. }
+    let ready = s.worker == .Running
+    let revision = preview_revision(s)
+    let visible = if playing { s.image_key.starts_with("$revision-") } else { s.image_key == "$revision-${preview_frame(s)}" }
+    v.col("trim", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.row("compare", ui.Box { h: fixed(180.0), gap: 18.0, align: .Center }) { mut v =>
+            if s.image.is_none() || !visible {
+                v.rect("loading", ui.Box { w: fixed(320.0), h: .Fill, style: paint(mut v, s, ACTIVE, 6.0) })
+            } else {
+                v.image_styled("frame", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
+            }
+            v.col("clip", ui.Box { w: .Fill, gap: 9.0, justify: .Center }) { mut v =>
+                label(mut v, s, prefix_chars(name(s.project, before), 28), 15.0, 2)
+                label(mut v, s, "${saved_time(before.frames)} → ${saved_time(after.frames)}", 13.0, 1)
+                label(mut v, s, "Keep ${timecode(after.offset)} – ${timecode(after.offset+after.frames)}", 13.0, 1, DIM)
+                let change = if head == 0 { "Remove ${saved_time(tail)} from the end" }
+                    else if tail == 0 { "Remove ${saved_time(head)} from the start" }
+                    else { "Remove $head frames at start, $tail at end" }
+                label(mut v, s, change, 13.0, 0, DIM)
+                if paired { label(mut v, s, "Includes linked audio and video", 13.0, 1) }
+                v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    let toggle = if preview { "Show original" } else { "Preview trim" }
+                    button(mut v, s, "toggle", toggle, "", .TrimReview { event: if preview { .Original } else { .Preview } },
+                        130.0, 32.0, toggle, CONTROL, LINE, 14.0, ready)
+                    let play = if playing { "Pause" } else if preview && preview_frame(s) > t.start { "Resume" } else { "Play trim" }
+                    button(mut v, s, "play", play, if playing { "Pause" } else { "Play" },
+                        .TrimReview { event: if playing { .Pause } else { .Play } }, 110.0, 32.0, play, CONTROL, LINE, 14.0, ready)
+                }
+            }
+        }
+        let label = if !ready { "Preview unavailable" }
+            else if s.audition is .Failed { .. } { "Preview failed. Check media and audio output, then retry." }
+            else if preview { "Proposed   ·   ${timecode(preview_frame(s))}   ·   ${after.frames} frames kept" }
+            else { "Original   ·   ${timecode(s.frame)}   ·   Check audio sync before applying." }
+        v.text_box("detail", label, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, DIM) }))
+    }
+}
+
+@derive(Copy)
+pub enum TrimControl { Preview, Play, Decline, Apply }
+
+priv fn trim_control(control: TrimControl) -> ui.Id {
+    let paper = ui.Id.root().child("workspace").child("review").child("paper")
+    let buttons = paper.child("trim").child("compare").child("clip").child("buttons")
+    let item = match control {
+        .Preview => buttons.child("toggle"),
+        .Play => buttons.child("play"),
+        .Decline => paper.child("actions").child("decline"),
+        .Apply => paper.child("actions").child("apply"),
+    }
+    item.child("hit")
+}
+
+priv fn trim_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
+    let prev = match key {
+        "toggle" => TrimControl.Apply,
+        "play" => TrimControl.Preview,
+        "decline" => if s.worker == .Running { TrimControl.Play } else { TrimControl.Apply },
+        "apply" => TrimControl.Decline,
+        _ => return,
+    }
+    let next = match key {
+        "toggle" => TrimControl.Play,
+        "play" => TrimControl.Decline,
+        "decline" => TrimControl.Apply,
+        "apply" => if s.worker == .Running { TrimControl.Preview } else { TrimControl.Decline },
+        _ => return,
+    }
+    v.on_key(.Tab, ui.Mods {}, .TrimFocus { control: next })
+    v.on_key(.Tab, ui.Mods { shift: true }, .TrimFocus { control: prev })
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
+}

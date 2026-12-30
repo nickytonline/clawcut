@@ -155,7 +155,7 @@ priv fn execute(mut s: Editor, call: Call) -> Reply {
 priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>) -> Reply {
     s.playback = .Paused
     s.review = .Pending { origin: "MCP", revision: s.rev, cut: s.project.cut.clone(),
-        steps: steps.clone(), command: .Some(call.clone()), batch: .None }
+        steps: steps.clone(), command: .Some(call.clone()), trim: .None, batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     result(r#"{"status":"pending_review"}"#)
 }

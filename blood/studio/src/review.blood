@@ -4,7 +4,7 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, batch: Option<Batch> }
+    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, trim: Option<TrimPreview>, batch: Option<Batch> }
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
@@ -40,21 +40,31 @@ pub fn decide(mut s: Editor, approve: bool) {
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps, command, batch } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command, trim, batch } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.button_box("shade", "Review in progress", .Fill, .Fill,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
     if batch is .Some(b) { pause_dialog(mut v, s, b); return }
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
+    let width = if trim.is_some() { 680.0 } else { 540.0 }
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("paper", ui.Box { w: fixed(540.0), h: fixed(420.0), pad: ui.Insets.all(22.0),
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(420.0), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
-            label(mut v, s, "Review $origin changes", 18.0, 2)
+            v.describe_dialog()
+            let title = if trim.is_none() { "Review $origin changes" }
+                else if origin == "local trim" { "Review local trim" } else { "Review trim   ·   $origin" }
+            label(mut v, s, title, 18.0, 2)
             label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
             line(mut v, s, "before")
-            v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-                let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
-                for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
+            if trim is .Some(detail) {
+                v.key(.Tab, ui.Mods {}, .TrimFocus { control: if s.worker == .Running { .Preview } else { .Decline } })
+                v.key(.Tab, ui.Mods { shift: true }, .TrimFocus { control: .Apply })
+                trim_details(mut v, s, cut, detail)
+            } else {
+                v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                    let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+                    for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
+                }
             }
             review_buttons(mut v, s, command)
             let caption = if command is .Some(call) {
@@ -147,7 +157,7 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
                     .Playing { mode: .Original, .. } => "Original • stops after this cut",
                     .Playing { mode: .Removed, .. } => "Playing removal",
                     .Playing { .. } => "Playing proposal",
-                    .Idle => "",
+                    .Idle | .TrimFrame { .. } => "",
                 }
                 label(mut v, s, hint, 12.0, 1, DIM)
             }
@@ -412,7 +422,8 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
         (cut.cards ?? []).len() > 500 || duration(draft) > 648000 { return "Project limit reached." }
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
-    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, batch: .None }
+    let trim = trim_preview(s, cut, args)
+    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, trim, batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     s.status = "Review $origin changes"
     ""

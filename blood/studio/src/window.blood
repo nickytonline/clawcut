@@ -66,6 +66,10 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         if step == 1 || step == -1 { prompt_focus(mut cmds, s, from, step) }
         return
     }
+    if s.review is .Pending { trim: .Some(_), .. } && msg is .TrimFocus { control } {
+        cmds.focus(trim_control(control))
+        return
+    }
     let inserting = msg is .Prompts { event: .Insert { .. } }
     let previous = s.popup
     let sending = msg is .Ask && s.chat is .Idle
@@ -258,7 +262,6 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     }
     let last = ""
     let requested = ""
-    let shown = ""
     let tick = std.time.Timer.start()
     let clock = Transport {}
     let next_appearance: u64 = 0
@@ -342,7 +345,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         let frame = preview_frame(s)
         let revision = preview_revision(s)
         let key = "$revision-$frame"
-        if key != shown && s.worker == .Running {
+        if key != s.image_key && s.worker == .Running {
             let file = "$session/$key.rgba"
             if std.sys.Fs.exists(file) ?? false {
                 let pixels = std.sys.Fs.read(file) ?? []
@@ -352,7 +355,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                         image = w.replace_image(image, pixels.view_of(), 1280, 720)
                     }
                     s.image = image
-                    shown = key.clone()
+                    s.image_key = key.clone()
                     requested = ""
                 }
             } else if key != requested && (s.playback != .Playing || now >= next_request) {
@@ -365,7 +368,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         // The worker decodes twelve frames at a time, stopping at each
         // cut. Request the next run before this one runs dry. Real seeks
         // always take priority over speculative work.
-        if key == shown && s.playback == .Playing {
+        if key == s.image_key && s.playback == .Playing {
             let start = (frame/12)*12
             let stop = duration(s)
             if s.audition is .Playing { stop: end, .. } { stop = end }
@@ -379,7 +382,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                 if submit_frame(s, session, target) { ahead = move future }
             }
         } else if s.playback != .Playing { ahead = "" }
-        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
+        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()
             last = move view

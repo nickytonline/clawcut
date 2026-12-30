@@ -329,7 +329,7 @@ priv fn install_batch(mut s: Editor, batch: Batch) -> Reply {
     s.audition = .Idle
     s.activity = "Reviewing ${batch.status.count} suggested cuts"
     s.review = .Pending { origin: "pause", revision: s.rev, cut: move cut, steps: [],
-        command: .None, batch: .Some(batch.clone()) }
+        command: .None, trim: .None, batch: .Some(batch.clone()) }
     reply
 }
 
@@ -372,7 +372,7 @@ priv fn pause_action(mut s: Editor, event: PauseAction) {
             let next = b.clone()
             next.auto = !b.auto
             if s.audition is .Between { .. } { s.audition = .Idle }
-            s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
+            s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, trim: .None, batch: .Some(move next) }
             return
         },
         .Stop => { s.audition = .Idle; s.playback = .Paused; return },
@@ -452,6 +452,7 @@ priv fn control(mut s: Editor, name: str, raw: std.json.Value) -> Reply {
 @derive(Copy)
 pub enum Audition {
     Idle
+    TrimFrame { serial: u64, frame: i64 }
     Playing { mode: Comparison, serial: u64, frame: i64, stop: i64 }
     Between { mode: Comparison, serial: u64, frame: i64, until: u64, monitor: u64 }
     Failed { audio: bool }
@@ -459,6 +460,7 @@ pub enum Audition {
 
 priv fn audition_id(s: Editor) -> u64 {
     match s.audition {
+        .TrimFrame { serial, .. } => serial,
         .Playing { serial, .. } => serial,
         .Between { serial, .. } => serial,
         _ => 0,
@@ -510,7 +512,7 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
     next.auto = auto
     next.status.current = index+1
     next.status.clipId = span.clipId.clone()
-    s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
+    s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, trim: .None, batch: .Some(move next) }
     s.sequence += 1
     s.audition = .Playing { mode, serial: s.sequence, frame, stop }
     s.playback = .Playing
@@ -518,20 +520,21 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
 }
 
 priv fn preview_frame(s: Editor) -> i64 {
+    if s.audition is .TrimFrame { frame, .. } { return frame }
     if s.audition is .Playing { frame, .. } { return frame }
     if s.audition is .Between { frame, .. } { return frame }
     s.frame
 }
 
 priv fn preview_revision(s: Editor) -> i64 {
-    if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+    if s.audition is .TrimFrame { .. } | .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
         return 1000000000000+audition_id(s).to_i64()
     }
     s.rev
 }
 
 priv fn preview_cut(s: Editor) -> clawcut.Cut {
-    if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+    if s.audition is .TrimFrame { .. } | .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
         if s.review is .Pending { cut, .. } { return cut.clone() }
         if s.joins.draft is .Some(cut) { return cut.clone() }
     }

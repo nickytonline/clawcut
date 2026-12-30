@@ -196,6 +196,10 @@ Use [Prompts](../blood/studio/src/prompts.blood) throughout a chat. Navigate wit
 
 Start with an empty field for **Find pauses** or **Review cuts**. Review cuts opens the local timeline panel when a video has splits or trims. Clip prompts refer to the selection or to the video under the playhead. **Remove dead air** is available with Ollama. Image animation, visual inspection, custom edits and sequence generation still need built-in Agent support before they can be offered here.
 
+With the local provider selected, [direct trims](../blood/studio/src/direct_trim.blood) use the project broker and work even when the model is offline. Ask to keep a duration or the first half, or to remove time from the beginning. Use the selected clip, the video under the playhead or an exact media name. When several clips use the same source, select the intended one. More complex requests, unmatched targets and discussion go through OpenClaw. Approved skills retain their own routing. Check the label before sending.
+
+A [single trim proposal](../blood/studio/src/trim_review.blood) shows the source range and original and proposed durations. Preview and playback use the pending cut and its linked audio. Tab and Shift+Tab move among preview, playback and the decision buttons. Escape declines. The original playhead stays in place during review. The MCP review setting still applies to external clients.
+
 Press Enter in the message field to submit once. The field stays read-only until the request finishes. Escape in the field or **Stop request** stops the current request, keeps the draft and leaves earlier answers in place. The editor ignores late proposals. If a pause scan has already started, use the scan’s own cancel control.
 
 With an empty field, press ↑ to [recall](../blood/studio/src/recall.blood) answered questions across the project’s chats in this window. Press ↓ to return to a newer question or a blank draft. Editing the text ends recall. Stopped and failed requests are skipped. Recalling a question never sends it. Open Timeline context to check the current selection and skill before submitting.

@@ -95,6 +95,9 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             hit(mut v, title, msg.clone())
             // As on workspace buttons, the focused control owns these
             // keys before the global Clip settings and playback shortcuts.
+            if s.review is .Pending { trim: .Some(_), .. } && msg is .TrimReview { .. } | .Decide { .. } {
+                trim_keys(mut v, s, key, msg)
+            }
             if msg is .Setup { event: .Agent } | .Setup { event: .Models { .. } } | .Prompts { .. } | .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
                 v.on_key(.Enter, ui.Mods {}, msg.clone())
                 v.on_key(.Space, ui.Mods {}, msg.clone())

@@ -63,6 +63,8 @@ pub enum Action {
     OpenChat { id: u64 }
     Decide { approve: bool }
     PauseReview { event: PauseAction }
+    TrimReview { event: TrimAction }
+    TrimFocus { control: TrimControl }
     JoinReview { revision: i64, key: str, event: JoinAction }
     JoinNumber { value: str }
     FindPauses
@@ -152,6 +154,7 @@ pub struct Editor {
     status: str = "Project opened"
     activity: str = "Waiting for a client"
     image: ui.ImageId = ui.ImageId.none()
+    image_key: str = ""
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     thumbs: Vec<ui.ImageId> = []
     shared: Vec<clawcut.Source> = []
@@ -385,6 +388,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             }
         }
         if msg is .Decide { approve } { decide(mut s, approve) }
+        if msg is .TrimReview { event } { review_trim(mut s, event) }
         if msg is .PauseReview { event } { pause_action(mut s, event) }
         return
     }
@@ -416,7 +420,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .CancelScan | .CancelRender => {}
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .TrimFocus { .. } | .CancelScan | .CancelRender => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
         .FindPauses => find_pauses(mut s, .None)
