@@ -1,0 +1,85 @@
+/// Stateless MCP 2026-07-28 form elicitation. Call after mcp.Session has
+/// accepted a tools/call request. Never treat a submitted form as authorization.
+namespace elicitation
+
+@derive(Copy)
+pub enum Error {
+    Unsupported
+    InvalidResponse
+    InvalidContent
+}
+
+@derive(Copy)
+pub enum Answer<T> {
+    Ask
+    Accept { content: T }
+    Decline
+    Cancel
+}
+
+/// A flat, non-sensitive form and the server-assigned key used on retry.
+pub struct Form {
+    pub key: str
+    pub message: str
+    pub requested_schema: std.json.Value
+}
+
+priv fn supports_form(params: std.json.Cursor) -> bool {
+    let meta = params.field("_meta") ?? return false
+    let revision = meta.field("io.modelcontextprotocol/protocolVersion") ?? return false
+    if (revision.as_str() ?? "") != "2026-07-28" { return false }
+    let caps = meta.field("io.modelcontextprotocol/clientCapabilities") ?? return false
+    let modes = caps.field("elicitation") ?? return false
+    // An empty elicitation capability is the historical spelling for form only.
+    if !((try modes.kind()) is .Ok(.Object)) { return false }
+    let fields = modes
+    if (fields.next_field() ?? return false).is_none() { return true }
+    let form = modes.field("form") ?? return false
+    (try form.kind()) is .Ok(.Object)
+}
+
+/// Require the capability on every attempt. Missing keys ask again. Decode
+/// only this form's answer and ignore unrelated inputResponses.
+pub fn answer<T: std.Json>(request: [u8], key: str) -> Answer<T> fails { Error } {
+    let params = std.json.Cursor.new(request).field("params") ?? fail Error.Unsupported
+    if !supports_form(params) { fail Error.Unsupported }
+    let responses = params.get_field("inputResponses") ?? fail Error.InvalidResponse
+    let .Some(map) = responses else { return .Ask }
+    if !((try map.kind()) is .Ok(.Object)) { fail Error.InvalidResponse }
+    let item = map.get_field(key) ?? fail Error.InvalidResponse
+    let .Some(reply) = item else { return .Ask }
+    let action = reply.field("action") ?? fail Error.InvalidResponse
+    match action.as_str() ?? fail Error.InvalidResponse {
+        "decline" => .Decline,
+        "cancel" => .Cancel,
+        "accept" => {
+            let content = reply.field("content") ?? fail Error.InvalidContent
+            .Accept(content.decode<T>() ?? fail Error.InvalidContent)
+        }
+        _ => fail Error.InvalidResponse,
+    }
+}
+
+/// Preserve Session's JSON-RPC envelope, ID and server metadata. Replace
+/// only the complete result for a tool that explicitly requested a form.
+pub fn input_required(frame: [u8], form: Form) -> Option<std.bytes.Bytes> {
+    let result = std.json.Cursor.new(frame).field("result") ?? return .None
+    let kind = result.field("resultType") ?? return .None
+    if (kind.as_str() ?? "") != "complete" { return .None }
+    let meta = result.field("_meta") ?? return .None
+    let end = result
+    end.skip_value() ?? return .None
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(frame[0..result.offset()])
+    out.push_str(r#"{"resultType":"input_required","_meta":"#)
+    out.push_bytes(meta.raw() ?? return .None)
+    out.push_str(r#","inputRequests":{"#)
+    std.json.push_str(mut out, form.key)
+    out.push_str(r#":{"method":"elicitation/create","params":{"mode":"form","message":"#)
+    std.json.push_str(mut out, form.message)
+    out.push_str(r#","requestedSchema":"#)
+    out.push_str(form.requested_schema.encode())
+    out.push_str("}}}}")
+    out.push_bytes(frame[end.offset()..])
+    .Some(out)
+}

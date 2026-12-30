@@ -1,0 +1,133 @@
+namespace preview
+
+// The project broker resolves source paths, checks image formats and
+// prepares title art. Only this process receives decoded frame bytes.
+@derive(std.Json)
+priv struct Timing {
+    fadeFrames: i64 = 9
+    leadFrames: i64 = 0
+    tailFrames: i64 = 0
+}
+
+@derive(std.Json)
+priv struct Input {
+    path: str
+    reader: str
+    start: i64
+    offset: i64
+    frames: i64
+    layout: str
+    fade: std.json.Value
+    seek: i64
+    openingHold: i64 = 0
+    cardTiming: Option<Timing>
+}
+
+@derive(std.Json)
+priv struct Request {
+    revision: i64
+    frame: i64
+    portrait: bool
+    source: Option<Input>
+}
+
+priv const SIZE: u64 = 1280*720*4
+priv const FORMATS: str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,ogg,flac,aac,png_pipe,jpeg_pipe,webp_pipe"
+
+priv fn valid(req: Request) -> bool {
+    if req.revision < 1 || req.frame < 0 || req.frame > 500*648000 { return false }
+    let .Some(input) = req.source else { return true }
+    if input.frames < 1 || input.frames > 648000 || input.start < 0 || input.start > req.frame ||
+        req.frame-input.start >= input.frames || input.offset < 0 || input.offset > 648000 ||
+        input.openingHold < 0 || input.openingHold > 30 || input.seek < 0 || input.seek > input.offset/30 { return false }
+    if input.reader != "" && input.reader != "png_pipe" && input.reader != "jpeg_pipe" && input.reader != "webp_pipe" { return false }
+    let timing = input.cardTiming ?? Timing {}
+    for value in [timing.fadeFrames, timing.leadFrames, timing.tailFrames] {
+        if value < 0 || value > 648000 { return false }
+    }
+    !input.path.is_empty() && (input.layout == "fit" || input.layout == "inset" || input.layout == "fill")
+}
+
+priv fn graph(input: Input, portrait: bool, elapsed: i64) -> str {
+    let timing = input.cardTiming ?? Timing {}
+    let filter = clawcut.picture(clawcut.Picture {
+        width: if portrait { 720 } else { 1280 }, height: if portrait { 1280 } else { 720 },
+        frames: input.frames, offset: input.offset, hold: input.openingHold, fps: 30, seek: input.seek,
+        full: false, layout: input.layout.clone(), fade: input.fade.clone(),
+        count: timing.fadeFrames, lead: timing.leadFrames, tail: timing.tailFrames
+    })
+    filter.push(",trim=start_frame=$elapsed")
+    if portrait { filter.push(",scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a") }
+    filter
+}
+
+priv fn decode(req: Request) -> Vec<u8> needs { std.sys.Process } {
+    let .Some(input) = req.source else { return Vec.filled<u8>(SIZE, 0) }
+    let elapsed = req.frame-input.start
+    let count = std.num.min(12, input.frames-elapsed)
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    for arg in ["-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file", "-format_whitelist", FORMATS] {
+        std.sys.arg(mut cmd, arg)
+    }
+    if !input.reader.is_empty() {
+        for arg in ["-f", input.reader.clone(), "-loop", "1", "-framerate", "30"] { std.sys.arg(mut cmd, arg) }
+    } else if input.seek > 0 {
+        std.sys.arg(mut cmd, "-noaccurate_seek")
+        std.sys.arg(mut cmd, "-ss")
+        std.sys.arg(mut cmd, "${input.seek}")
+    }
+    let filter = graph(input, req.portrait, elapsed)
+    for arg in ["-i", input.path.clone(), "-an", "-vf", filter, "-frames:v", "$count", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    let output = std.sys.run_bytes(cmd, SIZE*count.to_u64()+65536) ?? return []
+    if output.truncated || output.timed_out || !(output.status is std.sys.Exit.Code { code: 0 }) ||
+        output.stdout.len() > SIZE*count.to_u64() || output.stdout.len()%SIZE != 0 { return [] }
+    move output.stdout
+}
+
+priv fn publish(session: str, req: Request, data: [u8]) -> bool needs { std.sys.Fs } {
+    // Publish the requested frame last. Seeing it guarantees its entire
+    // prefetch run is available. No mutable frame ever reaches a reader.
+    let n = data.len()/SIZE
+    if n == 0 || n > 12 || n*SIZE != data.len() { return false }
+    while n > 0 {
+        n -= 1
+        let file = "${req.revision}-${req.frame+n.to_i64()}.rgba"
+        std.sys.Fs.write_atomic(std.path.join(session, file), data[n*SIZE..(n+1)*SIZE]) catch { std.sys.IoError { .. } => return false }
+    }
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 65536 })
+        let line = reader.next_line() ?? return 2
+        let .Some(raw) = line else { return 2 }
+        let req = std.json.decode<Request>(raw) ?? return 2
+        if !valid(req) { return 2 }
+        let bytes = decode(req)
+        if !publish(args[0], req, bytes.view_of()) { return 3 }
+        0
+    }
+}
+
+test "the preview worker bounds seeks, input readers and timing before launching FFmpeg" {
+    let req: Request = std.json.decode(r#"{"revision":4,"frame":8,"portrait":true,"source":{"start":6,"frames":3,"offset":0,"fade":false,"seek":0,"layout":"fit","path":"title.png","reader":"png_pipe"}}"#)?
+    assert valid(req)
+    let .Some(input) = req.source.clone() else { assert false; return }
+    assert graph(input, true, 2).ends_with("trim=start_frame=2,scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a")
+    req.frame = 9
+    assert !valid(req)
+    req.frame = 6
+    input.reader = "concat"
+    req.source = .Some(input.clone())
+    assert !valid(req)
+    input.reader = ""
+    input.seek = 2
+    req.source = .Some(input.clone())
+    assert !valid(req)
+}

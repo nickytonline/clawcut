@@ -35,7 +35,10 @@ const server = await createServer({
           return;
         }
         const name = path.relative(process.cwd(), file).split(path.sep).join("/");
-        if (/^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)) {
+        if (
+          name.startsWith("cmd/blood-mcp/") ||
+          /^cmd\/clawcut-mcp\/(?:.*\.go|go\.(?:mod|sum))$/.test(name)
+        ) {
           clearTimeout(mcpTimer);
           mcpTimer = setTimeout(() => {
             if (rebuild("build:mcp")) {
@@ -49,9 +52,13 @@ const server = await createServer({
           return [];
         }
         if (
+          name.startsWith("blood/src/") ||
+          name.startsWith("blood/pkg/") ||
+          name === "src/blood.ts" ||
           name === "src/model.ts" ||
           name === "src/audio.ts" ||
           name === "src/composition.ts" ||
+          name === "src/sequence.ts" ||
           name === "src/editor-tools.ts" ||
           name === "src/device-settings.ts" ||
           name === "src/render-limits.ts" ||

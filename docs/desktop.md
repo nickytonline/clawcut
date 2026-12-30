@@ -1,6 +1,140 @@
-# Native desktop builds
+# Clawcut desktop builds
 
-Use the [setup instructions](../README.md#desktop-setup) in a normal user account. Setup uses [mise.toml](../mise.toml) for Node, Python and Go, installs [Pillow](../requirements.txt) in the checkout's virtual environment and installs locked npm dependencies including Electron. Use an x64 or arm64 toolchain matching the host. Native CI covers Windows x64, Ubuntu x64 and macOS arm64. Other combinations need their own native checks.
+| To work on… | Start here | What runs |
+| --- | --- | --- |
+| The Blood port | [Build the preview](#blood-editor-preview) | `studio.main` runs the window and serves external MCP clients in stdio mode. |
+| The packaged reference | [Desktop setup](../README.md#desktop-setup) and [packaging](#build-and-launch) | Electron runs the React renderer. Its MCP adapter uses Blood on macOS and Linux, Go on Windows. |
+
+## Blood editor preview
+
+Both editors use the [Blood workspace](../blood). The native window links the editing engine directly, the React renderer loads WebAssembly and the Python media worker loads a native library. See the [port handoff](blood-handoff.md) for progress and remaining work.
+
+### Toolchain
+
+Install [mise](https://mise.jdx.dev/), FFmpeg and the matching [Blood 0.0.25 compiler and standard library](https://github.com/anomalyco/blood/releases/tag/v0.0.25). Use a toolchain matching the host. The [CI installer](../.github/actions/blood/action.yml) records release checksums and tool paths.
+
+The shared model build needs Clang with a `wasm32` target and `wasm-ld`. It checks PATH and the Rust toolchain for the linker. On macOS with Homebrew, use these settings if the system Clang or linker lacks WebAssembly support.
+
+```sh
+brew install llvm lld
+export BLOOD_CC="$(brew --prefix llvm)/bin/clang"
+export BLOOD_WASM_LD="$(brew --prefix lld)/bin/wasm-ld"
+```
+
+For a **fresh checkout of `feat/blood-port`**, review [mise.toml](../mise.toml) before trusting it. Run these steps from the repository root for Blood development or headless checks. They install the pinned runtimes, locked packages and [Python dependencies](../requirements.txt) without downloading the Electron binary or installing the commit hook. Skip this block if the checkout already has its dependencies. `npm ci` replaces `node_modules`.
+
+```sh
+mise trust
+mise install
+cd blood
+blood pkg fetch
+cd ..
+mise exec -- npm ci --ignore-scripts
+mise exec -- python -m venv .venv
+mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
+```
+
+### Run a disposable sample
+
+These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. Use a Python build with Tk for the **Add** file picker. The window requests Inter from the OS, so install Inter locally for matching metrics.
+
+Build the shared model, engine, preview and transcript workers, then the separate window executable:
+
+```sh
+mise exec -- npm run build:model
+cd blood
+blood --frozen test
+blood --frozen build studio.main -o ../out/clawcut-native
+cd ..
+```
+
+Rebuild `studio.main` after changing `blood/studio/`. Rebuild both the model and window after changing `blood/src/`. For changes confined to `blood/transcripts/`, run `mise exec -- npm run build:blood`.
+
+<details>
+<summary>Build just the native editor without the shared Node services</summary>
+
+On macOS arm64 you can skip WebAssembly and `npm run build:model` for basic editing. Build all three native targets from the repository root:
+
+```sh
+mkdir -p out
+cd blood
+blood --frozen build clawcut --emit cdylib -o ../out/clawcut.dylib
+blood --frozen build preview.main -o ../out/clawcut-preview
+blood --frozen build studio.main -o ../out/clawcut-native
+cd ..
+```
+
+Use the full build above for OpenClaw, shared MCP services and the verification commands.
+
+</details>
+
+Create [Flight analytics](../FEATURES.md#try-the-blood-editor) with its own settings and empty Global assets folder. Omit `--connect` to leave external MCP off.
+
+```sh
+sample="$(mktemp -d)"
+demo="$sample/Flight analytics"
+mkdir "$sample/library"
+.venv/bin/python -m tests.studio_project "$demo"
+CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.studio \
+  "$demo" --global-assets "$sample/library" --connect
+```
+
+To reopen the same sample in this shell, repeat only the launcher command. A folder loads `project.json`. **Save copy** writes `project-<uuid>.json` beside the original. Pass that file as the project argument to resume the saved edit. **Export** writes a version in `exports/`. Use a new folder with `--new` for an empty project. Repeat `--import FILE` to bring in local media.
+
+Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
+
+Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level, with a limit of 24 remaining audio cues per playback start. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
+
+The shared library defaults to **Documents/Clawcut/global-assets**. Clawcut uses the folder chosen in desktop settings when one is configured. To isolate a test session, pass an existing folder with `--global-assets DIR`. If a configured folder is offline, the project still opens.
+
+The book button on a thumbnail moves the asset to **Global assets** after confirmation. Existing clips keep using the project’s media. To keep the thumbnail in both libraries, right-click and choose **Copy to Global assets**. Moving back saves a new project copy before removing the global entry. Removing a global entry leaves its media on disk. Undo applies to project edits. Changes to the shared library persist.
+
+### Verify the native client
+
+Use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Keep the session path private. It works for the lifetime of this editor session. Discover tools with `tools/list`. Use `get_editor_state` with empty arguments before each command and pass its revision on the same connection. Media paths stay out of the state response.
+
+The window starts in review mode. Use `--direct` to opt into immediate actions for this session. Proposals such as `propose_sequence` still require review. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits an edit batch in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview`. It cannot approve its own proposal.
+
+After [building the model and window](#run-a-disposable-sample), run these from the root. Keep Node on PATH for shared services. OpenShell is required for sandboxed services.
+
+| Command | Coverage |
+| --- | --- |
+| `mise exec -- node --test tests/studio-contract.mjs` | Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
+| `mise exec -- node desktop/python.mjs -m unittest tests.test_studio` | Checks file operations, preview and export without a display. |
+| `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
+| `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Opens its own synthetic project, connects real stdio clients and checks edits, stale revisions, history, seeking, previews and review protection. |
+
+`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `backend.studio` launch command. Only capture disposable projects for publication.
+
+### Ask OpenClaw from the native panel
+
+Use the [OpenShell setup](openclaw.md#openshell-setup) and an installed local Ollama model. After the [sample build](#run-a-disposable-sample), close the first window and run this in the same shell. Substitute the model name from `ollama list`. Add `--connect` to test external MCP alongside the panel.
+
+```sh
+CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.studio \
+  "$demo" --global-assets "$sample/library" --openclaw qwen2.5:7b
+```
+
+In the Agent panel, enter a question about the timeline and choose **Ask OpenClaw**. The [Blood panel](../blood/studio/src/agent.blood) sends the current question and project snapshot to a local [Node host](../desktop/studio-agent.mjs). That host validates the snapshot and uses the desktop's context builder, project agent and OpenShell sandbox. The local model receives text context such as clip timing, selection and notes. The native panel offers no remote provider, file commands or web access. If OpenShell or Ollama is unavailable, editing remains available offline.
+
+A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. The panel currently shows one exchange at a time. Choose **Timeline tools** to add notes and cards. The separate `--connect` flag controls external MCP clients.
+
+### How the native window communicates
+
+The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
+
+- An external client speaks JSON-RPC over stdio to [the Blood server](../blood/studio/src/server.blood) in the same executable. It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The [client bridge](../blood/studio/src/mcp.blood) checks for a reply every 25 ms for about ten seconds. File and service jobs allow up to 30 minutes. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
+- The [project broker](../backend/studio.py) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
+
+The native window is experimental. Full OpenClaw tool and conversation coverage, the transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.
+
+### Native transcript cache
+
+With `--connect` and the shared model built, [studio services](../desktop/studio-services.mjs) runs the existing transcription scheduler. Its [host adapter](../desktop/studio-transcripts.mjs) sends one request at a time to `out/clawcut-transcripts` (`.exe` on Windows). The [Blood worker](../blood/transcripts/src/main.blood) uses the pinned `bsqlite` package to open `clawcut.sqlite` under `CLAWCUT_STUDIO_HOME`. The packaged Electron editor keeps its [Node worker](../desktop/transcript-db.mjs) and its own user data directory. Version 1 project files stay unchanged.
+
+The cache contains timed words, recording fingerprints and content hashes. Keep it private. On POSIX the worker sets mode `0600`; on Windows use a private profile directory so the database inherits its access controls. For compatibility tests use a disposable copy of a closed database. A live database can have uncheckpointed changes in sidecar files.
+
+Each request releases its database lock before returning. Hash lookups and updates allow about 100 ms of lock contention; speech requests allow three seconds. An unavailable hash causes the scheduler to read the recording again. A damaged cache is left in place. The worker does not retry a write after a connection failure. Local MCP clients receive coverage only until transcript access is allowed in the editor.
 
 ## Ubuntu sandbox
 
@@ -22,7 +156,7 @@ This loads the profiles for the current boot. Repeat after reboot or ask your ad
 
 ## Build and launch
 
-Run `mise exec -- npm run build` with the previous copy of the app closed. This checks the media tools, builds the shared model, Go helper and renderer, and packages them with Electron and the Python worker. Build again to replace that platform's output. Launch with `mise exec -- npm start` to use the checkout's Python environment without rebuilding or starting Vite.
+For the **Electron reference**, complete [desktop setup](../README.md#desktop-setup) and close the previous copy of the app. Run `mise exec -- npm run build` to check media tools, build the shared model, [platform MCP adapter](../desktop/build-mcp.mjs) and renderer, and package them with Electron and the Python worker. Build again to replace that platform's output. Launch with `mise exec -- npm start` to use the checkout's Python environment without rebuilding or starting Vite.
 
 | Platform | Executable under the extracted directory or `release/Clawcut-<platform>-<arch>/` | MCP helper |
 | --- | --- | --- |
@@ -57,9 +191,9 @@ Use an absolute path for `CLAWCUT_PYTHON`. Without it, the packaged worker uses 
 
 ## Native verification
 
-Pull requests to `main` require all nine platform jobs below and **All native desktop artifacts**. The existing Go helper, conversation regression and OpenShell isolation checks are also required.
+The desktop jobs below exercise Electron on native runners. Check the [Blood window and its MCP server](#verify-the-native-client) separately. Pull requests to `main` require all nine platform jobs below and **All native desktop artifacts**. The existing Go helper, conversation regression and OpenShell isolation checks are also required.
 
-| Native runner | Full Vitest and Python suites | Live Whisper | Desktop build and MCP |
+| Native runner | Blood, Vitest and Python suites | Live Whisper | Electron build and MCP |
 | --- | --- | --- | --- |
 | Windows x64 | `app (windows-latest)` | `whisper (windows-latest)` | `desktop (windows-latest)` |
 | Ubuntu 24.04 x64 | `app (ubuntu-24.04)` | `whisper (ubuntu-24.04)` | `desktop (ubuntu-24.04)` |

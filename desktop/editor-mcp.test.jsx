@@ -84,6 +84,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
       expect(annotations.destructiveHint, name).toBe(
         ![
           "seek_to_speech",
+          "propose_sequence",
           "open_render_limits",
           "import_image",
           "import_media",
@@ -107,6 +108,7 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     "review_cuts",
     "control_cut_review",
     "propose_clip_edit",
+    "propose_sequence",
     "propose_composition",
     "open_render_limits",
     "import_image",
@@ -240,8 +242,10 @@ it("elicits only missing choices and stops on decline or cancellation", async ()
   const prepare = async (prepareVideo) =>
     JSON.parse((await call("get_editor_state", { prepareVideo })).content[0].text);
   const initial = await read();
+  expect(initial).not.toHaveProperty("timelineAssembly");
   expect(await prepare({ resolution: "1080p", fps: 60 })).toMatchObject({
     status: "confirmed",
+    timelineAssembly: expect.stringContaining("propose_sequence"),
     assetTarget: { width: 1920, fps: 60 },
   });
   expect(elicit).not.toHaveBeenCalled();
@@ -283,6 +287,9 @@ it("prompts for the current asset format before creation without changing export
     .mockResolvedValue({ action: "accept", content: { resolution: "4K", fps: "60" } });
   const { instructions, tools, read, send, project, call } = await openEditor({ elicit });
   for (const text of [instructions, tools.find((t) => t.name === "get_editor_state").description]) {
+    expect(text).toContain("Always assemble editable timelines with propose_sequence");
+    expect(text).toContain("/assemble-video");
+    expect(text).toContain("Never write project.json");
     expect(text).toContain("before generating any assets");
     expect(text).toContain("Wait for their answer");
     expect(text).toContain("without asking again");
@@ -341,6 +348,7 @@ it("prompts for the current asset format before creation without changing export
   });
   expect(JSON.parse(confirmed.content[0].text)).toMatchObject({
     status: "confirmed",
+    timelineAssembly: expect.stringContaining("/assemble-video"),
     assetTarget: { source: "confirmed", resolution: "4K", width: 3840, height: 2160, fps: 60 },
   });
   expect(await read()).toEqual(draft);
@@ -562,6 +570,82 @@ it("reviews a batch atomically and rejects stale revisions after undo and redo",
       .isError,
   ).toBe(true);
   expect((await read()).clips).toEqual(initial.clips);
+});
+
+it("reviews a source-backed sequence even in direct mode and undoes it as a single edit", async () => {
+  const { call, read, send } = await openEditor();
+  await access("This session");
+  const initial = await read();
+  expect(initial.direct).toBe(true);
+  const sequence = {
+    revision: initial.revision,
+    shots: [
+      { card: "Introducing the tour", frames: 45 },
+      { assetId: "a1", frames: 60, offset: 30, muted: true, beat: "Walkthrough" },
+      { assetId: "a0", frames: 360 },
+    ],
+    voiceId: "a4",
+    musicId: "a5",
+  };
+  pending(await call("propose_sequence", sequence));
+  const dialog = document.querySelector("dialog");
+  for (const label of [
+    "Append 3 shots",
+    "Introducing the tour",
+    "Projects.mov",
+    "Walkthrough",
+    "Muted",
+    "Voiceover.wav",
+    "Daybreak.mp3",
+  ]) {
+    expect(dialog.textContent).toContain(label);
+  }
+  expect(await read()).toEqual(initial);
+  await click("dialog .soft");
+  expect(await read()).toEqual(initial);
+  pending(await call("propose_sequence", sequence));
+  await click("dialog .primary");
+  const applied = await read();
+  expect(applied.clips.slice(-5)).toMatchObject([
+    { track: "video", start: 1080, card: "Introducing the tour", fade: true },
+    { track: "video", start: 1125, asset: "a1", offset: 30, muted: true },
+    { track: "video", start: 1185, asset: "a0", frames: 360 },
+    { track: "voice", start: 1080, asset: "a4", frames: 465 },
+    { track: "music", start: 1080, asset: "a5", frames: 465 },
+  ]);
+  expect(applied.markers.at(-1)).toMatchObject({ at: 1125, text: "Walkthrough" });
+  expect(applied.assets).toEqual(initial.assets);
+  await send("undo");
+  expectStale(await call("propose_sequence", { ...sequence, revision: applied.revision }));
+  const undone = await read();
+  expect(undone.clips).toEqual(initial.clips);
+  expect(undone.markers).toEqual(initial.markers);
+  pending(await call("propose_sequence", { ...sequence, revision: undone.revision }));
+  await send("redo");
+  expect(document.querySelector("dialog .primary").disabled).toBe(true);
+  await click("dialog .soft");
+  expect((await read()).clips).toEqual(applied.clips);
+});
+
+it("rejects invalid sequence requests without adding any of their shots", async () => {
+  const { call, read } = await openEditor();
+  const initial = await read();
+  const shots = [{ assetId: "a0", frames: 90 }];
+  for (const extra of [{ script: "assemble()" }, { replace: true }]) {
+    await expect(
+      call("propose_sequence", { revision: initial.revision, shots, ...extra }),
+    ).rejects.toThrow("Invalid editor tool");
+  }
+  for (const input of [
+    { shots: [...shots, { assetId: "missing", frames: 10 }] },
+    { shots: [...shots, { assetId: "a0", offset: 345, frames: 20 }] },
+    { shots, musicId: "a0" },
+  ]) {
+    expect((await call("propose_sequence", { revision: initial.revision, ...input })).isError).toBe(
+      true,
+    );
+    expect(await read()).toEqual(initial);
+  }
 });
 
 it("compares layout and opening holds before applying each edit", async () => {

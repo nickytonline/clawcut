@@ -1,0 +1,214 @@
+namespace studio
+
+// Spacing, Inter faces and colors track src/style.css at one point per CSS
+// pixel. Register native font slots before opening a window (window.blood).
+pub const TEXT: u32 = 0x191d25
+pub const DIM: u32 = 0x384153
+pub const LINE: u32 = 0xcbd1db
+pub const WHITE: u32 = 0xffffff
+pub const TOOLBAR: u32 = 0xf7f8fb
+pub const VIEWER: u32 = 0xe8eaef
+pub const TRACK: u32 = 0xf3f5f9
+pub const CONTROL: u32 = 0xedf0f5
+pub const SELECTED: u32 = 0xdfe5ef
+pub const OUTLINE: u32 = 0x717986
+pub const ACTIVE: u32 = 0x101a2b
+pub const TRANSPARENT: u32 = 0x1000000
+
+pub fn ink(s: Editor, hex: u32) -> Option<ui.Color> {
+    if s.theme == "dark" || s.theme == "system" && s.os_dark {
+        let dark: u32 = match hex {
+            0x191d25 => 0xf3f4f8, 0x384153 => 0xcdd1dc, 0xcbd1db => 0x383a42,
+            0xffffff => 0x1a1b1f, 0xf7f8fb => 0x18191c, 0xe8eaef => 0x111215,
+            0xf3f5f9 => 0x151619, 0xedf0f5 => 0x28292e, 0xdfe5ef => 0x343740,
+            _ => hex,
+        }
+        return color(dark)
+    }
+    color(hex)
+}
+
+priv fn color(hex: u32) -> Option<ui.Color> {
+    if hex == TRANSPARENT { .Some(ui.Color.clear()) } else { .Some(ui.Color.from_rgb(hex, 1.0)) }
+}
+
+pub fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt: std.num.max(0.0, pt) } }
+pub fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn stamp(f: i64) -> str { "${two(f/1800%60)}:${two(f/30%60)}" }
+pub fn timecode(f: i64) -> str { "${two(f/108000)}:${stamp(f)}:${two(f%30)}" }
+pub fn face(size: f32, weight: u8) -> ui.Font {
+    ui.Font { size_pt: size, face: if weight == 4 { ui.FACE_MONO } else { 16u8+weight },
+        explicit_face: true, letter_spacing: if size >= 19.0 { -0.8 } else { 0.0 } }
+}
+
+pub fn paint(mut v: ui.View<Action>, s: Editor, bg: u32, radius: f32 = 0.0, edge: u32 = TRANSPARENT) -> ui.StyleId {
+    v.style(ui.Style { bg: ink(s, bg), radius, border: ink(s, edge),
+        border_w: if edge == TRANSPARENT { 0.0 } else { 1.0 }, clip_children: true })
+}
+
+pub fn label(mut v: ui.View<Action>, s: Editor, text: str, size: f32 = 13.0, weight: u8 = 1, color: u32 = TEXT) {
+    v.label_styled(text, v.style(ui.Style { color: ink(s, color), font: face(size, weight) }))
+}
+
+pub fn icon(mut v: ui.View<Action>, s: Editor, name: str, size: f32 = 17.0) {
+    let dark = s.theme == "dark" || s.theme == "system" && s.os_dark
+    let key = if dark && s.icons.contains("$name-white") { "$name-white" } else { name.clone() }
+    let id = s.icons.get(key) ?? ui.ImageId.none()
+    if !id.is_none() { v.image(name, ui.Size { w: if name == "Claw" { 44.0 } else { size }, h: size }, id) }
+}
+
+pub fn gap(mut v: ui.View<Action>, key: str, width: f32) { v.rect(key, ui.Box { w: fixed(width), h: fixed(1.0) }) }
+pub fn line(mut v: ui.View<Action>, s: Editor, key: str) { v.rect(key, ui.Box { h: fixed(1.0), style: paint(mut v, s, LINE) }) }
+pub fn divider(mut v: ui.View<Action>, s: Editor, key: str, height: f32) {
+    v.rect(key, ui.Box { w: fixed(1.0), h: fixed(height), style: paint(mut v, s, LINE) })
+}
+
+// Keep the platform button's keyboard, focus and accessible name on composite
+// controls. The icon and text underneath supply the visible label.
+pub fn hit(mut v: ui.View<Action>, title: str, move msg: Action) {
+    let st = v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT),
+        hover_bg: .Some(ui.Color.from_rgb(ACTIVE, 0.065)), pressed_bg: .Some(ui.Color.from_rgb(ACTIVE, 0.15)),
+        radius: 5.0, font: face(1.0, 0), clip_children: true })
+    v.button_box("hit", title, .Fill, .Fill, st, move msg)
+}
+
+pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: str,
+    move msg: Action, width: f32 = 31.0, height: f32 = 31.0, caption: str = "",
+    bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0, enabled: bool = true) {
+    let radius = if glyph == "PlayWhite" || glyph == "PauseWhite" { 20.0 } else { 6.0 }
+    v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, s, bg, radius, edge) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+            if !glyph.is_empty() { icon(mut v, s, glyph, size) }
+            if !caption.is_empty() { label(mut v, s, caption, 12.0) }
+        }
+        if enabled { hit(mut v, title, msg.clone()) }
+        else {
+            let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(WHITE, 0.6)) })
+            v.rect("disabled", ui.Box { w: .Fill, h: .Fill, style: veil })
+        }
+    }
+}
+
+pub fn tool_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: str, move msg: Action, enabled: bool) {
+    button(mut v, s, key, title, glyph, move msg, 31.0, 31.0, "", TRANSPARENT, TRANSPARENT, 17.0, enabled)
+}
+
+pub fn field(mut v: ui.View<Action>, s: Editor, key: str, placeholder: str, input: str, width: f32, search: bool) {
+    let st = v.style(ui.Style { color: ink(s, DIM), bg: color(TRANSPARENT), font: face(13.0, 0) })
+    let spec = ui.FieldSpec { w: fixed(width), h: fixed(30.0), font: .Some(face(13.0, 0)), style: st }
+    if search {
+        v.field(key, placeholder, input, spec) { move value => Action.Search { value: move value } }
+    } else {
+        v.field(key, placeholder, input, spec) { move value => Action.Input { value: move value } }
+    }
+}
+
+pub fn name(p: Project, clip: clawcut.Clip) -> str {
+    if clip.card is .Some(title) { return title.clone() }
+    for asset in p.assets {
+        if asset.id == (clip.asset ?? "") { return asset.name.clone() ?? asset.id.clone() }
+    }
+    "Clip"
+}
+
+priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
+    v.row("toolbar", ui.Box { h: fixed(63.0), style: paint(mut v, s, TOOLBAR), align: .Center,
+        pad: ui.Insets.xy(15.0, 0.0), gap: 5.0 }) { mut v =>
+        if std.os.target() == .MacOs { gap(mut v, "window-buttons", 62.0) }
+        icon(mut v, s, "Claw", 31.0)
+        label(mut v, s, "Clawcut", 18.0, 3)
+        gap(mut v, "a", 8.0)
+        divider(mut v, s, "sep", 21.0)
+        gap(mut v, "b", 12.0)
+        icon(mut v, s, "FolderOpen")
+        label(mut v, s, s.project.name, 14.0)
+        button(mut v, s, "project", "Project summary", "ChevronDown", .Panel { panel: .Summary }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
+        button(mut v, s, "settings", "Clip settings", "Settings", .Panel { panel: .Clip })
+        let status = if s.rev == 1 && s.status == "Project opened" { "Saved" } else { "Save copy" }
+        button(mut v, s, "save", "Save project copy", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)
+        v.rect("space", ui.Box { w: .Fill, h: fixed(1.0) })
+        let mcp = if s.connected { "MCP · Local" } else { "MCP · Off" }
+        button(mut v, s, "mcp", "Local MCP settings", "", .Panel { panel: .Connection }, 87.0, 23.0, mcp, TOOLBAR, LINE)
+        tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
+        tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
+        divider(mut v, s, "sep2", 21.0)
+        button(mut v, s, "keys", "Keyboard shortcuts", "Keyboard", .Panel { panel: .Shortcuts })
+        button(mut v, s, "history", "Edit history", "History", .Panel { panel: .History })
+        gap(mut v, "c", 5.0)
+        button(mut v, s, "export", "Export MP4", "Download", .Export, 86.0, 32.0,
+            if s.storage == .Rendering { "Busy" } else { "Export" }, CONTROL, OUTLINE, 15.0)
+    }
+    line(mut v, s, "toolbar-line")
+}
+
+priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
+    let w = std.num.max(80.0, std.num.min(width-40.0, (height-110.0)*16.0/9.0))
+    v.col("preview", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, VIEWER) }) { mut v =>
+        v.row("bar", ui.Box { h: fixed(48.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 7.0 }) { mut v =>
+            if !s.left { button(mut v, s, "open", "Show media", "PanelLeftOpen", .Sidebar { left: true }) }
+            label(mut v, s, "Preview", 14.0, 2)
+            v.rect("gap", ui.Box { w: .Fill })
+            let ratio = if s.project.cut.portrait { "9:16" } else { "16:9" }
+            button(mut v, s, "ratio", "Switch aspect ratio", "Monitor", .Edit { op: "portrait" }, 84.0, 25.0, "$ratio  ⌄", WHITE, TRANSPARENT, 16.0)
+            button(mut v, s, "expand", "Expand preview", "Expand", .Full)
+            if !s.right { button(mut v, s, "right", "Show agent", "PanelRightOpen", .Sidebar { left: false }) }
+        }
+        v.col("stage", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            let size = ui.Size { w, h: w*9.0/16.0 }
+            if s.image.is_none() {
+                label(mut v, s, if duration(s) == 0 { "Add a clip or title to begin" } else { "Preparing preview…" })
+            } else {
+                v.image_styled("picture", size, s.image, paint(mut v, s, 0x151824, 4.0))
+            }
+        }
+        v.row("transport", ui.Box { h: fixed(62.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 3.0 }) { mut v =>
+            v.row("timer", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                label(mut v, s, timecode(s.frame), 11.0, 4)
+                if width >= 600.0 { label(mut v, s, " / ${timecode(duration(s))}", 11.0, 4, DIM) }
+            }
+            button(mut v, s, "start", "Previous shot", "SkipBack", .NextShot { forward: false })
+            button(mut v, s, "back", "Previous frame", "StepBack", .Step { frames: -1 })
+            gap(mut v, "l", 2.0)
+            button(mut v, s, "play", "Play or pause", if s.playback == .Playing { "PauseWhite" } else { "PlayWhite" }, .Toggle, 37.0, 37.0, "", TEXT)
+            gap(mut v, "r", 2.0)
+            button(mut v, s, "next", "Next frame", "StepForward", .Step { frames: 1 })
+            button(mut v, s, "end", "Next shot", "SkipForward", .NextShot { forward: true })
+            v.row("sound", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                button(mut v, s, "audio", if s.quiet { "Unmute preview" } else { "Mute preview" },
+                    if s.quiet { "VolumeX" } else { "Volume2" }, .Monitor)
+            }
+        }
+    }
+}
+
+pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
+    v.stack("workspace", ui.Box { h: .Fill }) { mut v =>
+        editor(s, mut v)
+        if s.review is .Idle { popup(s, mut v) } else { review_dialog(mut v, s) }
+    }
+}
+
+priv fn editor(s: Editor, mut v: ui.View<Action>) {
+    let width = std.num.max(1000.0, v.width())
+    let height = std.num.max(680.0, v.height())
+    let right = if s.right && !s.full { std.num.min(360.0, width*0.27) } else { 0.0 }
+    let left: f32 = if s.left && !s.full { 272.0 } else { 0.0 }
+    let bottom: f32 = if s.full { 0.0 } else { 298.0 }
+    v.col("editor", ui.Box { h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
+        if s.popup is .Closed && s.review is .Idle { shortcuts(mut v) }
+        toolbar(mut v, s)
+        v.row("workspace", ui.Box { h: .Fill }) { mut v =>
+            v.col("desk", ui.Box { w: fixed(width-right), h: .Fill }) { mut v =>
+                v.row("deck", ui.Box { h: .Fill }) { mut v =>
+                    if left > 0.0 { library(mut v, s); divider(mut v, s, "left", height-64.0-bottom) }
+                    viewer(mut v, s, width-left-right, height-64.0-bottom)
+                }
+                if !s.full { timeline(mut v, s, width-right) }
+            }
+            if right > 0.0 {
+                divider(mut v, s, "edge", height-64.0)
+                agent(mut v, s, right-1.0)
+            }
+        }
+    }
+}

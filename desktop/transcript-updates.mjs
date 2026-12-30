@@ -1,8 +1,8 @@
+import { blood } from "../out/blood.js";
 import { z } from "zod";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 const uri = z.string().max(256);
-const subscriptionId = "io.modelcontextprotocol/subscriptionId";
 const listen = z.object({
   method: z.literal("subscriptions/listen"),
   params: z.object({
@@ -24,8 +24,11 @@ export function transcriptUpdates(active) {
   function connect(server, transport, socket) {
     const send = (method, params) =>
       transport.send({ jsonrpc: "2.0", method, params }).catch(() => socket.destroy());
-    const changed = (key, meta) =>
-      send("notifications/resources/updated", { uri: key, ...(meta ? { _meta: meta } : null) });
+    const changed = (key, id) =>
+      send(
+        "notifications/resources/updated",
+        blood({ op: "protocol", method: "resources/updated", uri: key, id }),
+      );
     const legacy = new Set();
     const streams = new Map();
     const update = () => {
@@ -39,7 +42,7 @@ export function transcriptUpdates(active) {
       }
       for (const [id, stream] of streams) {
         if (stream.uri === key) {
-          void changed(key, { [subscriptionId]: id });
+          void changed(key, id);
         } else {
           stream.close();
         }
@@ -69,16 +72,19 @@ export function transcriptUpdates(active) {
     }
     server.setRequestHandler(listen, ({ params }, { signal, requestId }) => {
       const key = current()?.uri;
-      const accepted = key && params.notifications.resourceSubscriptions?.includes(key);
       if (streams.size >= 8 || streams.has(requestId)) {
         throw new McpError(ErrorCode.InvalidRequest, "Subscription limit reached.");
       }
-      const _meta = { [subscriptionId]: requestId };
-      void send("notifications/subscriptions/acknowledged", {
-        notifications: accepted ? { resourceSubscriptions: [key] } : {},
-        _meta,
+      const ack = blood({
+        op: "protocol",
+        method: "subscriptions/listen",
+        id: requestId,
+        uri: key,
+        requested: params.notifications.resourceSubscriptions ?? [],
       });
-      if (!accepted) {
+      const { _meta } = ack;
+      void send("notifications/subscriptions/acknowledged", ack);
+      if (!ack.notifications.resourceSubscriptions) {
         return { _meta };
       }
       return new Promise((resolve) => {

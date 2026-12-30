@@ -1,0 +1,174 @@
+namespace studio
+
+priv fn creative(name: str) -> bool { name == "propose_clip_edit" || name == "propose_composition" }
+
+priv fn preview_request(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
+    let steps = Vec.new<str>()
+    if value(raw, "script").trim().is_empty() { return result("The program is empty.", true) }
+    if !s.services { return result("The offline OpenShell renderer requires the local project services.", true) }
+    steps.push("Render a temporary preview in offline OpenShell. Review it before applying.")
+    if call.name == "propose_clip_edit" {
+        let id = value(raw, "clipId")
+        let i = clawcut.clip_index(s.project.cut.clips, id)
+        if i >= s.project.cut.clips.len() { return result("Choose an existing video or image.", true) }
+        let clip = s.project.cut.clips[i]
+        if clip.frames > 300 || !clip.asset.is_some() || clip.track != "video" || s.project.assets.len() >= 500 {
+            return result("Choose an image or video up to 300 frames and leave room for a new asset.", true)
+        }
+        for c in s.project.cut.clips {
+            if (c.linkedTo ?? "") == id { return result("Unlink the clip audio before replacing its source.", true) }
+        }
+        steps.push("Replace $id • ${clip.frames} frames")
+        steps.push(value(raw, "description"))
+    } else {
+        let scenes = std.json.decode<Vec<std.json.Value>>(prop(raw, "scenes").encode()) ?? return result("Invalid scenes.", true)
+        if scenes.len()+s.project.assets.len() > 500 || scenes.len()+s.project.cut.clips.len() > 500 {
+            return result("Make room for the new scenes.", true)
+        }
+        let frames = 0i64
+        let sources = visible_assets(s)
+        for scene in scenes {
+            let n = prop(scene, "frames").as_i64() ?? 0
+            let id = value(scene, "assetId")
+            let offset = prop(scene, "offset").as_i64() ?? 0
+            if !id.is_empty() {
+                let index = clawcut.source_index(sources).get(id) ?? sources.len()
+                if index >= sources.len() || sources[index].kind == "audio" ||
+                    (sources[index].kind == "video" && offset+n > sources[index].frames) ||
+                    (sources[index].kind == "image" && offset > 0) { return result("Invalid scene source.", true) }
+            } else if offset > 0 { return result("Choose a source for the scene offset.", true) }
+            frames += n
+            steps.push("${value(scene, "name")}  •  $n frames")
+            let line = value(scene, "narration")
+            if !line.is_empty() { steps.push("Narration   $line") }
+        }
+        if frames > 1800 { return result("Choose at most 1800 frames.", true) }
+    }
+    steps.push("Program")
+    for line in value(raw, "script").split("\n") { steps.push(line.clone()) }
+    review_command(mut s, call, steps)
+}
+
+priv fn failure_info(s: Editor) -> Option<std.json.Value> {
+    let .Pending { command, .. } = s.review else { return .None }
+    let .Some(call) = command else { return .None }
+    call.failure.clone()
+}
+
+priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str) -> Reply {
+    let limit = value(data, "renderLimit")
+    if !limit.is_empty() {
+        let info = json(r#"{"adjustable":false,"resource":"fixed"}"#)
+        if limit != "fixed" {
+            info = json("{\"adjustable\":true,\"id\":\"$job_id\",\"resource\":${std.json.encode(limit)}}")
+            for key in ["limitMiB", "nextFileMiB"] {
+                let amount = prop(data, key)
+                if amount.is_number() { put(mut info, key, amount) }
+            }
+        }
+        let retry = call.clone()
+        retry.failure = .Some(move info)
+        return review_command(mut s, retry, [value(data, "message"), "Adjust project limits or retry the preview."])
+    }
+    if !prop(data, "error").is_null() || !prop(data, "files").is_array() {
+        return result("Preview failed. Check OpenShell and the program, then retry.", true)
+    }
+    let raw = call.arguments ?? return result("Missing proposal.", true)
+    let args = json("{}")
+    put(mut args, "revision", prop(raw, "revision"))
+    put(mut args, "files", prop(data, "files"))
+    put(mut args, "preview", prop(data, "preview"))
+    let clip = value(raw, "clipId")
+    if !clip.is_empty() { put(mut args, "clipId", string(clip)) }
+    let step = if clip.is_empty() { "Append the rendered scenes to the timeline." } else { "Replace clip $clip with the rendered version." }
+    review_command(mut s, Call { name: "install_preview", arguments: .Some(move args) }, ["Preview ready", step, "Only Apply changes writes the new footage to this project."])
+}
+
+priv fn install_preview(mut s: Editor, raw: std.json.Value, items: Vec<clawcut.Source>) -> Reply {
+    let id = value(raw, "clipId")
+    let cut = s.project.cut.clone()
+    let invalid = result("The preview no longer fits. Media was added to Assets.", true)
+    if id.is_empty() {
+        for asset in items {
+            cut.clips.push(clawcut.Clip { id: "clip-${asset.id}", asset: .Some(asset.id.clone()),
+                frames: asset.frames, fade: .Bool { value: false } })
+        }
+    } else {
+        let i = clawcut.clip_index(cut.clips, id)
+        if i >= cut.clips.len() || items.len() != 1 || cut.clips[i].frames != items[0].frames { return invalid }
+        cut.clips[i].asset = .Some(items[0].id.clone())
+        cut.clips[i].offset = 0
+        cut.clips[i].layout = "fit"
+        cut.clips[i].openingHold = .None
+        cut.clips[i].fade = .Bool { value: false }
+    }
+    if !clawcut.validate(cut, s.project.assets).is_empty() { return invalid }
+    remember(mut s)
+    changed(mut s, move cut, "Applied rendered preview")
+    result(r#"{"status":"applied"}"#)
+}
+
+priv fn review_buttons(mut v: ui.View<Action>, s: Editor, command: Option<Call>) {
+    let .Some(call) = command else { return }
+    if call.name == "install_preview" {
+        button(mut v, s, "preview", "Play rendered preview", "Play", .Preview, 138.0, 32.0, "Play preview", CONTROL, LINE)
+    }
+    if call.failure is .Some(info) {
+        if !(prop(info, "adjustable").as_bool() ?? false) { return }
+        label(mut v, s, "Render limits for this project", 14.0, 2)
+        v.row("limits", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, s, "memory", "Change memory limit", "", .Limit { file: false }, 185.0, 31.0,
+                "Memory   ${s.memory_mib} MiB", CONTROL, LINE)
+            button(mut v, s, "file", "Change temporary file limit", "", .Limit { file: true }, 180.0, 31.0,
+                "Files   ${s.file_mib} MiB", CONTROL, LINE)
+        }
+    }
+}
+
+priv fn adjust(mut s: Editor, file: bool) {
+    if failure_info(s).is_none() { return }
+    if file {
+        let next = s.file_mib*2
+        s.file_mib = if next > 2048 || next > s.memory_mib { 64 } else { next }
+    } else {
+        s.memory_mib = if s.memory_mib >= 8192 { 256 } else { s.memory_mib*2 }
+        s.file_mib = std.num.min(s.file_mib, s.memory_mib)
+    }
+}
+
+priv fn show_limits(s: Editor, raw: std.json.Value) -> Reply {
+    let info = failure_info(s) ?? return result(r#"{"status":"review_changed"}"#)
+    if value(info, "id") != value(raw, "failureId") || !(prop(info, "adjustable").as_bool() ?? false) {
+        return result(r#"{"status":"review_changed"}"#)
+    }
+    result(r#"{"status":"dispatched","nextStep":"Choose the limits in Clawcut and select Retry preview."}"#)
+}
+
+priv fn limits(mut client: Connection, id: str, params: std.json.Value, modern: bool, call: Call,
+    pending: Option<Prompt>, answer: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let raw = call.arguments ?? json("{}")
+    let revision = value(raw, "revision")
+    let key = value(raw, "failureId")
+    let info = forward(client.session, Call { name: "get_editor_state", arguments: .None })
+    let state = json(info.text)
+    let limit = prop(state, "renderLimit")
+    if value(state, "revision") != revision || value(limit, "id") != key {
+        return content_result(id, result(r#"{"status":"review_changed"}"#), modern)
+    }
+    let question = "The preview hit the ${value(limit, "resource")} limit. Open Render limits in Clawcut?"
+    if pending.is_some() {
+        if value(answer, "action") != "accept" || !(prop(prop(answer, "content"), "open").as_bool() ?? false) {
+            return cancelled(id, modern)
+        }
+    } else if prop(raw, "confirmedInChat").as_bool() ?? false {
+        if client.limit != key { return problem(id, "The render limits prompt expired or changed.", modern) }
+        client.limit = ""
+    } else if supports(params, modern, client.elicitation) {
+        let form = json("{\"mode\":\"form\",\"message\":${std.json.encode(question)},\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"open\":{\"type\":\"boolean\",\"title\":\"Open render limits\"}},\"required\":[\"open\"]}}")
+        return offer(mut client, id, params, "limits", form, revision, key, modern)
+    } else {
+        client.limit = key.clone()
+        return content_result(id, result("{\"status\":\"needs_confirmation\",\"question\":${std.json.encode(question)}}"), modern)
+    }
+    content_result(id, forward(client.session, call), modern)
+}

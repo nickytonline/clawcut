@@ -1,0 +1,107 @@
+namespace studio
+
+priv struct Stream { id: str, uri: str, modern: bool }
+
+priv fn notification(name: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/$name\",\"params\":$params}"
+}
+
+priv fn subscribe(mut client: Connection, method: str, id: str, params: std.json.Value, modern: bool) -> str
+    needs { std.sys.Fs, std.sys.Stdio } {
+    let status = std.sys.Fs.read_text("${client.session}/status") ?? "{}"
+    let current = value(json(status), "uri")
+    let uri = value(params, "uri")
+    if client.streams.is_empty() { client.last = status.clone() }
+    if method == "resources/unsubscribe" {
+        client.streams.retain { stream => !stream.id.is_empty() || stream.uri != uri }
+        return success(id, "{}", modern)
+    }
+    if method == "resources/subscribe" {
+        if uri != current || uri.is_empty() { return failure(id, -32602, "Unknown transcript resource.") }
+        for stream in client.streams { if stream.id.is_empty() { return success(id, "{}", modern) } }
+        client.streams.push(Stream { uri, id: "", modern })
+        return success(id, "{}", modern)
+    }
+    let notices = prop(params, "notifications")
+    if !notices.is_object() { return failure(id, -32602, "Invalid notifications") }
+    let wanted = notices.get("resourceSubscriptions") ?? json("[]")
+    let list = std.json.decode<Vec<str>>(wanted.encode()) ?? return failure(id, -32602, "Invalid subscription")
+    if list.len() > 64 { return failure(id, -32602, "Too many resources") }
+    for key in list { if key.len() > 256 { return failure(id, -32602, "Invalid resource") } }
+    let active = 0u64
+    for stream in client.streams {
+        if !stream.id.is_empty() { active += 1 }
+        if stream.id == id { return failure(id, -32600, "Subscription limit reached.") }
+    }
+    if active >= 8 { return failure(id, -32600, "Subscription limit reached.") }
+    let body = "{\"method\":\"subscriptions/listen\",\"requested\":${wanted.encode()},\"id\":$id,\"uri\":${std.json.encode(current)}}"
+    let ack = clawcut.protocol(std.json.Cursor.new(body), body) ?? return failure(id, -32602, "Invalid subscription")
+    let _ = emit(notification("subscriptions/acknowledged", ack))
+    if !current.is_empty() && list.contains(current) {
+        client.streams.push(Stream { id: id.clone(), uri: current.clone(), modern })
+        return ""
+    }
+    success(id, "{\"_meta\":${prop(json(ack), "_meta").encode()}}", modern)
+}
+
+priv fn changed_status(mut client: Connection) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if client.streams.is_empty() { return true }
+    let status = std.sys.Fs.read_text("${client.session}/status") ?? "{}"
+    if status == client.last { return true }
+    let current = value(json(status), "uri")
+    for stream in client.streams {
+        let id = stream.id
+        if current != stream.uri {
+            if !id.is_empty() && !emit(success(id, "{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":$id}}", stream.modern)) { return false }
+            continue
+        }
+        let extra = if id.is_empty() { "" } else { ",\"id\":$id" }
+        let body = "{\"method\":\"resources/updated\",\"uri\":${std.json.encode(current)}$extra}"
+        let update = clawcut.protocol(std.json.Cursor.new(body), body) ?? return false
+        if !emit(notification("resources/updated", update)) { return false }
+    }
+    client.streams.retain { stream => stream.uri == current }
+    client.last = move status
+    true
+}
+
+// Keep reading while a subscription is open. A client may split a JSON
+// line across arbitrary reads, or send several complete lines in one write.
+priv fn pump(mut client: Connection) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        if !changed_status(mut client) { return 3 }
+        if std.os.target() != .Windows {
+            let poll = std.os.poll_batch(0, std.os.POLLIN)
+            let ready = std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), 125) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EINTR { continue }
+                    return 2
+                }
+            }
+            if ready == 0 {
+                if !(std.sys.Fs.exists("${client.session}/input.json") ?? false) { return 0 }
+                continue
+            }
+        }
+        let block = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut block, 65536) ?? return 2
+        if n == 0 {
+            if line.len() > 0 && !emit(respond(mut client, line.into_str() ?? return 2)) { return 3 }
+            return 0
+        }
+        let bytes = block.view_of()
+        let first = 0u64
+        for i in 0..n {
+            if bytes[i] != 10 { continue }
+            line.push_bytes(bytes[first..i])
+            if line.len() > 11184812 + 65536 { return 2 }
+            let msg = line.into_str() ?? return 2
+            line = std.bytes.Bytes.new()
+            if !emit(respond(mut client, msg)) { return 3 }
+            first = i+1
+        }
+        line.push_bytes(bytes[first..n])
+        if line.len() > 11184812 + 65536 { return 2 }
+    }
+}

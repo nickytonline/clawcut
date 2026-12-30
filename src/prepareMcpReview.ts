@@ -1,6 +1,7 @@
 import { timelineCuts } from "./timeline-cuts";
 import { planAudio } from "./audio";
 import { validSceneSources } from "./composition";
+import { assembleSequence } from "./sequence";
 import type { Review } from "./mcp-review";
 import {
   cardDurationWarning,
@@ -43,6 +44,8 @@ export function prepareMcpReview(
       }
       return { item: { ...item, options: { formats, resolution, fps, source } } };
     }
+    case "propose_sequence":
+      return { item: { ...item, next: assembleSequence(project, call.arguments, false) } };
     case "propose_composition":
       if (!validSceneSources(call.arguments.scenes, project.assets)) {
         return { reply: { error: "source" } };

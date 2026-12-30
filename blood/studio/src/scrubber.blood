@@ -1,0 +1,118 @@
+namespace studio
+
+// Match .lanes, .head and .head:before in src/style.css. The CSS left
+// coordinate is the leading edge of the two-point stem, not its center.
+pub const GUTTER: f32 = 143.0
+pub const END_PAD: f32 = 16.0
+pub const HEAD_HEIGHT: f32 = 231.0
+
+// Keep shared edges crisp. Anti-aliasing both halves of a rectangle
+// would leave a visible seam where the two triangles meet on Metal.
+priv const FAN: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+priv const SOLID: u32 = FAN | ui.engine.TRI_SHARP_BC
+
+priv fn fill(mut ctx: ui.canvas.Ctx, left: f32, top: f32, right: f32, bottom: f32, color: ui.Color) {
+    let a = ui.canvas.Pt.new(left, top)
+    let b = ui.canvas.Pt.new(right, top)
+    let c = ui.canvas.Pt.new(right, bottom)
+    let d = ui.canvas.Pt.new(left, bottom)
+    ctx.tri_solid(a, b, c, color, SOLID)
+    ctx.tri_solid(a, c, d, color, SOLID)
+}
+
+pub fn playhead(mut v: ui.View<Action>, width: f32, x: f32) {
+    // The scroll viewport clips both the outline and the flag at either
+    // edge. Draw the whole shape in local coordinates before clipping.
+    v.row("cursor", ui.Box { h: .Fill, pad: ui.Insets { left: GUTTER, top: 3.0, right: END_PAD, bottom: 14.0 } }) { mut v =>
+        v.canvas_static("playhead", ui.Size { w: width, h: HEAD_HEIGHT }) { mut ctx =>
+            let red = ui.Color.from_rgb(0xa91321, 1.0)
+            ctx.set_clip(ui.Rect.new(0.0, 0.0, width, HEAD_HEIGHT))
+            fill(mut ctx, x-1.0, 0.0, x+3.0, HEAD_HEIGHT, ui.Color.from_rgb(WHITE, 1.0))
+            fill(mut ctx, x, 1.0, x+2.0, HEAD_HEIGHT, red)
+            // 14 × 17, with 3 pt top corners. The taper starts 60% down.
+            let left = x-6.0
+            let right = x+8.0
+            let shoulder: f32 = 1.0 + 17.0*0.6
+            fill(mut ctx, left, 4.0, right, shoulder, red)
+            fill(mut ctx, left+3.0, 1.0, right-3.0, 4.0, red)
+            let arc: Vec<f32> = [0.0, 0.22836, 0.87868, 1.85195, 3.0]
+            for i in 0..4 {
+                let a = arc[i]
+                let b = arc[i+1]
+                let y = 1.0+arc[4-i]
+                let next = 1.0+arc[3-i]
+                ctx.tri_solid(ui.canvas.Pt.new(left+3.0, 4.0), ui.canvas.Pt.new(left+a, y), ui.canvas.Pt.new(left+b, next), red, FAN)
+                ctx.tri_solid(ui.canvas.Pt.new(right-3.0, 4.0), ui.canvas.Pt.new(right-b, next), ui.canvas.Pt.new(right-a, y), red, FAN)
+            }
+            ctx.tri_solid(ui.canvas.Pt.new(left, shoulder), ui.canvas.Pt.new(right, shoulder), ui.canvas.Pt.new(x+1.0, 18.0), red, ui.engine.TRI_SHARP_AB)
+        }
+    }
+}
+
+pub fn snapped(s: Editor, starts: Vec<i64>, frame: i64, span: i64, width: f32) -> i64 {
+    if !s.snap { return frame }
+    let radius = 6.0*span.to_f32()/width
+    for at in starts {
+        if (frame-at).to_f32().abs() < radius { return at }
+    }
+    for marker in s.project.cut.markers {
+        if (frame-marker.at).to_f32().abs() < radius { return marker.at }
+    }
+    for note in s.project.cut.notes {
+        let at = note.at
+        if note.clip is .Some(id) {
+            at = starts.get(clawcut.clip_index(s.project.cut.clips, id)) ?? at
+        }
+        if (frame-at).to_f32().abs() < radius { return at }
+    }
+    frame
+}
+
+priv fn point(s: Editor, starts: Vec<i64>, start: i64, span: i64, width: f32, ratio: f32) -> i64 {
+    let frame = start + std.num.clamp((ratio*span.to_f32()+0.5).to_i64(), 0, span-1)
+    snapped(s, starts, frame, span, width)
+}
+
+pub fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f32, starts: Vec<i64>) {
+    let step = std.num.max(1, (span+239)/240)*30
+    let count = (span+step-1)/step
+    v.row("ruler", ui.Box { h: fixed(35.0) }) { mut v =>
+        gap(mut v, "margin", GUTTER)
+        v.stack("scrub", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, TRACK) }) { mut v =>
+            v.row("labels", ui.Box { h: .Fill, pad: ui.Insets { top: 7.0 } }) { mut v =>
+                for i in 0..count.to_u64() {
+                    let at = i.to_i64()*step
+                    let w = step.to_f32()*width/span.to_f32()
+                    v.row_ix(i, ui.Box { w: fixed(w), pad: ui.Insets { left: 4.0 } }) { mut v =>
+                        label(mut v, s, stamp(start+at), 10.0, 4, DIM)
+                    }
+                }
+            }
+            v.row("ticks", ui.Box { h: .Fill, align: .End, gap: 15.0 }) { mut v =>
+                for i in 0..((width/16.0).to_u64()+1) {
+                    v.rect("tick-$i", ui.Box { w: fixed(1.0), h: fixed(6.0), style: paint(mut v, s, OUTLINE) })
+                }
+            }
+            let clear = v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT), font: face(1.0, 0) })
+            v.button_box("slider", "Playhead", .Fill, .Fill, clear, .Seek { frame: s.frame })
+            let last = std.num.max(0, duration(s)-1)
+            v.describe_range(s.frame.to_f32(), 0.0, last.to_f32(), true, true)
+            v.on_key(.Home, ui.Mods {}, .Seek { frame: 0 })
+            v.on_key(.End, ui.Mods {}, .Seek { frame: last })
+            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target: .Lane, x: GUTTER+(s.frame-start).to_f32()*width/span.to_f32(), y: v.height()-230.0, frame: -1 })
+            v.on_drag { e =>
+                if e.kind == .Cancel { return .None }
+                .Some(.Seek { frame: point(s, starts, start, span, e.rect.w, e.ratio_x()) })
+            }
+            v.on_input { move e =>
+                if e.kind is .Down { button, .. } {
+                    if button == .Right || e.mods.ctrl {
+                        let frame = point(s, starts, start, span, e.rect.w, e.x/e.rect.w)
+                        return .Send(.Context { target: .Lane, x: e.x+e.rect.x, y: e.y+e.rect.y, frame })
+                    }
+                }
+                .Pass
+            }
+        }
+    }
+}

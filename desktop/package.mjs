@@ -17,7 +17,7 @@ await packager({
   // Exclude checkout state (including .env.local, .venv and the agent runtime).
   ignore: [
     /^\/(?!(?:node_modules|desktop|dist|backend|out)(?:\/|$)|package\.json$|LICENSE$)/,
-    /^\/out\/(?![^/]+\.js$|clawcut-camera$)/,
+    /^\/out\/(?![^/]+\.js$|clawcut-camera$|clawcut\.(?:dylib|so|dll)$)/,
     /^\/desktop\/(?:.*\.(?:test|fixture)\.|(?:dev|package|build-mcp|start|prerequisites)\.mjs$)/,
     /\/__pycache__(?:\/|$)/,
   ],
@@ -45,6 +45,8 @@ const required = [
     "dist/index.html",
     "backend/media.py",
     "out/model.js",
+    "out/blood-bytes.js",
+    "out/clawcut." + { darwin: "dylib", win32: "dll", linux: "so" }[process.platform],
   ].map((name) => path.join(app, name)),
 ];
 await Promise.all(

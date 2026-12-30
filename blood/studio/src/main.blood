@@ -1,0 +1,441 @@
+namespace studio
+
+@derive(std.Json)
+pub struct Project {
+    name: str
+    assets: Vec<clawcut.Source>
+    cut: clawcut.Cut
+    defaults: std.json.Value
+}
+
+@derive(Copy, Eq)
+pub enum Playback {
+    Paused
+    Playing
+    Listening { index: u64, shared: bool }
+    Held { index: u64, shared: bool }
+}
+
+@derive(Copy, Eq)
+pub enum Storage {
+    Idle
+    Saving
+    Picking
+    Importing
+    Exporting
+    Rendering
+    Transfer { promote: bool, index: u64 }
+    Copying { promote: bool }
+    Request { task: Task, target: Target, revision: i64 }
+    Pending { task: Task, target: Target, revision: i64 }
+}
+
+@derive(Copy, Eq)
+pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History, Cuts, Speech, Settings }
+
+@derive(Copy, Eq)
+pub enum Library { Assets, Global, Notes }
+
+pub enum Action {
+    Preview
+    Limit { file: bool }
+    ToggleDirect
+    ToggleSpeech
+    Question { text: str }
+    Ask
+    CancelQuestion
+    Decide { approve: bool }
+    PauseReview { event: PauseAction }
+    FindPauses
+    Import
+    Drop { index: u64, frame: i64, lane: str }
+    Position { index: u64, frame: i64 }
+    ToggleClip { index: u64 }
+    ClearSelection { frame: i64 }
+    Context { target: Target, x: f32, y: f32, frame: i64 }
+    Choose { row: u64 }
+    Focus { delta: i64 }
+    Dismiss
+    Prompt { task: Task, target: Target }
+    Draft { value: str }
+    Confirm
+    Music { index: u64 }
+    Extract
+    Panel { panel: Panel }
+    Library { tab: Library }
+    Search { value: str }
+    Filter { kind: str }
+    ResetSearch
+    TrackSound { lane: str }
+    SetZoom { quarters: i64 }
+    Transfer { promote: bool, index: u64 }
+    Pick { index: u64 }
+    Zoom { delta: i64 }
+    Sidebar { left: bool }
+    Full
+    Snap
+    Describe { title: bool }
+    NextShot { forward: bool }
+    Step { frames: i64 }
+    Seek { frame: i64 }
+    Select { index: u64 }
+    Add { index: u64 }
+    Input { value: str }
+    Edit { op: str }
+    Toggle
+    Monitor
+    Listen { index: u64, shared: bool }
+    Undo
+    Redo
+    Save
+    Export
+}
+
+pub struct Editor {
+    project: Project
+    popup: Popup = .Closed
+    review: Review = .Idle
+    model: str = ""
+    question: str = ""
+    messages: Vec<str> = []
+    sequence: u64 = 0
+    chat: Chat = .Idle
+    draft: str = ""
+    removed: Vec<u64> = []
+    timeline_only: Vec<u64> = []
+    retired: Vec<u64> = []
+    past: Vec<Version> = []
+    future: Vec<Version> = []
+    rev: i64 = 1
+    frame: i64 = 0
+    selection: Vec<str> = []
+    playback: Playback = .Paused
+    quiet: bool = false
+    listen_frame: i64 = 0
+    storage: Storage = .Idle
+    input: str = ""
+    status: str = "Project opened"
+    activity: str = "Waiting for a client"
+    image: ui.ImageId = ui.ImageId.none()
+    icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    thumbs: Vec<ui.ImageId> = []
+    shared: Vec<clawcut.Source> = []
+    shared_thumbs: Vec<ui.ImageId> = []
+    library_enabled: bool = false
+    panel: Panel = .Agent
+    tab: Library = .Assets
+    query: str = ""
+    filter: str = ""
+    picked: Option<u64> = .None
+    zoom_quarters: i64 = 4
+    left: bool = true
+    right: bool = true
+    full: bool = false
+    snap: bool = true
+    file_mib: i64 = 64
+    memory_mib: i64 = 2048
+    watch: str = ""
+    audition: Audition = .Idle
+    work: Work = .Idle
+    connected: bool = false
+    direct: bool = false
+    version: str = ""
+    version_rev: i64 = 0
+    saved: i64 = 1
+    resolution: str = "4K"
+    theme: str = "light"
+    os_dark: bool = false
+    share_speech: bool = false
+    speech: std.json.Value = .Null
+    scope: str = ""
+    services: bool = false
+    signal_id: str = ""
+    history: Vec<str> = []
+    title: bool = false
+}
+
+pub fn duration(s: Editor) -> i64 { clawcut.plan(s.project.cut.clips, s.project.assets).duration }
+
+// IDs survive reordering and splits. The last selected clip owns single-clip actions.
+priv fn selected_id(s: Editor) -> Option<str> {
+    if s.selection.is_empty() { return .None }
+    .Some(s.selection[s.selection.len()-1].clone())
+}
+
+priv fn selected_index(s: Editor) -> u64 {
+    clawcut.clip_index(s.project.cut.clips, selected_id(s) ?? "")
+}
+
+priv fn toggle_clip(mut s: Editor, index: u64) {
+    if index >= s.project.cut.clips.len() { return }
+    let clips = clawcut.compile(s.project.cut.clips, s.project.assets).clips
+    if (clips[index].kind ?? "") != "video" { position(mut s, index, -1); return }
+    let id = clips[index].clip.id.clone()
+    let videos = Set.new<str>()
+    for v in clips { if (v.kind ?? "") == "video" { videos.insert(v.clip.id.clone()) } }
+    let remove = s.selection.contains(id)
+    s.selection.retain { key => key != id && videos.contains(key) }
+    if !remove { s.selection.push(move id) }
+    s.picked = .None
+    s.playback = .Paused
+}
+
+pub fn seek(mut s: Editor, frame: i64) {
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    s.frame = std.num.clamp(frame, 0, std.num.max(0, plan.duration - 1))
+}
+
+pub struct Version {
+    cut: clawcut.Cut
+    names: Vec<Option<str>>
+    removed: Vec<u64>
+    timeline_only: Vec<u64>
+}
+
+priv fn version(s: Editor) -> Version {
+    let names = Vec.new<Option<str>>()
+    for a in s.project.assets { names.push(a.name.clone()) }
+    Version { cut: s.project.cut.clone(), names: move names, removed: s.removed.clone(), timeline_only: s.timeline_only.clone() }
+}
+
+priv fn restore(mut s: Editor, move item: Version, title: str) {
+    for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
+    s.removed = item.removed.clone()
+    s.timeline_only = item.timeline_only.clone()
+    s.picked = .None
+    changed(mut s, item.cut.clone(), title)
+}
+
+pub fn remember(mut s: Editor) {
+    let current = version(s)
+    s.past.push(move current)
+    if s.past.len() > 100 { let _ = s.past.remove(0) ?? return }
+    s.future.clear()
+}
+
+pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
+    s.popup = .Closed
+    let remaining = Set.new<str>()
+    for c in next.clips { remaining.insert(c.id.clone()) }
+    s.selection.retain { key => remaining.contains(key) }
+    s.project.cut = move next
+    s.rev += 1
+    s.status = message.clone()
+    s.history.push("r${s.rev}    $message")
+    s.playback = .Paused
+    let at = s.frame
+    seek(mut s, at)
+}
+
+pub fn apply(mut s: Editor, move e: clawcut.Edit) -> str {
+    // A project reopened from a saved copy may already contain IDs minted
+    // by a previous session. Allocate only against the current snapshot.
+    let used = clawcut.ids(s.project.cut, s.project.assets)
+    let salt = s.rev
+    while used.contains("native-$salt-a") || used.contains("native-$salt-b") { salt += 1 }
+    e.fresh = .Some("native-$salt-a")
+    e.second = .Some("native-$salt-b")
+    let next = s.project.cut.clone()
+    let error = clawcut.edit(mut next, s.project.assets, e, s.project.defaults, .None)
+    if !error.is_empty() { return error }
+    if e.op == "card" {
+        let cards = next.cards.clone() ?? []
+        if cards.len() >= 500 { return "Card limit reached" }
+        let title = e.text.clone() ?? ""
+        let id = "native-$salt-b"
+        for clip in mut next.clips {
+            if clip.id == "native-$salt-a" { clip.asset = .Some(id.clone()) }
+        }
+        cards.push(clawcut.Card { id, kind: "card", name: title.clone(), originalName: .None, card: move title, subtitle: .None,
+            cardStyle: s.project.defaults.clone(), cardTiming: .None, frames: e.frames ?? 90, fade: .Bool { value: true } })
+        next.cards = .Some(move cards)
+    }
+    if next.clips.len() > 500 || next.notes.len() > 500 || next.markers.len() > 5000 { return "Project limit reached" }
+    let errors = clawcut.validate(next, s.project.assets)
+    if !errors.is_empty() { return errors[0].clone() }
+    remember(mut s)
+    changed(mut s, move next, "Edited • ${e.op}")
+    if e.op == "place" { s.selection = ["native-$salt-a"] }
+    ""
+}
+
+pub fn operation(op: str) -> Option<clawcut.Edit> {
+    let e = std.json.decode<clawcut.Edit>("{\"op\":${std.json.encode(op)}}") ?? return .None
+    .Some(move e)
+}
+
+priv fn operate(mut s: Editor, op: str) -> str {
+    let .Some(e) = operation(op) else { return "Invalid edit" }
+    if op == "card" || op == "comment" || op == "beat" {
+        if (op != "beat" && s.input.trim().is_empty()) || s.input.len() > 160 { return "Enter up to 160 bytes of text" }
+        e.text = .Some(if s.input.trim().is_empty() { "Beat" } else { s.input.trim().clone() })
+        e.at = .Some(s.frame)
+        e.frames = .Some(90)
+    } else if op == "portrait" {
+        e.portrait = .Some(!s.project.cut.portrait)
+    } else {
+        let index = selected_index(s)
+        if index >= s.project.cut.clips.len() { return "Choose a clip" }
+        let clip = s.project.cut.clips[index]
+        e.id = .Some(clip.id.clone())
+        e.at = .Some(s.frame)
+        e.muted = .Some(!clip.muted)
+        e.fade = .Some(!(clip.fade.as_bool() ?? true))
+        e.layout = .Some(match clip.layout { "fit" => "fill", "fill" => "inset", _ => "fit" })
+        if op == "trim" {
+            if clip.frames <= 1 { return "Keep at least one frame" }
+            e.offset = .Some(clip.offset)
+            e.frames = .Some(clip.frames - 1)
+        }
+    }
+    apply(mut s, move e)
+}
+
+pub fn act(mut s: Editor, move msg: Action) {
+    if !(s.work is .Idle) { return }
+    if !(s.review is .Idle) {
+        if msg is .Limit { file } { adjust(mut s, file) }
+        if msg is .Preview {
+            if s.review is .Pending { command, .. } {
+                if command is .Some(call) {
+                    if call.name == "install_preview" { s.watch = value(call.arguments ?? json("{}"), "preview") }
+                }
+            }
+        }
+        if msg is .Decide { approve } { decide(mut s, approve) }
+        if msg is .PauseReview { event } { pause_action(mut s, event) }
+        return
+    }
+    match move msg {
+        .Preview | .Limit { .. } => {}
+        .ToggleDirect => s.direct = !s.direct
+        .ToggleSpeech => s.share_speech = !s.share_speech
+        .Question { text } => s.question = move text
+        .Ask => ask(mut s)
+        .CancelQuestion => cancel(mut s)
+        .Decide { .. } | .PauseReview { .. } => {}
+        .FindPauses => find_pauses(mut s, .None)
+        .Import => { if s.storage == .Idle { s.storage = .Picking } }
+        .Drop { index, frame, lane } => place(mut s, index, frame, lane)
+        .Position { index, frame } => position(mut s, index, frame)
+        .ToggleClip { index } => toggle_clip(mut s, index)
+        .ClearSelection { frame } => {
+            s.selection.clear()
+            if frame >= 0 { s.playback = .Paused; seek(mut s, frame) }
+        }
+        .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
+        .Dismiss => s.popup = .Closed
+        .Choose { row } => choose(mut s, row)
+        .Focus { delta } => navigate(mut s, delta)
+        .Draft { value } => s.draft = move value
+        .Prompt { task, target } => prompt(mut s, task, target)
+        .Confirm => confirm(mut s)
+        .Music { index } => {
+            if index >= s.project.assets.len() || !available(s, index) { return }
+            let .Some(e) = operation("place") else { return }
+            e.asset = .Some(s.project.assets[index].id.clone())
+            e.track = .Some("music")
+            let error = apply(mut s, move e)
+            if !error.is_empty() { s.status = move error }
+        }
+        .Extract => extract(mut s)
+        .Panel { panel } => { s.right = true; s.panel = panel }
+        .Library { tab } => {
+            if s.playback != .Playing { s.playback = .Paused }
+            s.tab = tab
+            s.picked = .None
+            s.query = ""
+            s.filter = ""
+        }
+        .Transfer { promote, index } => {
+            if !s.library_enabled { s.status = "Global assets folder unavailable"; return }
+            let count = if promote { s.project.assets.len() } else { s.shared.len() }
+            if promote && !available(s, index) || !promote && s.retired.contains(index) { return }
+            if s.storage == .Idle && index < count {
+                s.storage = .Transfer { promote, index }
+            }
+        }
+        .Search { value } => { s.query = move value; s.picked = .None }
+        .Filter { kind } => { s.filter = move kind; s.picked = .None; s.popup = .Closed }
+        .ResetSearch => { s.query = ""; s.filter = ""; s.picked = .None }
+        .TrackSound { lane } => toggle_lane(mut s, lane)
+        .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
+        .Pick { index } => { s.picked = .Some(index); s.selection.clear() }
+        .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
+        .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
+        .Full => s.full = !s.full
+        .Snap => s.snap = !s.snap
+        .Describe { title } => { s.title = title; s.panel = .Agent; s.right = true; s.input = "" }
+        .NextShot { forward } => {
+            let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+            let at = if forward { plan.duration-1 } else { 0i64 }
+            for i in 0..plan.starts.len() {
+                if s.project.cut.clips[i].track != "video" { continue }
+                let pos = plan.starts[i]
+                if forward && pos > s.frame { at = std.num.min(at, pos) }
+                if !forward && pos < s.frame { at = std.num.max(at, pos) }
+            }
+            s.playback = .Paused
+            seek(mut s, at)
+        }
+        .Monitor => s.quiet = !s.quiet
+        .Listen { index, shared } => listen(mut s, index, shared)
+        .Toggle => {
+            let total = duration(s)
+            if s.playback != .Playing && total > 0 {
+                if s.frame >= total-1 { seek(mut s, 0) }
+                s.playback = .Playing
+            } else { s.playback = .Paused }
+        }
+        .Input { value } => s.input = move value
+        .Seek { frame } => { s.playback = .Paused; seek(mut s, frame) }
+        .Step { frames } => { s.playback = .Paused; let at = s.frame + frames; seek(mut s, at) }
+        .Select { index } => {
+            if index >= s.project.cut.clips.len() { return }
+            s.playback = .Paused
+            s.frame = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
+            s.selection = [s.project.cut.clips[index].id.clone()]
+        }
+        .Undo => {
+            let cut = s.past.pop() ?? return
+            let current = version(s)
+            s.future.push(move current)
+            restore(mut s, move cut, "Undid edit")
+        }
+        .Redo => {
+            let cut = s.future.pop() ?? return
+            let current = version(s)
+            s.past.push(move current)
+            restore(mut s, move cut, "Redid edit")
+        }
+        .Edit { op } => {
+            let error = operate(mut s, op)
+            if !error.is_empty() { s.status = move error }
+            else if op == "card" || op == "comment" || op == "beat" { s.input = "" }
+        }
+        .Add { index } => place(mut s, index, -1, "")
+        .Save => { if s.storage == .Idle { s.storage = .Saving } }
+        .Export => { if s.storage == .Idle { s.storage = .Exporting } }
+    }
+}
+
+test "native workflow rejects invalid cuts and restores history without reusing ids" {
+    let clip = clawcut.Clip { id: "native-1-a", card: .Some("Test"), frames: 90, fade: .Bool { value: false } }
+    let cut = clawcut.Cut { clips: [move clip], notes: [], markers: [], cards: .None, portrait: false }
+    let s = Editor { selection: ["native-1-a"], project: Project { name: "Test", assets: [], cut: move cut, defaults: .Null } }
+    act(mut s, .Edit { op: "split" })
+    assert s.rev == 1 && s.past.is_empty()
+    act(mut s, .Seek { frame: 42 })
+    act(mut s, .Edit { op: "split" })
+    assert s.rev == 2 && s.project.cut.clips.len() == 2 && duration(s) == 90
+    act(mut s, .Undo)
+    assert s.rev == 3 && s.project.cut.clips.len() == 1
+    act(mut s, .Redo)
+    assert s.rev == 4 && s.project.cut.clips[1].frames == 48
+    act(mut s, .Undo)
+    act(mut s, .Edit { op: "trim" })
+    assert s.future.is_empty() && duration(s) == 89
+    act(mut s, .Export)
+    act(mut s, .Save)
+    assert s.storage == .Exporting
+}

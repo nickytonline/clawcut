@@ -1,0 +1,537 @@
+namespace studio
+
+pub fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(text)
+    std.sys.Fs.write_atomic(path, buf.view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn take(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let value = std.sys.Fs.read_text(path) ?? return .None
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(move value)
+}
+
+@derive(std.Json)
+priv struct Job {
+    op: str
+    rev: i64
+    frame: i64
+    cut: clawcut.Cut
+    plan: clawcut.Timeline
+    @std.Json(omit_empty)
+    assets: Option<Vec<clawcut.Source>> = .None
+}
+
+priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std.sys.Fs } {
+    let cut = if op == "frame" { preview_cut(s) } else { s.project.cut.clone() }
+    let rev = if op == "frame" { preview_revision(s) } else { s.rev }
+    let job = Job { op: op.clone(), rev, frame, cut: cut.clone(),
+        plan: clawcut.compile(cut.clips, s.project.assets),
+        assets: if op == "export" { .Some(visible_assets(s)) } else { .None } }
+    write("$session/$op.json", std.json.encode(job))
+}
+
+priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
+    sh.window(ui.app.MAIN, "Clawcut", 1400.0, 900.0)
+}
+
+priv fn update(mut s: Editor, move msg: Action, mut _cmds: ui.Cmds<Action>) {
+    act(mut s, move msg)
+}
+
+priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.ImageId>,
+    count: u64, prefix: str) needs { std.sys.Fs, ui.WindowHost } {
+    if items.len() >= count { return }
+    let file = "$prefix${items.len()}.rgba"
+    if !(std.sys.Fs.exists(file) ?? false) { return }
+    let pixels = std.sys.Fs.read(file) ?? return
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        items.push(if pixels.len() == 240*150*4 {
+            w.upload_image(pixels.view_of(), 240, 150)
+        } else { ui.ImageId.none() })
+    }
+    r.invalidate_all()
+}
+
+priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
+    match s.storage {
+        .Idle => {}
+        .Picking => {
+            if write("$session/import", "pick") {
+                s.storage = .Importing
+                s.status = "Choose media…"
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Importing => {
+            if move take("$session/import-result") is .Some(raw) {
+                if raw == "cancel" { s.status = "Import cancelled" }
+                else { finish_transfer(mut s, mut doc, false, raw) }
+                s.storage = .Idle
+            }
+        }
+        .Saving => {
+            s.status = save_copy(root, snapshot_document(s, doc))
+            if s.status.starts_with("Saved ") { s.saved = s.rev }
+            s.storage = .Idle
+        }
+        .Exporting => {
+            if submit(s, session, "export", s.frame) {
+                s.storage = .Rendering
+                s.status = "Exporting…"
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Transfer { promote, index } => {
+            let a = if promote { s.project.assets[index] } else { s.shared[index] }
+            let job = LibraryJob { op: "copy", shared: !promote, index, name: a.name.clone() ?? a.id.clone() }
+            if write("$session/transfer.json", std.json.encode(job)) {
+                s.storage = .Copying { promote }
+                s.status = "Copying media…"
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Copying { promote } => {
+            if move take("$session/transfer-result") is .Some(raw) {
+                finish_transfer(mut s, mut doc, promote, raw)
+                s.storage = .Idle
+            }
+        }
+        .Request { task, target, revision } => {
+            if write("$session/transfer.json", request(s, task, target)) {
+                s.storage = .Pending { task, target, revision }
+                s.status = if task == .Extract { "Extracting audio…" } else { "Updating library…" }
+            } else { s.status = "Worker unavailable"; s.storage = .Idle }
+        }
+        .Pending { task, target, revision } => {
+            if move take("$session/transfer-result") is .Some(raw) {
+                let previous = s.project.assets.len()
+                finish_request(mut s, mut doc, task, target, revision, raw)
+                s.storage = .Idle
+                if task == .Move && target is .Asset { shared: true, .. } && previous < s.project.assets.len() {
+                    if s.rev != revision+1 {
+                        s.status = "Project changed • kept both copies"
+                        return
+                    }
+                    let saved = save_copy(root, snapshot_document(s, doc))
+                    if !saved.starts_with("Saved ") {
+                        s.status = "Save failed • global asset retained"
+                        return
+                    }
+                    s.saved = s.rev
+                    s.storage = .Request { task: .Delete, target, revision: s.rev }
+                }
+            }
+        }
+        .Rendering => {
+            if move take("$session/result") is .Some(status) {
+                s.status = move status
+                s.storage = .Idle
+            }
+        }
+    }
+}
+
+priv fn next_cut(clips: Vec<clawcut.Clip>, frame: i64, stop: i64) -> i64 {
+    let at = 0i64
+    for clip in clips {
+        if clip.track != "video" { continue }
+        at += clip.frames
+        if at > frame { return at }
+    }
+    stop
+}
+
+priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost } {
+    let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
+    let .Some(doc) = document(info) else { return 3 }
+    let .Some(project) = project(doc) else { return 4 }
+    let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
+    let s = Editor { project: move project, connected: mcp }
+    restore_library(mut s, doc)
+    s.os_dark = (std.sys.Env.var("CLAWCUT_OS_DARK") ?? "") == "1"
+    s.theme = std.sys.Env.var("CLAWCUT_THEME") ?? "light"
+    s.resolution = std.sys.Env.var("CLAWCUT_RESOLUTION") ?? "4K"
+    s.scope = (std.Uuid.v4() ?? return 4).text()
+    s.direct = (std.sys.Env.var("CLAWCUT_DIRECT") ?? "") == "1"
+    s.library_enabled = std.sys.Fs.exists("$session/library") ?? false
+    if s.library_enabled {
+        s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
+    }
+    let r = ui.app.Runner.open<ui.app.Main, Action>()
+    defer r.close()
+    r.set_idle_wait_ms(16)
+    for weight in 0..4 {
+        r.font(16u8+weight.to_u8(), "Inter", weight.to_u8())
+    }
+    shell(s, mut r.sh)
+    r.reconcile_windows()
+    if !r.is_open(ui.app.MAIN) { return 5 }
+    let pixels = std.sys.Fs.read("$session/icons.rgba") ?? return 6
+    let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$session/icons.json") ?? return 6) ?? return 6
+    if pixels.len() != names.len()*16384 { return 6 }
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        for i in 0..names.len() {
+            let image = w.upload_image(pixels.view_range(i*16384, (i+1)*16384), 64, 64)
+            s.icons.insert(names[i].clone(), image)
+        }
+    }
+    let model = std.sys.Env.var("CLAWCUT_AGENT_MODEL") ?? ""
+    let services = service_start()
+    s.services = services.is_some()
+    let previous = Sync { theme: s.theme.clone() }
+    let host = start_agent(model)
+    if host.is_some() {
+        s.model = model.clone()
+        s.panel = .Chat
+    } else if !model.is_empty() { s.status = "Could not launch the OpenClaw host" }
+    let last = ""
+    let requested = ""
+    let shown = ""
+    let tick = std.time.Timer.start()
+    let clock = Transport {}
+    let ahead = ""
+    let next_request = 0u64
+    let record = std.time.Timer.start()
+    while r.next(mut s, shell, draw, update) {
+        if mcp {
+            if move take("$session/opened") is .Some(file) {
+                let _ = write("$session/answer-$file", std.json.encode(result(r#"{"status":"opened"}"#)))
+            }
+            if !s.watch.is_empty() {
+                let _ = write("$session/watch", s.watch)
+                s.watch = ""
+            }
+            sync(mut s, doc, session, mut previous, mut services)
+            poll(mut s, mut doc, session)
+            if s.work is .Switching { break }
+        } else {
+            work_io(mut s, mut doc, session, "")
+        }
+        thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
+        thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
+        storage(mut s, mut doc, root, session)
+        let now = tick.elapsed_ms()
+        if move host is .Some(child) {
+            chat_io(mut s, doc, session, mut child, now)
+            host = .Some(move child)
+        } else { host = .None }
+        transport(mut s, mut clock, session, now)
+        let frame = preview_frame(s)
+        let revision = preview_revision(s)
+        let key = "$revision-$frame"
+        if key != shown {
+            let file = "$session/$key.rgba"
+            if std.sys.Fs.exists(file) ?? false {
+                let pixels = std.sys.Fs.read(file) ?? []
+                if pixels.len() == 1280*720*4 {
+                    let image = s.image
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        image = w.replace_image(image, pixels.view_of(), 1280, 720)
+                    }
+                    s.image = image
+                    shown = key.clone()
+                    requested = ""
+                }
+            } else if key != requested && (s.playback != .Playing || now >= next_request) {
+                if submit(s, session, "frame", frame) {
+                    requested = key.clone()
+                    next_request = now+100
+                }
+            }
+        }
+        // The worker decodes twelve frames at a time, stopping at each
+        // cut. Request the next run before this one runs dry. Real seeks
+        // always take priority over speculative work.
+        if key == shown && s.playback == .Playing {
+            let start = (frame/12)*12
+            let stop = duration(s)
+            if s.audition is .Playing { stop: end, .. } { stop = end }
+            let boundary = if s.audition is .Playing { mode: .Proposed, .. } {
+                next_cut(preview_cut(s).clips, frame, stop)
+            } else { next_cut(s.project.cut.clips, frame, stop) }
+            let target = std.num.min(start+12, boundary)
+            let future = "$revision-$target"
+            if target < stop && frame+8 >= target && future != ahead &&
+                !(std.sys.Fs.exists("$session/$future.rgba") ?? true) {
+                if submit(s, session, "frame", target) { ahead = move future }
+            }
+        } else if s.playback != .Playing { ahead = "" }
+        if move take("$session/error") is .Some(error) {
+            // A failed frame stays failed until the next seek or edit.
+            // Polling it again on every redraw would saturate the worker.
+            requested = key.clone()
+            s.status = move error
+            s.playback = .Paused
+        }
+        let view = "${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
+        if view != last {
+            r.invalidate_all()
+            last = move view
+        }
+        if !capture.is_empty() && record.elapsed_ms() >= 90 {
+            let path = "$capture/${std.sys.Clock.now()}.png"
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
+            record = std.time.Timer.start()
+        }
+        if std.sys.Fs.exists("$session/quit") ?? false { break }
+    }
+    if move services is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
+    if move host is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let args = std.os.args()
+        if args.contains("--mcp") { return serve(args[args.len()-1]) }
+        let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""
+        if session.is_empty() { std.sys.Stdio.eprintln("Launch with python -m backend.studio"); return 1 }
+        run(session, std.sys.Env.var("CLAWCUT_CAPTURE") ?? "", args.contains("--connect"))
+    }
+}
+
+priv fn screen(s: Editor, mut v: ui.View<Action>) {
+    draw(ui.app.MAIN, s, mut v)
+}
+
+test "the native editor routes pointer taps to the media grid, transport and timeline" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Project\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let scene = ui.Scene.open<Action>(1024, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 61.0, y: 201.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 61.0, y: 201.0 }, screen, handle)
+    assert (s.picked ?? 9) == 0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 122.0, y: 494.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 122.0, y: 494.0 }, screen, handle)
+    assert duration(s) == 120
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 656.0, y: 571.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 656.0, y: 571.0 }, screen, handle)
+    assert s.playback == .Playing
+    scene.input_with(mut s, .Down { x: 180.0, y: 627.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 180.0, y: 627.0 }, screen, handle)
+    assert duration(s) == 0
+}
+
+priv fn handle(mut s: Editor, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    act(mut s, move msg)
+    move cmds
+}
+
+priv fn right_click(mut sh: ui.Window, mut scene: ui.Scene<Action>, mut s: Editor, x: i32, y: i32) needs { ui.WindowHost } {
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let e = ui.engine.HostEvent { kind, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: x*16, b: y*16, t_ns: 1_000_000 }
+        assert sh.route_event_with(e, mut scene, mut s, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+}
+
+priv fn click(mut scene: ui.Scene<Action>, mut s: Editor, x: f32, y: f32) {
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    scene.input_with(mut s, .Up { x, y }, screen, handle)
+}
+
+test "right-click targets the asset and clip under the pointer without firing left-click actions" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Demo\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        right_click(mut sh, mut scene, mut s, 63, 210)
+        assert s.popup is .Menu { target: .Asset { index: 0, shared: false }, .. }
+        assert s.rev == 1
+        click(mut scene, mut s, 117.0, 232.0)
+        assert s.popup is .Closed
+        assert s.rev == 2 && duration(s) == 120
+        right_click(mut sh, mut scene, mut s, 495, 730)
+        assert s.popup is .Menu { target: .Clip { index: 0 }, .. }
+        assert s.frame == 60
+        click(mut scene, mut s, 661.0, 797.0)
+        assert s.project.cut.clips.len() == 2
+        assert s.project.cut.clips[0].frames == 60
+        right_click(mut sh, mut scene, mut s, 990, 790)
+        assert s.popup is .Menu { target: .Lane, .. }
+        click(mut scene, mut s, 656.0, 571.0)
+        assert s.popup is .Closed && s.playback == .Paused
+    }
+}
+
+test "keyboard menu, escape and disabled rows leave the current revision untouched" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Project\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 63.0, 210.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } }, screen, handle)
+    assert s.popup is .Menu { target: .Asset { index: 0, .. }, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.popup is .Menu { focus: 1, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.popup is .Menu { focus: 4, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.rev == 1
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .F { n: 2 } }, screen, handle)
+    assert s.popup is .Confirm { task: .Rename, .. }
+    act(mut s, .Draft { value: "Renamed" })
+    act(mut s, .Confirm)
+    assert (s.project.assets[0].name ?? "") == "Renamed"
+    let saved = snapshot_document(s, doc)
+    let .Some(reopened) = project(saved) else { assert false; return }
+    assert (reopened.assets[0].name ?? "") == "Renamed"
+    act(mut s, .Add { index: 0 })
+    act(mut s, .Add { index: 0 })
+    open_menu(mut s, .Clip { index: 0 }, 0.0, 0.0, 120)
+    assert s.frame == 119 && selected_index(s) == 0
+    open_menu(mut s, .Clip { index: 1 }, 0.0, 0.0, 119)
+    assert s.frame == 120 && selected_index(s) == 1
+    act(mut s, .Choose { row: 2 })
+    assert s.rev == 4 && s.popup is .Menu { .. }
+    act(mut s, .Dismiss)
+    act(mut s, .Prompt { task: .Delete, target: .Asset { index: 0, shared: false } })
+    act(mut s, .Dismiss)
+    assert s.rev == 4 && duration(s) == 240
+    act(mut s, .Prompt { task: .Delete, target: .All })
+    act(mut s, .Confirm)
+    assert duration(s) == 0 && snapshot_document(s, doc).assets.is_empty()
+    assert !state(s).contains("Renamed")
+    act(mut s, .Undo)
+    assert duration(s) == 240 && state(s).contains("Renamed")
+    act(mut s, .Redo)
+    assert duration(s) == 0 && visible_assets(s).is_empty()
+}
+
+test "filter menu, timeline zoom and track volume respond to real control coordinates" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Demo\",\"assets\":[{\"id\":\"a\",\"kind\":\"image\",\"name\":\"Overview\",\"frames\":120,\"audio\":false}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 174.0, 138.0)
+    assert s.popup is .Menu { target: .MediaTypes, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 108.0, 278.0)
+    assert s.filter == "image" && s.popup is .Closed
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 60.0, y: 201.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 380.0, y: 728.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 380.0, y: 728.0 }, screen, handle)
+    assert duration(s) == 120
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 123.0, 731.0)
+    assert s.project.cut.clips[0].muted && s.rev == 3
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 863.0, y: 626.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 943.0, y: 626.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 943.0, y: 626.0 }, screen, handle)
+    assert s.zoom_quarters >= 24
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1008.0, 626.0)
+    assert s.zoom_quarters == 4
+    act(mut s, .Undo)
+    assert !s.project.cut.clips[0].muted
+}
+
+test "drag anywhere on the ruler, snap within six points, clamp outside and preserve the cut" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Scrub\",\"assets\":[],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    for _ in 0..3 {
+        let .Some(e) = operation("card") else { assert false; return }
+        e.text = .Some("Title")
+        e.frames = .Some(120)
+        assert apply(mut s, move e).is_empty()
+    }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 146.0, y: 660.0 }, screen, handle)
+    assert s.frame == 0
+    scene.input_with(mut s, .Move { x: 583.5, y: 694.0 }, screen, handle)
+    assert s.frame == 180
+    scene.input_with(mut s, .Move { x: 441.0, y: 672.0 }, screen, handle)
+    assert s.frame == 120
+    scene.input_with(mut s, .Up { x: 1120.0, y: 672.0 }, screen, handle)
+    assert s.frame == 359
+    act(mut s, .Snap)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 441.0, 671.0)
+    assert s.frame == 122
+    scene.input_with(mut s, .Down { x: 520.0, y: 665.0 }, screen, handle)
+    scene.input_with(mut s, .Cancel, screen, handle)
+    let stopped = s.frame
+    scene.input_with(mut s, .Move { x: 705.0, y: 665.0 }, screen, handle)
+    assert s.frame == stopped && s.rev == 4 && duration(s) == 360
+}
+
+test "the thumbnail moves used media without removing clips or asking the agent" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"a","kind":"video","name":"Overview","frames":120,"audio":false,"path":"media/a.mp4"}],"clips":[{"id":"shot","asset":"a","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, library_enabled: true }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 28.0, 183.0)
+    assert s.popup is .Confirm { task: .Move, .. }
+    act(mut s, .Dismiss)
+    assert s.storage == .Idle && available(s, 0)
+    click(mut scene, mut s, 28.0, 183.0)
+    act(mut s, .Confirm)
+    let .Request { task, target, revision } = s.storage else { assert false; return }
+    let raw = r#"{"id":"new","kind":"video","name":"Overview","frames":120,"audio":false}"#
+    finish_request(mut s, mut doc, task, target, revision, raw)
+    s.storage = .Idle
+    assert s.tab == .Global && s.picked == .Some(0) && s.shared.len() == 1
+    assert duration(s) == 120 && !available(s, 0) && visible_assets(s).len() == 1
+    let saved = snapshot_document(s, doc)
+    assert prop(saved.assets[0], "timelineOnly").as_bool() ?? false
+    assert value(saved.assets[0], "path") == "media/a.mp4"
+    let .Some(reopened) = project(saved) else { assert false; return }
+    let other = Editor { project: move reopened }
+    restore_library(mut other, saved)
+    assert !available(other, 0) && duration(other) == 120
+    act(mut s, .Undo)
+    assert available(s, 0) && s.shared.len() == 1 && duration(s) == 120
+    assert prop(snapshot_document(s, doc).assets[0], "timelineOnly").is_null()
+    act(mut s, .Redo)
+    assert !available(s, 0) && duration(s) == 120
+    s.project.cut.clips.clear()
+    assert snapshot_document(s, doc).assets.is_empty()
+}
+
+test "copy and late moves leave the local project alone" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let raw = r#"{"id":"new","kind":"video","name":"Overview","frames":120,"audio":true}"#
+    let target = Target.Asset { index: 0, shared: false }
+    act(mut s, .Prompt { task: .Move, target })
+    assert s.popup is .Closed && s.status == "Global assets folder unavailable"
+    s.library_enabled = true
+    finish_transfer(mut s, mut doc, true, raw)
+    assert available(s, 0) && s.past.is_empty() && s.tab == .Global
+    finish_request(mut s, mut doc, .Move, target, 0, raw)
+    assert available(s, 0) && s.past.is_empty() && duration(s) == 120
+    let back = Target.Asset { index: 0, shared: true }
+    assert value(json(request(s, .Move, back)), "op") == "copy"
+    finish_request(mut s, mut doc, .Move, back, 1, raw)
+    assert s.retired.is_empty() && s.tab == .Assets
+}

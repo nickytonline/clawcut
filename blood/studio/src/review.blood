@@ -1,0 +1,400 @@
+namespace studio
+
+// A proposal owns a detached cut. It can only reach history through a
+// decision in this window, on the exact revision the person inspected.
+pub enum Review {
+    Idle
+    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, batch: Option<Batch> }
+}
+
+pub fn decide(mut s: Editor, approve: bool) {
+    let .Pending { revision, cut, origin, command, batch, .. } = s.review else { return }
+    if approve && revision == s.rev {
+        if batch is .Some(b) {
+            if b.phase != .Reviewing || !b.status.withinLimit || b.status.included == 0 { return }
+        }
+    }
+    if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
+    if !approve || revision != s.rev {
+        s.review = .Idle
+        s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
+        s.activity = s.status.clone()
+        return
+    }
+    if command is .Some(call) {
+        let accepted = call.clone()
+        s.review = .Idle
+        let reply = execute(mut s, accepted)
+        if reply.error { s.status = reply.text.clone() }
+        else { s.activity = "Approved   /   ${accepted.name}" }
+        return
+    }
+    let subject = "Applied $origin proposal"
+    let next = cut.clone()
+    s.review = .Idle
+    remember(mut s)
+    changed(mut s, move next, subject)
+    s.activity = "Approved   /   r${s.rev}"
+}
+
+pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
+    let .Pending { origin, revision, cut, steps, command, batch } = s.review else { return }
+    let frames = clawcut.plan(cut.clips, s.project.assets).duration
+    v.button_box("shade", "Review in progress", .Fill, .Fill,
+        v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
+    if batch is .Some(b) { pause_dialog(mut v, s, b); return }
+    v.key(.Escape, ui.Mods {}, .Decide { approve: false })
+    v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("paper", ui.Box { w: fixed(540.0), h: fixed(420.0), pad: ui.Insets.all(22.0),
+            gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            label(mut v, s, "Review $origin changes", 18.0, 2)
+            label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
+            line(mut v, s, "before")
+            v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+                for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
+            }
+            review_buttons(mut v, s, command)
+            let caption = if command is .Some(call) {
+                if call.failure.is_some() { "Retry preview" } else if creative(call.name) { "Render preview" } else { "Apply changes" }
+            } else { "Apply changes" }
+            line(mut v, s, "after")
+            v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, s, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
+                v.rect("space", ui.Box { w: .Fill })
+                button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
+                button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+            }
+        }
+    }
+}
+
+priv fn pause_button(mut v: ui.View<Action>, s: Editor, title: str, event: PauseAction, width: f32, enabled: bool = true, active: bool = false) {
+    button(mut v, s, title, title, "", .PauseReview { event: event.clone() }, width, 30.0, title,
+        if active { SELECTED } else { WHITE }, if active { OUTLINE } else { LINE }, 14.0, enabled)
+}
+
+priv fn pause_label(b: Batch, i: u64) -> str {
+    let span = adjusted(b.ranges[i], b.choices[i])
+    let verb = if b.choices[i] == .Keep { "Keep" } else { "Remove" }
+    let edge = match span.edge { .Some("start") => " • quiet start", .Some("end") => " • quiet end", _ => "" }
+    "$verb ${span.end-span.start} frames • ${timecode(span.start)} – ${timecode(span.end)}$edge"
+}
+
+priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
+    let t = b.status
+    let index = t.current-1
+    let choice = b.choices[index]
+    let closing = b.phase == .ConfirmingExit
+    v.key(.Escape, ui.Mods {}, .PauseReview { event: if closing { .Resume } else { .Close } })
+    v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("paper", ui.Box { w: fixed(738.0), h: fixed(if closing { 158.0 } else { 554.0 }),
+            pad: ui.Insets.all(20.0), gap: 12.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            if closing {
+                label(mut v, s, "Leave pause review?", 18.0, 2)
+                label(mut v, s, "Your choices will be discarded. The timeline will stay unchanged.")
+                v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                    pause_button(mut v, s, "Leave review", .Leave, 118.0)
+                    pause_button(mut v, s, "Keep reviewing", .Resume, 130.0, true, true)
+                }
+                return
+            }
+            v.row("summary", ui.Box { align: .Center }) { mut v =>
+                label(mut v, s, "Review suggested pauses", 18.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                label(mut v, s, "${t.included} of ${t.count} cuts • ${saved_time(t.removedFrames)} saved", 13.0, 1, DIM)
+            }
+            v.row("example", ui.Box { gap: 16.0, h: fixed(180.0) }) { mut v =>
+                if s.image.is_none() {
+                    v.rect("pending", ui.Box { w: fixed(320.0), h: .Fill, style: paint(mut v, s, ACTIVE, 6.0) })
+                } else {
+                    v.image_styled("picture", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
+                }
+                v.col("current", ui.Box { gap: 10.0 }) { mut v =>
+                    label(mut v, s, "Cut ${t.current} of ${t.count}", 15.0, 2)
+                    label(mut v, s, pause_label(b, index), 12.0, 1, DIM)
+                    v.row("compare", ui.Box { gap: 6.0 }) { mut v =>
+                        pause_button(mut v, s, "Play proposal", .Play { index, mode: .Proposed }, 108.0, t.withinLimit)
+                        pause_button(mut v, s, "Original", .Play { index, mode: .Original }, 88.0)
+                        pause_button(mut v, s, "Removed only", .Play { index, mode: .Removed }, 110.0)
+                    }
+                    v.row("decision", ui.Box { gap: 6.0 }) { mut v =>
+                        pause_button(mut v, s, "Cut", .Choose { index, choice: .Cut }, 90.0, true, choice == .Cut)
+                        pause_button(mut v, s, "Keep", .Choose { index, choice: .Keep }, 90.0, true, choice == .Keep)
+                        pause_button(mut v, s, "Shorten", .Choose { index, choice: .Shorten }, 90.0, true, choice == .Shorten)
+                    }
+                    v.row("navigate", ui.Box { gap: 6.0 }) { mut v =>
+                        let mode = if t.withinLimit { Comparison.Proposed } else { Comparison.Original }
+                        let before = if index > 0 { index-1 } else { 0u64 }
+                        pause_button(mut v, s, "Previous", .Play { index: before, mode }, 90.0, index > 0)
+                        pause_button(mut v, s, "Next", .Play { index: index+1, mode }, 90.0, t.current < t.count)
+                        pause_button(mut v, s, "Stop", .Stop, 90.0, !(s.audition is .Idle))
+                    }
+                }
+            }
+            v.row("selection", ui.Box { gap: 6.0 }) { mut v =>
+                pause_button(mut v, s, "Select all", .All { include: true }, 92.0)
+                pause_button(mut v, s, "Clear all", .All { include: false }, 92.0)
+                pause_button(mut v, s, "Restore selection", .Restore, 132.0, b.previous.is_some())
+                if !t.withinLimit { pause_button(mut v, s, "Fit longest cuts to 500 clips", .Fit, 200.0) }
+            }
+            if b.skipped > 0 { label(mut v, s, "Skipped ${b.skipped} with fades or unusable audio.", 12.0, 1, DIM) }
+            if independent(s) { label(mut v, s, "Independent audio stays in place and may go out of sync.", 12.0, 1, DIM) }
+            // Long recordings can have thousands of suggestions. Bound the
+            // number of focusable buttons and keep the current page visible.
+            let first = index/24*24
+            let end = std.num.min(first+24, t.count)
+            let mode = if t.withinLimit { Comparison.Proposed } else { Comparison.Original }
+            v.scroll("cuts-$first", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                if first > 0 { pause_button(mut v, s, "Previous 24 cuts", .Play { index: first-24, mode }, 666.0) }
+                for i in first..end {
+                    pause_button(mut v, s, "${i+1}.   ${pause_label(b, i)}", .Play { index: i, mode }, 666.0, true, i == index)
+                }
+                if end < t.count { pause_button(mut v, s, "More cuts", .Play { index: end, mode }, 666.0) }
+            }
+            line(mut v, s, "after")
+            v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, s, if t.withinLimit { "Undo restores the whole cut." } else { "Over 500 clips. Keep more pauses or fit the longest cuts." }, 12.0, 0, DIM)
+                v.rect("space", ui.Box { w: .Fill })
+                pause_button(mut v, s, "Close", .Close, 82.0)
+                let caption = if t.included == 1 { "Apply 1 cut" } else { "Apply ${t.included} cuts" }
+                button(mut v, s, "apply", caption, "Check", .Decide { approve: true }, 148.0, 32.0,
+                    caption, SELECTED, OUTLINE, 14.0, t.withinLimit && t.included > 0)
+            }
+        }
+    }
+}
+
+// Use the same field list for tools/list and for strict wire validation.
+// Internal edits (including supplied IDs and whole clip replacements) never
+// pass through this boundary.
+priv fn operations() -> Vec<str> {
+    ["card", "retitle", "holdOpening", "fade", "split", "remove", "beat", "portrait",
+        "place", "trim", "mute", "layout", "move", "note", "comment"]
+}
+
+priv fn fields(op: str) -> Vec<str> {
+    match op {
+        "card" => ["op", "text", "position", "frames"],
+        "retitle" => ["op", "id", "text"],
+        "holdOpening" => ["op", "id", "frames"],
+        "fade" => ["op", "id", "fade"],
+        "split" => ["op", "id", "at"],
+        "remove" => ["op", "id"],
+        "beat" | "comment" => ["op", "at", "text"],
+        "portrait" => ["op", "portrait"],
+        "place" => ["op", "asset", "track"],
+        "trim" => ["op", "id", "offset", "frames"],
+        "mute" => ["op", "id", "muted"],
+        "layout" => ["op", "id", "layout"],
+        "move" => ["op", "id", "index"],
+        "note" => ["op", "id", "status"],
+        _ => [],
+    }
+}
+
+priv fn schema(op: str, key: str) -> str {
+    match key {
+        "op" => "{\"type\":\"string\",\"const\":\"$op\"}",
+        "muted" | "fade" | "portrait" => r#"{"type":"boolean"}"#,
+        "index" => r#"{"type":"integer","minimum":0,"maximum":9007199254740991}"#,
+        "at" | "offset" => r#"{"type":"integer","minimum":0,"maximum":648000}"#,
+        "frames" => if op == "holdOpening" { r#"{"type":"integer","minimum":0,"maximum":30}"# }
+            else { r#"{"type":"integer","minimum":1,"maximum":648000}"# },
+        "position" => r#"{"type":"string","enum":["start","end"]}"#,
+        "track" => r#"{"type":"string","enum":["video","clipAudio","voice","music"]}"#,
+        "status" => r#"{"type":"string","enum":["open","addressed","accepted"]}"#,
+        "layout" => r#"{"type":"string","enum":["fit","fill","inset"]}"#,
+        "text" => if op == "beat" || op == "comment" { r#"{"type":"string","minLength":1,"maxLength":500}"# }
+            else { r#"{"type":"string","minLength":1,"maxLength":160}"# },
+        _ => r#"{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"}"#,
+    }
+}
+
+pub fn edits_schema() -> str {
+    let out = r#"{"type":"array","minItems":1,"maxItems":10,"items":{"oneOf":["#
+    for op in operations() {
+        if op != "card" { out.push(",") }
+        let keys = fields(op)
+        out.push("{\"type\":\"object\",\"required\":${std.json.encode(keys)},\"additionalProperties\":false,\"properties\":{")
+        if op == "place" { keys.push("at") }
+        for key in keys {
+            if key != "op" { out.push(",") }
+            out.push("\"$key\":${schema(op, key)}")
+        }
+        out.push("}}")
+    }
+    out.push("]}}")
+    out
+}
+
+pub fn shape(value: std.json.Value, required: Vec<str>, optional: Vec<str>) -> bool {
+    let .Object { keys, values } = value else { return false }
+    let seen = Set.new<str>()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if values[i] is .Null || seen.contains(key) || (!required.contains(key) && !optional.contains(key)) { return false }
+        seen.insert(key.clone())
+    }
+    for key in required { if !seen.contains(key) { return false } }
+    true
+}
+
+priv fn identifier(value: str) -> bool {
+    if value.is_empty() || value.len() > 64 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn valid(e: clawcut.Edit) -> bool {
+    if e.id is .Some(id) { if !identifier(id) { return false } }
+    if e.asset is .Some(id) { if !identifier(id) { return false } }
+    for n in [e.at ?? 0, e.offset ?? 0, e.index ?? 0] { if n < 0 || n > 648000 { return false } }
+    if e.frames is .Some(n) {
+        if e.op == "holdOpening" { return n >= 0 && n <= 30 }
+        if n < 1 || n > 648000 { return false }
+    }
+    if e.text is .Some(text) {
+        let limit = if e.op == "comment" || e.op == "beat" { 500u64 } else { 160u64 }
+        if text.trim().is_empty() || text.len() > limit { return false }
+    }
+    if e.track is .Some(track) { return track == "video" || track == "music" || track == "voice" || track == "clipAudio" }
+    if e.position is .Some(p) { return p == "start" || p == "end" }
+    if e.layout is .Some(l) { return l == "fit" || l == "fill" || l == "inset" }
+    if e.status is .Some(x) { return x == "open" || x == "addressed" || x == "accepted" }
+    true
+}
+
+priv fn description(e: clawcut.Edit) -> str {
+    let id = e.id ?? ""
+    let text = std.json.encode(e.text ?? "")
+    let frames = e.frames ?? 0
+    let at = e.at ?? 0
+    match e.op {
+        "card" => "Insert $text at the ${e.position ?? ""} for $frames frames",
+        "retitle" => "Change the title of $id to $text",
+        "holdOpening" => "Set the opening hold on $id to $frames frames",
+        "fade" => "Set fade on $id to ${e.fade ?? false}",
+        "split" => "Split $id at frame $at",
+        "remove" => "Remove $id and any linked audio or video",
+        "beat" => "Add a beat at frame $at   $text",
+        "portrait" => if e.portrait ?? false { "Switch to portrait" } else { "Switch to landscape" },
+        "place" => {
+            let where = if e.at.is_some() { "near frame $at" } else { "at the end" }
+            "Place ${e.asset ?? ""} on ${e.track ?? ""} $where"
+        },
+        "trim" => "Trim $id and any linked clip to $frames frames from source frame ${e.offset ?? 0}. Check audio sync.",
+        "mute" => if e.muted ?? false { "Mute $id" } else { "Unmute $id" },
+        "layout" => "Set $id layout to ${e.layout ?? ""}",
+        "move" => "Move $id to index ${e.index ?? 0}",
+        "note" => "Mark note $id as ${e.status ?? ""}",
+        _ => "Add a note at frame $at   $text",
+    }
+}
+
+priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>) -> str {
+    if items.is_empty() || items.len() > 10 { return "Provide 1 to 10 edits." }
+    for item in items {
+        let e = std.json.decode<clawcut.Edit>(std.json.encode(item)) ?? return "Invalid edit."
+        let keys = fields(e.op)
+        let optional: Vec<str> = if e.op == "place" { ["at"] } else { [] }
+        if keys.is_empty() || !shape(item, keys, optional) || !valid(e) { return "Invalid edit fields." }
+        // Resolve only against media still present in this revision.
+        if e.text is .Some(text) { e.text = .Some(text.trim().clone()) }
+        steps.push(description(e))
+        let error = apply(mut draft, move e)
+        if !error.is_empty() { return error }
+    }
+    ""
+}
+
+pub fn shots_schema() -> str {
+    let frames = schema("shot", "frames")
+    let beat = schema("beat", "text")
+    let id = schema("shot", "asset")
+    let offset = schema("shot", "index")
+    let flag = schema("shot", "muted")
+    let common = "\"frames\":$frames,\"beat\":$beat"
+    let shot = "\"assetId\":$id,\"offset\":$offset,\"muted\":$flag,\"fade\":$flag"
+    let card = r#""card":{"type":"string","minLength":1,"maxLength":120}"#
+    let out = r#"{"type":"array","minItems":1,"maxItems":24,"items":{"anyOf":["#
+    out.push("{\"type\":\"object\",\"properties\":{$common,$shot},\"required\":[\"assetId\",\"frames\"],\"additionalProperties\":false},")
+    out.push("{\"type\":\"object\",\"properties\":{$common,$card},\"required\":[\"card\",\"frames\"],\"additionalProperties\":false}]}}")
+    out
+}
+
+priv fn sequence(mut draft: Editor, raw: std.json.Value, items: Vec<std.json.Value>, mut steps: Vec<str>) -> str {
+    if items.is_empty() || items.len() > 24 { return "Provide 1 to 24 shots." }
+    let seq = std.json.decode<clawcut.Sequence>(std.json.encode(raw)) ?? return "Invalid sequence."
+    for i in 0..seq.shots.len() {
+        let shot = seq.shots[i]
+        let frames = shot.frames
+        if frames < 1 || frames > 648000 { return "Invalid shot duration." }
+        if shot.card is .Some(text) {
+            if !shape(items[i], ["card", "frames"], ["beat"]) || text.len() > 120 || text.trim().is_empty() {
+                return "Invalid title shot."
+            }
+            steps.push("Append title ${std.json.encode(text)} for $frames frames")
+        } else {
+            let id = shot.assetId ?? ""
+            let offset = shot.offset ?? 0
+            if !shape(items[i], ["assetId", "frames"], ["offset", "beat", "fade", "muted"]) ||
+                !identifier(id) || offset < 0 || offset > 648000 { return "Invalid media shot." }
+            let fade = if shot.fade ?? false { "   ·   fade" } else { "" }
+            let mute = if shot.muted ?? false { "   ·   muted" } else { "" }
+            steps.push("Append $id from frame $offset for $frames frames$fade$mute")
+        }
+        if shot.beat is .Some(text) {
+            if text.trim().is_empty() || text.len() > 500 { return "Invalid beat." }
+            steps.push("Mark the shot with ${std.json.encode(text)}")
+        }
+    }
+    if seq.voiceId is .Some(id) {
+        if !identifier(id) { return "Invalid voice track." }
+        steps.push("Add $id to Voice")
+    }
+    if seq.musicId is .Some(id) {
+        if !identifier(id) { return "Invalid music track." }
+        steps.push("Add $id to Music")
+    }
+    let error = clawcut.assemble(mut draft.project.cut, draft.project.assets, draft.project.defaults, seq, false)
+    if !error.is_empty() { return error }
+    let problems = clawcut.validate(draft.project.cut, draft.project.assets)
+    if !problems.is_empty() { return problems[0].clone() }
+    ""
+}
+
+pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params) -> str {
+    if s.storage != .Idle || !(s.popup is .Closed) || !(s.review is .Idle) { return "Finish the current editor action first." }
+    let project = Project { name: s.project.name.clone(), defaults: s.project.defaults.clone(),
+        assets: visible_assets(s), cut: s.project.cut.clone() }
+    let draft = Editor { project: move project, rev: s.rev }
+    let steps = Vec.new<str>()
+    if name == "clear_annotations" {
+        if !shape(raw, ["revision"], []) { return "Unexpected arguments." }
+        steps.push("Remove all ${draft.project.cut.notes.len()} notes and ${draft.project.cut.markers.len()} markers, including transcript markers.")
+        draft.project.cut.notes.clear()
+        draft.project.cut.markers.clear()
+    } else if name == "propose_sequence" {
+        if !shape(raw, ["revision", "shots"], ["voiceId", "musicId"]) { return "Invalid sequence arguments." }
+        let error = sequence(mut draft, raw, args.shots ?? [], mut steps)
+        if !error.is_empty() { return error }
+    } else {
+        if !shape(raw, ["revision", "edits"], []) { return "Expected revision and edits." }
+        let error = batch(mut draft, args.edits ?? [], mut steps)
+        if !error.is_empty() { return error }
+    }
+    let cut = draft.project.cut
+    if cut.clips.len() > 500 || cut.notes.len() > 500 || cut.markers.len() > 5000 ||
+        (cut.cards ?? []).len() > 500 || duration(draft) > 648000 { return "Project limit reached." }
+    if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
+    s.playback = .Paused
+    let origin = if name == "openclaw" { "OpenClaw" } else { "MCP" }
+    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, batch: .None }
+    s.activity = "Awaiting review   /   r${s.rev}"
+    s.status = "Review $origin changes"
+    ""
+}

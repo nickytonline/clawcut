@@ -1,0 +1,111 @@
+namespace clawcut
+
+// Source frames and fades are always measured on the 30 fps edit clock.
+@derive(Copy)
+priv struct Fade { count: i64, lead: i64, tail: i64 }
+
+priv fn ramp(frames: i64, fade: i64, lead: i64, tail: i64) -> Fade {
+    let count = std.num.min(fade, frames / 2)
+    let limit = std.num.max(0, (frames - 1) / 2 - count)
+    Fade { count, lead: std.num.min(lead, limit), tail: std.num.min(tail, limit) }
+}
+
+@export("cc_opacity")
+pub fn opacity(frames: i32, elapsed: f64, mode: i32, fade: i32, lead: i32, tail: i32) -> f64 {
+    if mode == 0 || frames < 4 || fade < 1 { return 1.0 }
+    let r = ramp(frames.to_i64(), fade.to_i64(), lead.to_i64(), tail.to_i64())
+    let start = if mode == 2 { 1.0 } else { (elapsed - r.lead.to_f64()) / r.count.to_f64() }
+    let end = if mode == 1 { 1.0 } else { (frames.to_f64() - elapsed - r.tail.to_f64()) / r.count.to_f64() }
+    std.num.clamp(std.num.min(start, end), 0.0, 1.0)
+}
+
+@derive(std.Json)
+pub struct Picture {
+    width: i64
+    height: i64
+    frames: i64
+    offset: i64
+    hold: i64
+    fps: i64
+    seek: i64
+    full: bool
+    layout: str
+    fade: std.json.Value
+    count: i64
+    lead: i64
+    tail: i64
+}
+
+priv fn side(dimension: i64, inset: bool) -> i64 {
+    if inset { dimension / 20 * 18 } else { dimension }
+}
+
+@export("cc_side")
+pub fn picture_side(dimension: i32, inset: bool) -> i32 {
+    side(dimension.to_i64(), inset).to_i32()
+}
+
+pub fn picture(p: Picture) -> str {
+    let fps = p.fps
+    let step = fps / 30
+    let offset = p.offset - p.seek * 30
+    let anchor = offset + p.hold
+    let first = anchor * step
+    let end = std.num.max((offset + p.frames) * step, first + 1)
+    let length = p.frames * step
+    let start = if p.seek > 0 { ":start_time=0" } else { "" }
+    let graph = ""
+    // A comparison shows the 30 fps anchor, even on a 60 fps export. The
+    // remaining frames sample the original at full output rate.
+    if p.hold > 0 && fps == 60 {
+        graph.push("split[opening][motion];[opening]fps=30$start,trim=start_frame=$anchor:end_frame=${anchor+1},")
+        graph.push("setpts=PTS-STARTPTS,fps=60,trim=end_frame=1[held];")
+        graph.push("[motion]fps=60$start,trim=start_frame=${first+1}:end_frame=$end,setpts=PTS-STARTPTS[rest];")
+        graph.push("[held][rest]concat=n=2:v=1:a=0,settb=1/60,setpts=N")
+    } else {
+        graph.push("fps=$fps$start,trim=start_frame=$first:end_frame=$end,setpts=PTS-STARTPTS")
+    }
+    let sw = side(p.width, p.layout == "inset")
+    let sh = side(p.height, p.layout == "inset")
+    let fit = if p.layout == "fill" { "increase" } else { "decrease" }
+    graph.push(",scale=$sw:$sh:force_original_aspect_ratio=$fit:force_divisible_by=2")
+    if p.full { graph.push(":out_range=pc") }
+    if p.layout == "fill" {
+        graph.push(",crop=${p.width}:${p.height}")
+    } else {
+        graph.push(",pad=${p.width}:${p.height}:(ow-iw)/2:(oh-ih)/2:color=0x151824")
+    }
+    graph.push(",setsar=1,format=yuv420p,")
+    if p.hold > 0 { graph.push("tpad=start_mode=clone:start=${p.hold*step},") }
+    graph.push("tpad=stop_mode=clone:stop=$length,trim=end_frame=$length")
+    if p.frames >= 4 && (p.fade.as_bool() ?? p.fade.is_str()) {
+        let r = ramp(p.frames, p.count, p.lead, p.tail)
+        let mode = p.fade.as_str() ?? ""
+        if mode != "out" { graph.push(",fade=in:s=${r.lead*step}:n=${r.count*step}") }
+        if mode != "in" { graph.push(",fade=out:s=${length-(r.tail+r.count)*step}:n=${r.count*step}") }
+    }
+    graph
+}
+
+pub fn audio_range(offset: i64, frames: i64) -> str {
+    // Resample before trimming so a late stream includes the initial gap.
+    "aresample=48000:first_pts=0,atrim=start_sample=${1600*offset}:end_sample=${1600*(offset+frames)}"
+}
+
+test "a one frame clip can hold a later source frame" {
+    let graph = picture(Picture {
+        width: 1920, height: 1080, frames: 1, offset: 2, hold: 10, fps: 60,
+        seek: 0, full: false, layout: "inset", fade: .Bool { value: true },
+        count: 9, lead: 0, tail: 0
+    })
+    assert graph.contains("fps=30,trim=start_frame=12:end_frame=13")
+    assert graph.contains("scale=1728:972")
+    assert graph.ends_with("trim=end_frame=2")
+    assert audio_range(2, 1).ends_with("start_sample=3200:end_sample=4800")
+}
+
+test "fade margins leave room for the fade on both ends" {
+    assert opacity(12, 3.0, 3, 9, 5, 5) == 0.5
+    assert opacity(12, 3.0, 2, 9, 5, 5) == 1.0
+    assert opacity(3, 0.0, 3, 2, 0, 0) == 1.0
+}

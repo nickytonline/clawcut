@@ -1,25 +1,13 @@
+import { z } from "zod";
+import { blood } from "./blood.js";
 import { fps } from "./model";
 import type { Project, compile } from "./model";
 
-export type Caption = { start: number; end: number; text: string };
+const cuesSchema = z.array(z.strictObject({ start: z.int(), end: z.int(), text: z.string() }));
+export type Caption = z.infer<typeof cuesSchema>[number];
 
-// Match imported transcript timing in backend/captions.py. Phrases have
-// no end time, so hold until the next one or for at most six seconds.
 export function previewCaptions(markers: Project["markers"], duration: number): Array<Caption> {
-  const phrases = new Map<number, Array<string>>();
-  for (const { kind, at, text } of markers) {
-    if (kind === "phrase" && at < duration && text.trim()) {
-      const words = phrases.get(at) ?? [];
-      words.push(text.trim());
-      phrases.set(at, words);
-    }
-  }
-  const starts = [...phrases].sort(([a], [b]) => a - b);
-  return starts.map(([start, words], index) => ({
-    start,
-    end: Math.min(start + 6 * fps, starts[index + 1]?.[0] ?? duration),
-    text: words.join(" "),
-  }));
+  return cuesSchema.parse(blood({ op: "captions", markers, duration, fps }));
 }
 
 // HTMLTrackElement.ERROR

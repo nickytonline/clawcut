@@ -1,0 +1,135 @@
+namespace studio
+
+priv fn domain(name: str) -> str {
+    match name {
+        "list_skills" | "propose_skill" => "skills",
+        "get_transcript" => "phrases",
+        "seek_to_speech" => "locate",
+        "fetch_webpage" => "document",
+        "discover_web_assets" => "discover",
+        "import_web_asset" => "download",
+        "propose_composition" => "scene",
+        "propose_clip_edit" => "effect",
+        "web_search" => "search",
+        "allow_domain" => "grant",
+        _ => "",
+    }
+}
+
+priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
+    let op = domain(call.name)
+    let args = call.arguments.clone() ?? json("{}")
+    let input = json("{}")
+    if args is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != "revision" { put(mut input, keys[i], values[i]) } }
+    }
+    let job = json("{}")
+    put(mut job, "op", string(op))
+    put(mut job, "revision", string(s.version))
+    put(mut job, "input", input)
+    if op == "effect" || op == "scene" {
+        put(mut job, "limits", json("{\"fileMiB\":${s.file_mib},\"memoryMiB\":${s.memory_mib}}"))
+        put(mut job, "project", json(std.json.encode(snapshot_document(s, doc))))
+    }
+    job.encode()
+}
+
+priv fn service_start() -> Option<std.sys.PipeChild> needs { std.sys.Env, std.sys.Process } {
+    let script = std.sys.Env.var("CLAWCUT_SERVICES") ?? return .None
+    std.sys.Process.ignore_sigpipe()
+    let cmd = std.sys.command("node")
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    std.sys.arg(mut cmd, script)
+    .Some(std.sys.spawn_stdin(cmd) ?? return .None)
+}
+
+priv struct Sync {
+    version: str = ""
+    shared: bool = false
+    last: str = ""
+    theme: str = ""
+}
+
+priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut host: Option<std.sys.PipeChild>)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
+    if s.version_rev != s.rev {
+        let uid = std.Uuid.v4() ?? return
+        s.version = uid.text()
+        s.version_rev = s.rev
+    }
+    if previous.theme != s.theme && write("$dir/theme", s.theme) { previous.theme = s.theme.clone() }
+    let updated = s.version != previous.version || previous.shared != s.share_speech
+    if updated {
+        previous.version = s.version.clone()
+        previous.shared = s.share_speech
+        s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"unavailable\",\"shared\":${s.share_speech},\"local\":true,\"paused\":false,\"sources\":0,\"ready\":0}")
+    }
+    if move host is .Some(child) {
+        if updated {
+            let id = s.version.clone()
+            let project = std.json.encode(snapshot_document(s, doc))
+            let job = "{\"op\":\"sync\",\"revision\":\"${s.version}\",\"shared\":${s.share_speech},\"project\":$project}"
+            if !write("$dir/domain-$id", job) || !signal(mut child, id) { s.services = false }
+        }
+        if !s.signal_id.is_empty() {
+            if !signal(mut child, s.signal_id) {
+                s.services = false
+                let _ = write("$dir/done-${s.signal_id}", r#"{"error":"Service unavailable."}"#)
+            }
+            s.signal_id = ""
+        }
+        if move take("$dir/coverage") is .Some(raw) {
+            let status = json(raw)
+            if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == s.share_speech {
+                s.speech = move status
+            }
+        }
+        host = .Some(move child)
+    } else { host = .None }
+    let status = s.speech.clone()
+    put(mut status, "uri", string("clawcut://project/${s.scope}/transcript"))
+    let body = status.encode()
+    if body != previous.last && write("$dir/status", body) { previous.last = move body }
+}
+
+priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
+    if call.name == "get_transcript" || call.name == "seek_to_speech" {
+        if !s.share_speech {
+            return result("To find spoken words, choose Project Settings → Transcript access → Allow. This shares speech from this project, including unused takes, with all local MCP clients.", true)
+        }
+        if value(s.speech, "revision") != s.version { return result("Transcript is not ready.", true) }
+    }
+    if !s.services { return result("Project services unavailable. Build the local model files and restart.", true) }
+    if call.name == "allow_domain" && !s.direct {
+        let rule = if prop(raw, "includeSubdomains").as_bool() ?? false { " and its subdomains" } else { "" }
+        return review_command(mut s, call, ["Allow read-only HTTPS access to ${value(raw, "host")}$rule in OpenShell"])
+    }
+    queue_job(mut s, call)
+}
+
+priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply {
+    let raw = call.arguments.clone() ?? json("{}")
+    if !prop(data, "error").is_null() { return result(value(data, "error"), true) }
+    if domain(call.name) == "skills" { return skills(mut s, call, data) }
+    if call.name == "seek_to_speech" && prop(data, "frame").is_number() {
+        let frame = prop(data, "frame").as_i64() ?? -1
+        let args = json("{\"action\":\"seek\",\"frame\":$frame,\"revision\":\"${s.version}\"}")
+        let reply = perform(mut s, Call { name: "request_action", arguments: .Some(move args) })
+        if reply.error { return reply }
+        let info = json(reply.text)
+        put(mut info, "frame", std.json.Value.from_i64(frame))
+        put(mut info, "approximate", prop(data, "approximate"))
+        return result(info.encode())
+    }
+    if call.name == "import_web_asset" {
+        let args = json("{}")
+        put(mut args, "revision", prop(raw, "revision"))
+        put(mut args, "name", prop(data, "name"))
+        put(mut args, "data", prop(data, "data"))
+        let name = if prop(data, "extension").is_null() { "import_image" } else { "import_media" }
+        if !conforms(args, json(specification(name))) { return result("Unsupported web asset.", true) }
+        return prepare_job(mut s, Call { name: name.clone(), arguments: .Some(args.clone()) }, args)
+    }
+    result(data.encode())
+}

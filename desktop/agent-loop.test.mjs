@@ -16,7 +16,8 @@ import { startTranscription } from "./transcription.mjs";
 import { readSpeech } from "./transcript-view.mjs";
 import { limitError, renderLimitReply } from "./media-sandbox.mjs";
 import { runEditorAgent } from "./agent-loop.mjs";
-import { assembleSequence, previewSequence, installComposition } from "./composition.mjs";
+import { assembleSequence } from "../out/sequence.js";
+import { previewSequence, installComposition } from "./composition.mjs";
 import { visualTarget } from "./visual-edit.mjs";
 import { agentCall, sequenceInstruction, speechTrimInstruction } from "./agent-tools.mjs";
 import { modelRequest } from "./openclaw.mjs";
@@ -329,6 +330,26 @@ it("builds a source-backed sequence with separate music, requiring discovery fir
   expect(() =>
     assembleSequence(p, { shots: [{ assetId: "a0", frames: 60, offset: 350 }] }, true),
   ).toThrow();
+});
+it("uses the same shot boundaries for the Agent preview, voice track and story beats", async () => {
+  const project = sample();
+  const input = {
+    shots: [
+      { card: "Title", frames: 30 },
+      { assetId: "a1", frames: 100, beat: "Tour" },
+    ],
+    voiceId: "a4",
+  };
+  const render = vi.fn(() => Buffer.alloc(5));
+  const pending = await previewSequence(project, "test", input, render);
+  expect(compositionPreview.parse(pending.preview)).toMatchObject({
+    voiceId: "a4",
+    scenes: [{ frames: 30 }, { frames: 100, beat: "Tour" }],
+  });
+  const cut = await installComposition(pending, project, true);
+  expect(compile(cut)).toEqual(render.mock.calls[0][0]);
+  expect(cut.clips.at(-1)).toMatchObject({ track: "voice", start: 0, frames: 130 });
+  expect(cut.markers).toMatchObject([{ at: 30, text: "Tour" }]);
 });
 it("previews a title and two ranges of one listed source with independent audio", async () => {
   const p = sample();

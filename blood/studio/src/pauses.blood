@@ -1,0 +1,845 @@
+namespace studio
+
+@derive(std.Json)
+pub struct Pause {
+    clipId: str
+    start: i64
+    end: i64
+    @std.Json(omit_empty)
+    edge: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Choice { Undecided, Cut, Keep, Shorten }
+
+@derive(Copy, Eq)
+pub enum Comparison { Proposed, Original, Removed }
+
+@derive(Copy, Eq)
+pub enum PausePhase { Reviewing, ConfirmingExit }
+
+pub enum PauseAction {
+    Choose { index: u64, choice: Choice }
+    All { include: bool }
+    Fit
+    Restore
+    Play { index: u64, mode: Comparison }
+    Stop
+    Close
+    Resume
+    Leave
+}
+
+@derive(std.Json)
+pub struct CutStatus {
+    batchId: str
+    clipId: str
+    count: u64
+    current: u64
+    included: u64
+    removedFrames: i64
+    withinLimit: bool
+}
+
+pub struct Batch {
+    status: CutStatus
+    scan_id: str
+    ranges: Vec<Pause>
+    skipped: u64
+    choices: Vec<Choice>
+    previous: Option<Vec<Choice>> = .None
+    phase: PausePhase = .Reviewing
+}
+
+@derive(Copy)
+priv struct Part { from: i64, frames: i64 }
+
+@derive(std.Json)
+priv struct ScanRequest { asset: str, offset: i64, frames: i64, includeEdges: bool }
+
+priv struct ScanVideo { clipId: str, start: i64, frames: i64 }
+
+priv struct ScanPlan {
+    error: str
+    ids: Vec<str>
+    videos: Vec<ScanVideo>
+    requests: Vec<ScanRequest>
+    reason: str
+}
+
+priv fn current_batch(s: Editor) -> Option<CutStatus> {
+    let .Pending { batch, .. } = s.review else { return .None }
+    let .Some(b) = batch else { return .None }
+    if b.phase != .Reviewing { return .None }
+    .Some(b.status.clone())
+}
+
+priv fn find_pauses(mut s: Editor, agent_scan: Option<AgentScan>) {
+    if !(s.work is .Idle) || !(s.review is .Idle) || s.storage != .Idle || !(s.popup is .Closed) { return }
+    let args = json("{}")
+    put(mut args, "revision", string(s.version))
+    if agent_scan is .Some(scan) {
+        put(mut args, "agent", .Bool { value: true })
+        put(mut args, "clipIds", json(std.json.encode(scan.clipIds)))
+        put(mut args, "includeEdges", .Bool { value: scan.includeEdges })
+    }
+    let call = Call { name: "review_cuts", arguments: .Some(args.clone()) }
+    let reply = prepare_job(mut s, call, args)
+    if reply.error {
+        s.status = reply.text.clone()
+        if agent_scan.is_some() { s.messages.push(reply.text.clone()) }
+    }
+}
+
+// Resolve explicit targets, the current selection or the whole timeline. The
+// playhead is a position, not an implicit selection.
+priv fn scan_plan(s: Editor, raw: std.json.Value) -> ScanPlan {
+    let include_edges = prop(raw, "includeEdges").as_bool() ?? false
+    let timeline = clawcut.compile(s.project.cut.clips, s.project.assets)
+    let selection = s.selection.clone()
+    if prop(raw, "clipId").as_str() is .Some(id) { selection = [id.clone()] }
+    if prop(raw, "agent").as_bool() ?? false {
+        selection = std.json.decode<Vec<str>>(prop(raw, "clipIds").encode()) ?? []
+    }
+    let linked = Map.new<str, u64>()
+    let targets = Set.new<str>()
+    for i in 0..timeline.clips.len() {
+        let c = timeline.clips[i].clip
+        if c.linkedTo is .Some(parent) { linked.insert(parent.clone(), i) }
+        if selection.contains(c.id) {
+            targets.insert((c.linkedTo ?? c.id).clone())
+        }
+    }
+    let plan = ScanPlan { error: "", ids: [], videos: [], requests: [], reason: "" }
+    for i in 0..timeline.clips.len() {
+        let v = timeline.clips[i]
+        let id = v.clip.id
+        if (v.kind ?? "") != "video" || !selection.is_empty() && !targets.contains(id) { continue }
+        plan.ids.push(id.clone())
+        let source = timeline.clips[linked.get(id) ?? i]
+        if v.clip.fade.as_bool() ?? true {
+            plan.reason = "Turn off the video fade before reviewing pauses. Splitting would repeat it at every cut."
+        } else if !(source.audio ?? false) {
+            plan.reason = "Choose a video with audible embedded or linked audio."
+        } else {
+            plan.videos.push(ScanVideo { clipId: id.clone(), start: v.clip.start, frames: v.clip.frames })
+            plan.requests.push(ScanRequest { asset: (source.clip.asset ?? "").clone(), offset: source.clip.offset,
+                frames: source.clip.frames, includeEdges: include_edges })
+        }
+    }
+    if plan.ids.is_empty() || (prop(raw, "agent").as_bool() ?? false) && plan.ids.len() != selection.len() {
+        plan.error = "Select a video clip or clear the selection to scan the timeline."
+    } else if plan.requests.is_empty() {
+        plan.error = if plan.ids.len() == 1 { plan.reason.clone() }
+            else { "No videos with usable sound and no fade were available to scan." }
+    }
+    plan
+}
+
+priv fn pause_draft(s: Editor, ranges: Vec<Pause>, batch_id: str) -> Option<clawcut.Cut> {
+    let timeline = clawcut.compile(s.project.cut.clips, s.project.assets)
+    let cut = s.project.cut.clone()
+    cut.clips.clear()
+    let slots = Map.new<str, u64>()
+    for i in 0..ranges.len() {
+        if !slots.contains(ranges[i].clipId) { slots.insert(ranges[i].clipId.clone(), i) }
+    }
+    for c in s.project.cut.clips {
+        let target = c.linkedTo ?? c.id.clone()
+        let .Some(slot) = slots.lookup(target) else { cut.clips.push(c.clone()); continue }
+        let index = clawcut.clip_index(s.project.cut.clips, target)
+        if index >= timeline.clips.len() { return .None }
+        let video = timeline.clips[index]
+        if (video.kind ?? "") != "video" || (video.clip.fade.as_bool() ?? true) { return .None }
+        let parts = Vec.new<Part>()
+        let from = 0i64
+        for j in slot..ranges.len() {
+            let range = ranges[j]
+            if range.clipId != target { break }
+            let start = range.start - video.clip.start
+            let end = range.end - video.clip.start
+            let edge_start = (range.edge ?? "") == "start"
+            let edge_end = (range.edge ?? "") == "end"
+            if start < from || start == from && start != 0 || end <= start || end > video.clip.frames ||
+                (start == 0) != edge_start || (end == video.clip.frames) != edge_end {
+                return .None
+            }
+            if start > from { parts.push(Part { from, frames: start-from }) }
+            from = end
+        }
+        if from < video.clip.frames { parts.push(Part { from, frames: video.clip.frames-from }) }
+        if parts.is_empty() { return .None }
+        for i in 0..parts.len() {
+            let part = parts[i]
+            let piece = c.clone()
+            let generated = "$batch_id-$slot-$i"
+            if i > 0 {
+                if c.linkedTo.is_some() {
+                    piece.id = "$generated-a"
+                    piece.linkedTo = .Some(generated.clone())
+                } else {
+                    piece.id = generated.clone()
+                }
+            }
+            piece.frames = part.frames
+            piece.offset = c.offset + part.from
+            let hold = clawcut.shift_hold((c.openingHold ?? 0).to_i32(), part.from.to_i32())
+            piece.openingHold = if hold > 0 { .Some(hold.to_i64()) } else { .None }
+            cut.clips.push(move piece)
+        }
+    }
+    if cut.clips.len() > 500 || !clawcut.validate(cut, s.project.assets).is_empty() { return .None }
+    .Some(move cut)
+}
+
+priv fn scanned(mut s: Editor, raw: std.json.Value, response: std.json.Value, id: str) -> Reply {
+    let media_error = "Media operation failed. Check the file, format and destination."
+    if !shape(response, ["results"], []) { return result(media_error, true) }
+    let plan = scan_plan(s, raw)
+    if !(s.review is .Idle) || (prop(raw, "rev").as_i64() ?? s.rev) != s.rev ||
+        value(raw, "revision") != s.version ||
+        !prop(raw, "targets").is_null() && prop(raw, "targets").encode() != std.json.encode(plan.ids) {
+        return result("The timeline or review changed. Read the editor state again.", true)
+    }
+    if !plan.error.is_empty() { return result(plan.error, true) }
+    let .List { items } = prop(response, "results") else { return result(media_error, true) }
+    if items.len() != plan.requests.len() { return result(media_error, true) }
+    let video_count = plan.ids.len()
+    let skipped = video_count-plan.videos.len()
+    let reason = plan.reason.clone()
+    let ranges = Vec.new<Pause>()
+    let include_edges = prop(raw, "includeEdges").as_bool() ?? false
+    for i in 0..plan.videos.len() {
+        let video = plan.videos[i]
+        let item = items[i]
+        if shape(item, ["reason"], []) {
+            let message = match value(item, "reason") {
+                "no-audio" => "No audio stream was found.",
+                "silent" => "The whole clip is quiet. There are no clear pauses between sounds.",
+                "incomplete" => "The audio does not cover the selected video.",
+                _ => "",
+            }
+            if message.is_empty() { return result(media_error, true) }
+            reason = message.clone()
+            skipped += 1
+            continue
+        }
+        if !shape(item, ["ranges"], []) { return result(media_error, true) }
+        let .List { items: spans } = prop(item, "ranges") else { return result(media_error, true) }
+        if ranges.len()+spans.len() > 43200 { return result("Too many pauses to review at once. Select fewer videos.", true) }
+        let previous = -1i64
+        for j in 0..spans.len() {
+            let span = spans[j]
+            if !shape(span, ["start", "end"], []) { return result(media_error, true) }
+            let start = prop(span, "start").as_i64() ?? return result(media_error, true)
+            let end = prop(span, "end").as_i64() ?? return result(media_error, true)
+            let edge: Option<str> = if start == 0 { .Some("start") } else if end == video.frames { .Some("end") } else { .None }
+            let minimum = if edge.is_some() { 6i64 } else { 9i64 }
+            if start <= previous || end <= start || end > video.frames || end-start < minimum ||
+                (edge.is_some() && !include_edges) || end-start == video.frames {
+                return result("Invalid pause boundaries.", true)
+            }
+            ranges.push(Pause { clipId: video.clipId.clone(), start: video.start+start, end: video.start+end, edge })
+            previous = end
+        }
+    }
+    if skipped == video_count {
+        let message = if video_count == 1 { reason.clone() }
+            else { "No videos with usable sound and no fade were available to scan." }
+        return result(message, true)
+    }
+    let count = ranges.len()
+    if count == 0 { return result(r#"{"status":"no_pauses","count":0}"#) }
+    let batch = pause_batch(s, ranges, id, skipped, Vec.filled<Choice>(count, .Undecided), false)
+    if (prop(raw, "prepare").as_bool() ?? false) && batch.status.withinLimit {
+        // The stdio connection holds the worker response privately until the
+        // person answers. Cancelling or expiring a form leaves the editor idle.
+        let info = batch_summary(s, batch)
+        put(mut info, "results", prop(response, "results"))
+        put(mut info, "targets", json(std.json.encode(plan.ids)))
+        return result(info.encode())
+    }
+    install_batch(mut s, batch)
+}
+
+priv fn independent(s: Editor) -> bool {
+    for c in s.project.cut.clips { if c.track != "video" && c.linkedTo.is_none() { return true } }
+    false
+}
+
+priv fn adjusted(range: Pause, choice: Choice) -> Pause {
+    let span = range.clone()
+    if choice == .Shorten {
+        if (span.edge ?? "") != "start" { span.start += 3 }
+        if (span.edge ?? "") != "end" { span.end -= 3 }
+    }
+    move span
+}
+
+priv fn pause_batch(s: Editor, ranges: Vec<Pause>, id: str, skipped: u64, choices: Vec<Choice>, fit: bool) -> Batch {
+    let linked = Set.new<str>()
+    for c in s.project.cut.clips {
+        if c.linkedTo is .Some(parent) { linked.insert(parent.clone()) }
+    }
+    let order = Vec.new<u64>()
+    let next = choices.clone()
+    for i in 0..ranges.len() { if choices[i] != .Keep { order.push(i) } }
+    if fit {
+        order.sort_by_key { i =>
+            let span = adjusted(ranges[i], choices[i])
+            span.start-span.end
+        }
+    }
+    let included = 0u64
+    let total = s.project.cut.clips.len()
+    let removed = 0i64
+    for i in order {
+        let span = adjusted(ranges[i], choices[i])
+        let cost = if span.edge.is_some() { 0u64 } else if linked.contains(span.clipId) { 2u64 } else { 1u64 }
+        if fit && total+cost > 500 { next[i] = .Keep; continue }
+        if fit && next[i] == .Undecided { next[i] = .Cut }
+        included += 1
+        total += cost
+        removed += span.end-span.start
+    }
+    let count = ranges.len()
+    let status = CutStatus { batchId: id.clone(), clipId: ranges[0].clipId.clone(), count, current: 1,
+        included, removedFrames: removed, withinLimit: total <= 500 }
+    Batch { status: move status, scan_id: id.clone(), ranges: ranges.clone(), skipped, choices: move next }
+}
+
+priv fn batch_summary(s: Editor, b: Batch) -> std.json.Value {
+    let t = b.status
+    json("{\"status\":\"pending_review\",\"count\":${t.included},\"removedFrames\":${t.removedFrames},\"batchId\":\"${t.batchId}\",\"withinLimit\":${t.withinLimit},\"skipped\":${b.skipped},\"independent\":${independent(s)}}")
+}
+
+priv fn install_batch(mut s: Editor, batch: Batch) -> Reply {
+    let cut = if batch.status.withinLimit {
+        let chosen = Vec.new<Pause>()
+        for i in 0..batch.ranges.len() {
+            if batch.choices[i] != .Keep { chosen.push(adjusted(batch.ranges[i], batch.choices[i])) }
+        }
+        pause_draft(s, chosen, batch.scan_id) ?? return result("These cuts no longer fit the recording.", true)
+    } else { s.project.cut.clone() }
+    let reply = result(batch_summary(s, batch).encode())
+    s.playback = .Paused
+    s.audition = .Idle
+    s.activity = "Reviewing ${batch.status.count} suggested cuts"
+    s.review = .Pending { origin: "pause", revision: s.rev, cut: move cut, steps: [],
+        command: .None, batch: .Some(batch.clone()) }
+    reply
+}
+
+// Selection changes rebuild the detached draft and invalidate every outstanding
+// approval. Closing suspends review controls until the person resumes or leaves.
+priv fn pause_action(mut s: Editor, event: PauseAction) {
+    let .Pending { batch, revision, .. } = s.review else { return }
+    let .Some(b) = batch else { return }
+    if revision != s.rev { decide(mut s, false); return }
+    if b.phase == .ConfirmingExit {
+        if event is .Leave { decide(mut s, false); return }
+        if !(event is .Resume) { return }
+    }
+    let choices = b.choices.clone()
+    let previous = b.previous.clone()
+    let phase = PausePhase.Reviewing
+    let current = b.status.current
+    match event {
+        .Choose { index, choice } => {
+            if index >= choices.len() || choice == .Undecided { return }
+            choices[index] = choice
+            current = index+1
+        },
+        .All { include } => {
+            if previous.is_none() { previous = .Some(choices.clone()) }
+            choices = Vec.filled<Choice>(choices.len(), if include { .Cut } else { .Keep })
+        },
+        .Fit => {
+            if b.status.withinLimit { return }
+            previous = .Some(choices.clone())
+        },
+        .Restore => {
+            choices = previous.clone() ?? return
+            previous = .None
+        },
+        .Play { index, mode } => { play_pause(mut s, index, mode); return },
+        .Stop => { s.audition = .Idle; s.playback = .Paused; return },
+        .Close => phase = .ConfirmingExit,
+        .Resume => { if b.phase != .ConfirmingExit { return } },
+        .Leave => return,
+    }
+    let next = pause_batch(s, b.ranges, b.scan_id, b.skipped, choices, event is .Fit)
+    next.previous = move previous
+    next.phase = phase
+    next.status.current = current
+    next.status.clipId = b.ranges[current-1].clipId.clone()
+    s.sequence += 1
+    next.status.batchId = std.Uuid.v7_from(s.sequence, 0, 0).text()
+    let reply = install_batch(mut s, next)
+    if reply.error { s.status = reply.text.clone() }
+}
+
+// Only the stdio connection can submit a prepared form. Revalidate the
+// original worker results against the live targets before opening or applying.
+priv fn prepared_pauses(mut s: Editor, raw: std.json.Value) -> Reply {
+    let id = value(raw, "batchId")
+    let response = json("{}")
+    put(mut response, "results", prop(raw, "results"))
+    let reply = scanned(mut s, raw, response, id)
+    if reply.error { return reply }
+    let action = if prop(raw, "apply").as_bool() ?? false { "applied" } else { "pending_review" }
+    let .Some(t) = current_batch(s) else { return reply }
+    if action == "applied" {
+        if !t.withinLimit { return result(r#"{"status":"pending_review"}"#) }
+        decide(mut s, true)
+    }
+    result("{\"status\":\"$action\",\"count\":${t.included},\"removedFrames\":${t.removedFrames}}")
+}
+
+priv fn control(mut s: Editor, name: str, raw: std.json.Value) -> Reply {
+    let changed = result(r#"{"status":"review_changed"}"#)
+    let .Pending { batch, revision, .. } = s.review else { return changed }
+    let .Some(b) = batch else { return changed }
+    let status = b.status.clone()
+    if b.phase != .Reviewing || revision != s.rev || status.batchId != value(raw, "batchId") { return changed }
+    if name == "accept_pauses" {
+        if !status.withinLimit || status.included == 0 { return changed }
+        decide(mut s, true)
+        return result("{\"status\":\"applied\",\"count\":${status.included},\"removedFrames\":${status.removedFrames}}")
+    }
+    let action = value(raw, "action")
+    if action == "apply" {
+        if !prop(raw, "cut").is_null() || !prop(raw, "mode").is_null() { return result("Invalid apply arguments.", true) }
+        return result(batch_summary(s, b).encode())
+    }
+    let n = prop(raw, "cut").as_u64() ?? 0
+    if n < 1 || action != "play" && !prop(raw, "mode").is_null() { return result("Choose an available cut.", true) }
+    if n > status.count { return changed }
+    let choice = b.choices[n-1]
+    let included = choice != .Keep
+    let span = adjusted(b.ranges[n-1], choice)
+    let start = span.start
+    let end = span.end
+    let play = action == "play"
+    if play {
+        let mode = match value(raw, "mode") {
+            "Original" => Comparison.Original, "Removed only" => Comparison.Removed, _ => Comparison.Proposed,
+        }
+        if mode == .Proposed && !status.withinLimit { return result("Fit the cuts to 500 clips before previewing the proposal.", true) }
+        play_pause(mut s, n-1, mode)
+    }
+    let state = if play { "playing" } else { "inspected" }
+    let decision = match choice { .Keep => "Keep", .Shorten => "Shorten", .Cut => "Cut", .Undecided => "undecided" }
+    result("{\"status\":\"$state\",\"cut\":$n,\"start\":$start,\"end\":$end,\"decision\":\"$decision\",\"included\":$included}")
+}
+
+@derive(Copy)
+pub enum Audition { Idle, Playing { mode: Comparison, serial: u64, frame: i64, stop: i64 } }
+
+// Use the actual draft for picture and audio. Auditions have their own clock
+// and cache keys so the editor playhead and original frames stay untouched.
+priv fn play_pause(mut s: Editor, index: u64, mode: Comparison) {
+    let .Pending { batch, origin, revision, cut, .. } = s.review else { return }
+    let .Some(b) = batch else { return }
+    if index >= b.ranges.len() || mode == .Proposed && !b.status.withinLimit { return }
+    let span = adjusted(b.ranges[index], b.choices[index])
+    let join = span.start
+    if mode == .Proposed {
+        for i in 0..index {
+            if b.choices[i] == .Keep { continue }
+            let earlier = adjusted(b.ranges[i], b.choices[i])
+            join -= earlier.end-earlier.start
+        }
+    }
+    let removed = mode == .Proposed && b.choices[index] != .Keep
+    let context = if mode == .Removed { 0i64 } else { 60i64 }
+    let frame = std.num.max(0, join-context)
+    let end = if removed { join } else { join+span.end-span.start }
+    let total = if mode == .Proposed { clawcut.plan(cut.clips, s.project.assets).duration } else { duration(s) }
+    let stop = std.num.min(end+context, total)
+    let next = b.clone()
+    next.status.current = index+1
+    next.status.clipId = span.clipId.clone()
+    s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
+    s.sequence += 1
+    s.audition = .Playing { mode, serial: s.sequence, frame, stop }
+    s.playback = .Playing
+    s.activity = "Reviewing pause ${index+1}"
+}
+
+priv fn preview_frame(s: Editor) -> i64 {
+    if s.audition is .Playing { frame, .. } { return frame }
+    s.frame
+}
+
+priv fn preview_revision(s: Editor) -> i64 {
+    if s.audition is .Playing { mode: .Proposed, serial, .. } { return 1000000000000+serial.to_i64() }
+    s.rev
+}
+
+priv fn preview_cut(s: Editor) -> clawcut.Cut {
+    if s.audition is .Playing { mode: .Proposed, .. } {
+        if s.review is .Pending { cut, .. } { return cut.clone() }
+    }
+    s.project.cut.clone()
+}
+
+priv fn saved_time(frames: i64) -> str {
+    let minutes = frames/1800
+    let rest = frames%1800
+    let time = ""
+    if minutes > 0 { time = if minutes == 1 { "1 minute" } else { "$minutes minutes" } }
+    if rest > 0 || minutes == 0 {
+        if minutes > 0 { time.push(" ") }
+        let fraction = (rest%30*100+15)/30
+        time.push("${rest/30}")
+        if fraction > 0 { time.push(if fraction%10 == 0 { ".${fraction/10}" } else { ".${two(fraction)}" }) }
+        time.push(if rest == 30 { " second" } else { " seconds" })
+    }
+    time
+}
+
+priv fn cuts(mut client: Connection, id: str, params: std.json.Value, modern: bool, call: Call,
+    pending: Option<Prompt>, answer: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let raw = call.arguments ?? json("{}")
+    let version = value(raw, "revision")
+    if pending is .Some(prompt) {
+        let batch = json(prompt.target)
+        let content = prop(answer, "content")
+        let choice = value(content, "choice")
+        let accepted = value(answer, "action") == "accept" && shape(content, ["choice"], [])
+        let yes = choice == apply_label(batch)
+        if !accepted || !yes && choice != "Review in Clawcut" { return cancelled(id, modern) }
+        if call.name == "review_cuts" {
+            let args = raw.clone()
+            for key in ["batchId", "targets", "results"] { put(mut args, key, prop(batch, key)) }
+            put(mut args, "apply", .Bool { value: yes })
+            let prepared = Call { name: "prepared_pauses", arguments: .Some(move args) }
+            return content_result(id, forward(client.session, prepared), modern)
+        }
+        if !yes { return content_result(id, result(r#"{"status":"pending_review"}"#), modern) }
+        let accept = Call { name: "accept_pauses", arguments: .Some(raw.clone()) }
+        return content_result(id, forward(client.session, accept), modern)
+    }
+    let forms = supports(params, modern, client.elicitation)
+    let request = call.clone()
+    if forms && call.name == "review_cuts" {
+        let args = raw.clone()
+        put(mut args, "prepare", .Bool { value: true })
+        request.arguments = .Some(move args)
+    }
+    let reply = forward(client.session, request)
+    let batch = json(reply.text)
+    if reply.error || value(batch, "status") != "pending_review" { return content_result(id, reply, modern) }
+    if !forms || !(prop(batch, "withinLimit").as_bool() ?? false) || (prop(batch, "count").as_u64() ?? 0) == 0 {
+        return content_result(id, result(r#"{"status":"pending_review"}"#), modern)
+    }
+    let frames = prop(batch, "removedFrames").as_i64() ?? 0
+    let label = apply_label(batch)
+    let skipped = prop(batch, "skipped").as_u64() ?? 0
+    let message = "$label to remove ${saved_time(frames)}? You can undo the batch in one step."
+    if skipped > 0 { message.push(" Skipped $skipped with fades or unusable audio.") }
+    if prop(batch, "independent").as_bool() ?? false { message.push(" Independent audio stays in place and may go out of sync.") }
+    let form = json("{\"mode\":\"form\",\"message\":${std.json.encode(message)},\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"choice\":{\"type\":\"string\",\"enum\":[\"Review in Clawcut\",\"$label\"],\"default\":\"Review in Clawcut\"}},\"required\":[\"choice\"]}}")
+    offer(mut client, id, params, "cuts", form, version, batch.encode(), modern)
+}
+
+priv fn apply_label(batch: std.json.Value) -> str {
+    let count = prop(batch, "count").as_u64() ?? 0
+    if count == 1 { "Apply 1 cut" } else { "Apply $count cuts" }
+}
+
+priv struct Boundary { at: i64, label: str }
+
+priv fn boundaries(s: Editor) -> Vec<Boundary> {
+    let picture = Vec.new<clawcut.View>()
+    let plan = clawcut.compile(s.project.cut.clips, s.project.assets)
+    for item in plan.clips { if item.clip.track == "video" { picture.push(item.clone()) } }
+    let sources = clawcut.source_index(s.project.assets)
+    let out = Vec.new<Boundary>()
+    for i in 0..(picture.len()+1) {
+        let at = if i < picture.len() { picture[i].clip.start } else { plan.duration }
+        let incoming = i < picture.len() && (picture[i].kind ?? "") == "video" && picture[i].clip.offset > 0
+        let outgoing = false
+        let title = if incoming { "Trimmed start" } else { "Trimmed end" }
+        if i > 0 {
+            let left = picture[i-1]
+            let end = left.clip.frames+left.clip.offset
+            let key = left.clip.asset ?? ""
+            if sources.lookup(key) is .Some(idx) {
+                outgoing = (left.kind ?? "") == "video" && end < s.project.assets[idx].frames
+            }
+            if incoming && outgoing { title = "Join" }
+            if i < picture.len() && (picture[i].clip.asset ?? "") == key {
+                let gap = picture[i].clip.offset-end
+                if gap == 0 { title = "Split" } else if gap > 0 { title = "Source gap • $gap frames" }
+            }
+        }
+        if incoming || outgoing { out.push(Boundary { at, label: title.clone() }) }
+    }
+    move out
+}
+
+test "review preserves linked audio and rejects stale batch ids" {
+    let .Some(s) = example() else { assert false; return }
+    let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}"#)?
+    s.project.assets.push(move audio)
+    link_audio(mut s, 0, 1)
+    assert boundaries(s).is_empty()
+    let target = json(r#"{"clipId":"clip"}"#)
+    let ranges = json(r#"{"results":[{"ranges":[{"start":25,"end":45},{"start":80,"end":99}]}]}"#)
+    assert !scanned(mut s, target, ranges, "a1").error
+    assert control(mut s, "accept_pauses", json(r#"{"batchId":"old"}"#)).text.contains("review_changed")
+    assert duration(s) == 120 && s.project.cut.clips.len() == 2
+    assert !control(mut s, "accept_pauses", json(r#"{"batchId":"a1"}"#)).error
+    assert duration(s) == 81 && s.project.cut.clips.len() == 6 && boundaries(s).len() == 2
+    assert (s.project.cut.clips[5].linkedTo ?? "") == s.project.cut.clips[2].id
+    act(mut s, .Undo)
+    assert duration(s) == 120 && s.project.cut.clips.len() == 2
+}
+
+test "seeking does not select a clip and scans follow explicit, selection or timeline scope" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Seek { frame: 60 })
+    assert s.frame == 60 && s.selection.is_empty()
+    assert state(s).contains(r#""reviewScope":{"kind":"timeline"}"#)
+    let scope = scan_plan(s, json(r#"{"includeEdges":true}"#))
+    assert scope.error.is_empty() && scope.videos.len() == 1 && scope.requests.len() == 1
+    assert scope.requests[0].includeEdges
+    act(mut s, .Select { index: 0 })
+    assert state(s).contains(r#""reviewScope":{"kind":"selection","clipIds":["clip"]}"#)
+    let selected = scan_plan(s, json(r#"{}"#))
+    assert selected.error.is_empty() && selected.videos.len() == 1
+    let missing = scan_plan(s, json(r#"{"clipId":"missing"}"#))
+    assert missing.error.starts_with("Select a video clip")
+}
+
+test "multi-clip scans use timeline frames, honor edges and apply in one undo step" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true},{"id":"second","kind":"video","frames":90,"audio":true}],"clips":[{"id":"title","card":"Title","frames":30,"fade":false},{"id":"clip","asset":"source","frames":120,"fade":false},{"id":"next","asset":"second","frames":90,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let raw = json(r#"{"includeEdges":true}"#)
+    let plan = scan_plan(s, raw)
+    assert plan.error.is_empty() && plan.videos.len() == 2 && plan.requests.len() == 2
+    let response = json(r#"{"results":[{"ranges":[{"start":0,"end":12},{"start":60,"end":70}]},{"ranges":[{"start":82,"end":90}]}]}"#)
+    let reply = scanned(mut s, raw, response, "batch")
+    assert !reply.error && reply.text.contains("\"count\":3") && reply.text.contains("\"removedFrames\":30")
+    let .Some(batch) = current_batch(s) else { assert false; return }
+    assert batch.clipId == "clip" && batch.count == 3 && batch.removedFrames == 30
+    let second = control(mut s, "control_cut_review", json(r#"{"batchId":"batch","action":"inspect","cut":2}"#))
+    assert !second.error && second.text.contains("\"start\":90,\"end\":100")
+    assert value(prop(json(state(s)), "cutReview"), "clipId") == "clip"
+    let third = control(mut s, "control_cut_review", json(r#"{"batchId":"batch","action":"inspect","cut":3}"#))
+    assert !third.error && third.text.contains("\"start\":232,\"end\":240")
+    assert value(prop(json(state(s)), "cutReview"), "clipId") == "clip"
+    assert !control(mut s, "control_cut_review", json(r#"{"batchId":"batch","action":"play","cut":3}"#)).error
+    assert value(prop(json(state(s)), "cutReview"), "clipId") == "next"
+    assert duration(s) == 240 && s.past.is_empty()
+    assert !control(mut s, "accept_pauses", json(r#"{"batchId":"batch"}"#)).error
+    assert duration(s) == 210 && s.project.cut.clips.len() == 4 && s.past.len() == 1
+    assert s.project.cut.clips[1].id == "clip" && s.project.cut.clips[1].offset == 12 && s.project.cut.clips[1].frames == 48
+    assert s.project.cut.clips[2].offset == 70 && s.project.cut.clips[2].frames == 50
+    assert s.project.cut.clips[3].id == "next" && s.project.cut.clips[3].frames == 82
+    act(mut s, .Undo)
+    assert duration(s) == 240 && s.project.cut.clips.len() == 3
+}
+
+test "linked audio follows absolute timeline cuts and edge trims" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true},{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}],"clips":[{"id":"title","card":"Title","frames":30,"fade":false},{"id":"clip","asset":"source","frames":120,"fade":false,"muted":true},{"id":"linked","asset":"a","track":"clipAudio","linkedTo":"clip","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let raw = json(r#"{"includeEdges":true}"#)
+    act(mut s, .Select { index: 2 })
+    let plan = scan_plan(s, raw)
+    assert plan.ids.len() == 1 && plan.ids[0] == "clip" && plan.requests[0].asset == "a"
+    let response = json(r#"{"results":[{"ranges":[{"start":0,"end":6},{"start":20,"end":50},{"start":110,"end":120}]}]}"#)
+    assert !scanned(mut s, raw, response, "linked").error
+    let .Some(status) = current_batch(s) else { assert false; return }
+    assert status.clipId == "clip" && status.count == 3
+    let inspected = control(mut s, "control_cut_review", json(r#"{"batchId":"linked","action":"inspect","cut":2}"#))
+    assert inspected.text.contains("\"start\":50,\"end\":80")
+    assert !control(mut s, "accept_pauses", json(r#"{"batchId":"linked"}"#)).error
+    assert duration(s) == 104 && s.project.cut.clips.len() == 5
+    let picture = s.project.cut.clips[1]
+    let sound = s.project.cut.clips[3]
+    assert picture.id == "clip" && sound.id == "linked" && picture.offset == 6 && picture.frames == 14
+    assert (sound.linkedTo ?? "") == picture.id && sound.offset == picture.offset && sound.frames == picture.frames
+    let tail = s.project.cut.clips[2]
+    let tail_sound = s.project.cut.clips[4]
+    assert tail.offset == 50 && tail.frames == 60 && tail.id != picture.id
+    assert (tail_sound.linkedTo ?? "") == tail.id && tail_sound.offset == tail.offset && tail_sound.frames == tail.frames
+    assert selected_index(s) == 3
+    act(mut s, .Undo)
+    assert duration(s) == 150 && s.project.cut.clips.len() == 3 && selected_index(s) == 2
+}
+
+test "reject malformed, unexpected and stale pause results without installing a partial review" {
+    let .Some(s) = example() else { assert false; return }
+    let raw = json("{}")
+    for text in [
+        r#"{"results":[]}"#, r#"{"results":[{"reason":"unknown"}]}"#,
+        r#"{"results":[{"reason":"silent","ranges":[]}]}"#,
+        r#"{"results":[{"ranges":[{"start":0,"end":10}]}]}"#,
+        r#"{"results":[{"ranges":[{"start":10,"end":18}]}]}"#,
+        r#"{"results":[{"ranges":[{"start":10,"end":20},{"start":20,"end":40}]}]}"#,
+        r#"{"results":[{"ranges":[{"start":10,"end":21,"extra":1}]}]}"#,
+        r#"{"results":[{"ranges":[{"start":110,"end":121}]}]}"#,
+    ] {
+        assert scanned(mut s, raw, json(text), "test").error
+    }
+    let edges = json(r#"{"includeEdges":true}"#)
+    assert scanned(mut s, edges, json(r#"{"results":[{"ranges":[{"start":0,"end":120}]}]}"#), "test").error
+    assert scanned(mut s, edges, json(r#"{"results":[{"ranges":[{"start":0,"end":5}]}]}"#), "test").error
+    assert scanned(mut s, raw, json(r#"{"results":[{"ranges":[]}]}"#), "test").text.contains("no_pauses")
+    let result = json(r#"{"results":[{"ranges":[{"start":20,"end":50}]}]}"#)
+    assert scanned(mut s, json(r#"{"targets":["other"]}"#), result, "test").error
+    assert scanned(mut s, json(r#"{"rev":2}"#), result, "test").error
+    assert s.review is .Idle && s.past.is_empty() && s.rev == 1
+}
+
+test "scan only eligible recordings and skip known media failures in timeline order" {
+    let .Some(s) = example() else { assert false; return }
+    for id in ["faded","muted","silent","last"] {
+        let c = s.project.cut.clips[0].clone()
+        c.id = id.clone()
+        c.muted = id == "muted"
+        c.fade = .Bool { value: id == "faded" }
+        s.project.cut.clips.push(move c)
+    }
+    let raw = json("{}")
+    assert scan_plan(s, json(r#"{"clipId":"faded"}"#)).error.contains("fade")
+    assert scan_plan(s, json(r#"{"clipId":"muted"}"#)).error.contains("audible")
+    let plan = scan_plan(s, raw)
+    assert plan.ids.len() == 5 && plan.requests.len() == 3
+    let bad = json(r#"{"results":[{"ranges":[{"start":10,"end":32}]},{"reason":"silent"},{"error":true}]}"#)
+    assert scanned(mut s, raw, bad, "batch").error && s.review is .Idle
+    let data = json(r#"{"results":[{"ranges":[]},{"reason":"silent"},{"ranges":[{"start":10,"end":32}]}]}"#)
+    let reply = scanned(mut s, raw, data, "batch")
+    assert !reply.error && reply.text.contains("\"skipped\":3")
+    let inspection = control(mut s, "control_cut_review", json(r#"{"batchId":"batch","action":"inspect","cut":1}"#))
+    assert inspection.text.contains("\"start\":490,\"end\":512")
+}
+
+test "oversized pause batches stay reviewable and can fit the longest cuts with free edge trims" {
+    let .Some(s) = example() else { assert false; return }
+    for i in 0..498 {
+        s.project.cut.clips.push(clawcut.Clip { id: "title-$i", card: .Some("Card"), frames: 1, fade: .Bool { value: false } })
+    }
+    let raw = json(r#"{"includeEdges":true,"prepare":true}"#)
+    let data = json(r#"{"results":[{"ranges":[{"start":0,"end":6},{"start":20,"end":31},{"start":50,"end":80}]}]}"#)
+    assert !scanned(mut s, raw, data, "batch").error
+    let .Some(all) = current_batch(s) else { assert false; return }
+    assert !all.withinLimit && all.included == 3
+    act(mut s, .Decide { approve: true })
+    assert s.review is .Pending { .. } && s.rev == 1
+    act(mut s, .PauseReview { event: .Fit })
+    let .Some(fit) = current_batch(s) else { assert false; return }
+    assert fit.withinLimit && fit.included == 2 && fit.removedFrames == 36
+    act(mut s, .PauseReview { event: .Restore })
+    act(mut s, .PauseReview { event: .Fit })
+    let old = json("{\"batchId\":\"${fit.batchId}\"}")
+    assert control(mut s, "accept_pauses", old).text.contains("review_changed")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips.len() == 500 && s.project.cut.clips[0].offset == 6
+    assert s.project.cut.clips[0].frames == 44 && s.project.cut.clips[1].offset == 80
+    act(mut s, .Undo)
+    assert s.project.cut.clips.len() == 499 && s.project.cut.clips[0].frames == 120
+}
+
+test "changing pause choices invalidates approval, restores exceptions and guards exit" {
+    let .Some(s) = example() else { assert false; return }
+    let raw = json(r#"{"includeEdges":true}"#)
+    let data = json(r#"{"results":[{"ranges":[{"start":0,"end":12},{"start":30,"end":60},{"start":110,"end":120}]}]}"#)
+    assert !scanned(mut s, raw, data, "batch").error
+    act(mut s, .PauseReview { event: .Choose { index: 0, choice: .Shorten } })
+    act(mut s, .PauseReview { event: .Choose { index: 1, choice: .Keep } })
+    act(mut s, .PauseReview { event: .Choose { index: 2, choice: .Shorten } })
+    let .Some(changed) = current_batch(s) else { assert false; return }
+    assert changed.included == 2 && changed.removedFrames == 16
+    let key = changed.batchId
+    let kept = control(mut s, "control_cut_review", json("{\"batchId\":\"$key\",\"action\":\"inspect\",\"cut\":2}"))
+    assert kept.text.contains(r#""decision":"Keep","included":false"#)
+    act(mut s, .PauseReview { event: .All { include: false } })
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 1 && s.review is .Pending { .. }
+    act(mut s, .PauseReview { event: .Restore })
+    assert control(mut s, "accept_pauses", json("{\"batchId\":\"$key\"}")).text.contains("review_changed")
+    act(mut s, .PauseReview { event: .Close })
+    assert current_batch(s).is_none()
+    act(mut s, .Decide { approve: true })
+    act(mut s, .PauseReview { event: .All { include: true } })
+    assert s.rev == 1 && s.past.is_empty()
+    act(mut s, .PauseReview { event: .Resume })
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips.len() == 1 && s.project.cut.clips[0].offset == 9 && duration(s) == 104
+    act(mut s, .Undo)
+    assert !scanned(mut s, raw, data, "retry").error
+    act(mut s, .PauseReview { event: .Close })
+    act(mut s, .PauseReview { event: .Leave })
+    assert s.review is .Idle && s.past.is_empty() && duration(s) == 120
+}
+
+test "pause preview uses adjacent edits and kept pauses without moving the original playhead" {
+    let .Some(s) = example() else { assert false; return }
+    let data = json(r#"{"results":[{"ranges":[{"start":15,"end":39},{"start":60,"end":80}]}]}"#)
+    assert !scanned(mut s, json("{}"), data, "batch").error
+    act(mut s, .PauseReview { event: .Play { index: 1, mode: .Proposed } })
+    let proposed = audio_cues(s)
+    assert preview_revision(s) != s.rev && preview_cut(s).clips.len() == 3
+    assert proposed.len() == 3 && proposed[1].delay == 15 && proposed[1].offset == 39
+    assert proposed[2].delay == 36 && proposed[2].offset == 80
+    act(mut s, .PauseReview { event: .Choose { index: 0, choice: .Keep } })
+    assert s.audition is .Idle && s.playback == .Paused
+    act(mut s, .PauseReview { event: .Play { index: 1, mode: .Proposed } })
+    assert audio_cues(s).len() == 2 && audio_cues(s)[1].delay == 60
+    act(mut s, .PauseReview { event: .Play { index: 1, mode: .Original } })
+    assert preview_revision(s) == s.rev && audio_cues(s).len() == 1 && audio_cues(s)[0].frames == 120
+    act(mut s, .PauseReview { event: .Play { index: 1, mode: .Removed } })
+    assert preview_frame(s) == 60 && audio_cues(s)[0].offset == 60 && audio_cues(s)[0].frames == 20
+    act(mut s, .PauseReview { event: .Stop })
+    assert preview_frame(s) == 0 && s.rev == 1 && duration(s) == 120 && s.past.is_empty()
+    assert saved_time(24) == "0.8 seconds" && saved_time(1830) == "1 minute 1 second"
+}
+
+test "the timeline, local Agent and MCP queue the same selection and keep it pending" {
+    let .Some(s) = example() else { assert false; return }
+    for id in ["middle","last"] {
+        let c = s.project.cut.clips[0].clone()
+        c.id = id.clone()
+        s.project.cut.clips.push(move c)
+    }
+    act(mut s, .Select { index: 2 })
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let event = ui.engine.HostEvent { kind, mods: 2u32, a: 230*16, b: 730*16, t_ns: 1_000_000 }
+            assert sh.route_event_with(event, mut scene, mut s, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        }
+    }
+    act(mut s, .Seek { frame: 135 })
+    assert state(s).contains(r#""reviewScope":{"kind":"selection","clipIds":["last","clip"]}"#)
+    assert scan_plan(s, json(r#"{"clipId":"middle"}"#)).videos[0].start == 120
+    s.direct = true
+    let data = json(r#"{"results":[{"ranges":[]},{"ranges":[{"start":25,"end":45}]}]}"#)
+    for source in ["timeline","agent","mcp"] {
+        if source == "timeline" { act(mut s, .FindPauses) }
+        else if source == "agent" {
+            s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+            received(mut s, 1, r#"{"answer":"Finding pauses locally.","edits":[],"pauseScan":{"clipIds":["clip","last"],"includeEdges":true}}"#)
+        } else { assert !submit_tool(mut s, "review_cuts", r#"{"revision":1}"#).error }
+        let .Queued { call } = s.work else { assert false; return }
+        let args = call.arguments.clone() ?? json("{}")
+        assert prop(args, "targets").encode() == r#"["clip","last"]"#
+        assert (prop(args, "includeEdges").as_bool() ?? false) == (source == "agent")
+        s.work = .Idle
+        assert !scanned(mut s, args, data, "batch").error
+        assert s.review is .Pending { .. } && s.rev == 1 && s.past.is_empty()
+        act(mut s, .Decide { approve: false })
+    }
+    act(mut s, .ClearSelection { frame: -1 })
+    assert scan_plan(s, json("{}")).videos.len() == 3
+}

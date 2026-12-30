@@ -4,7 +4,16 @@
 Cut screen recordings, line up a voiceover and export an MP4 on your computer. Edit by hand, ask OpenClaw
 in the editor, or connect your own agent over MCP.
 
-[Feature tour](FEATURES.md) · [Run the editor](#desktop-setup) · [Built-in agent](#openshell-setup) · [Connect via MCP](#connect-an-agent-via-mcp)
+[Try the Blood editor](FEATURES.md#try-the-blood-editor) · [Port handoff](docs/blood-handoff.md) · [Desktop setup](#desktop-setup) · [Built-in agent](#openshell-setup) · [Connect via MCP](#connect-an-agent-via-mcp)
+
+**Working on `feat/blood-port`?** Start with the [native Blood build and sample project](docs/desktop.md#blood-editor-preview). The preview runs the window and MCP server from the same executable. The walkthrough targets macOS arm64. Windows and Linux are also migration targets.
+
+```sh
+git clone --branch feat/blood-port https://github.com/nickytonline/clawcut.git
+cd clawcut
+```
+
+For production projects, use the packaged Electron editor. It remains the reference for the port. The screenshots, demo and desktop setup below show that editor.
 
 [![Clawcut showing the “Made in Clawcut” title card above a multitrack timeline, with project assets on the left and the Agent panel on the right](docs/images/clawcut-editor.webp)](FEATURES.md)
 
@@ -14,7 +23,7 @@ in the editor, or connect your own agent over MCP.
 
 ## Desktop setup
 
-Install [mise](https://mise.jdx.dev/) and FFmpeg. Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
+Install [mise](https://mise.jdx.dev/), FFmpeg, [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and [LLVM with WebAssembly support](docs/desktop.md#toolchain). Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
 
 | Platform | Prerequisites |
 | --- | --- |
@@ -22,12 +31,13 @@ Install [mise](https://mise.jdx.dev/) and FFmpeg. Use a normal desktop session a
 | Ubuntu 24.04 | Install mise and run `sudo apt install ffmpeg libgtk-3-0t64 libnss3 libasound2t64`. Check [AppArmor permissions](docs/desktop.md#ubuntu-sandbox) before launching. |
 | macOS | Run `brew install mise ffmpeg`. Install Xcode command line tools for signing local builds. |
 
-Clone the repository and review [mise.toml](mise.toml) before trusting it.
+From the checkout above, review [mise.toml](mise.toml) before trusting it.
 
 ```sh
-git clone https://github.com/nickytonline/clawcut.git
-cd clawcut
 mise trust
+cd blood
+blood pkg fetch
+cd ..
 ```
 
 If Windows blocks scripts, review [setup.ps1](setup.ps1) and follow the [PowerShell execution policy guidance](docs/troubleshooting.md#powershell-blocks-setup).
@@ -40,6 +50,8 @@ Timeline editing, preview, export and local MCP work without Docker, OpenShell o
 a clip, then Ctrl+Z or ⌘Z to undo. Choose **File → New Project** to start your own.
 
 ## OpenShell setup
+
+In the Blood preview, [enable the local Agent at launch](docs/desktop.md#ask-openclaw-from-the-native-panel). For Electron, follow these steps:
 
 To use the built-in **OpenClaw** agent, start Docker and [Ollama](https://ollama.com/).
 If you skipped agent setup, quit the editor and run these commands from the checkout.
@@ -58,6 +70,8 @@ See [OpenShell setup and model options](docs/openclaw.md#openshell-setup) for de
 
 ## Connect an agent via MCP
 
+For Blood, [launch with `--connect`](docs/desktop.md#verify-the-native-client) and use the private command printed for that window. For Electron:
+
 1. Open a saved project and choose **MCP → Connect an agent**. Skip this section for the built-in Agent.
 2. Pick your client, such as Codex or Claude Code. Run the copied command or merge the configuration into your client settings.
 3. Leave Clawcut open. Start a new client session and ask *“Describe my Clawcut timeline without changing it.”*
@@ -74,14 +88,15 @@ without a prompt. Check what your client sends to its model provider.
 
 ## Development
 
-After setup, run these commands from the repository root.
+After setup, run these commands from the repository root. The [native window build and smoke test](docs/desktop.md#run-a-disposable-sample) are separate.
 
 | Command | What it does |
 | --- | --- |
+| `mise exec -- npm run build:model` | Build the Blood engine, preview worker and shared model for both editors. |
 | `mise exec -- npm run dev` | Launch Electron with hot reload. |
-| `mise exec -- npm run build` | Package the native app with the production Vite bundle. |
-| `mise exec -- npm start` | Launch the existing build without a Vite dev server or a rebuild. |
-| `mise exec -- npm test` | Run Vitest and Python tests. |
+| `mise exec -- npm run build` | Package Electron with the production Vite bundle and MCP adapter. |
+| `mise exec -- npm start` | Launch the existing Electron build without a Vite dev server or a rebuild. |
+| `mise exec -- npm test` | Run Blood, Vitest and Python tests. |
 | `mise exec -- npm run check` | Check types, lint and formatting. |
 
 See [desktop builds](docs/desktop.md) for output locations, runtime dependencies and downloadable CI artifacts.

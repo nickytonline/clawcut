@@ -1,0 +1,438 @@
+namespace studio
+
+// The window owns the public revision. Private frame cache indices and
+// preview counters never authorize a request across client connections.
+@derive(std.Json)
+priv struct ReviewScope {
+    kind: str
+    @std.Json(omit_empty)
+    clipIds: Option<Vec<str>>
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    revision: str
+    name: str
+    direct: bool
+    unsaved: bool
+    theme: str
+    @std.Json(omit_empty)
+    renderLimit: Option<std.json.Value>
+    @std.Json(omit_empty)
+    cutReview: Option<CutStatus>
+    transcript: std.json.Value
+    assetTarget: std.json.Value
+    exportDefaults: std.json.Value
+    cardDefaults: std.json.Value
+    playhead: i64
+    pendingReview: bool
+    playing: bool
+    @std.Json(omit_empty)
+    selected: Option<str>
+    reviewScope: ReviewScope
+    @std.Json(flatten)
+    data: clawcut.Snapshot
+}
+
+pub fn state(s: Editor) -> str {
+    let selected = selected_id(s)
+    let scope = if s.selection.is_empty() {
+        ReviewScope { kind: "timeline", clipIds: .None }
+    } else {
+        ReviewScope { kind: "selection", clipIds: .Some(s.selection.clone()) }
+    }
+    let data = clawcut.snapshot(s.project.cut, visible_assets(s))
+    let source = if data.captionSources.markers && !data.captionSources.audio { "markers" } else { "audio" }
+    let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
+    std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
+        name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
+        renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
+        cardDefaults: s.project.defaults.clone(), selected, reviewScope: scope,
+        playing: s.playback == .Playing, data: move data })
+}
+
+@derive(std.Json)
+pub struct Params {
+    revision: Option<str>
+    frame: Option<i64>
+    action: Option<str>
+    clipId: Option<str>
+    edits: Option<Vec<std.json.Value>>
+    shots: Option<Vec<std.json.Value>>
+}
+
+@derive(std.Json)
+pub struct Call {
+    name: str
+    arguments: Option<std.json.Value>
+    @std.Json(omit_empty)
+    failure: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct Reply { text: str, error: bool }
+
+priv fn result(text: str, error: bool = false) -> Reply { Reply { text: text.clone(), error } }
+
+// UI navigation uses the same actions as keyboard and pointer input. There
+// is no wire action for accepting a review.
+priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
+    let action = args.action ?? ""
+    let keys: Vec<str> = ["revision", "action"]
+    if action == "seek" { keys.push("frame") }
+    if action == "select" { keys.push("clipId") }
+    if !shape(raw, keys, []) { return result("Only seek takes frame and only select takes clipId.", true) }
+    match action {
+        "seek" => {
+            let at = args.frame ?? -1
+            if at < 0 || at >= duration(s) || at > 648000 { return result("Frame outside timeline", true) }
+            act(mut s, .Seek { frame: at })
+        },
+        "select" => {
+            let index = clawcut.clip_index(s.project.cut.clips, args.clipId ?? "")
+            if index == s.project.cut.clips.len() { return result("Unknown clip", true) }
+            act(mut s, .Select { index })
+        },
+        "play" => {
+            if duration(s) == 0 { return result("The timeline is empty.", true) }
+            if s.playback != .Playing { act(mut s, .Toggle) }
+        },
+        "pause" => s.playback = .Paused,
+        "back" | "forward" => act(mut s, .Step { frames: if action == "back" { -1 } else { 1 } }),
+        "home" | "end" => {
+            let frame = if action == "home" { 0i64 } else { duration(s) }
+            act(mut s, .Seek { frame })
+        },
+        "undo" | "redo" => {
+            let before = s.rev
+            if action == "undo" { act(mut s, .Undo) } else { act(mut s, .Redo) }
+            if s.rev == before { return result("No more history", true) }
+        },
+        "history" | "clip" | "shortcuts" => {
+            s.full = false
+            let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
+            act(mut s, .Panel { panel })
+        },
+        "projectSettings" | "agentSettings" | "transcript" | "timelineCuts" => {
+            let panel = match action {
+                "transcript" => Panel.Speech, "timelineCuts" => Panel.Cuts,
+                "agentSettings" => Panel.Settings, _ => Panel.Connection,
+            }
+            s.full = false
+            act(mut s, .Panel { panel })
+        },
+        "beat" => act(mut s, .Edit { op: "beat" }),
+        "save" => act(mut s, .Save),
+        "import" => act(mut s, .Import),
+        "export" => act(mut s, .Export),
+        "card" | "note" => act(mut s, .Describe { title: action == "card" }),
+        "notes" => {
+            s.full = false
+            s.left = true
+            act(mut s, .Library { tab: .Notes })
+        },
+        _ => return result("Unsupported editor action.", true),
+    }
+    s.activity = "$action   /   r${s.rev}"
+    result(r#"{"status":"dispatched"}"#)
+}
+
+priv fn execute(mut s: Editor, call: Call) -> Reply {
+    let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
+    let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
+    if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
+    if call.name == "set_theme" {
+        s.theme = value(raw, "theme")
+        s.status = "Appearance   /   ${s.theme}"
+        return result(r#"{"status":"applied"}"#)
+    }
+    if call.name == "install_preview" { return queue_job(mut s, call) }
+    if !domain(call.name).is_empty() { return queue_job(mut s, call) }
+    if file_tool(call.name) { return queue_job(mut s, call) }
+    if call.name == "request_action" { return command(mut s, raw, args) }
+    result("Unknown editor command", true)
+}
+
+priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>) -> Reply {
+    s.playback = .Paused
+    s.review = .Pending { origin: "MCP", revision: s.rev, cut: s.project.cut.clone(),
+        steps: steps.clone(), command: .Some(call.clone()), batch: .None }
+    s.activity = "Awaiting review   /   r${s.rev}"
+    result(r#"{"status":"pending_review"}"#)
+}
+
+priv fn card_warning(s: Editor, args: Params) -> bool {
+    let .Pending { cut, .. } = s.review else { return false }
+    for item in args.edits ?? [] {
+        if value(item, "op") != "trim" { continue }
+        let id = value(item, "id")
+        for c in s.project.cut.clips {
+            if c.id == id && c.card.is_some() {
+                for after in cut.clips { if after.id == id && after.frames != c.frames { return true } }
+            }
+        }
+    }
+    false
+}
+
+priv fn perform(mut s: Editor, call: Call) -> Reply {
+    let name = call.name
+    if name == "get_editor_state" {
+        s.activity = "Read timeline   /   r${s.rev}"
+        return result(state(s))
+    }
+    if name == "list_skills" && s.work is .Idle {
+        if !s.services { return result("[]") }
+        return queue_job(mut s, call)
+    }
+    let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
+    let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
+    if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
+    if !(s.work is .Idle) { return result("Editor busy. Try again.", true) }
+    if name == "open_render_limits" { return show_limits(s, raw) }
+    if name == "control_cut_review" || name == "accept_pauses" { return control(mut s, name, raw) }
+    if !(s.review is .Idle) { return result("Wait for the person to finish review.", true) }
+    if !(s.popup is .Closed) || s.storage != .Idle { return result("Finish the current editor action first.", true) }
+    if name == "prepared_pauses" { return prepared_pauses(mut s, raw) }
+    if creative(name) { return preview_request(mut s, call, raw) }
+    if !domain(name).is_empty() { return prepare_service(mut s, call, raw) }
+    if name == "set_theme" {
+        if !s.direct { return review_command(mut s, call, ["Set appearance to ${value(raw, "theme")}"]) }
+        return execute(mut s, call)
+    }
+    if file_tool(name) { return prepare_job(mut s, call, raw) }
+    if name == "propose_edits" || name == "propose_sequence" || name == "clear_annotations" {
+        let error = propose(mut s, name, raw, args)
+        if !error.is_empty() { return result(error, true) }
+        if card_warning(s, args) {
+            return result(r#"{"status":"pending_review","warning":"Title card durations will change. Later clips shift with their linked audio. Voice, music, unlinked audio and markers stay in place and may go out of sync."}"#)
+        }
+        if s.direct && name != "propose_sequence" {
+            decide(mut s, true)
+            return result(r#"{"status":"applied"}"#)
+        }
+        return result(r#"{"status":"pending_review"}"#)
+    }
+    if name == "request_action" {
+        let action = args.action ?? ""
+        if (action == "play" || action == "export") && duration(s) == 0 { return result("The timeline is empty.", true) }
+        if action == "timelineCuts" && boundaries(s).is_empty() { return result("There are no splits or trims to review.", true) }
+        let keys: Vec<str> = ["revision", "action"]
+        if action == "seek" {
+            keys.push("frame")
+            if (args.frame ?? -1) < 0 || (args.frame ?? -1) >= duration(s) { return result("Frame outside timeline", true) }
+        }
+        if action == "select" {
+            keys.push("clipId")
+            if clawcut.clip_index(s.project.cut.clips, args.clipId ?? "") == s.project.cut.clips.len() { return result("Unknown clip", true) }
+        }
+        if !shape(raw, keys, []) || !conforms(raw, json(specification(name))) { return result("Invalid editor action", true) }
+        if !s.direct {
+            let detail = if action == "seek" { " to frame ${args.frame ?? 0}" } else { args.clipId ?? "" }
+            return review_command(mut s, call, ["Run $action $detail"])
+        }
+        return execute(mut s, call)
+    }
+    result("Unknown editor tool", true)
+}
+
+pub fn poll(mut s: Editor, mut doc: Document, dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    work_io(mut s, mut doc, dir, "")
+    if s.work is .Switching { return }
+    let entries = std.sys.Fs.list(dir) ?? return
+    for entry in entries {
+        let file = entry.name
+        if !file.starts_with("request-") || file.len() != 44 { continue }
+        let .Some(raw) = take("$dir/$file") else { continue }
+        let call = std.json.decode<Call>(raw) ?? continue
+        if s.version_rev != s.rev {
+            let uid = std.Uuid.v4() ?? return
+            s.version = uid.text()
+            s.version_rev = s.rev
+        }
+        let response = perform(mut s, call)
+        if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, file) }
+        else { let _ = write("$dir/answer-$file", std.json.encode(response)) }
+    }
+}
+
+priv fn forward(dir: str, call: Call) -> Reply needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let uid = std.Uuid.v4() ?? return result("Session unavailable", true)
+    let file = "request-${uid.text()}"
+    if !write("$dir/$file", std.json.encode(call)) { return result("Editor disconnected", true) }
+    let timeout = if file_tool(call.name) || !domain(call.name).is_empty() { 72000u64 } else { 400u64 }
+    for _ in 0..timeout {
+        if !(std.sys.Fs.exists("$dir/input.json") ?? false) { return result("Editor disconnected", true) }
+        if move take("$dir/answer-$file") is .Some(text) {
+            return std.json.decode<Reply>(text) ?? result("Invalid editor response", true)
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let _ = take("$dir/$file")
+    result("Editor did not reply. Refresh state before retrying.", true)
+}
+
+priv fn example() -> Option<Editor> {
+    let doc = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) ?? return .None
+    let p = project(doc) ?? return .None
+    .Some(Editor { project: move p, connected: true })
+}
+
+priv fn submit_tool(mut s: Editor, name: str, args: str) -> Reply {
+    let raw = std.json.decode<std.json.Value>(args) ?? return result("Invalid test JSON", true)
+    let n = prop(raw, "revision").as_i64() ?? -1
+    s.version = std.Uuid.v7_from(s.rev.to_u64(), 0, 0).text()
+    if n < 0 || n > 10000 { return result("Invalid test revision", true) }
+    put(mut raw, "revision", string(std.Uuid.v7_from(n.to_u64(), 0, 0).text()))
+    perform(mut s, Call { name: name.clone(), arguments: .Some(move raw) })
+}
+
+test "review owns its revision, rejects agent approval and applies an entire proposal as one undo step" {
+    let .Some(s) = example() else { assert false; return }
+    let edits = r#"{"revision":1,"edits":[{"op":"split","id":"clip","at":40},{"op":"mute","id":"clip","muted":true},{"op":"card","text":"Report","position":"end","frames":60},{"op":"comment","text":"Review the ending","at":140}]}"#
+    let reply = submit_tool(mut s, "propose_edits", edits)
+    assert !reply.error && reply.text.contains("pending_review")
+    assert s.rev == 1 && s.past.is_empty() && duration(s) == 120 && s.project.cut.notes.is_empty()
+    assert state(s).contains(r#""pendingReview":true"#)
+    assert submit_tool(mut s, "undo", r#"{"revision":1}"#).error
+    assert submit_tool(mut s, "approve", r#"{"revision":1}"#).error
+    assert submit_tool(mut s, "propose_edits", edits).error
+    act(mut s, .Edit { op: "remove" })
+    assert s.rev == 1
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 2 && s.past.len() == 1 && duration(s) == 180
+    assert s.project.cut.clips[0].muted && s.project.cut.clips[0].frames == 40
+    assert s.project.cut.notes.len() == 1
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 2 && submit_tool(mut s, "propose_edits", edits).error
+    assert !submit_tool(mut s, "clear_annotations", r#"{"revision":2}"#).error
+    act(mut s, .Decide { approve: false })
+    assert s.rev == 2 && s.project.cut.notes.len() == 1
+    act(mut s, .Undo)
+    assert s.rev == 3 && s.project.cut.clips.len() == 1 && duration(s) == 120
+    assert !s.project.cut.clips[0].muted && s.project.cut.notes.is_empty()
+    act(mut s, .Redo)
+    assert s.rev == 4 && duration(s) == 180
+    assert !submit_tool(mut s, "clear_annotations", r#"{"revision":4}"#).error
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 5 && s.project.cut.notes.is_empty()
+}
+
+test "invalid, hidden and internal edit fields cannot leak a partial batch into history" {
+    let .Some(s) = example() else { assert false; return }
+    s.version = std.Uuid.v7_from(1, 0, 0).text()
+    let before = state(s)
+    for op in [r#"{"op":"mute","id":"clip"}"#, r#"{"op":"update","id":"clip"}"#,
+        r#"{"op":"remove","id":"clip","fresh":"chosen"}"#, r#"{"op":"split","at":120,"id":"clip"}"#,
+        r#"{"op":"layout","id":"clip","layout":"wide"}"#, r#"{"op":"trim","id":"clip","offset":0,"frames":-1}"#,
+        r#"{"op":"holdOpening","id":"clip","frames":31}"#, r#"{"op":"mute","id":"clip","muted":null}"#] {
+        let args = r#"{"revision":1,"edits":[{"op":"portrait","portrait":true},"#
+        args.push(op)
+        args.push("]}")
+        assert submit_tool(mut s, "propose_edits", args).error
+        assert s.review is .Idle && s.past.is_empty() && state(s) == before
+    }
+    s.removed.push(0)
+    assert submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"place","asset":"source","track":"video"}]}"#).error
+}
+
+test "sequence review resolves assets, rejects invalid sources and discards out of date decisions" {
+    let .Some(s) = example() else { assert false; return }
+    for args in [r#"{"revision":1,"shots":[]}"#, r#"{"revision":1,"shots":[{"assetId":"source","frames":20,"offset":115}]}"#,
+        r#"{"revision":1,"shots":[{"card":"a","frames":2,"assetId":"source"}]}"#,
+        r#"{"revision":1,"shots":[{"card":"a","frames":2}],"voiceId":"source"}"#,
+        r#"{"revision":1,"shots":[{"assetId":"other","frames":120}]}"#] {
+        assert submit_tool(mut s, "propose_sequence", args).error
+        assert s.review is .Idle && s.rev == 1
+    }
+    let args = r#"{"revision":1,"shots":[{"card":"Next","frames":30},{"assetId":"source","offset":14,"frames":60,"muted":true,"beat":"Results"}]}"#
+    assert !submit_tool(mut s, "propose_sequence", args).error
+    s.rev += 1
+    act(mut s, .Decide { approve: true })
+    assert s.review is .Idle && s.rev == 2 && s.past.is_empty()
+    assert !submit_tool(mut s, "propose_sequence", args.replace("\"revision\":1", "\"revision\":2")).error
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 3 && s.past.len() == 1 && duration(s) == 210
+    assert s.project.cut.markers[0].at == 150 && s.project.cut.clips[2].offset == 14
+    act(mut s, .Undo)
+    assert s.project.cut.clips.len() == 1 && s.project.cut.markers.is_empty()
+}
+
+test "the review dialog handles Escape and routes real clicks to decline and apply" {
+    let .Some(s) = example() else { assert false; return }
+    let args = r#"{"revision":1,"edits":[{"op":"split","id":"clip","at":42}]}"#
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    assert !submit_tool(mut s, "propose_edits", args).error
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.review is .Idle && s.rev == 1
+    assert !submit_tool(mut s, "propose_edits", args).error
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let buttons = ui.Id.root().child("workspace").child("review").child("paper").child("actions")
+    let .Some(no) = scene.rect_of(buttons.child("decline").child("hit")) else { assert false; return }
+    assert no.x >= 430.0 && no.y >= 240.0 && no.x + no.w <= 970.0 && no.y + no.h <= 660.0
+    click(mut scene, mut s, no.x + no.w/2.0, no.y + no.h/2.0)
+    assert s.rev == 1
+    assert s.review is .Idle
+    assert !submit_tool(mut s, "propose_edits", args).error
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(yes) = scene.rect_of(buttons.child("apply").child("hit")) else { assert false; return }
+    assert yes.x > no.x && yes.x + yes.w <= 970.0 && yes.y + yes.h <= 660.0
+    click(mut scene, mut s, yes.x + yes.w/2.0, yes.y + yes.h/2.0)
+    assert s.review is .Idle && s.rev == 2 && s.project.cut.clips[0].frames == 42
+}
+
+test "editor commands share selection, transport and panel actions without permission to confirm or write files" {
+    let .Some(s) = example() else { assert false; return }
+    s.direct = true
+    for args in [r#"{"revision":1,"action":"approve"}"#,r#"{"revision":1,"action":"delete"}"#,
+        r#"{"revision":1,"action":"seek","frame":120}"#,r#"{"revision":1,"action":"home","frame":0}"#,
+        r#"{"revision":1,"action":"select","clipId":"missing"}"#] {
+        assert submit_tool(mut s, "request_action", args).error
+    }
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"select","clipId":"clip"}"#).error
+    assert state(s).contains(r#""selected":"clip""#)
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"end"}"#).error
+    assert s.frame == 119
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"play"}"#).error
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"play"}"#).error
+    assert s.frame == 0 && s.playback == .Playing
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"forward"}"#).error
+    assert s.frame == 1 && s.playback == .Paused
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"notes"}"#).error
+    assert s.tab == .Notes && s.storage == .Idle && s.rev == 1 && s.past.is_empty()
+}
+
+test "reviewed commands cannot grant themselves direct access or run after a project change" {
+    let .Some(s) = example() else { assert false; return }
+    let args = r#"{"revision":1,"action":"seek","frame":34}"#
+    assert submit_tool(mut s, "request_action", args).text.contains("pending_review")
+    assert s.frame == 0 && !s.direct
+    act(mut s, .Decide { approve: false })
+    assert s.frame == 0
+    assert !submit_tool(mut s, "request_action", args).error
+    act(mut s, .Decide { approve: true })
+    assert s.frame == 34 && !s.direct
+    assert !submit_tool(mut s, "request_action", r#"{"revision":1,"action":"home"}"#).error
+    s.rev += 1
+    act(mut s, .Decide { approve: true })
+    assert s.frame == 34 && s.review is .Idle
+}
+
+test "direct edits that trim cards still require review" {
+    let .Some(s) = example() else { assert false; return }
+    s.direct = true
+    let edit = r#"{"revision":1,"edits":[{"op":"card","text":"Title","position":"start","frames":60}]}"#
+    assert submit_tool(mut s, "propose_edits", edit).text.contains("applied")
+    let id = s.project.cut.clips[0].id.clone()
+    let trim = "{\"revision\":2,\"edits\":[{\"op\":\"trim\",\"id\":\"$id\",\"frames\":45,\"offset\":0}]}"
+    assert submit_tool(mut s, "propose_edits", trim).text.contains("warning")
+    assert duration(s) == 180
+    act(mut s, .Decide { approve: true })
+    assert duration(s) == 165
+}

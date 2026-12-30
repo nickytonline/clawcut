@@ -1,3 +1,4 @@
+import { blood } from "../out/blood.js";
 import { suggestedIncrease } from "../out/render-limits.js";
 import { findTimelineSpeech } from "./transcript-access.mjs";
 import {
@@ -57,12 +58,13 @@ import {
   cutResult,
   cutReviewStatus,
   proposeComposition,
+  proposeSequence,
   openRenderLimits,
   renderLimitStatus,
 } from "../out/editor-tools.js";
 import { programGuide } from "./composition.mjs";
 import {
-  captionSources,
+  publicTimeline,
   defaultCaptionSource,
   compile,
   pauseTargets,
@@ -83,9 +85,11 @@ import { adapterTarget } from "./mcp-adapter.mjs";
 import { connectSocket, socketPath, listenWindows } from "./mcp-socket.mjs";
 
 const revision = z.uuid();
+const assemblyGuide =
+  "Always assemble editable timelines with propose_sequence using Media IDs and integer timeline frames, including for external renders. The /assemble-video skill documents this workflow when available. Use propose_edits for targeted revisions. Never write project.json, run custom assembly scripts or flatten a timeline into one render. For large files open the picker with request_action import and refresh Media. If blocked, explain the limit and stop.";
 const videoSetup =
   "Before building a video, call get_editor_state with prepareVideo: {} in the intended project to confirm resolution and frame rate before generating any assets, including external renders. Put explicit choices in prepareVideo without asking again. If status is needs_confirmation, ask assetTarget.question in chat. Wait for their answer even in direct mode. Stop on cancelled. Use the confirmed assetTarget for this video. Omit prepareVideo on routine reads. Match generated visuals and export_video to the agreed format. Explain any tool limits before proceeding. Top-level fps is the timeline timebase.";
-const instructions = `Prefer Clawcut tools for project work. ${videoSetup} Read get_editor_state before each edit or command. For reviews, follow reviewScope unless the user names another target. With no selection review the entire timeline. The playhead alone does not select a clip. For quiet intervals use review_cuts without clipId to follow this scope. Use propose_edits for ordinary timeline edits. Use propose_composition for new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut. If a preview fails, read get_editor_state. When renderLimit.adjustable is true, offer open_render_limits for that failure. When false, direct the person to the explanation in Clawcut. Keep the proposal open for Retry preview. Relay nextStep after confirmation.`;
+const instructions = `${assemblyGuide} ${videoSetup} Read get_editor_state before each edit or command. For reviews, follow reviewScope unless the user names another target. With no selection review the entire timeline. The playhead alone does not select a clip. For quiet intervals use review_cuts without clipId to follow this scope. Use propose_edits for ordinary timeline edits. Use propose_composition only to create new visuals, animation, narration or music when its 720p 30 fps output fits the agreed format. For custom changes to a timeline clip use propose_clip_edit. Let Clawcut run creative code in offline OpenShell by default. Import original source assets first, then reference their IDs. External rendering and imports remain available when requested or needed. Explain any limitation before switching execution outside Clawcut. A pending_review response means wait for the person in Clawcut. If a preview fails, read get_editor_state. When renderLimit.adjustable is true, offer open_render_limits for that failure. When false, direct the person to the explanation in Clawcut. Keep the proposal open for Retry preview. Relay nextStep after confirmation.`;
 const filename = z
   .string()
   .min(1)
@@ -113,6 +117,7 @@ const localCall = z.discriminatedUnion("name", [
   z.strictObject({ name: z.literal("seek_to_speech"), arguments: speechTarget }),
   proposeClipEdit,
   proposeComposition,
+  proposeSequence,
   openRenderLimits.extend({ arguments: limitInput }),
   replay,
   localImage,
@@ -125,16 +130,6 @@ const localCall = z.discriminatedUnion("name", [
   allowDomain,
   ...webCalls,
 ]);
-// MCP only defines destructive and idempotent hints for writes. A mixed
-// command advertises the most consequential action it can perform.
-const update = {
-  readOnlyHint: false,
-  openWorldHint: false,
-  destructiveHint: true,
-  idempotentHint: false,
-};
-const additive = { ...update, destructiveHint: false };
-
 export function catalog(local = false) {
   const tools = Object.entries(editorTools).map(([name, { description, input }]) => {
     const schema = !local
@@ -147,12 +142,12 @@ export function catalog(local = false) {
       description:
         local && name === "get_editor_state"
           ? description +
-            ` ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. Use seek_to_speech to find and jump to spoken words. Use get_transcript to read without moving. If transcript.shared is false and speech is needed, explain how to allow Local MCP clients in Project Settings → Transcript access. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
+            ` ${assemblyGuide} ${videoSetup} If assetTarget is null, settings are loading. Read again before asking. Includes exportDefaults, captionSources and background transcript coverage when available. Use seek_to_speech to find and jump to spoken words. Use get_transcript to read without moving. If transcript.shared is false and speech is needed, explain how to allow Local MCP clients in Project Settings → Transcript access. Clawcut runs propose_composition and propose_clip_edit at 720p and 30 fps in offline OpenShell.`
           : local
             ? (name === "extract_audio"
                 ? description
                 : name === "propose_edits"
-                  ? "Submit up to 10 undoable edits in order. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
+                  ? "Submit up to 10 undoable edits in order. For timeline assembly use propose_sequence. Card titles use start or end and integer frames. Split at an absolute frame. Place uses an existing asset. Use holdOpening with a video clip id and frames N (1–30) to show clip-relative frame N from the start without shifting audio or duration. Zero clears the hold."
                   : "Dispatch a UI command. Only seek takes a frame and only select takes a clipId. Save updates the open project. Check unsaved in get_editor_state after dispatch. Import and export open desktop dialogs. Use export_video for a destination and export options. To upload bytes without a picker, use import_media or import_image.") +
               " Read the current revision first. Runs immediately when direct is true, otherwise awaits human review." +
               (name === "propose_edits"
@@ -160,8 +155,6 @@ export function catalog(local = false) {
                 : "")
             : description,
       inputSchema: z.toJSONSchema(schema, { target: "draft-7" }),
-      annotations:
-        name === "get_editor_state" ? { readOnlyHint: true, openWorldHint: false } : update,
     };
   });
   if (local) {
@@ -173,7 +166,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(replay.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "review_cuts",
@@ -182,7 +174,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(reviewCuts.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "control_cut_review",
@@ -191,7 +182,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(controlCutReview.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "propose_clip_edit",
@@ -200,39 +190,42 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(proposeClipEdit.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
+      },
+      {
+        name: "propose_sequence",
+        description:
+          "Append an editable sequence in one undoable edit. Read get_editor_state first. Supply 1–24 ordered shots, each an image or video assetId or a fading card with text. Use integer frames at the timeline fps. Only video accepts a nonzero source offset. Optional beat adds a story marker at the start of that shot. Optional voiceId and musicId must each reference an audio asset covering the full sequence. Always returns pending_review on success, even in direct mode. Wait for approval and read back the cut before continuing.",
+        inputSchema: z.toJSONSchema(proposeSequence.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
       },
       {
         name: "propose_composition",
         description:
-          "Preferred workflow for creating footage, animation and sound in Clawcut. Read the revision first. For new videos, confirm any missing assetTarget choices before generating assets. This tool only renders at 30 fps on a 1280x720 or portrait 720x1280 canvas. Each scene may reference one image or video assetId from get_editor_state. For video, offset is the optional zero-based source frame (default 0). The range must fit. Inside frame(t), source is the fitted still or current video frame. Original sound is excluded. Use source.copy() before drawing. " +
+          "Create new footage, animation and sound in Clawcut. For assembly use propose_sequence. Read the revision first. For new videos, confirm any missing assetTarget choices before generating assets. This tool only renders at 30 fps on a 1280x720 or portrait 720x1280 canvas. Each scene may reference one image or video assetId from get_editor_state. For video, offset is the optional zero-based source frame (default 0). The range must fit. Inside frame(t), source is the fitted still or current video frame. Original sound is excluded. Use source.copy() before drawing. " +
           programGuide +
           " Returns pending_review. Even in direct mode, the person chooses whether to render offline in OpenShell, then append or replace the cut.",
         inputSchema: z.toJSONSchema(proposeComposition.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: update,
       },
       {
         name: "open_render_limits",
         description:
           "Offer the suggested file limit and retry, when available through a form, or open custom limits for a failed MCP preview. Only when renderLimit.adjustable is true, use the latest get_editor_state revision and renderLimit.id as failureId. On needs_confirmation, ask the question in chat. Only after yes, read again and repeat for the same failure with confirmedInChat true. Stop on cancellation. On dispatched or retrying, relay nextStep. Never approve a preview for the person.",
         inputSchema: z.toJSONSchema(limitInput.extend({ revision }), { target: "draft-7" }),
-        annotations: additive,
       },
       {
         name: "import_image",
         description:
           "Add one still PNG, JPEG or WebP to Media. Supply a display name and canonical base64 data (8 MiB decoded, 16 megapixels). No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(imageInput.extend({ revision }), { target: "draft-7" }),
-        annotations: additive,
       },
       {
         name: "import_media",
         description:
           "Add a video or audio file to Media without a picker. Supply the original filename including extension and canonical base64 data (8 MiB decoded, five minutes, 16 megapixels). Supports MP4, M4V, MOV, M4A, WebM, MKV, WAV, MP3, AAC, FLAC, OGG and AVI. No paths or URLs. Read the revision first. Returns assetId and name if applied, otherwise pending_review.",
         inputSchema: z.toJSONSchema(mediaInput.extend({ revision }), { target: "draft-7" }),
-        annotations: additive,
       },
       {
         name: "export_video",
@@ -242,7 +235,6 @@ export function catalog(local = false) {
           target: "draft-7",
           io: "input",
         }),
-        annotations: update,
       },
       {
         name: "set_theme",
@@ -251,7 +243,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(setTheme.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { ...update, idempotentHint: true },
       },
       {
         name: "clear_annotations",
@@ -260,7 +251,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(clearAnnotations.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: { ...update, idempotentHint: true },
       },
       {
         name: "open_project",
@@ -269,7 +259,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(openProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: additive,
       },
       {
         name: "create_project",
@@ -278,7 +267,6 @@ export function catalog(local = false) {
         inputSchema: z.toJSONSchema(createProject.shape.arguments.extend({ revision }), {
           target: "draft-7",
         }),
-        annotations: additive,
       },
       {
         name: "allow_domain",
@@ -288,7 +276,6 @@ export function catalog(local = false) {
           target: "draft-7",
           io: "input",
         }),
-        annotations: { ...additive, openWorldHint: true, idempotentHint: true },
       },
       ...webTools(revision),
       {
@@ -297,7 +284,6 @@ export function catalog(local = false) {
           transcriptDescription +
           " Requires Local MCP clients access under Transcript access in Project Settings or Global settings and a fresh revision.",
         inputSchema: z.toJSONSchema(transcriptQuery.extend({ revision }), { target: "draft-7" }),
-        annotations: { readOnlyHint: true, openWorldHint: false },
       },
       {
         name: "seek_to_speech",
@@ -305,11 +291,11 @@ export function catalog(local = false) {
           seekSpeechDescription +
           " Requires Local MCP clients transcript access and a fresh revision. Respects the editor’s command approval mode.",
         inputSchema: z.toJSONSchema(speechTarget.extend({ revision }), { target: "draft-7" }),
-        annotations: { ...additive, idempotentHint: true },
       },
     );
   }
-  return tools;
+  const hints = blood({ op: "annotations", names: tools.map((tool) => tool.name) });
+  return tools.map((tool, i) => ({ ...tool, annotations: hints[i] }));
 }
 
 const state = z.strictObject({
@@ -352,8 +338,7 @@ export function publicState(value) {
     theme,
     preferredResolution,
   } = current;
-  const plan = compile(project);
-  const sources = captionSources(project, plan);
+  const timeline = publicTimeline(project);
   return {
     revision: version,
     name: project.name,
@@ -367,36 +352,14 @@ export function publicState(value) {
       resolution: preferredResolution,
       fps: defaultExportFps,
       formats: [],
-      source: defaultCaptionSource(sources),
+      source: defaultCaptionSource(timeline.captionSources),
       rememberResolution: false,
     },
-    captionSources: sources,
-    fps: plan.fps,
-    duration: plan.duration,
-    portrait: project.portrait,
+    ...timeline,
     cardDefaults: project.cardDefaults,
-    cards: project.cards,
     playhead: at,
     selected,
     reviewScope: reviewScope(selected, current.batch),
-    assets: project.assets.map(
-      ({ id, name, frames, kind, width, height, audio, audioStreams }) => ({
-        id,
-        name: name.split(/[\\/]/).at(-1),
-        frames,
-        kind,
-        width,
-        height,
-        audio,
-        audioStreams,
-      }),
-    ),
-    clips: plan.clips.map(({ path: _path, ...clip }) => clip),
-    notes: project.notes.map((note) => ({
-      ...note,
-      at: plan.clips.find((c) => c.id === note.clip)?.start ?? note.at,
-    })),
-    markers: project.markers,
   };
 }
 
@@ -636,6 +599,11 @@ export function editorBridge(active, send, inspect, web, scan) {
             "Could not update network permissions. Finish active agent work and review Project Settings.",
           );
         }
+        if (response?.error && call.name === "propose_sequence") {
+          throw new EditorError(
+            "Cannot append this sequence. Read get_editor_state and check Media IDs, source ranges, audio coverage, track overlaps and project limits. No changes applied.",
+          );
+        }
         if (response?.error) {
           throw new EditorError(
             "Invalid target, conflicting edits or no change to review. Read the current editor state and retry.",
@@ -728,7 +696,11 @@ export function editorBridge(active, send, inspect, web, scan) {
         if (call.name === "review_cuts") {
           return z.strictObject({ status: z.enum(["applied", "pending_review"]) }).parse(response);
         }
-        if (call.name === "propose_clip_edit" || call.name === "propose_composition") {
+        if (
+          call.name === "propose_clip_edit" ||
+          call.name === "propose_composition" ||
+          call.name === "propose_sequence"
+        ) {
           return z.strictObject({ status: z.literal("pending_review") }).parse(response);
         }
         if (call.name === "allow_domain") {
@@ -888,11 +860,24 @@ function toolResult(value) {
 }
 
 function inputRequired(key, form, requestState) {
-  return {
-    resultType: "input_required",
-    requestState,
-    inputRequests: { [key]: { method: "elicitation/create", params: form } },
-  };
+  return blood({ op: "protocol", method: "prompt", key, form, state: requestState });
+}
+
+// Pass only negotiation metadata and form answers into the wire codec.
+// Upload bytes, scripts and the editor's revision authority stay with the host.
+function negotiate(params, capability, modern, key) {
+  const _meta = modern
+    ? params._meta
+    : {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": { elicitation: capability },
+      };
+  return blood({
+    op: "protocol",
+    method: "negotiate",
+    key,
+    params: { _meta, inputResponses: modern ? params.inputResponses : undefined },
+  });
 }
 
 async function elicitFormat(server, form, options, timeout) {
@@ -911,6 +896,7 @@ async function elicitFormat(server, form, options, timeout) {
 }
 
 async function prepareVideo({
+  submitted,
   choices,
   read,
   client,
@@ -928,13 +914,14 @@ async function prepareVideo({
     return toolResult({
       ...current,
       status: "confirmed",
+      timelineAssembly: assemblyGuide,
       assetTarget: targetFor(format, current.portrait, "confirmed"),
     });
   }
 
   let answer;
   if (retry) {
-    answer = params.inputResponses?.format;
+    answer = submitted;
     if (
       !modern ||
       !client.answerFormat(params.requestState, current.revision, signature(), answer?.action)
@@ -1028,6 +1015,7 @@ function limitChoices({ name, renderLimit }) {
 }
 
 async function offerRenderLimits({
+  submitted,
   call,
   version,
   client,
@@ -1072,7 +1060,7 @@ async function offerRenderLimits({
       throw new EditorError(expired);
     }
     id = params.requestState;
-    answer = params.inputResponses?.limits;
+    answer = submitted;
   } else {
     if (!client.command(version)) {
       throw new EditorError("Read the current editor state first.");
@@ -1144,6 +1132,7 @@ async function offerRenderLimits({
 }
 
 async function reviewBatch({
+  submitted,
   call,
   version,
   client,
@@ -1163,7 +1152,7 @@ async function reviewBatch({
       throw new EditorError("Invalid cut review response.");
     }
     id = params.requestState;
-    answer = params.inputResponses?.cuts;
+    answer = submitted;
   } else {
     if (!client.command(version)) {
       throw new EditorError("Read the current editor state first.");
@@ -1272,15 +1261,22 @@ function serve(socket, dispatch, list, updates) {
       const modern = params._meta?.["io.modelcontextprotocol/protocolVersion"] !== undefined;
       const retry = params.requestState !== undefined || params.inputResponses !== undefined;
       const needsPath = parsed.data.name === "export_video" && !parsed.data.arguments.path;
-      const capability = modern
-        ? params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.elicitation
-        : server.getClientCapabilities()?.elicitation;
-      const supportsForm =
-        capability &&
-        typeof capability === "object" &&
-        !Array.isArray(capability) &&
-        (capability.form || !Object.keys(capability).length);
+      const key =
+        params.name === "open_render_limits"
+          ? "limits"
+          : params.name === "review_cuts" || params.name === "control_cut_review"
+            ? "cuts"
+            : stateArgs?.data?.prepareVideo
+              ? "format"
+              : "destination";
+      const { supported: supportsForm, answer: submitted } = negotiate(
+        params,
+        server.getClientCapabilities()?.elicitation,
+        modern,
+        key,
+      );
       const formRequest = {
+        submitted,
         call: parsed.data,
         version,
         client,
@@ -1303,6 +1299,7 @@ function serve(socket, dispatch, list, updates) {
       }
       if (stateArgs?.data?.prepareVideo) {
         return await prepareVideo({
+          submitted,
           choices: stateArgs.data.prepareVideo,
           read: () => dispatch(parsed.data, undefined, signal),
           client,
@@ -1332,7 +1329,7 @@ function serve(socket, dispatch, list, updates) {
       if (needsPath) {
         let answer;
         if (retry) {
-          answer = params.inputResponses?.destination;
+          answer = submitted;
         } else if (!modern && supportsForm) {
           answer = await server.elicitInput(destinationForm, {
             signal,

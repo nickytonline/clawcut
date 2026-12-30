@@ -1,0 +1,174 @@
+namespace clawcut
+
+@derive(std.Json)
+pub struct Extraction {
+    eligible: Vec<str>
+    silent: Vec<str>
+    duplicates: Vec<str>
+    sources: Vec<u64>
+    existing: Vec<u64>
+    message: str
+}
+
+// Return indexes into the host asset list. Its original waveform objects
+// remain shared across the undo stack, including when a recording is reused.
+pub fn extraction(clips: Vec<Clip>, assets: Vec<Source>, targets: Vec<str>, stream: i64) -> str {
+    let selected = Set.new<str>()
+    for id in targets { selected.insert(id.clone()) }
+    let media = source_index(assets)
+    let recordings = Map.new<str, u64>()
+    for i in 0..assets.len() {
+        let a = assets[i]
+        if a.extractedFrom is .Some(origin) {
+            if a.kind == "audio" && origin.stream == stream && !recordings.contains(origin.asset) {
+                recordings.insert(origin.asset.clone(), i)
+            }
+        }
+    }
+    let times = plan(clips, assets)
+    let result = Extraction { eligible: [], silent: [], duplicates: [], sources: [], existing: [], message: "" }
+    for i in 0..clips.len() {
+        let c = clips[i]
+        if !selected.remove(c.id) { continue }
+        let key = c.asset ?? ""
+        let source = media.get(key) ?? assets.len()
+        if source == assets.len() || assets[source].kind != "video" || !assets[source].audio ||
+            stream >= (assets[source].audioStreams ?? 256) {
+            result.silent.push(c.id.clone())
+            continue
+        }
+        let wav = recordings.get(key) ?? assets.len()
+        let duplicate = for j in 0..clips.len() {
+            let d = clips[j]
+            if (d.linkedTo ?? "") == c.id || (wav < assets.len() &&
+                (d.asset ?? "") == assets[wav].id && times.starts[i] == times.starts[j] &&
+                c.offset == d.offset && c.frames == d.frames) {
+                break true
+            }
+        } else { false }
+        if duplicate {
+            result.duplicates.push(c.id.clone())
+            continue
+        }
+        result.eligible.push(c.id.clone())
+        if wav < assets.len() {
+            if !result.existing.contains(wav) { result.existing.push(wav) }
+        } else if !result.sources.contains(source) { result.sources.push(source) }
+    }
+    if selected.len() != 0 { return failure("A selected clip no longer exists.") }
+    let count = result.eligible.len()
+    if assets.len() + result.sources.len() > 500 || clips.len() + count > 500 {
+        return failure("Extraction would exceed the 500 asset or clip limit. Select fewer clips.")
+    }
+    let plural = if count == 1 { "clip" } else { "clips" }
+    result.message = if count == 0 { "No audio to extract." } else {
+        "Extract audio from $count $plural and link it below the video."
+    }
+    let skipped = Vec.new<str>()
+    if !result.silent.is_empty() { skipped.push("${result.silent.len()} without the requested audio") }
+    if !result.duplicates.is_empty() { skipped.push("${result.duplicates.len()} already extracted") }
+    if !skipped.is_empty() {
+        let summary = std.text.join(skipped, ", ")
+        result.message.push(" Skipped $summary.")
+    }
+    std.json.encode(result)
+}
+
+@derive(std.Json)
+pub struct Recording {
+    clipId: str
+    asset: str
+    fresh: str
+}
+
+pub fn place_audio(mut cut: Cut, tracks: Vec<Recording>) -> str {
+    for item in tracks {
+        let index = clip_index(cut.clips, item.clipId)
+        if index >= cut.clips.len() { return "A selected clip no longer exists." }
+        let video = cut.clips[index].clone()
+        cut.clips[index].muted = true
+        cut.clips.push(Clip {
+            id: item.fresh.clone()
+            asset: .Some(item.asset.clone())
+            track: "clipAudio"
+            linkedTo: .Some(item.clipId.clone())
+            frames: video.frames
+            offset: video.offset
+            muted: video.muted
+            fade: .Bool { value: false }
+        })
+    }
+    ""
+}
+
+@derive(std.Json)
+pub struct Segment {
+    track: str
+    asset: Option<str>
+    start: i64
+    offset: i64
+    frames: i64
+    audio: Option<bool>
+}
+
+@derive(Copy, std.Json)
+pub struct Span { index: u64, frames: i64 }
+
+// Keep contiguous samples on one decoder, even if a different recording
+// overlaps a split. Row assignment follows merging, never the reverse.
+priv fn append_span(mut spans: Vec<Span>, clips: Vec<Segment>, index: u64, merge: bool) {
+    let c = clips[index]
+    if merge {
+        let j = spans.len()
+        while j > 0 {
+            j -= 1
+            let d = clips[spans[j].index]
+            if (c.asset ?? "") == (d.asset ?? "") && d.start + spans[j].frames == c.start &&
+                d.offset + spans[j].frames == c.offset {
+                spans[j].frames += c.frames
+                return
+            }
+        }
+    }
+    spans.push(Span { index, frames: c.frames })
+}
+
+pub fn tracks(clips: Vec<Segment>, duration: i64, preview: bool) -> Vec<Vec<Span>> {
+    let order = Vec.new<u64>()
+    for i in 0..clips.len() {
+        let c = clips[i]
+        if preview {
+            if c.start >= duration || (c.track != "video" && !(c.audio ?? false)) { continue }
+        } else if c.track != "clipAudio" { continue }
+        order.push(i)
+    }
+    order.sort_by_key { i => clips[i].start }
+    let rows = Vec.new<Vec<Span>>()
+    let recordings = Vec.new<Span>()
+    if preview {
+        for lane in ["video", "voice", "music"] {
+            let spans = Vec.new<Span>()
+            for i in order {
+                if clips[i].track == lane { append_span(mut spans, clips, i, lane != "video") }
+            }
+            rows.push(move spans)
+        }
+    }
+    let base = rows.len()
+    for i in order {
+        if clips[i].track == "clipAudio" { append_span(mut recordings, clips, i, preview) }
+    }
+    let ends = Vec.new<i64>()
+    for span in recordings {
+        let start = clips[span.index].start
+        let row: u64 = 0
+        while row < ends.len() && ends[row] > start { row += 1 }
+        if row == ends.len() {
+            rows.push([])
+            ends.push(0)
+        }
+        ends[row] = start + span.frames
+        rows[base + row].push(span)
+    }
+    rows
+}

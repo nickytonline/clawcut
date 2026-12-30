@@ -1,6 +1,21 @@
 # Clawcut feature tour
 
-[Run Clawcut](README.md#desktop-setup) · [Timeline](#cut-on-the-timeline) · [Agent](#preview-a-trim) · [MCP](#bring-your-own-agent) · [Export](#export-a-version)
+[Blood preview](#try-the-blood-editor) · [Packaged editor](#packaged-editor) · [Timeline](#cut-on-the-timeline) · [Agent](#preview-a-trim) · [MCP](#bring-your-own-agent) · [Export](#export-a-version)
+
+## Try the Blood editor
+
+[Build the native window and open Flight analytics](docs/desktop.md#run-a-disposable-sample) on macOS arm64. The sample starts with a video and two stills, each four seconds long. You can try this edit offline without a model:
+
+1. Press <kbd>Space</kbd> to play, then pause. Right-click halfway through **Overview** on the timeline and choose **Split clip**.
+2. Choose **Summarize this cut** in the Agent panel. You should see four clips and the same 360 frames. **Undo** restores three clips. **Redo** brings the split back.
+3. Use <kbd>←</kbd> and <kbd>→</kbd> to step through the join. Press <kbd>N</kbd>, type a note and choose **Insert**. Press <kbd>M</kbd> to mark a story beat.
+4. Choose **Save copy**. To resume the edited cut, pass the new `project-<uuid>.json` file to the launcher. Opening the folder loads the original `project.json`. **Export** writes a numbered version under `exports/`.
+
+To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or [connect an external MCP client](docs/desktop.md#verify-the-native-client). Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
+
+## Packaged editor
+
+The rest of this tour shows the [Electron editor](README.md#desktop-setup), including its Agent settings, MCP connection dialog and export controls. Use it for production projects while the [Blood port](docs/blood-handoff.md) is in progress.
 
 Our example project, Orbit, has two shots. Saturn gets nine seconds, then Uranus gets
 six. The last shot lingers a little too long. Here’s how to try a shorter
@@ -136,6 +151,7 @@ both ends. Check the suggested boundaries against the narration before
 applying them. Pauses in the middle stay in place.
 
 - **Fix an opening frame.** Select a video and use `/clean-opening`. Compare the original with a three-frame hold side by side. The sound and duration stay the same.
+- **Assemble a cut.** Try `/assemble-video Start with a two-second title, then use the first five seconds of each recording.` Review the editable shots before applying them. A connected MCP agent can also [append a sequence](docs/editor-mcp.md#assemble-an-editable-timeline) for review. Undo restores the previous timeline in one step.
 - **Work through feedback.** Pin a note, then ask the Agent to address it. Review the proposal against the same timeline.
 - **Reuse a workflow.** Add Markdown instructions in **Agent Settings → Skills**. Invoke them by name and inspect the context before sending.
 

@@ -314,6 +314,7 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
         if (
           current.context.mode !== "review" &&
           !warning &&
+          call.name !== "propose_sequence" &&
           call.name !== "propose_clip_edit" &&
           call.name !== "propose_composition"
         ) {

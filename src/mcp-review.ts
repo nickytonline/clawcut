@@ -16,6 +16,7 @@ import {
   createProject,
   editorCall,
   proposeComposition,
+  proposeSequence,
   proposeClipEdit,
   openRenderLimits,
   reviewCuts,
@@ -28,6 +29,7 @@ export const packet = z.strictObject({
   call: z.union([
     editorCall,
     proposeComposition,
+    proposeSequence,
     proposeClipEdit,
     // Only the desktop can attach an approved increase after elicitation.
     openRenderLimits.extend({ increase: fileIncrease.optional() }),

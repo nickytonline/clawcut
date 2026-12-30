@@ -1,0 +1,310 @@
+"""Exercise a real window and its stdio client against disposable local media."""
+import base64
+import json
+from hashlib import sha256
+import os
+from pathlib import Path
+from uuid import UUID
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+from .studio_project import sample
+
+
+def call(client, method, **params):
+    raw = dict(jsonrpc="2.0", id=1, method=method, params=params)
+    client.stdin.write(json.dumps(raw)+"\n")
+    client.stdin.flush()
+    reply = json.loads(client.stdout.readline())
+    return reply["result"]
+
+
+def tool(client, tool_name, *, error=False, **args):
+    response = call(client, "tools/call", name=tool_name, arguments=args)
+    assert response["isError"] == error, response
+    return response["content"][0]["text"]
+
+
+def wait_frame(session, key):
+    for _ in range(200):
+        if (session/f"{key}.rgba").is_file():
+            return
+        time.sleep(.025)
+    raise TimeoutError(key)
+
+
+def cached_speech(root, config):
+    # One unused take, with the original Electron speech schema and no hash
+    # table. Restoring it must not require Whisper or expose its words.
+    audio = root/"media"/"take.wav"
+    with wave.open(str(audio), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(32000))
+    manifest = root/"project.json"
+    project = json.loads(manifest.read_bytes())
+    project["assets"].append(dict(id="take", path="media/take.wav", name="Take", kind="audio",
+                                  audio=True, frames=30, width=0, height=0, peaks=[]))
+    manifest.write_text(json.dumps(project))
+    key = "whisper-base-a0-v1:3600:30:"+sha256(audio.read_bytes()).hexdigest()
+    db = sqlite3.connect(config/"clawcut.sqlite")
+    try:
+        db.execute("CREATE TABLE speech (source TEXT NOT NULL, first_frame INTEGER NOT NULL, "
+                   "words TEXT NOT NULL, PRIMARY KEY(source, first_frame)) WITHOUT ROWID")
+        db.execute("INSERT INTO speech VALUES (?, 0, ?)",
+                   (key, json.dumps([dict(start=20, end=300, text="Private test phrase")])))
+        db.commit()
+    finally:
+        db.close()
+
+
+def check(client, session, command, root):
+    hello = call(client, "initialize", protocolVersion="2025-06-18", capabilities={},
+                 clientInfo=dict(name="smoke", version="1"))
+    assert hello["serverInfo"]["name"] == "clawcut-editor"
+    modern = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+    assert call(client, "server/discover", _meta=modern)["supportedVersions"] == ["2026-07-28"]
+    tools = call(client, "tools/list")["tools"]
+    names = {t["name"] for t in tools}
+    assert {"propose_edits", "propose_sequence", "clear_annotations", "request_action"} <= names
+    assert len(names) == len(tools)
+    assert all("annotations" in t for t in tools)
+
+    def read():
+        return json.loads(tool(client, "get_editor_state"))
+
+    def act(action, **kwargs):
+        return json.loads(tool(client, "request_action", revision=read()["revision"],
+                               action=action, **kwargs))
+
+    params = dict(name="get_editor_state", arguments={"prepareVideo": {"resolution": "1080p"}}, _meta=modern)
+    form = call(client, "tools/call", **params)
+    assert form["resultType"] == "input_required" and "format" in form["inputRequests"], form
+    answer = dict(requestState=form["requestState"],
+                  inputResponses={"format": dict(action="accept", content={"fps": "30"})})
+    prepared = call(client, "tools/call", **params, **answer)
+    video = json.loads(prepared["content"][0]["text"])
+    assert video["assetTarget"]["width"] == 1920 and video["assetTarget"]["fps"] == 30
+    assert call(client, "tools/call", **params, **answer)["isError"]
+    before = read()
+    revision = before["revision"]
+    assert UUID(revision).version == 4 and before["duration"] == 360
+    assert "path" not in before["assets"][0] and before["direct"] and not before["unsaved"]
+    wait_frame(session, "1-0")
+    if (Path("out")/"model.js").is_file():
+        for _ in range(100):
+            current = read()
+            assert current["revision"] == revision and not current["unsaved"]
+            assert "Private test phrase" not in json.dumps(current)
+            if current["transcript"]["status"] == "complete":
+                break
+            time.sleep(.05)
+        assert current["transcript"]["ready"] == 1 and not current["transcript"]["shared"]
+    new = root.parent/"another"
+    assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
+    empty = read()
+    assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision
+    tool(client, "open_project", revision=empty["revision"], path=str(root))
+    before = read()
+    revision = before["revision"]
+    assert before["duration"] == 360
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
+        tool(other, "request_action", revision=revision, action="play", error=True)
+        assert json.loads(tool(other, "get_editor_state"))["revision"] == revision
+        resources = call(other, "resources/list")["resources"]
+        uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
+        watch = dict(jsonrpc="2.0", id=0, method="subscriptions/listen",
+                     params=dict(_meta=modern, notifications={"resourceSubscriptions": [uri]}))
+        other.stdin.write(json.dumps(watch)+"\n")
+        other.stdin.flush()
+        ack = json.loads(other.stdout.readline())
+        assert ack["method"] == "notifications/subscriptions/acknowledged", ack
+        tool(client, "propose_edits", revision=revision, edits=[
+            dict(op="card", text="Weekly results", position="start", frames=60)])
+        event = json.loads(other.stdout.readline())
+        assert event["method"] == "notifications/resources/updated", event
+        assert event["params"] == {"uri": uri, "_meta": {"io.modelcontextprotocol/subscriptionId": 0}}
+        other.stdin.write(json.dumps(dict(jsonrpc="2.0", method="notifications/cancelled",
+                                          params={"requestId": 0}))+"\n")
+        tool(other, "request_action", revision=revision, action="undo", error=True)
+        other.stdin.close()
+        assert other.wait(timeout=5) == 0
+    after = read()
+    assert after["revision"] != revision and after["duration"] == 420 and after["unsaved"]
+    assert after["clips"][0]["card"] == "Weekly results"
+    act("undo")
+    assert read()["clips"] == before["clips"]
+    act("redo")
+    tool(client, "propose_edits", revision=read()["revision"], edits=[
+        dict(op="split", at=90, id="clip-overview"), dict(op="comment", at=80, text="Keep this")])
+    act("seek", frame=200)
+    wait_frame(session, "5-200")
+    cut = read()
+    assert cut["playhead"] == 200 and cut["notes"][0]["at"] == 80 and len(cut["clips"]) == 5
+    assert cut["reviewScope"] == {"kind": "timeline"} and "selected" not in cut
+    act("forward")
+    tool(client, "request_action", revision=cut["revision"], action="undo", error=True)
+    upload = base64.b64encode((root/"media"/"traffic.png").read_bytes()).decode()
+    installed = json.loads(tool(client, "import_image", revision=read()["revision"], name="Uploaded", data=upload))
+    assert read()["assets"][-1]["id"] == installed["assetId"]
+    tool(client, "open_project", revision=read()["revision"], path=str(new), error=True)
+    params = dict(name="export_video", arguments=dict(revision=read()["revision"]), _meta=modern)
+    form = call(client, "tools/call", **params)
+    assert form["resultType"] == "input_required" and "destination" in form["inputRequests"]
+    answer = dict(requestState=form["requestState"], inputResponses={"destination": {"action": "cancel"}})
+    cancelled = call(client, "tools/call", **params, **answer)
+    assert json.loads(cancelled["content"][0]["text"])["status"] == "cancelled"
+    tool(client, "set_theme", revision=read()["revision"], theme="dark")
+    assert read()["theme"] == "dark"
+    tool(client, "set_theme", revision=read()["revision"], theme="light")
+    denied = call(client, "tools/call", name="get_transcript", arguments={"revision": read()["revision"]})
+    assert denied["structuredContent"]["code"] == "transcript_access_required", denied
+    resources = call(client, "resources/list")["resources"]
+    uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
+    coverage = call(client, "resources/read", uri=uri)["contents"][0]["text"]
+    assert not json.loads(coverage)["shared"] and "phrases" not in coverage and "Private test phrase" not in coverage
+    if (Path("out")/"model.js").is_file():
+        entries = call(client, "skills/list")["skills"]
+        assert entries, resources
+        entry = next(item for item in entries if item["frontmatter"]["name"] == "clean-opening")
+        text = call(client, "resources/read", uri=entry["uri"])["contents"][0]["text"]
+        digest = "sha256:" + sha256(text.encode()).hexdigest()
+        assert digest == entry["resources"][0]["digest"]
+        tool(client, "propose_skill", revision=read()["revision"], uri=entry["uri"],
+             digest=digest, clipId="clip-overview")
+        assert read()["clips"][1]["openingHold"] == 3
+        act("undo")
+    recording = root.parent/"pauses.mov"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
+                    "-af", "asetnsamples=n=1600,volume=0:enable='lt(n,15)+between(n,45,74)+gte(n,105)'",
+                    "-c:v", "libx264", "-c:a", "pcm_s16le",
+                    recording], check=True)
+    imported = tool(client, "import_media", revision=read()["revision"], name=recording.name,
+                    data=base64.b64encode(recording.read_bytes()).decode())
+    asset = json.loads(imported)["assetId"]
+    tool(client, "propose_edits", revision=read()["revision"],
+         edits=[dict(op="place", asset=asset, track="video")]*2)
+    clip, second = [c["id"] for c in read()["clips"] if c.get("asset") == asset]
+    audio = tool(client, "extract_audio", revision=read()["revision"], clipIds=[clip])
+    assert json.loads(audio)["status"] == "applied"
+    original = read()
+    assert original["reviewScope"] == {"kind": "timeline"}
+    sound = next(c["id"] for c in original["clips"] if c.get("linkedTo") == clip)
+
+    def prompt(name="review_cuts", **args):
+        request = dict(name=name, arguments=dict(revision=read()["revision"], **args), _meta=modern)
+        form = call(client, "tools/call", **request)
+        assert "cuts" in form.get("inputRequests", {}), form
+
+        def choose(choice=None, error=False):
+            answer = dict(action="accept", content=dict(choice=choice)) if choice else dict(action="cancel")
+            result = call(client, "tools/call", **request, requestState=form["requestState"],
+                          inputResponses=dict(cuts=answer))
+            assert result["isError"] == error, result
+            if not error:
+                return json.loads(result["content"][0]["text"])
+        return choose
+
+    # With no form the window owns the review. Each cut is in original timeline frames.
+    assert json.loads(tool(client, "review_cuts", revision=original["revision"]))["status"] == "pending_review"
+    batch = read()["cutReview"]
+    assert batch["count"] == 2 and batch["removedFrames"] == 48, batch
+    inspected = tool(client, "control_cut_review", revision=read()["revision"], batchId=batch["batchId"],
+                     action="inspect", cut=2)
+    assert json.loads(inspected) == dict(status="inspected", cut=2, start=588, end=612,
+                                         decision="undecided", included=True)
+    assert read()["cutReview"]["clipId"] == clip
+    played = tool(client, "control_cut_review", revision=read()["revision"], batchId=batch["batchId"],
+                  action="play", cut=2)
+    assert json.loads(played)["status"] == "playing"
+    assert read()["cutReview"]["clipId"] == second
+    apply = dict(batchId=batch["batchId"], action="apply")
+    assert prompt("control_cut_review", **apply)()["status"] == "cancelled"
+    assert read()["pendingReview"]
+    assert prompt("control_cut_review", **apply)("Apply 2 cuts")["status"] == "applied"
+    assert read()["duration"] == original["duration"]-48
+    act("undo")
+    assert read()["clips"] == original["clips"]
+
+    # The client owns a prepared scan until it answers. A selection change
+    # without a project edit must invalidate that answer.
+    stale = prompt()
+    assert not read()["pendingReview"]
+    act("select", clipId=second)
+    stale("Apply 2 cuts", error=True)
+    act("seek", frame=1)
+    assert read()["reviewScope"] == {"kind": "selection", "clipIds": [second]}
+    assert prompt()()["status"] == "cancelled"
+    assert read()["clips"] == original["clips"] and not read()["pendingReview"]
+    opened = prompt()("Review in Clawcut")
+    assert opened == dict(status="pending_review", count=1, removedFrames=24)
+    selected = read()["cutReview"]
+    assert selected["clipId"] == second
+    assert prompt("control_cut_review", batchId=selected["batchId"], action="apply")("Apply 1 cut")["status"] == "applied"
+    act("undo")
+    choose = prompt(clipId=sound, includeEdges=True)
+    assert choose("Apply 3 cuts") == dict(status="applied", count=3, removedFrames=48)
+    choose("Apply 3 cuts", error=True)
+    applied = read()
+    assert applied["duration"] == original["duration"]-48
+    pictures = [c for c in applied["clips"] if c.get("asset") == asset]
+    assert [(c["offset"], c["frames"]) for c in pictures] == [(12, 36), (72, 36), (0, 120)]
+    for picture in pictures[:2]:
+        linked = next(c for c in applied["clips"] if c.get("linkedTo") == picture["id"])
+        assert all(linked[k] == picture[k] for k in ("start", "frames", "offset"))
+    act("undo")
+    assert read()["clips"] == original["clips"]
+    act("select", clipId="clip-overview")
+    active = read()
+    assert active["selected"] == "clip-overview" and not active["pendingReview"]
+    tool(client, "propose_edits", revision=active["revision"], edits=[
+        dict(op="portrait", portrait=True), dict(op="remove", id="missing"),
+    ], error=True)
+    assert read()["clips"] == active["clips"]
+    reply = tool(client, "propose_sequence", revision=active["revision"], shots=[
+        dict(card="Next", frames=60), dict(assetId="overview", frames=60, beat="Overview"),
+    ])
+    assert json.loads(reply)["status"] == "pending_review"
+    tool(client, "request_action", revision=read()["revision"], action="undo", error=True)
+    final = read()
+    assert final["pendingReview"] and final["revision"] == active["revision"]
+    print("Native MCP passed at revision", cut["revision"])
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)/"demo"
+        sample(root)
+        config = root.parent/"config"
+        config.mkdir()
+        cached_speech(root, config)
+        original = (root/"project.json").read_bytes()
+        library = root.parent/"Shared"
+        library.mkdir()
+        (config/"settings.json").write_text(json.dumps({"globalAssetsDirectory": str(library.resolve())}))
+        with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", "--direct"],
+                              text=True, stdout=subprocess.PIPE,
+                              env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))) as window:
+            command = json.loads(window.stdout.readline().removeprefix("MCP command "))
+            session = Path(command[-1])
+            try:
+                assert (session/"library").is_file()
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True) as client:
+                    check(client, session, command, root)
+                    client.stdin.close()
+                    assert client.wait(timeout=5) == 0
+            finally:
+                if session.exists():
+                    (session/"quit").touch()
+                assert window.wait(timeout=10) == 0
+        assert (root/"project.json").read_bytes() == original
+
+
+if __name__ == "__main__":
+    main()

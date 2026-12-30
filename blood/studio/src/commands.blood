@@ -1,0 +1,203 @@
+namespace studio
+
+pub fn prompt(mut s: Editor, task: Task, target: Target) {
+    if s.storage != .Idle { return }
+    if task == .Move && !s.library_enabled { s.status = "Global assets folder unavailable"; return }
+    s.draft = ""
+    match target {
+        .Asset { index, shared } => {
+            if shared {
+                if index >= s.shared.len() || s.retired.contains(index) { return }
+                s.draft = s.shared[index].name.clone() ?? ""
+            } else if index >= CARD_BASE {
+                let .Some(card) = title_at(s, index) else { return }
+                s.draft = if task == .Retitle { card.card.clone() } else { card.name.clone() }
+            } else {
+                if !available(s, index) { return }
+                s.draft = s.project.assets[index].name.clone() ?? ""
+            }
+        }
+        .Clip { index } => {
+            if index >= s.project.cut.clips.len() { return }
+            s.draft = s.project.cut.clips[index].card.clone() ?? return
+        }
+        .All => { if s.project.assets.len() == s.removed.len()+s.timeline_only.len() && (s.project.cut.cards ?? []).is_empty() { return } }
+        .Lane | .MediaTypes => return
+    }
+    s.playback = .Paused
+    s.popup = .Confirm { task, target }
+}
+
+pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
+    let global = target is .Asset { shared: true, .. }
+    let title = match task {
+        .Rename => "Rename asset", .Retitle => "Edit card", .Move => if global { "Move to project?" } else { "Move to Global assets?" },
+        .Delete => if target == .All { "Delete all assets?" } else { "Delete asset?" },
+        .Extract => "Extract audio",
+    }
+    let editing = task == .Rename || task == .Retitle
+    v.key(.Enter, ui.Mods {}, .Confirm)
+    v.col("modal", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("dialog", ui.Box { w: fixed(420.0), pad: ui.Insets.all(20.0), gap: 18.0, style: paint(mut v, s, WHITE, 10.0, OUTLINE) }) { mut v =>
+            label(mut v, s, title, 16.0, 2)
+            if editing {
+                let st = v.style(ui.Style { color: ink(s, TEXT), bg: ink(s, TOOLBAR), font: face(14.0, 0), border: ink(s, OUTLINE), border_w: 1.0 })
+                let spec = ui.FieldSpec { w: .Fill, h: fixed(36.0), font: .Some(face(14.0, 0)), style: st }
+                v.field("draft", title, s.draft, spec) { move value => Action.Draft { value: move value } }
+                label(mut v, s, "Enter 1 to 160 bytes of text.", 12.0, 0, DIM)
+            } else {
+                if target != .All { label(mut v, s, s.draft) }
+                if task == .Move && !global {
+                    label(mut v, s, "Use this asset in any project on this device.")
+                    label(mut v, s, "Existing clips will keep playing from this project.")
+                } else if task == .Move {
+                    label(mut v, s, "Save a project copy and remove the global entry.")
+                    label(mut v, s, "Undo won’t restore the global copy.")
+                } else if global {
+                    label(mut v, s, "Remove this entry from Global assets.")
+                    label(mut v, s, "Existing project copies stay in place.")
+                } else {
+                    label(mut v, s, "Also remove affected clips from the timeline.")
+                    label(mut v, s, "You can undo this edit. Source files stay on disk.")
+                }
+            }
+            v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                button(mut v, s, "cancel", "Cancel", "", .Dismiss, 86.0, 32.0, "Cancel", WHITE, LINE)
+                let verb = if editing { "Save" } else if task == .Move { if global { "Save and move" } else { "Move to Global assets" } } else { "Delete" }
+                button(mut v, s, "confirm", verb, "", .Confirm, if task == .Move { 177.0 } else { 86.0 }, 32.0, verb, CONTROL, OUTLINE)
+            }
+        }
+    }
+}
+
+// Keep worker indices stable for thumbnails, history and in-flight renders.
+// Only active assets are included in saved copies or export reports.
+pub fn remove_assets(mut s: Editor, target: Target) {
+    let gone = Vec.new<str>()
+    let removed = s.removed.clone()
+    for i in 0..s.project.assets.len() {
+        if !available(s, i) { continue }
+        if target != .All && target != (Target.Asset { index: i, shared: false }) { continue }
+        removed.push(i)
+        gone.push(s.project.assets[i].id.clone())
+    }
+    let cards = s.project.cut.cards.clone() ?? []
+    for i in 0..cards.len() {
+        if target == .All || target == (Target.Asset { index: CARD_BASE+i, shared: false }) { gone.push(cards[i].id.clone()) }
+    }
+    if gone.is_empty() { return }
+    let .Some(e) = operation("removeClips") else { return }
+    let targets = Vec.new<str>()
+    for c in s.project.cut.clips {
+        if gone.contains(c.asset ?? "") { targets.push(c.id.clone()) }
+    }
+    e.targets = .Some(move targets)
+    e.paired = .Some(false)
+    let error = apply(mut s, move e)
+    if !error.is_empty() { s.status = move error; return }
+    cards.retain { card => !gone.contains(card.id) }
+    s.project.cut.cards = if cards.is_empty() { .None } else { .Some(move cards) }
+    s.removed = move removed
+    s.picked = .None
+    s.status = "Removed assets from project"
+}
+
+pub fn confirm(mut s: Editor) {
+    let .Confirm { task, target } = s.popup else { return }
+    if s.storage != .Idle { return }
+    let value = s.draft.trim().clone()
+    if (task == .Rename || task == .Retitle) && (value.is_empty() || value.len() > 160) { return }
+    s.popup = .Closed
+    if target is .Clip { index } {
+        if index >= s.project.cut.clips.len() { return }
+        let .Some(e) = operation("retitle") else { return }
+        e.id = .Some(s.project.cut.clips[index].id.clone())
+        e.text = .Some(move value)
+        let error = apply(mut s, move e)
+        if !error.is_empty() { s.status = move error }
+        return
+    }
+    if target is .Asset { index, shared } {
+        if shared || task == .Move {
+            s.storage = .Request { task, target, revision: s.rev }
+            return
+        }
+        if index >= CARD_BASE && task != .Delete {
+            let .Some(card) = title_at(s, index) else { return }
+            if task == .Rename { card.name = move value } else { card.card = move value }
+            let .Some(e) = operation("saveCard") else { return }
+            e.title = .Some(move card)
+            let error = apply(mut s, move e)
+            if !error.is_empty() { s.status = move error }
+            return
+        }
+        if task == .Rename {
+            remember(mut s)
+            s.project.assets[index].name = .Some(move value)
+            let cut = s.project.cut.clone()
+            changed(mut s, move cut, "Renamed asset")
+            return
+        }
+    }
+    remove_assets(mut s, target)
+}
+
+priv fn extraction(s: Editor, index: u64) -> Option<clawcut.Extraction> {
+    if index >= s.project.cut.clips.len() { return .None }
+    let id = s.project.cut.clips[index].id
+    let raw = clawcut.extraction(s.project.cut.clips, s.project.assets, [id.clone()], 0)
+    let result = std.json.decode<clawcut.Extraction>(raw) ?? return .None
+    if result.eligible.is_empty() { return .None }
+    .Some(move result)
+}
+
+pub fn extractable(s: Editor, index: u64) -> bool { extraction(s, index).is_some() }
+
+pub fn link_audio(mut s: Editor, index: u64, audio: u64) {
+    let clip = s.project.cut.clips[index]
+    let used = clawcut.ids(s.project.cut, s.project.assets)
+    let salt = s.rev
+    while used.contains("native-$salt-a") { salt += 1 }
+    let link = clawcut.Recording { clipId: clip.id.clone(), asset: s.project.assets[audio].id.clone(), fresh: "native-$salt-a" }
+    let cut = s.project.cut.clone()
+    let error = clawcut.place_audio(mut cut, [move link])
+    if !error.is_empty() { s.status = move error; return }
+    let errors = clawcut.validate(cut, s.project.assets)
+    if !errors.is_empty() { s.status = errors[0].clone(); return }
+    remember(mut s)
+    s.removed.retain { i => i != audio }
+    changed(mut s, move cut, "Linked clip audio")
+}
+
+pub fn extract(mut s: Editor) {
+    if s.storage != .Idle { return }
+    let index = selected_index(s)
+    let .Some(info) = extraction(s, index) else { return }
+    if !info.existing.is_empty() { link_audio(mut s, index, info.existing[0]); return }
+    s.storage = .Request { task: .Extract, target: .Clip { index }, revision: s.rev }
+}
+
+test "audio actions reuse extracted media, unlink pairs, and append to separate tracks" {
+    let .Some(doc) = document("{\"version\":1,\"name\":\"Demo\",\"assets\":[{\"id\":\"v\",\"kind\":\"video\",\"frames\":120,\"audio\":true},{\"id\":\"a\",\"kind\":\"audio\",\"frames\":120,\"audio\":true,\"extractedFrom\":{\"asset\":\"v\",\"stream\":0}}],\"clips\":[],\"notes\":[],\"markers\":[],\"portrait\":false}") else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    act(mut s, .Add { index: 0 })
+    act(mut s, .Extract)
+    assert s.project.cut.clips.len() == 2 && s.project.cut.clips[0].muted
+    assert s.project.cut.clips[1].linkedTo.is_some() && !extractable(s, 0)
+    let linked = s.rev
+    act(mut s, .TrackSound { lane: "video" })
+    assert s.rev == linked && s.project.cut.clips[0].muted && !s.project.cut.clips[1].muted
+    act(mut s, .TrackSound { lane: "clipAudio" })
+    assert s.project.cut.clips[1].muted
+    act(mut s, .Undo)
+    act(mut s, .Edit { op: "unlink" })
+    assert s.project.cut.clips[1].linkedTo.is_none()
+    act(mut s, .Undo)
+    act(mut s, .Edit { op: "remove" })
+    assert s.project.cut.clips.is_empty()
+    act(mut s, .Add { index: 1 })
+    act(mut s, .Music { index: 1 })
+    assert s.project.cut.clips.len() == 2
+    assert s.project.cut.clips[0].track == "voice" && s.project.cut.clips[1].track == "music"
+}

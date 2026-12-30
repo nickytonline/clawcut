@@ -1,5 +1,12 @@
 # Editor MCP
 
+| Editor | How to connect |
+| --- | --- |
+| [Blood preview](desktop.md#verify-the-native-client) | Launch with `--connect`. Use the full printed command array, including `--mcp` and the private session directory. Get a new command each time you open the window. |
+| [Electron reference](#connect-a-local-client) | Copy the adapter command from **MCP → Connect an agent**. Update it when you switch builds. |
+
+The rest of this guide describes the Electron workflow and the tool behavior the port must match. In Blood, use `tools/list` to discover the running server's tools. Read `get_editor_state` on the same connection before each write and check the result in the window. See [native verification](desktop.md#verify-the-native-client) for contract and live client tests.
+
 Open a saved project in Clawcut. The desktop starts a local broker automatically. The cut in the window includes unsaved changes and undo history. The editor works without a model.
 
 A local client can read the timeline, propose edits, undo changes and export over stdio while offline. Web tools and remote models need internet access. Your client may also need a connection if it uses a hosted model to decide which tools to call.
@@ -154,6 +161,7 @@ Call `get_editor_state` with `{}` on the same connection before every web reques
 | `extract_audio` | Pass `clipIds` for one or more video clips and an optional zero-based audio `stream` (default 0). Returns `pending_review`, `applied` or `unchanged` with skipped IDs in `skipped.silent` and `skipped.duplicates`. Reuses a project WAV per source and stream. The linked audio follows the video during moves, trims, splits and deletes. |
 | `get_editor_state` | Read the project name, revision, `direct`, `unsaved`, appearance preference (`theme`), fps, duration, orientation, playhead, selection, assets, reusable title cards (`cards`), project title style (`cardDefaults`), clips, notes and markers. The two title fields are optional. Times use integer frames. |
 | `propose_edits` | Provide an ordered `edits` array of one to ten operations. The editor applies the validated batch as one undoable change. |
+| `propose_sequence` | [Append an editable sequence](#assemble-an-editable-timeline) from Media and title cards. Always requires review. |
 | `propose_composition` | Propose original scenes with optional embedded audio. A person starts the offline render and reviews the assembled video before applying it. |
 | `propose_clip_edit` | Propose a custom offline transformation of one clip. The person reviews the program and the result. |
 | `open_render_limits` | Offer a [file limit increase or custom limits](#retry-a-preview-after-a-render-limit) for a failed preview. Pass the current `revision` and `renderLimit.id` as `failureId`. |
@@ -191,6 +199,29 @@ A `trim` that changes an existing title card’s duration returns `pending_revie
 - `applied` means the in-memory edit succeeded. A direct import returns `assetId` and `name`. After manual approval, read the asset list again.
 - `dispatched` means a command was sent to the UI. Wait for the operation to finish and inspect the result before continuing.
 - `opened` means the editor has switched projects. A session-only access grant ends on switch. Read `get_editor_state` again to check the name and get a fresh revision.
+
+### Assemble an editable timeline
+
+Use `propose_sequence` to build the timeline from any source. Use `propose_edits` for targeted revisions. Keep rendering separate from assembly. Never write `project.json`, copy files into project media or generate a custom script to assemble the cut.
+
+The built-in `/assemble-video` skill explains the workflow. Clients decide whether to load [shared skills](#shared-skill-discovery). Clawcut also sends assembly guidance in the server instructions, the `get_editor_state` description and the `timelineAssembly` field of a confirmed [video setup](#before-generating-assets-for-a-video).
+
+Import missing assets first. For files above the [upload limits](#import-without-the-file-picker), call `request_action` with `action` set to `import` and let the person choose them. Read `get_editor_state` again after import. Use the returned revision and asset IDs in a proposal like this one.
+
+```json
+{
+  "revision": "<current revision>",
+  "shots": [
+    { "card": "Overview", "frames": 60 },
+    { "assetId": "<video ID>", "offset": 150, "frames": 120, "muted": true, "beat": "Tour" }
+  ],
+  "voiceId": "<audio ID>"
+}
+```
+
+Supply 1–24 shots per request in playback order. Count integer frames at the timeline rate. Only video accepts a nonzero source offset. A card fades automatically. Set `fade` on a Media shot to enable a fade. Optional `voiceId` and `musicId` each start at source frame zero and must cover the new picture. The editor rejects invalid ranges and audio overlaps as a whole.
+
+The request returns `pending_review` even in direct mode. **Append sequence** places the shots after the last picture and preserves existing clips and annotations. Undo removes the entire addition. Check the live timeline after review before sending another request. Repeating an approved append adds another copy.
 
 ### Read background speech
 

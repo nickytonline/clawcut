@@ -6,7 +6,8 @@ import { useMachine, useSelector } from "@xstate/react";
 import { useMcpAccessSettings } from "./settings-query";
 import { access, mcpReview } from "./mcp-review";
 import type { Access, Review } from "./mcp-review";
-import { fps, visualRecipe } from "./model";
+import { fps, time, visualRecipe } from "./model";
+import type { Sequence } from "./sequence";
 import type { Project, ExportOptions } from "./model";
 import { useMcpRequests } from "./useMcpRequests";
 import type { McpEditor } from "./useMcpRequests";
@@ -165,7 +166,7 @@ export function EditorMcp({ ref, ...editor }: McpEditor & { ref: Ref<McpActor> }
             {approvalLabel(call.name, working)}
           </button>
         </div>
-        {!pending.warning && (
+        {!pending.warning && call.name !== "propose_sequence" && (
           <div className="mt-4 border-t border-(--line) pt-3">
             <button
               className="soft w-full"
@@ -249,6 +250,8 @@ function approvalLabel(name: Review["call"]["name"], working: boolean) {
       return "Run command";
     case "extract_audio":
       return working ? "Extracting audio…" : "Extract audio";
+    case "propose_sequence":
+      return "Append sequence";
     case "allow_domain":
       return "Allow domain";
     case "review_upload":
@@ -271,6 +274,15 @@ function RequestDetails({
 }) {
   const { call } = pending;
   switch (call.name) {
+    case "propose_sequence":
+      return (
+        <SequenceDetails
+          sequence={call.arguments}
+          next={pending.next}
+          startIndex={project.clips.length}
+          stale={stale}
+        />
+      );
     case "extract_audio":
       return stale ? null : <AudioReview project={project} input={call.arguments} />;
     case "allow_domain":
@@ -318,10 +330,59 @@ function RequestDetails({
           stale={stale}
         />
       );
-    case "propose_composition":
-    case "propose_clip_edit":
+    default:
       return null;
   }
+}
+
+function SequenceDetails({
+  sequence,
+  next,
+  startIndex,
+  stale,
+}: {
+  sequence: Sequence;
+  next?: Project;
+  startIndex: number;
+  stale: boolean;
+}) {
+  if (stale || !next) {
+    return null;
+  }
+  const { shots, voiceId, musicId } = sequence;
+  const names = new Map(next.assets.map((asset) => [asset.id, asset.name]));
+  const duration = shots.reduce((sum, shot) => sum + shot.frames, 0);
+  return (
+    <div className="my-3 break-words">
+      <strong>
+        Append {shots.length} {shots.length === 1 ? "shot" : "shots"} · {time(duration)}
+      </strong>
+      <p>Existing clips and annotations stay in place. Undo removes the whole sequence.</p>
+      {voiceId && <p>Voice · {names.get(voiceId)}</p>}
+      {musicId && <p>Music · {names.get(musicId)}</p>}
+      <ol className="mt-2 max-h-64 list-inside list-decimal space-y-2 overflow-auto">
+        {shots.map((shot, index) => (
+          <li
+            key={next.clips[startIndex + index].id}
+            className="rounded border border-(--line) p-2"
+          >
+            {"card" in shot ? (
+              <>Title · {shot.card} · Fade</>
+            ) : (
+              <>
+                {names.get(shot.assetId)} · From {time(shot.offset ?? 0)}
+                {shot.muted && " · Muted"}
+                {shot.fade && " · Fade"}
+              </>
+            )}
+            {" · "}
+            {shot.frames} frames
+            {shot.beat && <p>Story beat · {shot.beat}</p>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
 }
 
 function ExportDetails({

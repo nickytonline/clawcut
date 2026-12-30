@@ -1,0 +1,180 @@
+namespace studio
+
+priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
+    v.row("bar", ui.Box { h: fixed(48.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        gap(mut v, "a", 6.0)
+        label(mut v, s, timecode(s.frame), 14.0, 4, 0x285211)
+        gap(mut v, "b", 5.0)
+        let active = !s.selection.is_empty()
+        tool_button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" }, active)
+        tool_button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" }, active)
+        tool_button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip }, active)
+        gap(mut v, "c", 5.0)
+        divider(mut v, s, "edge", 21.0)
+        gap(mut v, "d", 5.0)
+        button(mut v, s, "snap", "Snap to cuts", "Magnet", .Snap, 31.0, 31.0, "", if s.snap { SELECTED } else { WHITE }, OUTLINE)
+        if width > 860.0 {
+            button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE)
+        }
+        button(mut v, s, "review", "Review timeline cuts", "ListChecks", .Panel { panel: .Cuts }, 108.0, 32.0, "Review cuts", TOOLBAR, LINE)
+        button(mut v, s, "flag", "Add a story beat", "Flag", .Edit { op: "beat" })
+        button(mut v, s, "note", "Add a note", "MessageSquarePlus", .Describe { title: false })
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "out", "Zoom out", "ZoomOut", .Zoom { delta: -2 })
+        v.stack("scale", ui.Box { w: fixed(107.0), h: fixed(31.0) }) { mut v =>
+            v.row("rail", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                let left = (s.zoom_quarters-4).to_f32() * 96.0 / 28.0
+                v.rect("on", ui.Box { w: fixed(left), h: fixed(3.0), style: paint(mut v, s, ACTIVE) })
+                v.rect("knob", ui.Box { w: fixed(11.0), h: fixed(11.0), style: paint(mut v, s, ACTIVE, 6.0) })
+                v.rect("off", ui.Box { w: .Fill, h: fixed(3.0), style: paint(mut v, s, OUTLINE) })
+            }
+            hit(mut v, "Timeline zoom", .SetZoom { quarters: s.zoom_quarters })
+            v.describe_range(s.zoom_quarters.to_f32()/4.0, 1.0, 8.0, true, true)
+            v.on_key(.Left, ui.Mods {}, .Zoom { delta: -1 })
+            v.on_key(.Right, ui.Mods {}, .Zoom { delta: 1 })
+            v.on_key(.Home, ui.Mods {}, .SetZoom { quarters: 4 })
+            v.on_key(.End, ui.Mods {}, .SetZoom { quarters: 32 })
+            v.on_drag { e =>
+                if e.kind == .Cancel { return .None }
+                .Some(.SetZoom { quarters: 4+(e.ratio_x()*28.0+0.5).to_i64() })
+            }
+        }
+        button(mut v, s, "in", "Zoom in", "ZoomIn", .Zoom { delta: 2 })
+        button(mut v, s, "fit", "Fit timeline", "Maximize", .SetZoom { quarters: 4 })
+    }
+}
+
+priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64) {
+    let c = s.project.cut.clips[i]
+    let title = name(s.project, c)
+    let bg = if lane == 0 { 0xdce7ffu32 } else { 0xd7f2ffu32 }
+    let border = if s.selection.contains(c.id) { ACTIVE } else { 0x516ba7u32 }
+    let index = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.thumbs.len()
+    let thumb = s.thumbs.get(index) ?? ui.ImageId.none()
+    v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, bg, 5.0, border) }) { mut v =>
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(1.0) }) { mut v =>
+            v.row("name", ui.Box { h: fixed(20.0), pad: ui.Insets.xy(7.0, 0.0), align: .Center }) { mut v =>
+                label(mut v, s, title, 11.0, 1, ACTIVE)
+            }
+            let tile = (h-22.0)*16.0/9.0
+            v.row("strip", ui.Box { h: .Fill, style: paint(mut v, s, if c.card.is_some() { 0x101114u32 } else { bg }, 2.0) }) { mut v =>
+                if !thumb.is_none() {
+                    let x: f32 = 0.0
+                    for j in 0..64 {
+                        if x >= w { break }
+                        v.image("tile-$j", ui.Size { w: tile, h: h-22.0 }, thumb)
+                        x += tile
+                    }
+                } else if c.card.is_some() {
+                    gap(mut v, "g", 7.0)
+                    label(mut v, s, title, 10.0, 1, WHITE)
+                }
+            }
+        }
+        hit(mut v, "Select $title", .Select { index: i })
+        let target = Target.Clip { index: i }
+        v.on_input(|move e| context_event(target, from, frames, move e))
+        v.on_key(.Space, ui.Mods { shift: true }, .ToggleClip { index: i })
+        v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 240.0, y: 690.0, frame: -1 })
+    }
+}
+
+pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let span = visible_span(plan.duration, s.zoom_quarters)
+    let start = (s.frame/span)*span
+    let scale = (width-GUTTER-END_PAD)/span.to_f32()
+    let lanes: Vec<str> = ["video", "clipAudio", "voice", "music"]
+    let titles: Vec<str> = ["Video", "Clip audio", "Voice", "Music"]
+    let glyphs: Vec<str> = ["Film", "AudioLines", "Mic", "Music"]
+    let linked = false
+    for c in s.project.cut.clips { if c.track == "clipAudio" { linked = true } }
+    v.col("timeline", ui.Box { h: fixed(298.0), style: paint(mut v, s, WHITE) }) { mut v =>
+        line(mut v, s, "edge")
+        bar(mut v, s, width)
+        line(mut v, s, "bar-edge")
+        v.stack("canvas", ui.Box { h: .Fill, style: paint(mut v, s, TRACK) }) { mut v =>
+            v.row("background", ui.Box { h: .Fill }) { mut v =>
+                gap(mut v, "gutter", GUTTER)
+                v.rect("bed", ui.Box { w: fixed(width-GUTTER-END_PAD), h: .Fill })
+                v.on_input(|move e| context_event(.Lane, start, span, move e))
+            }
+            v.col("lanes", ui.Box { h: .Fill }) { mut v =>
+                ruler(mut v, s, start, span, width-GUTTER-END_PAD, plan.starts)
+                for lane in 0..4 {
+                    if lane == 1 && !linked { continue }
+                    let h: f32 = if lane == 0 { if linked { 62.0 } else { 81.0 } } else { if linked { 43.0 } else { 58.0 } }
+                    line(mut v, s, "lane-$lane")
+                    v.stack_ix(lane, ui.Box { h: fixed(h) }) { mut v =>
+                        v.row("label", ui.Box { w: fixed(GUTTER), h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                            gap(mut v, "a", 14.0)
+                            icon(mut v, s, glyphs[lane], 15.0)
+                            label(mut v, s, titles[lane], 12.0)
+                            v.rect("space", ui.Box { w: .Fill })
+                            let sound = lane_sound(s.project.cut, lanes[lane])
+                            let muted = sound != .Audible
+                            let verb = if muted { "Unmute" } else { "Mute" }
+                            button(mut v, s, "volume", "$verb ${titles[lane]}", if muted { "VolumeX" } else { "Volume2" },
+                                .TrackSound { lane: lanes[lane].clone() }, 22.0, 29.0, "", TRANSPARENT, TRANSPARENT, 14.0, sound != .Empty)
+                            divider(mut v, s, "edge", h)
+                        }
+                        for i in 0..s.project.cut.clips.len() {
+                            let c = s.project.cut.clips[i]
+                            if c.track != lanes[lane] { continue }
+                            let from = std.num.max(start, plan.starts[i])
+                            let end = std.num.min(start+span, plan.starts[i]+c.frames)
+                            if end <= from { continue }
+                            let x = GUTTER+(from-start).to_f32()*scale
+                            let w = std.num.max(2.0, (end-from).to_f32()*scale)
+                            v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
+                                gap(mut v, "offset", x)
+                                block(mut v, s, i, w, h-8.0, lane, from, end-from)
+                            }
+                        }
+                    }
+                }
+            }
+            playhead(mut v, width-GUTTER-END_PAD, (s.frame-start).to_f32()*scale)
+
+        }
+    }
+}
+
+// Use quarters to keep the 0.25x steps exact at every zoom level.
+pub fn visible_span(frames: i64, quarters: i64) -> i64 {
+    (std.num.max(150, frames)*4+quarters-1)/quarters
+}
+
+@derive(Copy, Eq)
+pub enum LaneSound { Empty, Muted, Audible }
+
+priv fn lane_members(cut: clawcut.Cut, lane: str) -> Vec<u64> {
+    let linked = Set.new<str>()
+    if lane == "video" {
+        for c in cut.clips {
+            if c.linkedTo is .Some(id) { linked.insert(id.clone()) }
+        }
+    }
+    let members = Vec.new<u64>()
+    for i in 0..cut.clips.len() {
+        let c = cut.clips[i]
+        if c.track == lane && !linked.contains(c.id) { members.push(i) }
+    }
+    move members
+}
+
+priv fn lane_sound(cut: clawcut.Cut, lane: str) -> LaneSound {
+    let members = lane_members(cut, lane)
+    if members.is_empty() { return .Empty }
+    for i in members { if !cut.clips[i].muted { return .Audible } }
+    .Muted
+}
+
+pub fn toggle_lane(mut s: Editor, lane: str) {
+    let state = lane_sound(s.project.cut, lane)
+    if state == .Empty { return }
+    let next = s.project.cut.clone()
+    for i in lane_members(s.project.cut, lane) { next.clips[i].muted = state == .Audible }
+    remember(mut s)
+    changed(mut s, move next, if state == .Audible { "Muted $lane" } else { "Unmuted $lane" })
+}

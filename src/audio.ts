@@ -1,79 +1,48 @@
-import { compile, extraction, projectSchema, uid, namedClips } from "./model.js";
-import type { Asset, Clip, Extraction, Project } from "./model.js";
+import { z } from "zod";
+import { blood } from "./blood.js";
+import {
+  changeCut,
+  sources as sourceData,
+  extraction,
+  projectSchema,
+  uid,
+  namedClips,
+} from "./model.js";
+import type { Asset, compile, Extraction, Project } from "./model.js";
 import type { Skill } from "./skills.js";
+
+const extractionPlan = z.strictObject({
+  sources: z.array(z.int().nonnegative()),
+  existing: z.array(z.int().nonnegative()),
+  eligible: z.array(z.string()),
+  silent: z.array(z.string()),
+  duplicates: z.array(z.string()),
+  message: z.string(),
+});
 
 export function planAudio(p: Project, input: Extraction) {
   const { clipIds, stream = 0 } = extraction.parse(input);
-  const plan = compile(p);
-  const targets = new Set(clipIds);
-  const assets = new Map(p.assets.map((a) => [a.id, a]));
-  const recordings = new Map<string, Asset>();
-  for (const asset of p.assets) {
-    const origin = asset.extractedFrom;
-    if (asset.kind === "audio" && origin?.stream === stream && !recordings.has(origin.asset)) {
-      recordings.set(origin.asset, asset);
-    }
-  }
+  const result = extractionPlan.parse(
+    blood({
+      op: "extraction",
+      clips: p.clips,
+      assets: sourceData(p.assets),
+      clipIds,
+      stream,
+    }),
+  );
   const sources = new Map<string, Asset>();
   const existing = new Map<string, Asset>();
-  const eligible: Array<string> = [];
-  const silent: Array<string> = [];
-  const duplicates: Array<string> = [];
-  for (const clip of plan.clips) {
-    if (!targets.delete(clip.id)) {
-      continue;
-    }
-    const source = clip.asset ? assets.get(clip.asset) : undefined;
-    if (
-      source?.kind !== "video" ||
-      !source.audio ||
-      (source.audioStreams !== undefined && stream >= source.audioStreams)
-    ) {
-      silent.push(clip.id);
-      continue;
-    }
-    const wav = recordings.get(source.id);
-    if (
-      plan.clips.some(
-        (c) =>
-          c.linkedTo === clip.id ||
-          (wav &&
-            c.asset === wav.id &&
-            c.start === clip.start &&
-            c.offset === clip.offset &&
-            c.frames === clip.frames),
-      )
-    ) {
-      duplicates.push(clip.id);
-      continue;
-    }
-    eligible.push(clip.id);
-    if (wav) {
-      existing.set(source.id, wav);
-    } else {
-      sources.set(source.id, source);
+  for (const i of result.sources) {
+    sources.set(p.assets[i].id, p.assets[i]);
+  }
+  for (const i of result.existing) {
+    const wav = p.assets[i];
+    if (wav.extractedFrom) {
+      existing.set(wav.extractedFrom.asset, wav);
     }
   }
-  if (targets.size) {
-    throw Error("A selected clip no longer exists.");
-  }
-  if (p.assets.length + sources.size > 500 || p.clips.length + eligible.length > 500) {
-    throw Error("Extraction would exceed the 500 asset or clip limit. Select fewer clips.");
-  }
-  const skipped = [
-    silent.length && silent.length + " without the requested audio",
-    duplicates.length && duplicates.length + " already extracted",
-  ]
-    .filter(Boolean)
-    .join(", ");
-  const message =
-    (eligible.length
-      ? "Extract audio from " +
-        eligible.length +
-        (eligible.length === 1 ? " clip" : " clips") +
-        " and link it below the video."
-      : "No audio to extract.") + (skipped ? " Skipped " + skipped + "." : "");
-  return { eligible, sources, existing, stream, message, silent, duplicates };
+  return { ...result, stream, sources, existing };
 }
 
 export function placeAudio(p: Project, plan: ReturnType<typeof planAudio>, created: Array<Asset>) {
@@ -84,59 +53,57 @@ export function placeAudio(p: Project, plan: ReturnType<typeof planAudio>, creat
     }
     audio.set(asset.extractedFrom.asset, asset);
   }
-  const added: Array<Clip> = [];
   const eligible = new Set(plan.eligible);
-  const clips = p.clips.map((c) => {
-    if (!eligible.has(c.id)) {
-      return c;
-    }
-    const wav = c.asset && audio.get(c.asset);
-    if (!wav) {
-      throw Error("Missing extracted sound.");
-    }
-    added.push({
-      id: uid(),
-      asset: wav.id,
-      track: "clipAudio",
-      linkedTo: c.id,
-      start: 0,
-      frames: c.frames,
-      offset: c.offset,
-      layout: "fit",
-      fade: false,
-      muted: c.muted,
+  const tracks = p.clips
+    .filter((c) => eligible.has(c.id))
+    .map((c) => {
+      const wav = c.asset && audio.get(c.asset);
+      if (!wav) {
+        throw Error("Missing extracted sound.");
+      }
+      return { clipId: c.id, asset: wav.id, fresh: uid() };
     });
-    return { ...c, muted: true };
-  });
   const reused = new Set([...plan.existing.values()].map((a) => a.id));
   return projectSchema.parse({
-    ...p,
+    ...changeCut(p, { op: "placeAudio", audio: tracks }),
     assets: [
       ...p.assets.map((a) => (reused.has(a.id) ? { ...a, timelineOnly: undefined } : a)),
       ...created,
     ],
-    clips: [...clips, ...added],
   });
 }
 
-// Unlinked audio can stay put when picture edits move a linked pair across it.
-// Pack overlapping clips onto separate rows for both the timeline and playback.
-export function audioRows(clips: ReturnType<typeof compile>["clips"]) {
-  const rows: Array<typeof clips> = [];
-  for (const clip of clips
-    .filter((c) => c.track === "clipAudio")
-    .sort((a, b) => a.start - b.start)) {
-    const row = rows.find((items) => {
-      const last = items.at(-1);
-      return last && last.start + last.frames <= clip.start;
-    });
-    if (row) {
-      row.push(clip);
-    } else {
-      rows.push([clip]);
-    }
-  }
-  return rows;
+type Clips = ReturnType<typeof compile>["clips"];
+
+const trackRows = z.array(
+  z.array(z.strictObject({ index: z.int().nonnegative(), frames: z.int().positive() })),
+);
+export function runningTracks(clips: Clips, duration?: number): Array<Clips> {
+  const rows = trackRows.parse(
+    blood({
+      op: "tracks",
+      duration,
+      preview: duration !== undefined,
+      clips: clips.map(({ track, asset, offset, start, frames, audio }) => ({
+        track,
+        asset,
+        offset,
+        start,
+        frames,
+        audio,
+      })),
+    }),
+  );
+  return rows.map((row) =>
+    row.map(({ index, frames }) => {
+      const clip = clips[index];
+      return frames === clip.frames ? clip : { ...clip, frames };
+    }),
+  );
+}
+
+export function audioRows(clips: Clips) {
+  return runningTracks(clips);
 }
 
 export function audioProposal(p: Project, input: Extraction) {

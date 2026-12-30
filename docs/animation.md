@@ -1,5 +1,7 @@
 # Animate a still image
 
+This walkthrough uses the Electron Agent panel. For the Blood preview, see [native Agent capabilities](desktop.md#ask-openclaw-from-the-native-panel) and [MCP setup](desktop.md#verify-the-native-client).
+
 Select a still image on the timeline. Open **Agent → Prompts → Animate image** with an empty draft, or write a request such as “Animate this image with a slow zoom in and pan left over five seconds.” For a different effect, try “Animate this image with a ripple spreading from the center and a short chime.” For an unusual request, start with `Render:` and describe the result. For example, “Render: turn the shadows into a moving star field, then fade in a chime.”
 
 For a talking stinger, select a still with one clear, front-facing subject. Try “Make the stinger talk with my mouth moving to say hello. Keep me in the same position, no zooming.” If asked for words, reply “Say Hello.” For a revision, try “Use a lower voice” or “Make it slower.” A voice choice like “At the start and just make up a voice” can continue the last speech request. Placement remains a separate timeline action after approval.

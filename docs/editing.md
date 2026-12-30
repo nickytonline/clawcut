@@ -1,6 +1,8 @@
 # Editing a demo
 
-The desktop demo uses generated video and audio. The browser demo runs
+For the **Blood preview**, follow the [Flight analytics walkthrough](../FEATURES.md#try-the-blood-editor). **Save copy** writes a separate project file. Reopen that file to see your edits.
+
+The steps below cover the **Electron editor**. Its desktop demo uses generated video and audio. The browser demo runs
 a silent Orbit tour with illustrations and example waveforms. Browser edits
 last until you close or reload the page.
 

@@ -1,0 +1,43 @@
+namespace clawcut
+
+@derive(std.Json)
+pub struct Phrase { at: i64, kind: str, text: str }
+
+@derive(std.Json)
+pub struct Cue { start: i64, end: i64, text: str }
+
+// Assemble imported phrases on the edit clock. Sort stably so phrases
+// sharing an instant retain their order in both the viewer and sidecars.
+pub fn captions(mut markers: Vec<Phrase>, duration: i64, fps: i64) -> Vec<Cue> {
+    markers.sort_by_key { m => m.at }
+    let cues = Vec.new<Cue>()
+    for m in markers {
+        if m.kind != "phrase" || m.at >= duration { continue }
+        let words = m.text.trim()
+        if words.is_empty() { continue }
+        if !cues.is_empty() {
+            let last = cues.len() - 1
+            if cues[last].start == m.at {
+                cues[last].text.push(" ")
+                cues[last].text.push(words)
+                continue
+            }
+            cues[last].end = std.num.min(cues[last].end, m.at)
+        }
+        cues.push(Cue { start: m.at, end: std.num.min(m.at + 6 * fps, duration), text: move words })
+    }
+    cues
+}
+
+test "coincident transcript lines, six second pauses and the last frame" {
+    let markers: Vec<Phrase> = [
+        Phrase { at: 200, kind: "phrase", text: "Last" },
+        Phrase { at: 1, kind: "phrase", text: " First " },
+        Phrase { at: 2, kind: "beat", text: "Private" },
+        Phrase { at: 1, kind: "phrase", text: "line" }
+    ]
+    let cues = captions(mut markers, 201, 30)
+    assert cues.len() == 2
+    assert cues[0].text == "First line" && cues[0].end == 181
+    assert cues[1].end == 201
+}

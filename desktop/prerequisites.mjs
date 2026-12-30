@@ -29,6 +29,9 @@ check(
   "Install Python 3.15 and Pillow with " + setup + ".",
 );
 if (!process.argv.includes("--runtime")) {
-  check("go", ["version"], "Run mise install and retry with mise exec -- npm run build.");
+  check("blood", ["--version"], "Install Blood 0.0.25 and run blood pkg fetch in blood/.");
+  if (process.platform === "win32") {
+    check("go", ["version"], "Run mise install and retry with mise exec -- npm run build.");
+  }
   await import("electron");
 }
