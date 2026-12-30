@@ -15,6 +15,10 @@ To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-n
 
 Drag a divider to resize Media, Agent or the timeline. With the divider focused, use the arrow keys to resize, Home or End for the limits, and Enter or Space to reset. The dock button in the Agent heading cycles between the left side, above the timeline and the right side. The editor remembers the dock on this device.
 
+After a split or trim, open **Review cuts** and choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
+
+With OpenClaw enabled, **New chat** keeps the previous conversation under **History**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation lets you read it again; earlier messages stay out of model requests.
+
 For a recording with pauses, choose **Review cuts → Find pauses**. Press Escape or **Cancel scan** to stop analysis. In the review, **Play proposal** previews one cut. Choose **Play all from start** to hear the proposals in order, or turn on **Play next** and start at any cut. **Original** always stops after one example. **Stop** or switching **Play next** off during the gap keeps you on the current cut. Only **Apply** changes the timeline.
 
 ## Packaged editor

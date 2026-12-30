@@ -469,7 +469,7 @@ priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
     let .Playing { mode, serial, stop, .. } = s.audition else { return }
     s.audition = .Idle
     s.playback = .Paused
-    let .Pending { batch, revision, .. } = s.review else { return }
+    let .Pending { batch, revision, .. } = s.review else { s.joins.draft = .None; return }
     let .Some(b) = batch else { return }
     if revision == s.rev && b.phase == .Reviewing && b.auto && mode != .Original && b.status.current < b.status.count {
         s.audition = .Between { mode, serial, frame: stop-1, until: now+700, monitor }
@@ -533,6 +533,7 @@ priv fn preview_revision(s: Editor) -> i64 {
 priv fn preview_cut(s: Editor) -> clawcut.Cut {
     if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
         if s.review is .Pending { cut, .. } { return cut.clone() }
+        if s.joins.draft is .Some(cut) { return cut.clone() }
     }
     s.project.cut.clone()
 }
@@ -642,37 +643,6 @@ priv fn cut_reply(mut client: Connection, id: str, params: std.json.Value, moder
 priv fn apply_label(batch: std.json.Value) -> str {
     let count = prop(batch, "count").as_u64() ?? 0
     if count == 1 { "Apply 1 cut" } else { "Apply $count cuts" }
-}
-
-priv struct Boundary { at: i64, label: str }
-
-priv fn boundaries(s: Editor) -> Vec<Boundary> {
-    let picture = Vec.new<clawcut.View>()
-    let plan = clawcut.compile(s.project.cut.clips, s.project.assets)
-    for item in plan.clips { if item.clip.track == "video" { picture.push(item.clone()) } }
-    let sources = clawcut.source_index(s.project.assets)
-    let out = Vec.new<Boundary>()
-    for i in 0..(picture.len()+1) {
-        let at = if i < picture.len() { picture[i].clip.start } else { plan.duration }
-        let incoming = i < picture.len() && (picture[i].kind ?? "") == "video" && picture[i].clip.offset > 0
-        let outgoing = false
-        let title = if incoming { "Trimmed start" } else { "Trimmed end" }
-        if i > 0 {
-            let left = picture[i-1]
-            let end = left.clip.frames+left.clip.offset
-            let key = left.clip.asset ?? ""
-            if sources.lookup(key) is .Some(idx) {
-                outgoing = (left.kind ?? "") == "video" && end < s.project.assets[idx].frames
-            }
-            if incoming && outgoing { title = "Join" }
-            if i < picture.len() && (picture[i].clip.asset ?? "") == key {
-                let gap = picture[i].clip.offset-end
-                if gap == 0 { title = "Split" } else if gap > 0 { title = "Source gap • $gap frames" }
-            }
-        }
-        if incoming || outgoing { out.push(Boundary { at, label: title.clone() }) }
-    }
-    move out
 }
 
 test "review preserves linked audio and rejects stale batch ids" {

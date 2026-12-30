@@ -52,6 +52,8 @@ pub enum Action {
     OpenChat { id: u64 }
     Decide { approve: bool }
     PauseReview { event: PauseAction }
+    JoinReview { revision: i64, key: str, event: JoinAction }
+    JoinNumber { value: str }
     FindPauses
     CancelScan
     Import
@@ -108,6 +110,7 @@ pub struct Editor {
     project: Project
     popup: Popup = .Closed
     review: Review = .Idle
+    joins: JoinReview = JoinReview {}
     model: str = ""
     question: str = ""
     dialogue: Dialogue = Dialogue {}
@@ -237,6 +240,7 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     for c in next.clips { remaining.insert(c.id.clone()) }
     s.selection.retain { key => remaining.contains(key) }
     s.project.cut = move next
+    refresh_joins(mut s)
     s.rev += 1
     s.status = message.clone()
     s.history.push("r${s.rev}    $message")
@@ -338,6 +342,13 @@ pub fn act(mut s: Editor, move msg: Action) {
         if msg is .PauseReview { event } { pause_action(mut s, event) }
         return
     }
+    // The non-modal Cuts panel borrows the preview transport. Return it
+    // before another command can start playback or change the target.
+    if s.panel == .Cuts && !(s.audition is .Idle) && !(msg is .JoinReview { .. } | .JoinNumber { .. } | .Monitor) {
+        let stop = msg is .Toggle && s.playback == .Playing
+        stop_join(mut s)
+        if stop { return }
+    }
     match move msg {
         .Preview | .Limit { .. } => {}
         .ToggleDirect => s.direct = !s.direct
@@ -349,6 +360,8 @@ pub fn act(mut s: Editor, move msg: Action) {
         .ChatHistory => chat_history(mut s)
         .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .CancelScan => {}
+        .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
+        .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
         .FindPauses => find_pauses(mut s, .None)
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)

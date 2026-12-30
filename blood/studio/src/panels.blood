@@ -255,12 +255,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             let scope = if s.selection.is_empty() { "whole timeline" } else { "${s.selection.len()} selected" }
             button(mut v, s, "pauses", "Find pauses in the $scope", "Scissors", .FindPauses, 266.0, 32.0, "Find pauses • $scope", CONTROL, LINE)
             label(mut v, s, "Shift-click videos to select several.", 12.0, 0, DIM)
-            let joins = boundaries(s)
-            for i in 0..joins.len() {
-                let item = joins[i]
-                let label = "${timecode(item.at)}    ${item.label}"
-                button(mut v, s, "join-$i", label, "", .Seek { frame: item.at }, 266.0, 30.0, label, CONTROL, LINE)
-            }
+            join_panel(mut v, s)
         }
         .Preferences => {
             label(mut v, s, "Project settings", 16.0, 2)
