@@ -9,6 +9,13 @@ pub enum Chat {
     Cancelling { id: u64 }
 }
 
+pub enum AgentRuntime {
+    Disabled
+    Checking { child: std.sys.IoChild }
+    Connected { child: std.sys.PipeChild }
+    Unavailable
+}
+
 // Only the window owns this bounded transcript. Never serialize it into a
 // project, MCP snapshot or Question, or retain executable edits here.
 priv const MAX_TURNS: u64 = 20
@@ -193,6 +200,19 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
     true
 }
 
+priv fn host_signal(mut host: AgentRuntime, text: str) -> bool needs { std.sys.Process } {
+    match move host {
+        .Disabled => { host = .Disabled; false },
+        .Checking { child } => { host = AgentRuntime.Checking { child: move child }; false },
+        .Connected { child } => {
+            let sent = signal(mut child, text)
+            host = AgentRuntime.Connected { child: move child }
+            sent
+        },
+        .Unavailable => { host = .Unavailable; false },
+    }
+}
+
 // Freeze the submitted text, playhead and selection on Ask. Read the cut
 // only after confirming its revision, and leave later draft edits alone.
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
@@ -317,7 +337,7 @@ priv fn expire_question(mut s: Editor, now: u64) {
     failed_turn(mut s, if revision != s.rev { "Cut changed. Ask again." } else { "OpenClaw timed out." })
 }
 
-pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: Option<std.sys.PipeChild>, now: u64)
+pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: AgentRuntime, now: u64)
     needs { std.sys.Fs, std.sys.Process } {
     // Drain a timeout or stale request in this tick so the composer returns
     // to idle on the same redraw that presents the failure.
@@ -331,22 +351,14 @@ pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: Option<std.
                 return
             }
             if finish_local_pause(mut s, request, id, revision, now) { return }
-            let .Some(pipe) = move host else {
-                s.chat = .Idle
-                failed_turn(mut s, "OpenClaw is not running. Check the local model and host runtime.")
-                host = .None
-                return
-            }
-            if !write("$session/ask-$id", std.json.encode(request)) || !signal(mut pipe, "ask $id") {
+            if !write("$session/ask-$id", std.json.encode(request)) || !host_signal(mut host, "ask $id") {
                 std.sys.Fs.remove("$session/ask-$id") catch { std.sys.IoError { .. } => {} }
                 s.chat = .Idle
-                failed_turn(mut s, "OpenClaw host unavailable. Check the desktop model build.")
-                host = .Some(move pipe)
+                failed_turn(mut s, "OpenClaw is not running. Check the local model and host runtime.")
                 return
             }
             s.chat = .Waiting { id, revision, since: now }
             s.status = "Waiting for OpenClaw…"
-            host = .Some(move pipe)
         },
         .Waiting { id, .. } => {
             if move take("$session/reply-$id") is .Some(raw) {
@@ -354,10 +366,7 @@ pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: Option<std.
             }
         },
         .Cancelling { id } => {
-            if move host is .Some(pipe) {
-                let _ = signal(mut pipe, "cancel $id")
-                host = .Some(move pipe)
-            } else { host = .None }
+            let _ = host_signal(mut host, "cancel $id")
             let _ = take("$session/reply-$id")
             s.chat = .Idle
         },
@@ -412,7 +421,9 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         }
         return
     }
-    label(mut v, s, if s.model.is_empty() { "OpenClaw is not running" } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
+    label(mut v, s, if s.model.is_empty() {
+        if s.status == "Checking local model…" { "Checking local model…" } else { "OpenClaw is not running" }
+    } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
     label(mut v, s, if s.model.is_empty() { "Find pauses runs locally without a model. Launch with --openclaw MODEL for other questions. Chat history stays in this window." } else { "Only this question and timeline context go to the local model. Chat history stays in this window. Review edits before applying." }, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }

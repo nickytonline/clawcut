@@ -1,6 +1,6 @@
 namespace studio
 
-// Only these two local endpoints are reachable. HTTP/1.0 with Connection:
+// Only the local model-tag endpoint is reachable. HTTP/1.0 with Connection:
 // close keeps the response framing simple. Never use a proxy, follow a
 // redirect or pass through guest headers, credentials or a guest request.
 priv fn installed_model(name: str, tags: std.json.Value) -> bool {
@@ -32,6 +32,18 @@ pub fn valid_local_model(name: str) -> bool {
     local_model(name)
 }
 
+pub fn installed_local_model(name: str, deadline: u64) -> bool
+    needs { std.sys.Clock, std.sys.Net } {
+    local_model_probe(name, deadline) == 0
+}
+
+pub fn local_model_probe(name: str, deadline: u64) -> u8
+    needs { std.sys.Clock, std.sys.Net } {
+    if !local_model(name) { return 2 }
+    let .Some(tags) = ollama_tags(deadline) else { return 1 }
+    if installed_model(name, tags) { 0 } else { 2 }
+}
+
 priv fn ollama_response(raw: str) -> Option<std.json.Value> {
     let end = raw.find_from("\r\n\r\n", 0) ?? return .None
     if end > 16384 || !(raw.starts_with("HTTP/1.0 200 ") || raw.starts_with("HTTP/1.1 200 ")) { return .None }
@@ -49,20 +61,18 @@ priv fn ollama_response(raw: str) -> Option<std.json.Value> {
     .Some(move data)
 }
 
-priv fn ollama(body: str, deadline: u64) -> Option<std.json.Value>
-    needs { std.sys.Clock, std.sys.Net, std.os.Libc, PipeInput } {
-    if !owner_alive() || std.sys.Clock.now() >= deadline { return .None }
+priv fn ollama_tags(deadline: u64) -> Option<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net } {
+    if std.sys.Clock.now() >= deadline { return .None }
     let address = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 11434 }
     let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 2, nsec: 0 })) ?? return .None
     defer std.sys.Net.close(move fd) catch { std.sys.IoError { .. } => {} }
     std.sys.Net.set_nonblocking(fd, true) catch { std.sys.IoError { .. } => return .None }
-    let route = if body.is_empty() { "GET /api/tags" } else { "POST /v1/chat/completions" }
     let request = std.bytes.Bytes.new()
-    request.push_str("$route HTTP/1.0\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")
-    request.push_str(body)
+    request.push_str("GET /api/tags HTTP/1.0\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\n\r\n")
     let sent = 0u64
     let response = std.bytes.Bytes.new()
-    while owner_alive() && std.sys.Clock.now() < deadline && response.len() <= 2097152 {
+    while std.sys.Clock.now() < deadline && response.len() <= 2097152 {
         if sent < request.len() {
             let n = std.sys.Net.send_from(fd, request, sent) catch {
                 std.sys.IoError { kind, .. } => {

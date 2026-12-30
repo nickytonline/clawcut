@@ -165,6 +165,8 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
 
 In the Agent panel, enter a question about the timeline and choose **Ask OpenClaw**. The [Blood panel](../blood/studio/src/agent.blood) sends the current question and project snapshot to Clawcut's optional local [JavaScript integration host](../desktop/studio-agent.mjs). That host validates the snapshot and uses the shared context builder, OpenClaw and an OpenShell sandbox. These are Clawcut-owned interactions with two separate external projects; the JavaScript host is an integration adapter, not an OpenClaw or OpenShell runtime replacement. The local model receives text context such as clip timing, selection and notes. The native panel offers no remote provider, file commands or web access. If OpenShell or Ollama is unavailable, editing remains available offline.
 
+Before launching that adapter, Blood performs a bounded loopback-only Ollama tags check and starts it only if the requested model is installed locally. This is discovery only: model prompts still go through the OpenClaw Gateway, never directly from Blood to Ollama.
+
 Exact **Find pauses** commands are resolved and queued by Blood before contacting that host. They work without `--openclaw`, Node, Ollama or OpenShell. Broader requests still use the model-backed OpenClaw host.
 
 A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. **History** reopens recent chats in this window. Choose **Timeline tools** to add notes and cards. The gear opens **Agent Settings** with the launch model and read-only folder paths. The separate `--connect` flag controls external MCP clients.
