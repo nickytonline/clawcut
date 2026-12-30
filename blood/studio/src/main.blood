@@ -54,6 +54,7 @@ pub enum Action {
     EditQuestion { change: ui.FieldChange }
     RecallQuestion { step: RecallStep }
     Prompts { event: PromptEvent }
+    Reference { event: ReferenceEvent }
     Ask
     CancelQuestion
     InspectContext
@@ -352,6 +353,11 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .AssetPicker {
+        if msg is .Dismiss { s.popup = .Closed }
+        if move msg is .Reference { event } { reference_event(mut s, move event) }
+        return
+    }
     if s.popup is .Prompts {
         if msg is .Dismiss { s.popup = .Closed }
         if move msg is .Prompts { event } { prompt_event(mut s, move event) }
@@ -410,6 +416,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if s.chat is .Idle && s.question.apply_change(change) == .Changed { s.dialogue.recall = .Draft }
         }
         .RecallQuestion { step } => recall_question(mut s, step)
+        .Reference { event } => reference_event(mut s, move event)
         .Prompts { event } => prompt_event(mut s, move event)
         .InspectContext => {
             if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {

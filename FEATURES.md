@@ -21,6 +21,10 @@ To use a local model, [set up OpenShell and Ollama](docs/desktop.md#ask-openclaw
 
 In an empty chat, choose **Summarize this cut** or **Suggest tighter trims**. Open **Prompts** for approved skills, timeline questions and clip prompts. Choosing a prompt puts it in the message field for you to edit. To inspect existing video splits and trims locally, start with a blank message, choose **Review cuts** and press Enter.
 
+Drag **Referrals** from Assets into Agent, or choose **Add asset** in chat. Pick a different item to replace it, or use **×** to remove it. **Timeline context** shows the reference details a model can receive, including which clips use the asset. Attaching an asset keeps its name, path and file private.
+
+Try “Add this at the beginning for 2 seconds.” **Local asset** means Clawcut checks the request on this device without a model. You can also name an image or video and ask to append it. Choose **Preview insertion**, **Play insertion** or **Show original** before deciding. **Apply changes** keeps the existing video in order and leaves voice and music at their original times. Undo removes the insertion.
+
 With Ollama selected, try “Cut Overview in half” or “Trim 1 second from the beginning of the video clip at the playhead.” **Local trim** means Clawcut can prepare the change without a model. Choose **Preview trim** to inspect the proposed first frame, **Play trim** to watch it, or **Show original** to return to the original playhead. Choose **Apply changes** to keep it or **Decline** to leave the timeline alone. Undo restores the clip and its linked audio together.
 
 Chat shows which proposals you applied, dismissed or undid. After applying a trim, try “I mean 3 seconds” to revise the duration. If you trimmed the start, “Actually, make that one second” measures from the original start. Try “Take another 1 second off” to remove more from the current start. Check for **Local trim** before sending. You can preview and decline the correction without losing the first edit.

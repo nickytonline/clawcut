@@ -56,7 +56,7 @@ test "local trim preview recovers from failure, retires on a decision and ignore
     let mixed = submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"trim","id":"video-a","offset":60,"frames":90},{"op":"portrait","portrait":true}]}"#)
     assert !mixed.error
     act(mut s, .TrimReview { event: .Preview })
-    assert s.audition is .Idle && s.review is .Pending { trim: .None, .. }
+    assert s.audition is .Idle && s.review is .Pending { preview: .None, .. }
     let .Some(second) = trim_review_sample() else { assert false; return }
     act(mut second, .TrimReview { event: .Preview })
     act(mut second, .Decide { approve: true })

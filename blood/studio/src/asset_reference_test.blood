@@ -1,0 +1,122 @@
+namespace studio
+
+test "asset reference can be chosen from the composer without starting a request" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    s.model = "local"
+    s.question.set("Add this at the beginning for 2 seconds")
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let agent = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent")
+    let row = agent.child("composer").child("box").child("inspect")
+    let button = row.child("asset").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(row.child("context").child("hit")).is_some()
+    assert scene.rect_of(button).is_some()
+    setup_click(mut scene, mut s, button)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert !(s.popup is .Closed) && s.chat is .Idle && s.dialogue.turns.is_empty()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && s.question.value == "Add this at the beginning for 2 seconds"
+    assert private_surface(.AssetPicker)
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+}
+
+test "asset reference is newest first, replaces a drop, restores focus and blocks stale references" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, panel: .Chat, model: "local", composer: loaded_skills([]) }
+    s.question.set("Mute this clip")
+    act(mut s, .Reference { event: .Drop { id: "source" } })
+    assert s.dialogue.reference is .Some("source") && s.rev == 1
+    assert reference_rows(s) == [2,1,0]
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let box = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
+    setup_click(mut scene, mut s, box.child("inspect").child("asset").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let list = ui.Id.root().child("workspace").child("picker").child("anchor").child("paper").child("list")
+    assert scene.focused() == list.child("item-0").child("hit")
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && scene.focused() == question_id() && s.dialogue.reference is .Some("audio")
+    s.timeline_only = [1]
+    assert reference_rows(s) == [2,0] && draft_route(s) is .Removed
+    act(mut s, .Ask)
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    setup_click(mut scene, mut s, box.child("reference").child("remove").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.dialogue.reference.is_none() && scene.focused() == question_id()
+    for id in ["audio", "global", "/tmp/outside.jpg"] { act(mut s, .Reference { event: .Drop { id: id.clone() } }) }
+    assert s.dialogue.reference.is_none() && s.question.value == "Mute this clip"
+}
+
+test "asset reference limits the target and projection, survives stop and clears on reply or new chat" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    put(mut doc.assets[0], "path", string("media/private.mov"))
+    put(mut doc.assets[0], "width", json("1280"))
+    put(mut doc.assets[0], "height", json("720"))
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, panel: .Chat, model: "local", composer: loaded_skills([]), selection: ["voice"] }
+    s.question.set("Mute this clip")
+    act(mut s, .Reference { event: .Drop { id: "source" } })
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert requested_target(ctx, "video-a") && !requested_target(ctx, "voice")
+    assert ctx.reference is .Some(r) && r.id == "source" && r.clipIds == ["video-a"] && r.frames == 150 &&
+        r.kind == "video" && r.width == .Some(1280) && r.height == .Some(720) && r.audio
+    let body = model_body(ctx, "local")
+    assert !body.contains("private.mov") && !body.contains("Overview") && !body.contains("Bed.wav")
+    act(mut s, .Ask)
+    act(mut s, .Reference { event: .Remove })
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Plan { ctx: actual, .. }) = resolve_request(std.json.encode(q), .Some(test_catalog([]))) else { assert false; return }
+    assert std.json.encode(actual) == std.json.encode(ctx)
+    put(mut q.project.assets[0], "timelineOnly", json("true"))
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([]))).is_none()
+    q.referenceId = .Some("gone")
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([]))).is_none()
+    act(mut s, .CancelQuestion)
+    assert s.dialogue.reference is .Some("source") && s.question.value == "Mute this clip" && s.dialogue.turns.is_empty()
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 2, revision: s.rev, since: 0 }
+    received(mut s, 2, r#"{"answer":"OK","edits":[]}"#)
+    assert s.dialogue.reference.is_none() && s.question.value.is_empty()
+    act(mut s, .Reference { event: .Drop { id: "bed" } })
+    s.question.set("Mute this clip")
+    let .Some(many) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert requested_target(many, "voice") && !requested_target(many, "music")
+    act(mut s, .NewChat)
+    assert s.dialogue.reference.is_none() && s.question.value.is_empty()
+}
+
+test "asset reference accepts project media drops inside each dock without taking timeline drops" {
+    let .Some(s) = example() else { assert false; return }
+    let event = ui.DragEvent { kind: .End, x: 1050.0, y: 312.0, start_x: 50.0, start_y: 200.0,
+        dx: 1000.0, dy: 112.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 } }
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        s.workspace.dock = dock
+        event.x = if dock == .Left { 75.0 } else { 1070.0 }
+        event.y = 312.0
+        assert drop_asset(s, 0, 1120.0, 720.0, event) is .Some(.Reference { event: .Drop { id: "source" } })
+        assert drop_asset(s, CARD_BASE, 1120.0, 720.0, event).is_none()
+        event.y = 52.0
+        assert drop_asset(s, 0, 1120.0, 720.0, event).is_none()
+    }
+    event.y = 720.0-geometry(s,1120.0,720.0).timeline.size+LANE_TOP+10.0
+    assert drop_asset(s, 0, 1120.0, 720.0, event) is .Some(.Drop { lane: "video", .. })
+    event.y = 300.0
+    s.tab = .Global
+    assert drop_asset(s, 0, 1120.0, 720.0, event).is_none()
+    s.tab = .Assets
+    s.right = false
+    assert drop_asset(s, 0, 1120.0, 720.0, event).is_none()
+}

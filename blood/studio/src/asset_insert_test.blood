@@ -1,0 +1,120 @@
+namespace studio
+
+priv fn insertion_sample() -> Option<Document> {
+    let doc = trim_sample() ?? return .None
+    doc.assets.push(json(r#"{"id":"old","kind":"image","name":"headshot.JPEG","frames":150,"audio":false}"#))
+    doc.assets.push(json(r#"{"id":"new","kind":"image","name":"New Head-shot.jpg","frames":120,"audio":false}"#))
+    .Some(move doc)
+}
+
+test "asset placement asks for unclear targets and resolves exact names, references and latest imported images" {
+    let .Some(doc) = insertion_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let question = "Add a stinger at the beginning of the video, which is my picture (latest headshot)"
+    let .Some(latest) = asset_insert(p, question, .None, []) else { assert false; return }
+    assert latest.edits.len() == 1 && value(latest.edits[0], "asset") == "new"
+    let .Some(visible) = asset_insert(p, question, .None, [4]) else { assert false; return }
+    assert value(visible.edits[0], "asset") == "old"
+    let .Some(override) = asset_insert(p, question, .Some("old"), []) else { assert false; return }
+    assert value(override.edits[0], "asset") == "old"
+    for text in ["Add my headshot at the start", "Place the image as an intro", "Add Overview.mov and headshot.JPEG at the end"] {
+        let .Some(reply) = asset_insert(p, text, .None, []) else { assert false; return }
+        assert reply.edits.is_empty() && reply.answer.contains("Add asset")
+    }
+    let .Some(full) = asset_insert(p, "Add headshot.JPEG at the end", .None, []) else { assert false; return }
+    assert value(full.edits[0], "asset") == "old" && value(full.edits[0], "position") == "end"
+    let .Some(stem) = asset_insert(p, "Could you append Overview?", .None, []) else { assert false; return }
+    assert value(stem.edits[0], "asset") == "source" && prop(stem.edits[0], "frames").as_i64() == .Some(150)
+    assert asset_insert(p, "Append Overviews", .None, []).is_none()
+    assert asset_insert(p, "Append Overview", .None, [0]).is_none()
+}
+
+test "asset placement requires an explicit boundary, valid duration and a visual source" {
+    let .Some(doc) = insertion_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    for text in ["What if we add this at the beginning?", "Do not add this at the end", "Add a note at the beginning",
+        "Add a fade at the start", "Add this at the start and at the end", "Add this", "Add a global image at the end",
+        "Add https://example.com/a at the end", "Add a title at the end", "Add this at the end if possible"] {
+        assert asset_insert(p, text, .Some("source"), []).is_none()
+    }
+    for amount in ["-1s", "0 seconds", "0.001s", "5.1s", "21601 seconds"] {
+        let .Some(reply) = asset_insert(p, "Add this to the end for $amount", .Some("source"), []) else { assert false; return }
+        assert reply.edits.is_empty() && reply.answer.contains("duration")
+    }
+    let .Some(audio) = asset_insert(p, "Prepend this", .Some("bed"), []) else { assert false; return }
+    assert audio.edits.is_empty() && audio.answer.contains("image or video")
+    let .Some(short) = asset_insert(p, "Put this at the front for .5s", .Some("source"), []) else { assert false; return }
+    assert prop(short.edits[0], "frames").as_i64() == .Some(15)
+    let .Some(long) = asset_insert(p, "Use this as the outro for 10 seconds", .Some("old"), []) else { assert false; return }
+    assert prop(long.edits[0], "frames").as_i64() == .Some(300)
+}
+
+priv fn pending_insertion(mut s: Editor, doc: Document, id: str, text: str) -> bool {
+    act(mut s, .Reference { event: .Drop { id: id.clone() } })
+    s.question.set(text)
+    act(mut s, .Ask)
+    let .Queued { id: seq, revision, .. } = s.chat else { return false }
+    let q = queued_question(s, doc) ?? return false
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), true) else { return false }
+    s.chat = .Waiting { id: seq, revision, since: 0 }
+    received(mut s, seq, raw)
+    s.review is .Pending { origin: "local asset", preview: .Some(_), .. }
+}
+
+test "asset placement reviews insertion before applying, keeps independent tracks in place and undoes as one edit" {
+    let .Some(doc) = insertion_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, composer: loaded_skills([]), panel: .Chat, frame: 33, model: "@chatgpt/gpt-5" }
+    let original = std.json.encode(s.project.cut)
+    assert pending_insertion(mut s, doc, "new", "Add this at the beginning for 2 seconds")
+    assert s.rev == 1 && s.past.is_empty() && s.dialogue.reference.is_none()
+    assert turn_label(s.dialogue.turns[0].source) == "Local asset"
+    act(mut s, .TrimReview { event: .Preview })
+    assert preview_frame(s) == 0 && preview_cut(s).clips[0].asset is .Some("new") && preview_cut(s).clips[0].frames == 60
+    assert std.json.encode(s.project.cut) == original
+    act(mut s, .TrimReview { event: .Original })
+    assert preview_frame(s) == 33 && preview_revision(s) == s.rev
+    act(mut s, .Decide { approve: true })
+    assert s.rev == 2 && s.past.len() == 1 && s.project.cut.clips.len() == 5
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    assert plan.starts == [0,60,60,0,0]
+    for i in 0..4 { assert std.json.encode(s.project.cut.clips[i+1]) == std.json.encode(doc.cut.clips[i]) }
+    assert s.dialogue.turns[0].record is .Some(r) && r.trim.is_none() && r.outcome == .Applied && r.changes[0].contains("Head-shot.jpg")
+    act(mut s, .Undo)
+    assert std.json.encode(s.project.cut) == original && s.dialogue.turns[0].record is .Some(r) && r.outcome == .Undone
+    assert pending_insertion(mut s, doc, "source", "Please append this at the end")
+    act(mut s, .TrimReview { event: .Play })
+    assert s.audition is .Playing { frame: 120, stop: 270, .. }
+    act(mut s, .Decide { approve: false })
+    assert s.audition is .Idle && std.json.encode(s.project.cut) == original
+    assert pending_insertion(mut s, doc, "source", "Add this as an outro")
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[4].asset is .Some("source")
+    assert !pending_insertion(mut s, doc, "source", "Please append this at the end")
+    assert s.dialogue.turns[3].result is .Some(.Answer { text }) && text.contains("already at the end")
+}
+
+test "asset placement respects active skills and rejects altered replies and external insert commands" {
+    let .Some(doc) = insertion_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, composer: loaded_skills([]), panel: .Chat, connected: true }
+    let skill = json(r#"{"name":"opening","approved":true,"automatic":true}"#)
+    s.question.set("Add this at the beginning for 2 seconds")
+    act(mut s, .Reference { event: .Drop { id: "new" } })
+    for model in ["", "local", "@chatgpt/gpt-5", "@copilot/gpt-5"] {
+        s.model = model.clone()
+        assert draft_route(s) is .Insert && can_submit(s, draft_route(s))
+    }
+    act(mut s, .Ask)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([skill.clone()])), true) is .Some(.Reply { raw }) && raw == SKILLS_CHANGED
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, r#"{"answer":"Place it","edits":[{"op":"insert","position":"start","frames":60,"asset":"old"}]}"#)
+    assert s.review is .Idle && s.rev == 1 && s.status.contains("did not match")
+    assert submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"insert","position":"start","frames":60,"asset":"new"}]}"#).error
+    s.composer = loaded_skills([skill.clone()])
+    s.question.set("Add Overview as the opening shot")
+    assert draft_route(s) is .Skill { .. }
+    s.question.set("/opening Add Overview at the end")
+    assert draft_route(s) is .Skill { .. }
+}

@@ -4,7 +4,7 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { origin: str, turn: Option<u64>, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, trim: Option<TrimPreview>, batch: Option<Batch> }
+    Pending { origin: str, turn: Option<u64>, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, preview: Option<ClipPreview>, batch: Option<Batch> }
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
@@ -42,26 +42,27 @@ pub fn decide(mut s: Editor, approve: bool) {
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps, command, trim, batch, .. } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command, preview, batch, .. } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.button_box("shade", "Review in progress", .Fill, .Fill,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
     if batch is .Some(b) { pause_dialog(mut v, s, b); return }
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
-    let width = if trim.is_some() { 680.0 } else { 540.0 }
+    let width = if preview.is_some() { 680.0 } else { 540.0 }
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("paper", ui.Box { w: fixed(width), h: fixed(420.0), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
-            let title = if trim.is_none() { "Review $origin changes" }
+            let title = if preview.is_none() { "Review $origin changes" }
+                else if origin == "local asset" { "Review local asset" }
                 else if origin == "local trim" { "Review local trim" } else { "Review trim   ·   $origin" }
             label(mut v, s, title, 18.0, 2)
             label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
             line(mut v, s, "before")
-            if trim is .Some(detail) {
+            if preview is .Some(detail) {
                 v.key(.Tab, ui.Mods {}, .TrimFocus { control: if s.worker == .Running { .Preview } else { .Decline } })
                 v.key(.Tab, ui.Mods { shift: true }, .TrimFocus { control: .Apply })
-                trim_details(mut v, s, cut, detail)
+                clip_details(mut v, s, cut, detail)
             } else {
                 v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                     let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
@@ -306,6 +307,7 @@ priv fn description(e: clawcut.Edit) -> str {
     let frames = e.frames ?? 0
     let at = e.at ?? 0
     match e.op {
+        "insert" => "Insert ${e.asset ?? ""} at the ${e.position ?? ""} for $frames frames",
         "card" => "Insert $text at the ${e.position ?? ""} for $frames frames",
         "retitle" => "Change the title of $id to $text",
         "holdOpening" => "Set the opening hold on $id to $frames frames",
@@ -327,11 +329,11 @@ priv fn description(e: clawcut.Edit) -> str {
     }
 }
 
-priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>, prior: Option<TrimMemory>) -> str {
+priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>, prior: Option<TrimMemory>, insertion: bool = false) -> str {
     if items.is_empty() || items.len() > 10 { return "Provide 1 to 10 edits." }
     for item in items {
         let e = std.json.decode<clawcut.Edit>(std.json.encode(item)) ?? return "Invalid edit."
-        let keys = fields(e.op)
+        let keys: Vec<str> = if insertion { ["op", "asset", "position", "frames"] } else { fields(e.op) }
         let optional: Vec<str> = if e.op == "place" { ["at"] } else { [] }
         if keys.is_empty() || !shape(item, keys, optional) || !valid(e) { return "Invalid edit fields." }
         // Resolve only against media still present in this revision.
@@ -422,7 +424,19 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
         if !error.is_empty() { return error }
     } else {
         if !shape(raw, ["revision", "edits"], []) { return "Expected revision and edits." }
-        let error = batch(mut draft, args.edits ?? [], mut steps, previous)
+        // Insert is private to the local resolver. Verify the exact single
+        // operation here without extending the model or MCP edit schema.
+        let insertion = false
+        let n = s.dialogue.turns.len()
+        if turn is .Some(id) && n > 0 && s.dialogue.turns[n-1].id == id &&
+            s.dialogue.turns[n-1].source is .Insert { reference } {
+            let expected = draft_insertion(s, s.dialogue.turns[n-1].question, reference) ?? return "The asset changed. Ask again."
+            if expected.edits.len() != 1 || std.json.encode(expected.edits) != std.json.encode(args.edits ?? []) {
+                return "The placement did not match the request."
+            }
+            insertion = true
+        }
+        let error = batch(mut draft, args.edits ?? [], mut steps, previous, insertion)
         if !error.is_empty() { return error }
     }
     let cut = draft.project.cut
@@ -430,14 +444,14 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
         (cut.cards ?? []).len() > 500 || duration(draft) > 648000 { return "Project limit reached." }
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
-    let trim = trim_preview(s, cut, args)
+    let preview = clip_preview(s, cut, args)
     if turn is .Some(id) {
         let n = s.dialogue.turns.len()
         if n == 0 || s.dialogue.turns[n-1].id != id || s.dialogue.turns[n-1].record.is_some() { return "Request changed." }
-        let record = proposed_record(s.project, cut, trim, steps, previous)
+        let record = proposed_record(s.project, cut, preview, steps, previous)
         s.dialogue.turns[n-1].record = .Some(move record)
     }
-    s.review = .Pending { origin: origin.clone(), turn, revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, trim, batch: .None }
+    s.review = .Pending { origin: origin.clone(), turn, revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, preview, batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     s.status = "Review $origin changes"
     ""

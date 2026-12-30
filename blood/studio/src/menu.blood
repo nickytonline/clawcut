@@ -16,6 +16,7 @@ pub enum Task { Rename, Delete, Move, Extract, Retitle }
 @derive(Copy)
 pub enum Popup {
     Prompts
+    AssetPicker
     Context
     Closed
     Settings { page: SetupPage }
@@ -209,6 +210,7 @@ pub fn shortcuts(mut v: ui.View<Action>) {
 
 pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
+    if s.popup is .AssetPicker { reference_dialog(mut v, s); return }
     if s.popup is .Prompts { prompt_dialog(mut v, s); return }
     if s.popup is .Context { context_dialog(mut v, s); return }
     if s.popup is .Settings { page } {

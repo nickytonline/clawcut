@@ -4,7 +4,7 @@ namespace studio
 // submit a question, review edits or commit a proposed cut.
 pub enum Chat {
     Idle
-    Queued { id: u64, revision: i64, stamp: str, frame: i64, selected: Option<str>, batch: Vec<str> }
+    Queued { id: u64, revision: i64, stamp: str, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
     Waiting { id: u64, revision: i64, since: u64 }
     Cancelling { id: u64, local: bool }
 }
@@ -31,6 +31,7 @@ pub enum TurnResult {
 pub enum TurnSource {
     Model { name: str }
     Skill
+    Insert { reference: Option<str> }
     Trim
     Correct { prior: TrimMemory }
     Pauses
@@ -49,6 +50,7 @@ pub struct ChatTurn {
 pub enum ChatPage { Conversation, History }
 
 pub struct Dialogue {
+    reference: Option<str> = .None
     recall: Recall = .Draft
     page: ChatPage = .Conversation
     turns: Vec<ChatTurn> = []
@@ -57,6 +59,8 @@ pub struct Dialogue {
 
 @derive(std.Json)
 priv struct Question {
+    @std.Json(omit_empty)
+    referenceId: Option<str> = .None
     @std.Json(omit_empty)
     priorTrim: Option<TrimMemory> = .None
     skillStamp: str = ""
@@ -122,6 +126,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
         s.dialogue.previous.push(std.mem.take(mut s.dialogue.turns))
         if s.dialogue.previous.len() > MAX_PREVIOUS_CHATS { let _ = s.dialogue.previous.remove(0) ?? return }
     }
+    s.dialogue.reference = .None
     s.dialogue.turns = move next
     s.dialogue.page = .Conversation
     s.dialogue.recall = .Draft
@@ -132,6 +137,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
 priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Model { name } => model_destination(name),
+        .Insert { .. } => "Local asset",
         .Skill => "Local skill",
         .Trim | .Correct { .. } => "Local trim",
         .Pauses => "Local pause scan",
@@ -146,6 +152,7 @@ priv fn local_turn(s: Editor) -> bool {
 
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
     match source {
+        .Insert { .. } => "Checking placement…",
         .Skill => "Checking project skills…",
         .Trim | .Correct { .. } => "Preparing a local trim…",
         .Pauses => "Checking for pauses…",
@@ -160,7 +167,7 @@ pub fn ask(mut s: Editor) {
     let route = draft_route(s)
     if !can_submit(s, route) {
         s.status = match route {
-            .Loading | .Failed | .Unknown => route_label(route, text.clone()),
+            .Removed | .Loading | .Failed | .Unknown => route_label(route, text.clone()),
             .ReviewCuts => "Split or trim a video first, or ask to find pauses.",
             _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
         }
@@ -179,13 +186,14 @@ pub fn ask(mut s: Editor) {
     keep_notices(mut s)
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
+        else if route is .Insert { TurnSource.Insert { reference: s.dialogue.reference.clone() } }
         else if route is .Trim { TurnSource.Trim }
         else if route is .Correct { prior } { TurnSource.Correct { prior: prior.clone() } }
         else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
         else { TurnSource.Model { name: s.model.clone() } }
     s.status = pending_label(source, true)
     s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question, source: move source })
-    s.chat = .Queued { id: s.sequence, stamp, revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
+    s.chat = .Queued { id: s.sequence, stamp, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
 }
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
@@ -236,9 +244,14 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
     let .Some(response) = decode_answer(raw) else { failed_turn(mut s, "Invalid OpenClaw reply"); return }
     let n = s.dialogue.turns.len()
     if n > 0 && s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
+    s.dialogue.reference = .None
     finish_turn(mut s, .Answer { text: response.answer.clone() })
     s.status = if local_turn(s) { "Local request complete" } else { "OpenClaw replied" }
     if response.edits.is_empty() && response.pauseScan.is_none() { return }
+    if response.pauseScan.is_some() && n > 0 && s.dialogue.turns[n-1].source is .Insert { .. } {
+        s.status = "The placement did not match the request."
+        return
+    }
     let error = if !(s.work is .Idle) || !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
         "Finish the current action and ask for the edits again."
     } else if response.pauseScan is .Some(scan) {
@@ -259,7 +272,8 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     if n == 0 { return "No active request." }
     let turn = s.dialogue.turns[n-1]
     let id = turn.id
-    let origin = if turn.source is .Trim | .Correct { .. } { "local trim" }
+    let origin = if turn.source is .Insert { .. } { "local asset" }
+        else if turn.source is .Trim | .Correct { .. } { "local trim" }
         else if local_turn(s) { "local skill" } else { "OpenClaw" }
     // Only a correction frozen at send time may restore removed frames.
     // Require the exact single edit independently reconstructed in the window.
@@ -283,11 +297,12 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
 // Freeze the submitted text, playhead and selection on Ask. Read the cut
 // only after confirming its revision, and leave later draft edits alone.
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
-    let .Queued { id, revision, stamp, frame, selected, batch } = s.chat else { return .None }
+    let .Queued { id, revision, stamp, reference, frame, selected, batch } = s.chat else { return .None }
     let n = s.dialogue.turns.len()
     if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
     let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
-    .Some(Question { priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+    if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
+    .Some(Question { referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -378,7 +393,7 @@ priv fn pause_targets(project: Project, selected: Option<str>, move batch: Vec<s
 }
 
 priv fn local_pause_reply(question: Question) -> Option<str> {
-    if question.question.starts_with("/") { return .None }
+    if question.referenceId.is_some() || question.question.starts_with("/") { return .None }
     let .Some(scope) = pauses_intent(question.question) else { return .None }
     let .Some(project) = project(question.project) else { return .None }
     let ids = pause_targets(project, question.selected.clone(), question.batch.clone(), question.frame, scope)
@@ -535,8 +550,8 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
     }
     label(mut v, s, model_label(s), 12.0, 1, DIM)
     let provider = provider_name(provider_for(s.model))
-    let help = if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Find pauses and saved recipes work locally. For other questions, choose an available model in Agent Settings." }
-        else { "For model requests, $provider receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run locally." }
+    let help = if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Place media, find pauses or run saved recipes locally. For other questions, choose a model in Agent Settings." }
+        else { "For model requests, $provider receives your question, timeline context and matching skill instructions. Local asset, saved recipes and Find pauses run on this device." }
     label(mut v, s, help, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 {
@@ -560,8 +575,10 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
     let route = draft_route(s)
-    v.col("composer", ui.Box { h: fixed(187.0), pad: ui.Insets.all(12.0) }) { mut v =>
+    let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
+    v.col("composer", ui.Box { h: fixed(if attached { 225.0 } else { 187.0 }), pad: ui.Insets.all(12.0) }) { mut v =>
         v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
+            if attached && s.dialogue.reference is .Some(id) { reference_chip(mut v, s, id) }
             let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
             let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
             if idle {
@@ -597,15 +614,19 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
             }
             v.rect("space", ui.Box { h: .Fill })
             if s.dialogue.page == .Conversation && idle {
-                v.row("inspect", ui.Box { align: .Center, gap: 8.0, h: fixed(34.0) }) { mut v =>
+                v.row("inspect", ui.Box { align: .Center, gap: 5.0, h: fixed(34.0) }) { mut v =>
+                    let width = geometry(s, v.width(), v.height()).agent.size
+                    let compact = width < 444.0
                     button(mut v, s, "context", "Timeline context", "ListVideo", .InspectContext,
-                        124.0, 30.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
-                    let compact = geometry(s, v.width(), v.height()).agent.size < 348.0
+                        if width < 344.0 { 31.0 } else { 124.0 }, 30.0, if width < 344.0 { "" } else { "Timeline context" },
+                        TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    button(mut v, s, "asset", "Add asset", "Paperclip", .Reference { event: .Open },
+                        86.0, 30.0, "Add asset", WHITE, LINE, 15.0, chat_ready(s))
                     if route is .Failed && s.worker == .Running {
-                        button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, 72.0, 29.0, "Retry", WHITE, LINE)
+                        button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, if compact { 31.0 } else { 72.0 }, 29.0, if compact { "" } else { "Retry" }, WHITE, LINE)
                     } else {
                         button(mut v, s, "models", model_label(s), "Cpu", .Setup { event: .Agent },
-                            78.0, 30.0, "Models", WHITE, LINE, 14.0)
+                            if compact { 31.0 } else { 78.0 }, 30.0, if compact { "" } else { "Models" }, WHITE, LINE, 14.0)
                     }
                     button(mut v, s, "prompts", "Prompts", "TextQuote", .Prompts { event: .Open },
                         if compact { 31.0 } else { 84.0 }, 30.0, if compact { "" } else { "Prompts" }, WHITE, LINE, 15.0, chat_ready(s))
@@ -618,6 +639,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
                     let caption = match route {
+                        .Insert => "Local asset",
                         .Pauses => "Find pauses",
                         .Trim | .Correct { .. } => "Local trim",
                         .ReviewCuts => "Review cuts",

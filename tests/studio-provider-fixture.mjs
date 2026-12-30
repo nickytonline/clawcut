@@ -41,7 +41,17 @@ if (args[0] === "models") {
   assert.doesNotMatch(input, /untrusted guest text|Private name|CLAWCUT_PROJECT|project\.json/);
   const context = JSON.parse(input.split("\n\n").at(-1));
   assert.equal(context.question, "Switch this cut to portrait");
-  assert.equal(context.duration, 0);
+  assert.equal(context.duration, 60);
+  assert.doesNotMatch(input, /Private label|private\.png/);
+  assert.deepEqual(context.reference, {
+    id: "traffic",
+    kind: "image",
+    frames: 120,
+    width: 1280,
+    height: 720,
+    audio: false,
+    clipIds: ["referral"],
+  });
   fs.appendFileSync("requests", provider + "\n");
   const text = JSON.stringify({
     answer: "Review portrait",

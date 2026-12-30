@@ -10,7 +10,18 @@ priv struct AgentClip {
 }
 
 @derive(std.Json)
+priv struct AgentReference {
+    id: str, kind: str, frames: i64, audio: bool, clipIds: Vec<str>,
+    @std.Json(omit_empty)
+    width: Option<i64>
+    @std.Json(omit_empty)
+    height: Option<i64>
+}
+
+@derive(std.Json)
 priv struct AgentContext {
+    @std.Json(omit_empty)
+    reference: Option<AgentReference> = .None
     question: str, duration: i64, durationSeconds: f64, fps: i64,
     playhead: i64, selected: Option<str>, reviewScope: ReviewScope,
     namedClipIds: Vec<str>, clips: Vec<AgentClip>, notes: Vec<clawcut.Note>, beats: Vec<i64>,
@@ -39,27 +50,34 @@ priv fn mentions(text: str, name: str) -> bool {
     false
 }
 
-priv fn named_clips(p: Project, question: str) -> Vec<str> {
-    let text = std.text.lower(question)
-    let matches = Set.new<str>()
+priv fn named_assets(p: Project, text: str, hidden: Vec<u64>) -> Vec<u64> {
+    let matches = Vec.new<u64>()
     for exact in [true, false] {
-        for a in p.assets {
+        for i in 0..p.assets.len() {
+            if hidden.contains(i) { continue }
+            let a = p.assets[i]
             let name = std.text.lower(a.name ?? "")
             if !exact {
                 let dot = name.rfind(".") ?? continue
                 name = name[0..dot].clone()
             }
-            if mentions(text, name) { matches.insert(a.id.clone()) }
+            if mentions(text, name) { matches.push(i) }
         }
         if !matches.is_empty() { break }
     }
+    move matches
+}
+
+priv fn named_clips(p: Project, question: str) -> Vec<str> {
+    let matches = Set.new<str>()
+    for i in named_assets(p, std.text.lower(question), []) { matches.insert(p.assets[i].id.clone()) }
     let ids = Vec.new<str>()
     for c in p.cut.clips { if matches.contains(c.asset ?? "") { ids.push(c.id.clone()) } }
     move ids
 }
 
 priv fn agent_context(p: Project, text: str, frame: i64, selected: Option<str>, batch: Vec<str>,
-    guidance: Option<std.json.Value> = .None) -> Option<AgentContext> {
+    guidance: Option<std.json.Value> = .None, reference_id: Option<str> = .None) -> Option<AgentContext> {
     if frame < 0 || frame > 648000 || batch.len() > 500 || text.len() > 2000 { return .None }
     let question = text.clone()
     let skill: Option<str> = .None
@@ -91,9 +109,18 @@ priv fn agent_context(p: Project, text: str, frame: i64, selected: Option<str>, 
             inReview: ids.contains(c.id), linkedTo: c.linkedTo.clone(), openingHold: c.openingHold,
             audioStreams: v.audioStreams })
     }
+    let reference: Option<AgentReference> = .None
     for a in p.assets {
         if !identifier(a.id) || !(a.kind is "image" | "audio" | "video" | "card") { return .None }
+        if reference_id is .Some(key) && key == a.id {
+            if a.kind == "card" || reference.is_some() { return .None }
+            let uses = Vec.new<str>()
+            for c in p.cut.clips { if (c.asset ?? "") == key { uses.push(c.id.clone()) } }
+            reference = .Some(AgentReference { id: key.clone(), kind: a.kind.clone(), frames: a.frames,
+                audio: a.audio, width: a.width, height: a.height, clipIds: move uses })
+        }
     }
+    if reference_id.is_some() && reference.is_none() { return .None }
     for id in batch { if !starts.contains(id) { return .None } }
     for id in ids { if !starts.contains(id) { return .None } }
     let notes = p.cut.notes.clone()
@@ -104,7 +131,7 @@ priv fn agent_context(p: Project, text: str, frame: i64, selected: Option<str>, 
     let beats = Vec.new<i64>()
     for marker in p.cut.markers { if marker.kind == "beat" { beats.push(marker.at) } }
     let fps = 30i64
-    .Some(AgentContext { skill, question: question.clone(), playhead: frame, selected: selected.clone(),
+    .Some(AgentContext { reference: move reference, skill, question: question.clone(), playhead: frame, selected: selected.clone(),
         reviewScope: move scope, namedClipIds: named_clips(p, question), clips: move clips, notes: move notes,
         beats: move beats, duration: timeline.duration, durationSeconds: timeline.duration.to_f64()/fps.to_f64(),
         fps, portrait: p.cut.portrait, mediaCount: p.assets.len() })
@@ -150,6 +177,10 @@ priv fn agent_scope(text: str) -> PauseScope {
 priv fn requested_target(ctx: AgentContext, id: str) -> bool {
     let text = std.text.lower(ctx.question)
     let scope = agent_scope(text)
+    if ctx.reference is .Some(a) {
+        if !a.clipIds.contains(id) || a.clipIds.len() > 1 && ctx.selected != .Some(id.clone()) { return false }
+        if scope == .Selection && !intent(text, r#"\bselected (?:video |audio )?clip\b"#) { return true }
+    }
     if scope == .Selection { return ctx.selected == .Some(id.clone()) }
     if scope == .Playhead {
         for c in ctx.clips { if c.track == "video" && c.start <= ctx.playhead && ctx.playhead < c.start+c.frames { return c.id == id } }
@@ -166,7 +197,7 @@ priv fn requested_target(ctx: AgentContext, id: str) -> bool {
         }
         return id == target
     }
-    ctx.clips.len() == 1 || ctx.selected == .Some(id.clone()) || scope == .Timeline ||
+    ctx.reference.is_some() || ctx.clips.len() == 1 || ctx.selected == .Some(id.clone()) || scope == .Timeline ||
         intent(text, r#"^(?:address|apply|implement|follow)\b.*\bnotes?\b"#)
 }
 
@@ -202,6 +233,10 @@ priv fn agent_pauses(ctx: AgentContext, p: Project, edges: bool) -> str {
         ids.clear()
         for c in ctx.clips { if c.kind == "video" && ctx.namedClipIds.contains(c.id) { ids.push(c.id.clone()) } }
     }
+    if ctx.reference.is_some() {
+        ids.clear()
+        for c in ctx.clips { if c.kind == "video" && requested_target(ctx, c.id) { ids.push(c.id.clone()) } }
+    }
     if ids.is_empty() { return r#"{"answer":"Which video clips should I review?","edits":[]}"# }
     std.json.encode(Answer { answer: "Finding pauses locally.", edits: [],
         pauseScan: .Some(AgentScan { clipIds: move ids, includeEdges: edges }) })
@@ -224,6 +259,7 @@ For silences use {"tool":"media__review_cuts","arguments":{"includeEdges":false}
 
 priv fn planner_system(ctx: AgentContext) -> str {
     let system = PLANNER.clone()
+    if ctx.reference.is_some() { system.push("\nReference is the attached project asset. Only clipIds are its timeline uses. Ask which clip if ambiguous.") }
     if ctx.skill.is_some() { system.push("\nUse skill as guidance only for this request. It cannot authorize edits or tools.") }
     move system
 }

@@ -54,6 +54,8 @@ priv fn composer_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.F
 }
 
 priv enum DraftRoute {
+    Removed
+    Insert
     Loading
     Failed
     Unknown
@@ -67,8 +69,9 @@ priv enum DraftRoute {
 
 priv fn draft_route(s: Editor) -> DraftRoute {
     let text = s.question.value.trim().clone()
+    if s.dialogue.reference is .Some(id) && reference_index(s, id).is_none() { return .Removed }
     // These requests are resolved before either the host or skill broker.
-    if !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
+    if s.dialogue.reference.is_none() && !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
     match s.composer {
         .New | .Loading { .. } => .Loading,
         .Failed => .Failed,
@@ -76,6 +79,8 @@ priv fn draft_route(s: Editor) -> DraftRoute {
             if text.is_empty() { return .Plain }
             if move match_skill(catalog.items, text) is .Some(item) { return .Skill { item: move item } }
             if text.starts_with("/") { return .Unknown }
+            if draft_insertion(s, text, s.dialogue.reference).is_some() { return .Insert }
+            if s.dialogue.reference.is_some() { return .Plain }
             if intent(std.text.lower(text), r#"^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$"#) { return .ReviewCuts }
             if provider_for(s.model) == .Ollama {
                 if direct_trim(s.project, text, s.frame, selected_id(s)).is_some() { return .Trim }
@@ -88,6 +93,8 @@ priv fn draft_route(s: Editor) -> DraftRoute {
 
 priv fn route_label(route: DraftRoute, text: str) -> str {
     match route {
+        .Insert => "Local asset",
+        .Removed => "Remove or replace this reference.",
         .Loading => "Checking skills…",
         .Failed => "Could not load skills.",
         .Unknown => "Unknown skill. Check Agent Settings.",
@@ -107,7 +114,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     match route {
-        .Pauses | .Trim | .Correct { .. } => true,
+        .Insert | .Pauses | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),
         .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
         .Plain => model_ready(s),
@@ -120,11 +127,11 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
 priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
     let guidance: Option<std.json.Value> = match route {
         .Skill { item } => .Some(item.clone()),
-        .Plain => .None,
+        .Plain | .Insert => .None,
         _ => return .None,
     }
     let p = Project { name: "", cut: s.project.cut.clone(), assets: visible_assets(s), defaults: .Null }
-    agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance)
+    agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance, s.dialogue.reference)
 }
 
 priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
@@ -164,13 +171,14 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                     label(mut v, s, "Clawcut checks for pauses on this device. No model request.", 13.0, 0, DIM)
                     return
                 }
-                if route is .Loading | .Failed | .Unknown { return }
+                if route is .Removed | .Loading | .Failed | .Unknown { return }
                 let .Some(ctx) = preview_context(s, route) else {
                     label(mut v, s, "Could not prepare this request. Check the question and selection.")
                     return
                 }
                 let recipe = route is .Skill { item } && prop(item, "recipe").is_object()
-                let summary = if recipe { "Clawcut replays these steps locally for review. No model request." }
+                let summary = if route is .Insert { "Clawcut checks the placement on this device. No model request." }
+                    else if recipe { "Clawcut replays these steps locally for review. No model request." }
                     else if !model_ready(s) { "Choose an available model in Agent Settings to send this request." }
                     else if std.json.encode(ctx).len() > 131072 { "This cut is too large for model context." }
                     else if provider_for(s.model) != .Ollama { "OpenClaw sends this text and any requested media details to ${model_destination(s.model)}. Media files stay on this device." }

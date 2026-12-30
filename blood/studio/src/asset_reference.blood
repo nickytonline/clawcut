@@ -1,0 +1,121 @@
+namespace studio
+
+// Only the idle conversation can pick, drop or remove a project reference.
+// The draft owns the ID until a successful reply or a chat switch. Removal
+// from Media leaves an unresolved ID so sending cannot silently change target.
+pub enum ReferenceEvent {
+    Open
+    Move { from: u64, step: i64 }
+    Choose { id: str }
+    Drop { id: str }
+    Remove
+}
+
+priv fn reference_index(s: Editor, id: str) -> Option<u64> {
+    for i in 0..s.project.assets.len() {
+        if s.project.assets[i].id == id && available(s, i) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn reference_event(mut s: Editor, move event: ReferenceEvent) {
+    if s.dialogue.page != .Conversation || !(s.chat is .Idle) || s.storage != .Idle { return }
+    match move event {
+        .Open => {
+            if s.panel == .Chat && chat_ready(s) { s.popup = .AssetPicker }
+        },
+        .Move { .. } => {},
+        .Remove => {
+            if s.panel == .Chat && chat_ready(s) { s.dialogue.reference = .None }
+        },
+        .Choose { id } => {
+            if !(s.popup is .AssetPicker) || reference_index(s, id).is_none() { return }
+            s.dialogue.reference = .Some(move id)
+            s.popup = .Closed
+        },
+        .Drop { id } => {
+            if !chat_ready(s) || !s.right || s.full || s.tab != .Assets || reference_index(s, id).is_none() { return }
+            s.panel = .Chat
+            s.dialogue.reference = .Some(move id)
+        },
+    }
+}
+
+priv fn reference_rows(s: Editor) -> Vec<u64> {
+    let rows = Vec.new<u64>()
+    for i in 0..s.project.assets.len() {
+        let index = s.project.assets.len()-1-i
+        if available(s, index) { rows.push(index) }
+    }
+    move rows
+}
+
+priv fn reference_focus(mut cmds: ui.Cmds<Action>, s: Editor, from: u64, step: i64) {
+    let paper = ui.Id.root().child("workspace").child("picker").child("anchor").child("paper")
+    let n = reference_rows(s).len().to_i64()
+    if n == 0 { cmds.focus(paper.child("header").child("close").child("hit")); return }
+    let index = (from.to_i64()+n+step)%n
+    cmds.focus(paper.child("list").child("item-$index").child("hit"))
+}
+
+priv fn reference_label(mut v: ui.View<Action>, s: Editor, i: u64, limit: u64) {
+    let a = s.project.assets[i]
+    let image = s.thumbs.get(i) ?? ui.ImageId.none()
+    if a.kind == "audio" || image.is_none() {
+        icon(mut v, s, if a.kind == "audio" { "Music" } else if a.kind == "video" { "Film" } else { "Image" }, 18.0)
+    } else {
+        v.image_styled("image", ui.Size { w: 44.0, h: 25.0 }, image, paint(mut v, s, ACTIVE, 4.0))
+    }
+    label(mut v, s, prefix_chars(a.name ?? a.id, limit), 13.0, 1)
+}
+
+priv fn reference_chip(mut v: ui.View<Action>, s: Editor, id: str) {
+    v.row("reference", ui.Box { h: fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(5.0, 0.0),
+        style: paint(mut v, s, WHITE, 6.0, LINE) }) { mut v =>
+        if reference_index(s, id) is .Some(i) { reference_label(mut v, s, i, 18) }
+        else { label(mut v, s, "Asset removed from Media", 12.0, 1) }
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "remove", "Remove asset reference", "", .Reference { event: .Remove },
+            26.0, 26.0, "×", TRANSPARENT, TRANSPARENT, 14.0, chat_ready(s))
+    }
+}
+
+priv fn reference_dialog(mut v: ui.View<Action>, s: Editor) {
+    let rows = reference_rows(s)
+    let height = 72.0+rows.len().to_f32()*40.0
+    let left = if s.workspace.dock == .Left { 12.0 } else { std.num.max(12.0,v.width()-342.0) }
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.18)) })
+    v.stack("picker", ui.Box { h: .Fill, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.button_box("dismiss", "Close asset picker", .Fill, .Fill,
+            v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
+        v.col("anchor", ui.Box { h: .Fill, pad: ui.Insets { left }, justify: .Center }) { mut v =>
+            v.col("paper", ui.Box { w: fixed(330.0), h: fixed(std.num.min(v.height()-24.0, height)), pad: ui.Insets.all(12.0),
+                style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+                v.describe_dialog()
+                v.row("header", ui.Box { h: fixed(44.0), align: .Center }) { mut v =>
+                    label(mut v, s, if rows.is_empty() { "Import media to add a reference" } else { "Media · newest first" }, 13.0, 2)
+                    v.rect("fill", ui.Box { w: .Fill })
+                    button(mut v, s, "close", "Close asset picker", "", .Dismiss, 62.0, 29.0, "Close", CONTROL, LINE)
+                }
+                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..rows.len() {
+                        let a = s.project.assets[rows[i]]
+                        v.stack("item-$i", ui.Box { h: fixed(40.0) }) { mut v =>
+                            v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(7.0, 0.0), gap: 9.0 }) { mut v =>
+                                reference_label(mut v, s, rows[i], 26)
+                            }
+                            let action = Action.Reference { event: .Choose { id: a.id.clone() } }
+                            hit(mut v, a.name ?? a.id, action.clone())
+                            v.on_key(.Enter, ui.Mods {}, action.clone())
+                            v.on_key(.Space, ui.Mods {}, action.clone())
+                            v.on_key(.Down, ui.Mods {}, .Reference { event: .Move { from: i, step: 1 } })
+                            v.on_key(.Up, ui.Mods {}, .Reference { event: .Move { from: i, step: -1 } })
+                        }
+                    }
+                }
+            }
+            v.on_input(|move _e| .Take)
+        }
+    }
+}

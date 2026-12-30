@@ -1,16 +1,32 @@
 namespace studio
 
-// A single validated trim can borrow the preview worker. The review owns
+// A single validated trim or insertion can borrow the preview worker. The review owns
 // the proposed cut, while the original project and playhead stay untouched.
 @derive(Copy)
-pub struct TrimPreview { index: u64, start: i64, stop: i64 }
+pub enum ClipChange { Trim, Insert { start: bool } }
+
+@derive(Copy)
+pub struct ClipPreview { index: u64, start: i64, stop: i64, change: ClipChange }
 
 @derive(Copy, Eq)
 pub enum TrimAction { Preview, Original, Play, Pause }
 
-priv fn trim_preview(s: Editor, cut: clawcut.Cut, args: Params) -> Option<TrimPreview> {
+priv fn clip_preview(s: Editor, cut: clawcut.Cut, args: Params) -> Option<ClipPreview> {
     let .Some(edits) = args.edits else { return .None }
-    if edits.len() != 1 || value(edits[0], "op") != "trim" { return .None }
+    if edits.len() != 1 { return .None }
+    if value(edits[0], "op") == "insert" {
+        let position = value(edits[0], "position")
+        let plan = clawcut.plan(cut.clips, s.project.assets)
+        for j in 0..cut.clips.len() {
+            let i = if position == "start" { j } else { cut.clips.len()-1-j }
+            let clip = cut.clips[i]
+            if clip.track != "video" { continue }
+            let start = plan.starts[i]
+            return .Some(ClipPreview { index: i, start, stop: start+clip.frames, change: .Insert { start: position == "start" } })
+        }
+        return .None
+    }
+    if value(edits[0], "op") != "trim" { return .None }
     let i = clawcut.clip_index(cut.clips, value(edits[0], "id"))
     if i >= cut.clips.len() || i >= s.project.cut.clips.len() { return .None }
     let clip = cut.clips[i]
@@ -22,14 +38,14 @@ priv fn trim_preview(s: Editor, cut: clawcut.Cut, args: Params) -> Option<TrimPr
     let start = plan.starts[i]
     let stop = std.num.min(start+clip.frames, plan.duration)
     if start >= stop { return .None }
-    .Some(TrimPreview { index: i, start, stop })
+    .Some(ClipPreview { index: i, start, stop, change: .Trim })
 }
 
 // Original or failed -> Preview or Play. Preview -> Play or Original.
 // Play -> Pause (hold this proposed frame), Original, or end (Original).
 // Accept and decline retire the audition through the common review path.
 priv fn review_trim(mut s: Editor, event: TrimAction) {
-    let .Pending { revision, trim: .Some(t), .. } = s.review else { return }
+    let .Pending { revision, preview: .Some(t), .. } = s.review else { return }
     if revision != s.rev || s.worker != .Running { return }
     match event {
         .Preview => {
@@ -61,12 +77,9 @@ priv fn review_trim(mut s: Editor, event: TrimAction) {
     }
 }
 
-priv fn trim_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: TrimPreview) {
-    let before = s.project.cut.clips[t.index]
+priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: ClipPreview) {
     let after = cut.clips[t.index]
-    let head = after.offset-before.offset
-    let tail = before.frames-head-after.frames
-    let paired = !clawcut.linked(cut.clips, after.id).is_empty()
+    let inserting = t.change is .Insert { .. }
     let playing = s.audition is .Playing { .. }
     let preview = playing || s.audition is .TrimFrame { .. }
     let ready = s.worker == .Running
@@ -80,21 +93,32 @@ priv fn trim_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Tri
                 v.image_styled("frame", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
             }
             v.col("clip", ui.Box { w: .Fill, gap: 9.0, justify: .Center }) { mut v =>
-                label(mut v, s, prefix_chars(name(s.project, before), 28), 15.0, 2)
-                label(mut v, s, "${saved_time(before.frames)} → ${saved_time(after.frames)}", 13.0, 1)
-                label(mut v, s, "Keep ${timecode(after.offset)} – ${timecode(after.offset+after.frames)}", 13.0, 1, DIM)
-                let change = if head < 0 { "Restore ${saved_time(-head)} at the start" }
-                    else if tail < 0 { "Restore ${saved_time(-tail)} at the end" }
-                    else if head == 0 { "Remove ${saved_time(tail)} from the end" }
-                    else if tail == 0 { "Remove ${saved_time(head)} from the start" }
-                    else { "Remove $head frames at start, $tail at end" }
-                label(mut v, s, change, 13.0, 0, DIM)
-                if paired { label(mut v, s, "Includes linked audio and video", 13.0, 1) }
+                label(mut v, s, prefix_chars(name(s.project, after), 28), 15.0, 2)
+                if t.change is .Insert { start } {
+                    let position = if start { "start" } else { "end" }
+                    label(mut v, s, "Insert at $position   ·   ${saved_time(after.frames)}", 13.0, 1)
+                    label(mut v, s, "Existing clips are kept.", 13.0, 0, DIM)
+                    label(mut v, s, "Voice and music stay in place.", 13.0, 0, DIM)
+                } else {
+                    let before = s.project.cut.clips[t.index]
+                    let head = after.offset-before.offset
+                    let tail = before.frames-head-after.frames
+                    let paired = !clawcut.linked(cut.clips, after.id).is_empty()
+                    label(mut v, s, "${saved_time(before.frames)} → ${saved_time(after.frames)}", 13.0, 1)
+                    label(mut v, s, "Keep ${timecode(after.offset)} – ${timecode(after.offset+after.frames)}", 13.0, 1, DIM)
+                    let change = if head < 0 { "Restore ${saved_time(-head)} at the start" }
+                        else if tail < 0 { "Restore ${saved_time(-tail)} at the end" }
+                        else if head == 0 { "Remove ${saved_time(tail)} from the end" }
+                        else if tail == 0 { "Remove ${saved_time(head)} from the start" }
+                        else { "Remove $head frames at start, $tail at end" }
+                    label(mut v, s, change, 13.0, 0, DIM)
+                    if paired { label(mut v, s, "Includes linked audio and video", 13.0, 1) }
+                }
                 v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-                    let toggle = if preview { "Show original" } else { "Preview trim" }
+                    let toggle = if preview { "Show original" } else if inserting { "Preview insertion" } else { "Preview trim" }
                     button(mut v, s, "toggle", toggle, "", .TrimReview { event: if preview { .Original } else { .Preview } },
                         130.0, 32.0, toggle, CONTROL, LINE, 14.0, ready)
-                    let play = if playing { "Pause" } else if preview && preview_frame(s) > t.start { "Resume" } else { "Play trim" }
+                    let play = if playing { "Pause" } else if preview && preview_frame(s) > t.start { "Resume" } else if inserting { "Play insertion" } else { "Play trim" }
                     button(mut v, s, "play", play, if playing { "Pause" } else { "Play" },
                         .TrimReview { event: if playing { .Pause } else { .Play } }, 110.0, 32.0, play, CONTROL, LINE, 14.0, ready)
                 }
@@ -102,6 +126,7 @@ priv fn trim_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Tri
         }
         let label = if !ready { "Preview unavailable" }
             else if s.audition is .Failed { .. } { "Preview failed. Check media and audio output, then retry." }
+            else if preview && inserting { "Proposed   ·   ${timecode(preview_frame(s))}   ·   ${after.frames} frames inserted" }
             else if preview { "Proposed   ·   ${timecode(preview_frame(s))}   ·   ${after.frames} frames kept" }
             else { "Original   ·   ${timecode(s.frame)}   ·   Check audio sync before applying." }
         v.text_box("detail", label, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, DIM) }))

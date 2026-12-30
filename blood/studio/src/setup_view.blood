@@ -4,13 +4,13 @@ priv fn access_name(mode: Access) -> str {
     match mode { .Review => "Review", .Session => "This session", .Always => "Always allow" }
 }
 
-priv fn setup_focus(previous: Popup, current: Popup, mut cmds: ui.Cmds<Action>) {
+priv fn setup_focus(previous: Popup, current: Popup, dock: Dock, mut cmds: ui.Cmds<Action>) {
     let paper = ui.Id.root().child("workspace").child("setup").child("paper")
     if current is .Context && previous is .Closed {
         cmds.focus(ui.Id.root().child("workspace").child("context").child("paper").child("heading").child("close").child("hit"))
     }
     if previous is .Context && current is .Closed {
-        cmds.focus(question_id())
+        cmds.focus(question_id(dock))
     }
     if current is .Settings { page: .Global } && previous is .Closed {
         cmds.focus(paper.child("heading").child("close").child("hit"))

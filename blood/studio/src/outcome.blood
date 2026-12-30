@@ -55,8 +55,14 @@ priv fn record_decision(mut chat: Dialogue, turn: Option<u64>, event: ReviewEven
     }
 }
 
-priv fn proposed_record(p: Project, next: clawcut.Cut, trim: Option<TrimPreview>, steps: Vec<str>, previous: Option<TrimMemory>) -> EditRecord {
-    if trim is .Some(t) {
+priv fn proposed_record(p: Project, next: clawcut.Cut, preview: Option<ClipPreview>, steps: Vec<str>, previous: Option<TrimMemory>) -> EditRecord {
+    if preview is .Some(t) && t.change is .Insert { start } {
+        let clip = next.clips[t.index]
+        let title = prefix_chars(name(p, clip), 80)
+        let position = if start { "start" } else { "end" }
+        return EditRecord { changes: ["$title · Insert at $position · ${saved_time(clip.frames)}"] }
+    }
+    if preview is .Some(t) && t.change is .Trim {
         let before = p.cut.clips[t.index]
         let after = next.clips[t.index]
         let title = prefix_chars(name(p, before), 80)

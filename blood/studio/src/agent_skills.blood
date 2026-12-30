@@ -77,6 +77,7 @@ priv fn skill_replay(ctx: AgentContext, item: std.json.Value) -> str {
         if ctx.selected is .Some(id) {
             if clip.id != id { continue }
         } else if ctx.playhead < clip.start || ctx.playhead >= clip.start+clip.frames { continue }
+        if ctx.reference.is_some() && !requested_target(ctx, clip.id) { break }
         let edits = std.json.decode<Vec<std.json.Value>>(prop(prop(item, "recipe"), "steps").encode()) ?? break
         for edit in mut edits { put(mut edit, "id", string(clip.id)) }
         return std.json.encode(Answer { pauseScan: .None, answer: "Review /$name on this clip.", edits: move edits })
@@ -91,7 +92,7 @@ priv enum ResolvedRequest {
 
 priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = false) -> Option<ResolvedRequest> {
     let input = json(raw)
-    let optional: Vec<str> = if local { ["selected", "priorTrim"] } else { ["selected"] }
+    let optional: Vec<str> = if local { ["selected", "priorTrim", "referenceId"] } else { ["selected", "referenceId"] }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
     if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
@@ -101,17 +102,26 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
     if q.skillStamp != catalog.stamp { return .Some(.Reply { raw: SKILLS_CHANGED }) }
     let doc = document(prop(input, "project").encode()) ?? return .None
     let p = project(doc) ?? return .None
+    let hidden = Vec.new<u64>()
+    for i in 0..doc.assets.len() {
+        if !(prop(doc.assets[i], "timelineOnly").as_bool() ?? false) { continue }
+        if q.referenceId is .Some(id) && p.assets[i].id == id { return .None }
+        hidden.push(i)
+    }
     let guidance = match_skill(catalog.items, q.question)
     if guidance.is_none() && q.question.starts_with("/") {
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
-    let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance) ?? return .None
+    let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance, q.referenceId) ?? return .None
     if q.priorTrim is .Some(prior) {
-        if !local || guidance.is_some() { return .None }
+        if !local || guidance.is_some() || q.referenceId.is_some() { return .None }
         let reply = corrected_answer(p, q.question, prior) ?? return .None
         return .Some(.Reply { raw: std.json.encode(reply) })
     }
-    if local && guidance.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
+    if local && guidance.is_none() && asset_insert(p, q.question, q.referenceId, hidden) is .Some(answer) {
+        return .Some(.Reply { raw: std.json.encode(answer) })
+    }
+    if local && guidance.is_none() && q.referenceId.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
         return .Some(.Reply { raw: trim_reply(p, trim) })
     }
     if guidance is .Some(item) && prop(item, "recipe").is_object() {
@@ -121,7 +131,7 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
 }
 
 // Local requests use the private broker even with a model configured.
-// It can return a trim or recipe proposal but never run a model plan.
+// It can propose a trim, placement or recipe but never run a model plan.
 priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let id = prop(json(command), "id").as_u64() ?? return
     let file = "${b.session}/ask-$id"
