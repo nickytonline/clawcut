@@ -80,7 +80,7 @@
     "jsdom": "^31.3.0",
     "react-doctor": "0.9.23",
     "tailwindcss": "^4.2.0",
-    "tla": "0.0.24",
+    "tla": "3.0.0",
     "vite-plus": "^1.11.1"
   },
   "engines": {
