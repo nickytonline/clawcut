@@ -282,7 +282,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput } {
         let args = std.os.args()
         if args.contains("--mcp") { return serve(args[args.len()-1]) }
         let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""

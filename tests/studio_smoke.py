@@ -37,6 +37,37 @@ def wait_frame(session, key):
     raise TimeoutError(key)
 
 
+def cancel_scan(client, session, command, original):
+    # The wire ID is scoped to a connection and distinct from the worker ID.
+    def send(to, method, **params):
+        to.stdin.write(json.dumps(dict(jsonrpc="2.0", method=method, **params))+"\n")
+        to.stdin.flush()
+
+    args = dict(name="review_cuts", arguments=dict(revision=original["revision"]))
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
+        send(client, "tools/call", id=42, params=args)
+        for _ in range(500):
+            job = next(session.glob("work-*"), None)
+            if job:
+                break
+            time.sleep(.01)
+        assert job and len(json.loads(job.read_bytes())["scans"]) == 8
+        send(other, "notifications/cancelled", params=dict(requestId=42))
+        assert call(other, "ping") == {}
+        send(client, "notifications/cancelled", params=dict(requestId="42"))
+        assert call(client, "ping") == {} and job.exists()
+        send(client, "notifications/cancelled", params=dict(requestId=42))
+        assert call(client, "ping") == {}
+        other.stdin.close()
+
+    # No response or form should arrive for the abandoned request. Retry
+    # immediately with a different scope and confirm only that take is offered.
+    after = json.loads(tool(client, "get_editor_state"))
+    assert not after["pendingReview"] and "cutReview" not in after
+    assert all(after[k] == original[k] for k in ("revision", "clips", "playhead", "unsaved"))
+    return job
+
+
 def cached_speech(root, config):
     # One unused take, with the original Electron speech schema and no hash
     # table. Restoring it must not require Whisper or expose its words.
@@ -196,10 +227,12 @@ def check(client, session, command, root):
     assert original["reviewScope"] == {"kind": "timeline"}
     sound = next(c["id"] for c in original["clips"] if c.get("linkedTo") == clip)
 
-    def prompt(name="review_cuts", **args):
+    def prompt(name="review_cuts", *, expected=None, **args):
         request = dict(name=name, arguments=dict(revision=read()["revision"], **args), _meta=modern)
         form = call(client, "tools/call", **request)
         assert "cuts" in form.get("inputRequests", {}), form
+        if expected:
+            assert expected in json.dumps(form["inputRequests"]["cuts"]), form
 
         def choose(choice=None, error=False):
             answer = dict(action="accept", content=dict(choice=choice)) if choice else dict(action="cancel")
@@ -210,8 +243,16 @@ def check(client, session, command, root):
                 return json.loads(result["content"][0]["text"])
         return choose
 
+    tool(client, "propose_edits", revision=read()["revision"],
+         edits=[dict(op="place", asset=asset, track="video")]*6)
+    job = cancel_scan(client, session, command, read())
+    assert prompt(clipId=second, expected="Apply 1 cut")()["status"] == "cancelled"
+    assert not job.exists() and not read()["pendingReview"]
+    act("undo")
+    assert read()["clips"] == original["clips"]
+
     # With no form the window owns the review. Each cut is in original timeline frames.
-    assert json.loads(tool(client, "review_cuts", revision=original["revision"]))["status"] == "pending_review"
+    assert json.loads(tool(client, "review_cuts", revision=read()["revision"]))["status"] == "pending_review"
     batch = read()["cutReview"]
     assert batch["count"] == 2 and batch["removedFrames"] == 48, batch
     inspected = tool(client, "control_cut_review", revision=read()["revision"], batchId=batch["batchId"],

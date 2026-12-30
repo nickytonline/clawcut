@@ -47,6 +47,7 @@ pub enum Action {
     Decide { approve: bool }
     PauseReview { event: PauseAction }
     FindPauses
+    CancelScan
     Import
     Drop { index: u64, frame: i64, lane: str }
     Position { index: u64, frame: i64 }
@@ -292,6 +293,7 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .CancelScan { cancel_scan(mut s); return }
     if !(s.work is .Idle) { return }
     if !(s.review is .Idle) {
         if msg is .Limit { file } { adjust(mut s, file) }
@@ -313,7 +315,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Question { text } => s.question = move text
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
-        .Decide { .. } | .PauseReview { .. } => {}
+        .Decide { .. } | .PauseReview { .. } | .CancelScan => {}
         .FindPauses => find_pauses(mut s, .None)
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)

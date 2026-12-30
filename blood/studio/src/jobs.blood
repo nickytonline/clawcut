@@ -6,7 +6,36 @@ pub enum Work {
     Idle
     Queued { call: Call }
     Waiting { call: Call, file: str, id: str, since: u64 }
+    CancellingScan { id: str, file: str }
     Switching
+}
+
+priv fn scanning(s: Editor) -> bool {
+    match s.work {
+        .Queued { call } => call.name == "review_cuts",
+        .Waiting { call, .. } => call.name == "review_cuts",
+        _ => false,
+    }
+}
+
+// A cancelled job can never reach scanned(), even if its result is already
+// on disk. Queued local scans have no worker or client to notify.
+priv fn cancel_scan(mut s: Editor) {
+    if !scanning(s) { return }
+    let args = match s.work {
+        .Queued { call } => call.arguments ?? json("{}"),
+        .Waiting { call, .. } => call.arguments ?? json("{}"),
+        _ => return,
+    }
+    let message = "Pause scan cancelled"
+    if prop(args, "agent").as_bool() ?? false { s.messages.push(message.clone()) }
+    if s.work is .Waiting { id, file, .. } {
+        s.work = .CancellingScan { id: id.clone(), file: file.clone() }
+    } else {
+        s.work = .Idle
+    }
+    s.status = message.clone()
+    s.activity = message.clone()
 }
 
 priv fn file_tool(name: str) -> bool {
@@ -195,7 +224,23 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
 }
 
 priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.work is .Waiting { call, file, .. } {
+        if call.name == "review_cuts" && !file.is_empty() && (std.sys.Fs.exists("$dir/cancel-$file") ?? false) {
+            act(mut s, .CancelScan)
+        }
+    }
     match s.work {
+        .CancellingScan { id, file } => {
+            // Publish before looking for a racing completion. The broker
+            // checks for this marker after publication, too.
+            let stopped = write("$dir/stop-$id", "")
+            if take("$dir/done-$id").is_some() { let _ = take("$dir/stop-$id") }
+            else if !stopped { s.status = "Unable to stop the media worker"; return }
+            if !file.is_empty() && take("$dir/cancel-$file").is_none() {
+                let _ = write("$dir/answer-$file", std.json.encode(result(r#"{"status":"cancelled"}"#)))
+            }
+            s.work = .Idle
+        },
         .Queued { call } => {
             let uid = std.Uuid.v4() ?? return
             let id = uid.text()
@@ -249,4 +294,43 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
         },
         _ => {},
     }
+}
+
+test "cancel a pause scan from the window and ignore late results across a retry" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    find_pauses(mut s, .Some(AgentScan { clipIds: ["clip"], includeEdges: false }))
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.work is .Idle && s.messages.len() == 1 && s.messages[0].contains("cancelled")
+    act(mut s, .FindPauses)
+    let .Queued { call } = s.work else { assert false; return }
+    s.work = .Waiting { call: call.clone(), id: "first", file: "request-1", since: 0 }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let button = ui.Id.root().child("workspace").child("scan").child("progress").child("cancel").child("hit")
+    let .Some(rect) = scene.rect_of(button) else { assert false; return }
+    click(mut scene, mut s, rect.x+5.0, rect.y+5.0)
+    assert s.work is .CancellingScan { .. }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && take("./stop-first").is_some()
+        assert (take("./answer-request-1") ?? "").contains("cancelled")
+        act(mut s, .FindPauses)
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let retry = id.clone()
+        assert write("./done-first", r#"{"results":[{"ranges":[{"start":10,"end":30}]}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.review is .Idle && scanning(s)
+        assert write("./done-$retry", r#"{"results":[{"ranges":[]}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Idle && s.status.contains("no_pauses")
+    }
+    let _ = queue_job(mut s, Call { name: "export_video", arguments: .None })
+    act(mut s, .CancelScan)
+    assert s.work is .Queued { .. } && s.rev == 1 && s.past.is_empty()
 }

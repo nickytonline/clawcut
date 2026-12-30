@@ -283,7 +283,33 @@ def receive_import(request, root, assets, pending):
         return b"null"
 
 
-def media_job(root, session, original, pending, job):
+def scan_command(args, stopped):
+    """Interrupt the current probe or decode, including a single long take."""
+    if stopped():
+        raise InterruptedError("Pause scan cancelled")
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as child:
+        deadline = time.monotonic() + 7200
+        try:
+            while True:
+                try:
+                    output, errors = child.communicate(timeout=.05)
+                    break
+                except subprocess.TimeoutExpired:
+                    if stopped():
+                        raise InterruptedError("Pause scan cancelled") from None
+                    if time.monotonic() >= deadline:
+                        raise
+        finally:
+            if child.returncode is None:
+                child.kill()
+                child.communicate()
+        if child.returncode:
+            raise ValueError(errors[-1000:].decode(errors="replace") or "Media tool failed")
+        return output
+
+
+def media_job(root, session, original, pending, job, *, stopped=lambda: False):
     assets = original["assets"]
     if job["op"] == "rendered":
         files = job["files"]
@@ -300,9 +326,12 @@ def media_job(root, session, original, pending, job):
         paths = {a["id"]: a["path"] for a in assets}
         results = []
         for scan in job["scans"]:
+            if stopped():
+                return dict(status="cancelled")
             results.append(media.process(root, dict(
                 op="review-pauses", path=paths[scan["asset"]], offset=scan["offset"],
-                frames=scan["frames"], includeEdges=scan["includeEdges"])))
+                frames=scan["frames"], includeEdges=scan["includeEdges"]),
+                control=lambda args: scan_command(args, stopped)))
         return dict(results=results)
     if job["op"] == "folder":
         folder = studio_files.folder(job["path"], job["create"])
@@ -401,13 +430,24 @@ def window(project, session, connect, capture, shared, imports, model, direct):
             for request in session.glob("work-*"):
                 try:
                     request_id = UUID(request.name[5:])
+                except ValueError:
+                    continue
+                stop = session / f"stop-{request_id}"
+                try:
                     job = json.loads(request.read_bytes())
-                    response = media_job(root, session, original, pending, job)
+                    response = media_job(root, session, original, pending, job,
+                                         stopped=lambda: stop.exists() or app.poll() is not None)
+                except InterruptedError:
+                    response = {"status": "cancelled"}
                 except Exception as exc:
                     print("Worker failed", type(exc).__name__, file=sys.stderr)
                     response = {"error": True}
                 request.unlink()
-                publish(session / f"done-{request_id}", json.dumps(response).encode())
+                done = session / f"done-{request_id}"
+                publish(done, json.dumps(response).encode())
+                if stop.exists():
+                    done.unlink(missing_ok=True)
+                    stop.unlink(missing_ok=True)
             if picker is None and (session/"import").exists():
                 (session/"import").unlink()
                 picker = subprocess.Popen([sys.executable, "-m", "backend.studio", "--pick-file"],

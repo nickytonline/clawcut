@@ -1,6 +1,8 @@
 """File and rendering boundaries for the Blood window, without a display."""
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -43,6 +45,33 @@ class TestStudio(unittest.TestCase):
                 (self.project, dict(op="review-pauses", path="media/audio.wav", offset=0, frames=120, includeEdges=True)),
                 (self.project, dict(op="review-pauses", path="media/video.mov", offset=30, frames=120, includeEdges=True)),
             ])
+
+    def test_cancel_pause_scan_stops_before_the_next_take(self):
+        doc = dict(assets=[dict(id="v", path="media/video.mov")])
+        scan = dict(asset="v", offset=0, frames=120, includeEdges=False)
+        job = dict(op="scan", scans=[scan]*8)
+        with patch.object(studio.media, "process", return_value=dict(ranges=[])) as process:
+            result = studio.media_job(self.project, self.base, doc, [], job,
+                                      stopped=lambda: process.called)
+            self.assertEqual(result, {"status": "cancelled"})
+            self.assertEqual(process.call_count, 1)
+
+    def test_cancel_pause_scan_kills_and_reaps_an_active_tool(self):
+        # Stand in for a decode that has not yet returned any levels.
+        child = None
+        spawn = subprocess.Popen
+
+        def capture(*args, **kwargs):
+            nonlocal child
+            child = spawn(*args, **kwargs)
+            return child
+
+        with patch.object(studio.subprocess, "Popen", side_effect=capture):
+            with self.assertRaises(InterruptedError):
+                studio.scan_command([sys.executable, "-c", "import time; time.sleep(5)"],
+                                    stopped=lambda: child is not None)
+        self.assertIsNotNone(child.returncode)
+        self.assertNotEqual(child.returncode, 0)
 
     def test_native_frame_and_export(self):
         asset = studio.import_file(self.project, self.source, "Chart")
