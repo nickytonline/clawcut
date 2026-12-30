@@ -85,6 +85,8 @@ The menu beside the project name offers **New project**, **Open project**, **Sav
 
 **Save** updates the opened manifest (`project.json` when opening a folder). If the manifest changed externally, save a copy before reopening. **Save a copy** writes `project-<uuid>.json` beside the manifest and keeps the current project open. Pass the copy as the launch argument to edit it separately. **Export** writes a version in `exports/`.
 
+**Project settings** in the same menu controls autosave and appearance for this device. Autosave starts on. It waits two seconds after the last edit, including undo and redo, and defers during review and other file operations. Selection, playback and suggestions do not trigger a save. After a failure the same revision waits for a manual retry. **Use system** reads the macOS appearance at launch.
+
 Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
 
 Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level, with a limit of 24 remaining audio cues per playback start. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.

@@ -191,9 +191,11 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
         }
     }
     let model = std.sys.Env.var("CLAWCUT_AGENT_MODEL") ?? ""
+    let home = std.sys.Env.var("CLAWCUT_STUDIO_HOME") ?? return 3
+    let prefs = preferences(mut s, home)
     let services = service_start()
     s.services = services.is_some()
-    let previous = Sync { theme: s.theme.clone() }
+    let previous = Sync {}
     let host = start_agent(model)
     if host.is_some() {
         s.model = model.clone()
@@ -224,9 +226,11 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
         if s.work is .Switching { break }
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
+        let now = tick.elapsed_ms()
+        save_preferences(mut s, mut prefs, home)
+        schedule_save(mut s, now)
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
-        let now = tick.elapsed_ms()
         if move host is .Some(child) {
             chat_io(mut s, doc, session, mut child, now)
             host = .Some(move child)

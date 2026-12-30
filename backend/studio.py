@@ -439,10 +439,9 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                     subprocess.Popen(["ffplay", "-v", "error", "-autoexit", "-window_title",
                                       "Clawcut preview", "-protocol_whitelist", "file", str(preview)],
                                      stdin=subprocess.DEVNULL)
-            for key in ("theme", "resolution"):
-                if (session/key).exists():
-                    publish(home/key, (session/key).read_bytes())
-                    (session/key).unlink(missing_ok=True)
+            if (session/"resolution").exists():
+                publish(home/"resolution", (session/"resolution").read_bytes())
+                (session/"resolution").unlink(missing_ok=True)
             for request in session.glob("work-*"):
                 try:
                     request_id = UUID(request.name[5:])

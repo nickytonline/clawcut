@@ -34,7 +34,7 @@ pub enum Storage {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History, Cuts, Speech, Settings }
+pub enum Panel { Chat, Agent, Clip, Summary, Connection, Shortcuts, History, Cuts, Speech, Settings, Preferences }
 
 @derive(Copy, Eq)
 pub enum Library { Assets, Global, Notes }
@@ -95,6 +95,8 @@ pub enum Action {
     SaveCopy
     Leave { target: Departure }
     ResolveLeave { save: bool }
+    ToggleAutosave
+    Appearance { theme: str }
     Export
 }
 
@@ -149,6 +151,7 @@ pub struct Editor {
     version: str = ""
     version_rev: i64 = 0
     saved: i64 = 1
+    autosave: Autosave = .Ready
     resolution: str = "4K"
     theme: str = "light"
     os_dark: bool = false
@@ -443,6 +446,16 @@ pub fn act(mut s: Editor, move msg: Action) {
             else { s.storage = depart(target) }
         }
         .ResolveLeave { .. } => {}
+        .ToggleAutosave => {
+            s.autosave = if s.autosave is .Off { .Ready } else { .Off }
+            s.status = if s.autosave is .Off { "Autosave off" } else { "Autosave on" }
+        }
+        .Appearance { theme } => {
+            if theme == "dark" || theme == "light" || theme == "system" {
+                s.theme = move theme
+                s.status = "Appearance   /   ${s.theme}"
+            }
+        }
         .Export => { if s.storage == .Idle { s.storage = .Exporting } }
     }
 }

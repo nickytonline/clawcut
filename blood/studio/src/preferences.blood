@@ -1,0 +1,105 @@
+namespace studio
+
+// Only a committed revision can arm autosave. A failed revision waits for
+// a manual retry, an explicit re-enable, or another edit.
+@derive(Copy, Eq)
+pub enum Autosave {
+    Off
+    Ready
+    Waiting { revision: i64, due: u64 }
+    Failed { revision: i64 }
+}
+
+priv fn schedule_save(mut s: Editor, now: u64) {
+    if s.autosave is .Off { return }
+    if s.saved == s.rev { s.autosave = .Ready; return }
+    if s.autosave is .Failed { revision } {
+        if revision == s.rev { return }
+    }
+    if s.autosave is .Waiting { revision, due } {
+        if revision == s.rev {
+            if now >= due && s.storage == .Idle && s.work is .Idle && s.popup is .Closed && s.review is .Idle {
+                act(mut s, .Save)
+            }
+            return
+        }
+    }
+    s.autosave = .Waiting { revision: s.rev, due: now+2000 }
+}
+
+priv struct Preferences { theme: str, autosave: bool }
+
+priv fn preferences(mut s: Editor, home: str) -> Preferences needs { std.sys.Fs } {
+    let enabled = (std.sys.Fs.read_text("$home/autosave") ?? "on") != "off"
+    if !enabled { s.autosave = .Off }
+    Preferences { theme: s.theme.clone(), autosave: enabled }
+}
+
+priv fn save_preferences(mut s: Editor, mut prefs: Preferences, home: str) needs { std.sys.Fs } {
+    let enabled = !(s.autosave is .Off)
+    if enabled != prefs.autosave {
+        if write("$home/autosave", if enabled { "on" } else { "off" }) { prefs.autosave = enabled }
+        else { s.status = "Could not save autosave preference"; s.autosave = if enabled { .Off } else { .Ready } }
+    }
+    if s.theme != prefs.theme {
+        if write("$home/theme", s.theme) { prefs.theme = s.theme.clone() }
+        else { s.status = "Could not save appearance"; s.theme = prefs.theme.clone() }
+    }
+}
+
+test "autosave waits two seconds after edits or undo, respects leave confirmation and pauses on conflict" {
+    let raw = r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#
+    let .Some(doc) = document(raw) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let file = Manifest { path: "./project.json", expected: raw.clone() }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, ui.desktop.Host.Memory } {
+        assert write(file.path, raw)
+        act(mut s, .Seek { frame: 10 })
+        schedule_save(mut s, 0)
+        assert s.autosave is .Ready
+        act(mut s, .Edit { op: "portrait" })
+        schedule_save(mut s, 10)
+        act(mut s, .Undo)
+        schedule_save(mut s, 1500)
+        schedule_save(mut s, 3499)
+        assert s.storage == .Idle
+        act(mut s, .Leave { target: .Open })
+        schedule_save(mut s, 3500)
+        assert s.storage == .Idle
+        act(mut s, .Dismiss)
+        schedule_save(mut s, 3501)
+        assert s.storage is .Saving { after: .Stay }
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.saved == s.rev && s.autosave is .Ready
+        act(mut s, .Redo)
+        assert write(file.path, "external change")
+        schedule_save(mut s, 4000)
+        schedule_save(mut s, 6000)
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.autosave is .Failed { .. } && s.saved != s.rev
+        schedule_save(mut s, 9000)
+        assert s.storage == .Idle && (std.sys.Fs.read_text(file.path) ?? "") == "external change"
+        assert write(file.path, file.expected)
+        act(mut s, .Save)
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.saved == s.rev && s.autosave is .Ready
+    }
+}
+
+test "disabling autosave drops a deadline and persists independently of MCP" {
+    let .Some(s) = example() else { assert false; return }
+    provide { std.sys.MemFs } {
+        let prefs = preferences(mut s, ".")
+        act(mut s, .Edit { op: "portrait" })
+        schedule_save(mut s, 0)
+        act(mut s, .ToggleAutosave)
+        act(mut s, .Appearance { theme: "dark" })
+        save_preferences(mut s, mut prefs, ".")
+        schedule_save(mut s, 4000)
+        assert s.storage == .Idle && s.saved != s.rev && s.autosave is .Off
+        let .Some(reopened) = example() else { assert false; return }
+        let _ = preferences(mut reopened, ".")
+        assert reopened.autosave is .Off && (std.sys.Fs.read_text("./theme") ?? "") == "dark"
+    }
+}

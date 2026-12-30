@@ -50,8 +50,13 @@ priv fn save_manifest(mut file: Manifest, doc: Document) -> str needs { std.sys.
 
 priv fn save_current(mut s: Editor, mut file: Manifest, doc: Document) -> bool needs { std.sys.Fs } {
     let error = save_manifest(mut file, snapshot_document(s, doc))
-    if !error.is_empty() { s.status = move error; return false }
+    if !error.is_empty() {
+        s.status = move error
+        if !(s.autosave is .Off) { s.autosave = .Failed { revision: s.rev } }
+        return false
+    }
     s.saved = s.rev
+    if !(s.autosave is .Off) { s.autosave = .Ready }
     s.status = "Project saved"
     true
 }

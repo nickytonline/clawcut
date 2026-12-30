@@ -141,9 +141,21 @@ def check(client, session, command, root):
     assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision
     tool(client, "propose_edits", revision=empty["revision"], edits=[
         dict(op="card", text="Saved title", position="start", frames=60)])
+    pending = read()
+    assert pending["unsaved"]
+    deadline = time.monotonic()+10
+    while read()["unsaved"] and time.monotonic() < deadline:
+        time.sleep(.05)
+    saved = read()
+    assert not saved["unsaved"] and saved["revision"] == pending["revision"]
+    assert json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
+    act("undo")
     act("save")
-    assert not read()["unsaved"] and json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
+    assert not read()["unsaved"] and not json.loads((new/"project.json").read_bytes())["clips"]
     assert not list(new.glob("project-*.json"))
+    # Keep the rest of this fixture dirty so the switch guard, undo, preview
+    # and pending approvals can be checked independently of the test runtime.
+    (root.parent/"config"/"autosave").write_text("off")
     tool(client, "open_project", revision=read()["revision"], path=str(root))
     before = read()
     revision = before["revision"]
