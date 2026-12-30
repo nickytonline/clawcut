@@ -111,7 +111,7 @@ priv fn grid(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.row("query", ui.Box { w: fixed(width-130.0), h: fixed(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0),
             style: paint(mut v, s, WHITE, 6.0, OUTLINE), gap: 5.0 }) { mut v =>
             icon(mut v, s, "Search", 15.0)
-            field(mut v, s, "search", if s.filter.is_empty() { "Search" } else { s.filter.clone() }, s.query, width-166.0, true)
+            search_field(mut v, s, if s.filter.is_empty() { "Search" } else { s.filter.clone() }, width-166.0)
         }
         button(mut v, s, "filter", "Filter by media type", "Funnel",
             .Context { target: .MediaTypes, x: filter_x, y: titlebar_height()+160.0, frame: -1 }, 32.0, 32.0, "",
@@ -190,8 +190,8 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
         line(mut v, s, "foot-line")
         v.col("foot", ui.Box { h: fixed(84.0), justify: .Center, align: .Center, gap: 3.0 }) { mut v =>
             v.row("new", ui.Box { justify: .Center, gap: if compact { 4.0 } else { 16.0 } }) { mut v =>
-                button(mut v, s, "card", "Add title card", "Type", .Describe { title: true }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)
-                button(mut v, s, "note", "New timeline note", "MessageSquarePlus", .Describe { title: false }, 102.0, 31.0, "Add note", TRANSPARENT, TRANSPARENT, 15.0)
+                button(mut v, s, "card", "Add title card", "Type", .Tool { tool: .Card }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)
+                button(mut v, s, "note", "New timeline note", "MessageSquarePlus", .Tool { tool: .Note }, 102.0, 31.0, "Add note", TRANSPARENT, TRANSPARENT, 15.0)
             }
             button(mut v, s, "clear", "Delete all assets", "Trash2", .Prompt { task: .Delete, target: .All }, 167.0, 31.0, "Delete all assets", TRANSPARENT, TRANSPARENT, 15.0)
         }
@@ -224,12 +224,17 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, "What would you like to edit?", 16.0, 2)
             v.rect("gap", ui.Box { h: fixed(4.0) })
             suggestion(mut v, s, "SquarePen", if s.model.is_empty() { "Find pauses or run a skill" } else { "Ask OpenClaw" }, .Panel { panel: .Chat })
-            suggestion(mut v, s, "ListVideo", "Summarize this cut", .Panel { panel: .Summary })
-            suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Panel { panel: .Clip })
+            suggestion(mut v, s, "ListVideo", "Summarize this cut", .Tool { tool: .Summary })
+            suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Tool { tool: .Clip })
             suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })
         }
+    }
+}
+
+priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
+    match tool {
+        .Cuts | .Note | .Card | .Beat => {}
         .Summary => {
-            label(mut v, s, "Cut summary", 16.0, 2)
             label(mut v, s, "${s.project.cut.clips.len()} clips   ·   ${duration(s)} frames   ·   30 fps")
             label(mut v, s, "${s.project.assets.len()-s.removed.len()-s.timeline_only.len()} assets   ·   ${s.project.cut.notes.len()} notes")
             label(mut v, s, "Duration   ${timecode(duration(s))}", 13.0, 4)
@@ -254,15 +259,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
                 }
             } else { label(mut v, s, "Choose a clip") }
         }
-        .Cuts => {
-            label(mut v, s, "Timeline cuts", 16.0, 2)
-            let scope = if s.selection.is_empty() { "whole timeline" } else { "${s.selection.len()} selected" }
-            button(mut v, s, "pauses", "Find pauses in the $scope", "Scissors", .FindPauses, 266.0, 32.0, "Find pauses • $scope", CONTROL, LINE)
-            label(mut v, s, "Shift-click videos to select several.", 12.0, 0, DIM)
-            join_panel(mut v, s)
-        }
         .Preferences => {
-            label(mut v, s, "Project settings", 16.0, 2)
             label(mut v, s, "Applies to all projects on this device.", 12.0, 1, DIM)
             let caption = if s.autosave is .Off { "Autosave: Off" } else { "Autosave: On" }
             button(mut v, s, "autosave", caption, "Save", .ToggleAutosave, 220.0, 32.0, caption, CONTROL, LINE)
@@ -277,23 +274,22 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             suggestion(mut v, s, "Plug", "Transcript access and MCP permissions", .Setup { event: .Permissions })
         }
         .Speech => {
-            label(mut v, s, "Background transcript", 16.0, 2)
             label(mut v, s, "Status   •   ${value(s.speech, "status")}")
             label(mut v, s, "Sources ready   •   ${prop(s.speech, "ready").as_i64() ?? 0} / ${prop(s.speech, "sources").as_i64() ?? 0}")
             label(mut v, s, if share_speech(s) { "Local MCP clients   •   Allowed" } else { "Local MCP clients   •   Blocked" })
             suggestion(mut v, s, "Plug", "Transcript access", .Setup { event: .Permissions })
         }
         .History => {
+            if s.exports.is_empty() && s.history.is_empty() { label(mut v, s, "No edits yet.", 13.0, 0, DIM) }
             if !s.exports.is_empty() {
                 label(mut v, s, "Exports this session", 16.0, 2)
                 label(mut v, s, "Project copies in exports/", 12.0, 0, DIM)
                 for entry in s.exports { label(mut v, s, entry, 12.0) }
             }
-            label(mut v, s, "Edit history", 16.0, 2)
+            if !s.exports.is_empty() && !s.history.is_empty() { label(mut v, s, "Edits", 16.0, 2) }
             for entry in s.history { label(mut v, s, entry) }
         }
         .Shortcuts => {
-            label(mut v, s, "Keyboard shortcuts", 16.0, 2)
             label(mut v, s, "Space     Play or pause")
             label(mut v, s, "←  →       Step one frame")
             label(mut v, s, "Home     Return to start")
@@ -309,7 +305,6 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, "⇧ ⌘ Z     Redo")
         }
     }
-    if s.panel != .Agent && s.panel != .Chat { button(mut v, s, "done", "Done", "", .Panel { panel: .Agent }, 78.0, 31.0, "Done", CONTROL) }
 }
 
 pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
@@ -319,42 +314,15 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
             label(mut v, s, "Agent", 14.0, 2)
             label(mut v, s, if s.panel == .Chat && !s.model.is_empty() { provider_name(provider_for(s.model)) } else if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
             v.rect("space", ui.Box { w: .Fill })
-            button(mut v, s, "history", "History", "History", .Panel { panel: .History })
-            button(mut v, s, "write", "Add a note", "SquarePen", .Describe { title: false })
+            button(mut v, s, "history", "History", "History", .Tool { tool: .History })
+            button(mut v, s, "write", "Add a note", "SquarePen", .Tool { tool: .Note })
             dock_button(mut v, s)
             button(mut v, s, "settings", "Agent Settings", "Settings", .Setup { event: .Agent })
         }
         line(mut v, s, "line")
         v.scroll("details", ui.Box { h: .Fill, gap: 7.0, pad: ui.Insets.xy(18.0, 23.0) }) { mut v =>
             details(mut v, s)
-            if s.connected && s.activity != "Waiting for a client" {
-                v.rect("pad", ui.Box { h: fixed(16.0) })
-                line(mut v, s, "edge")
-                label(mut v, s, "MCP activity", 12.0, 2, 0x006a4f)
-                label(mut v, s, s.activity, 13.0)
-            }
         }
-        if s.panel == .Chat { chat_box(mut v, s); return }
-        v.col("composer", ui.Box { h: fixed(197.0), pad: ui.Insets.all(12.0) }) { mut v =>
-            v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
-                field(mut v, s, "entry", if s.title { "Enter title text…" } else { "Add a timeline note…" }, s.input, width-48.0, false)
-                v.rect("space", ui.Box { h: .Fill })
-                v.row("modes", ui.Box { gap: 3.0, h: fixed(36.0), align: .Center }) { mut v =>
-                    button(mut v, s, "context", "View timeline context", "ListVideo", .Panel { panel: .Summary }, 124.0, 31.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0)
-                    button(mut v, s, "new", "Switch entry type", if s.title { "MessageSquarePlus" } else { "Type" },
-                        .Describe { title: !s.title }, 75.0, 31.0, if s.title { "Note" } else { "Title" }, TRANSPARENT, TRANSPARENT, 15.0)
-                    if width >= 329.0 { button(mut v, s, "beat", "Add story beat", "Flag", .Edit { op: "beat" }, 80.0, 31.0, "Beat", TRANSPARENT, TRANSPARENT, 15.0) }
-                    else { button(mut v, s, "beat", "Add story beat", "Flag", .Edit { op: "beat" }) }
-                }
-                line(mut v, s, "edge")
-                v.row("send", ui.Box { h: fixed(38.0), align: .End, gap: 8.0 }) { mut v =>
-                    v.row("mode", ui.Box { w: .Fill, h: fixed(30.0), align: .Center, style: paint(mut v, s, CONTROL, 5.0, OUTLINE), gap: 7.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                        v.rect("dot", ui.Box { w: fixed(6.0), h: fixed(6.0), style: paint(mut v, s, 0x006a4f, 3.0) })
-                        label(mut v, s, if s.title { "Title card   ·   3 seconds" } else { "Note   ·   ${timecode(s.frame)}" }, 12.0)
-                    }
-                    button(mut v, s, "send", "Insert", "ArrowUp", .Edit { op: if s.title { "card" } else { "comment" } }, 30.0, 30.0, "", CONTROL, OUTLINE)
-                }
-            }
-        }
+        if s.panel == .Chat { chat_box(mut v, s) }
     }
 }

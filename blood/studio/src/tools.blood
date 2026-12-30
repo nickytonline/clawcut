@@ -1,0 +1,120 @@
+namespace studio
+
+// The editor owns these dialogs. Opening one pauses playback without
+// navigating the Agent, expanding its dock or submitting its composer.
+@derive(Copy, Eq)
+pub enum EditorTool { Cuts, Clip, Summary, History, Shortcuts, Preferences, Speech, Note, Beat, Card }
+
+priv fn annotation(tool: EditorTool) -> bool { tool is .Note | .Beat | .Card }
+
+priv fn open_tool(mut s: Editor, tool: EditorTool) {
+    if !chat_ready(s) { return }
+    if tool == .Cuts {
+        let joins = boundaries(s)
+        if joins.is_empty() { return }
+        let index = current_join(s, joins)
+        go_join(mut s, joins[index])
+    }
+    if annotation(tool) { s.input = "" }
+    s.playback = .Paused
+    s.popup = .Tool { tool }
+}
+
+// Dismiss discards only this dialog's draft. Return true only for events
+// that the open dialog delegates to the editor's existing action handlers.
+priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
+    if msg is .Dismiss {
+        if tool == .Cuts { stop_join(mut s); s.joins.number = "" }
+        if annotation(tool) { s.input = "" }
+        s.popup = .Closed
+        return false
+    }
+    if annotation(tool) {
+        if msg is .Input { value } { s.input = value.clone() }
+        if msg is .InsertText && !s.input.trim().is_empty() {
+            let op = match tool { .Note => "comment", .Beat => "beat", _ => "card" }
+            let error = operate(mut s, op)
+            if !error.is_empty() { s.status = move error; return false }
+            s.input = ""
+            if tool == .Note { s.tab = .Notes; s.left = true }
+        }
+        return false
+    }
+    if tool == .Cuts {
+        if msg is .JoinNumber { value } { s.joins.number = value.clone() }
+        if msg is .Toggle { stop_join(mut s) }
+        if msg is .Seek { .. } | .Undo | .Redo { stop_join(mut s); return true }
+        return msg is .JoinReview { .. } | .Monitor
+    }
+    if tool == .Clip && msg is .Edit { op } {
+        return op == "split" || op == "trim" || op == "layout" || op == "fade" || op == "mute" || op == "remove"
+    }
+    if tool == .Preferences && msg is .ToggleAutosave | .Appearance { .. } { return true }
+    if (tool == .Preferences || tool == .Speech) && msg is .Setup { event: .Permissions } {
+        s.popup = .Closed
+        return true
+    }
+    false
+}
+
+priv fn tool_title(tool: EditorTool) -> str {
+    match tool {
+        .Cuts => "Review timeline cuts", .Summary => "Project summary", .Preferences => "Project settings",
+        .Clip => "Clip settings", .History => "Edit history", .Shortcuts => "Keyboard shortcuts",
+        .Speech => "Background transcript", .Note => "Add note", .Beat => "Story beat", .Card => "Add title card",
+    }
+}
+
+priv fn annotation_form(mut v: ui.View<Action>, s: Editor, tool: EditorTool, width: f32) {
+    let text = match tool { .Card => "Title text", .Note => "Timeline note", _ => "Story beat" }
+    let hint = if tool == .Card { "Title card   ·   3 seconds" } else { "At ${timecode(s.frame)}" }
+    label(mut v, s, hint, 13.0, 1, DIM)
+    let spec = ui.FieldSpec { w: fixed(width), h: fixed(36.0), font: .Some(face(14.0, 0)),
+        style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, LINE), border_w: 1.0, radius: 6.0 }) }
+    v.field("entry", text, s.input, spec) { move value => Action.Input { value: move value } }
+    v.on_key(.Enter, ui.Mods {}, .InsertText)
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        if s.input.len() > 160 { label(mut v, s, "Enter up to 160 bytes of text.", 12.0, 1, DIM) }
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "add", tool_title(tool), "Plus", .InsertText, 90.0, 32.0, "Add", SELECTED, OUTLINE,
+            15.0, !s.input.trim().is_empty() && s.input.len() <= 160)
+    }
+}
+
+priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    let width = std.num.min(if tool == .Cuts { 744.0 } else { 492.0 }, v.width()-24.0)
+    let preferred: f32 = match tool {
+        .Note | .Beat | .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
+        .Preferences => 416.0, .Cuts => 578.0, _ => 472.0,
+    }
+    let height = std.num.min(preferred, v.height()-24.0)
+    v.col("tool", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(height), gap: 12.0, pad: ui.Insets.all(22.0),
+            style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, s, tool_title(tool), 18.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                if tool == .Cuts {
+                    tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
+                    tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
+                }
+                let close = if annotation(tool) { "Cancel" } else { "Done" }
+                button(mut v, s, "done", close, "", .Dismiss, 72.0, 32.0, close, CONTROL, LINE)
+            }
+            if annotation(tool) { annotation_form(mut v, s, tool, width-44.0); return }
+            line(mut v, s, "top")
+            if tool == .Cuts {
+                v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
+                v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
+                join_panel(mut v, s, width-44.0)
+                return
+            }
+            v.scroll("contents", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+                tool_details(mut v, s, tool)
+            }
+        }
+    }
+}

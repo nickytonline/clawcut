@@ -7,8 +7,8 @@
 [Build the native window and open Flight analytics](docs/desktop.md#run-a-disposable-sample) on macOS arm64. The sample starts with a video and two stills, each four seconds long. You can try this edit offline without a model:
 
 1. Press <kbd>Space</kbd> to play, then pause. Right-click halfway through **Overview** on the timeline and choose **Split clip**.
-2. Choose **Summarize this cut** in the Agent panel. You should see four clips and the same 360 frames. **Undo** restores three clips. **Redo** brings the split back.
-3. Use <kbd>←</kbd> and <kbd>→</kbd> to step through the join. Press <kbd>N</kbd>, type a note and choose **Insert**. Press <kbd>M</kbd> to mark a story beat.
+2. Open the menu next to the project name and choose **Project summary**. You should see four clips and the same 360 frames. **Undo** restores three clips. **Redo** brings the split back.
+3. Use <kbd>←</kbd> and <kbd>→</kbd> to step through the join. Press <kbd>N</kbd>, type a note and choose **Add**. Press <kbd>M</kbd> to name and add a story beat.
 4. Choose **Save** or wait two seconds for autosave. Reopen the folder from the menu beside the project name to resume the edit. **Save a copy** makes a separate snapshot. **Export** writes a numbered version under `exports/`.
 
 To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or launch with `--connect` and choose [MCP → Connect an agent](docs/desktop.md#verify-the-native-client). Copy your client’s instructions and keep the session path private. Leave **Access** on **Review**. Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
@@ -35,11 +35,11 @@ Before you send, **Using** identifies a skill you named and **Auto-matched** ide
 
 To try a recipe offline, select the Overview video and open **Find pauses or run a skill**. Type `/clean-opening`. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 
-After a split or trim, open **Review cuts** and choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
+**Review cuts** above the timeline stays disabled until you split or trim a video. Choose **Review cuts** to open the list in its own dialog, then choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
 
 With OpenClaw enabled, **New chat** keeps the previous conversation under **History**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation lets you read it again; earlier messages stay out of model requests.
 
-For a recording with pauses, choose **Review cuts → Find pauses**. Press Escape or **Cancel scan** to stop analysis. In the review, **Play proposal** previews one cut. Choose **Play all from start** to hear the proposals in order, or turn on **Play next** and start at any cut. **Original** always stops after one example. **Stop** or switching **Play next** off during the gap keeps you on the current cut. Only **Apply** changes the timeline.
+For a recording with audible sound and no fade, choose **Find pauses** above the timeline. Shift-click to select several recordings or press Escape to clear the selection before scanning the whole timeline. Press Escape or **Cancel scan** to stop analysis. In the review, **Play proposal** previews one cut. Choose **Play all from start** to hear the proposals in order, or turn on **Play next** and start at any cut. **Original** always stops after one example. **Stop** or switching **Play next** off during the gap keeps you on the current cut. Only **Apply** changes the timeline.
 
 ## Packaged editor
 

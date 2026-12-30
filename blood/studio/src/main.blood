@@ -33,7 +33,7 @@ pub enum Storage {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Chat, Agent, Clip, Summary, Shortcuts, History, Cuts, Speech, Preferences }
+pub enum Panel { Chat, Agent }
 
 @derive(Copy, Eq)
 pub enum Library { Assets, Global, Notes }
@@ -98,7 +98,8 @@ pub enum Action {
     Sidebar { left: bool }
     Full
     Snap
-    Describe { title: bool }
+    Tool { tool: EditorTool }
+    InsertText
     NextShot { forward: bool }
     Step { frames: i64 }
     Seek { frame: i64 }
@@ -192,7 +193,6 @@ pub struct Editor {
     speech: std.json.Value = .Null
     scope: str = ""
     history: Vec<str> = []
-    title: bool = false
 }
 
 pub fn duration(s: Editor) -> i64 { clawcut.plan(s.project.cut.clips, s.project.assets).duration }
@@ -258,7 +258,7 @@ pub fn remember(mut s: Editor, turn: Option<u64> = .None) {
 }
 
 pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
-    s.popup = .Closed
+    if !(s.popup is .Tool { tool: .Cuts }) { s.popup = .Closed }
     let remaining = Set.new<str>()
     for c in next.clips { remaining.insert(c.id.clone()) }
     s.selection.retain { key => remaining.contains(key) }
@@ -352,6 +352,7 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Tool { tool } && !tool_action(mut s, tool, msg) { return }
     if s.popup is .Prompts {
         if msg is .Dismiss { s.popup = .Closed }
         if move msg is .Prompts { event } { prompt_event(mut s, move event) }
@@ -395,13 +396,6 @@ pub fn act(mut s: Editor, move msg: Action) {
         if msg is .PauseReview { event } { pause_action(mut s, event) }
         return
     }
-    // The non-modal Cuts panel borrows the preview transport. Return it
-    // before another command can start playback or change the target.
-    if s.panel == .Cuts && !(s.audition is .Idle) && !(msg is .JoinReview { .. } | .JoinNumber { .. } | .Monitor) {
-        let stop = msg is .Toggle && s.playback == .Playing
-        stop_join(mut s)
-        if stop { return }
-    }
     match move msg {
         .Preview | .Limit { .. } | .WorkerStopped => {}
         .Setup { event } => open_setup(mut s, move event)
@@ -425,8 +419,8 @@ pub fn act(mut s: Editor, move msg: Action) {
         .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .TrimFocus { .. } | .CancelScan | .CancelRender => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
-        .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
-        .FindPauses => find_pauses(mut s, .None)
+        .JoinNumber { .. } | .InsertText | .Input { .. } => {}
+        .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)
         .Position { index, frame } => position(mut s, index, frame)
@@ -478,7 +472,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap
-        .Describe { title } => { s.title = title; s.panel = .Agent; s.right = true; s.input = "" }
+        .Tool { tool } => open_tool(mut s, tool)
         .NextShot { forward } => {
             let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
             let at = if forward { plan.duration-1 } else { 0i64 }
@@ -500,7 +494,6 @@ pub fn act(mut s: Editor, move msg: Action) {
                 s.playback = .Playing
             } else { s.playback = .Paused }
         }
-        .Input { value } => s.input = move value
         .Seek { frame } => { s.playback = .Paused; seek(mut s, frame) }
         .Step { frames } => { s.playback = .Paused; let at = s.frame + frames; seek(mut s, at) }
         .Select { index } => {

@@ -286,6 +286,7 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
                 label(mut v, s, "Reopen Clawcut with --connect to enable local MCP. The built-in Agent works independently.")
                 return
             }
+            if s.activity != "Waiting for a client" { label(mut v, s, "Latest activity   ·   ${s.activity}", 12.0, 1, DIM) }
             match tab {
                 .Connect => connect_page(mut v, s),
                 .Tools => tools_page(mut v, s),

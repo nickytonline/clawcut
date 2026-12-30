@@ -44,16 +44,21 @@ priv fn join_edge(c: clawcut.Clip, end: bool) -> str {
     std.json.encode(edge)
 }
 
-priv fn boundaries(s: Editor) -> Vec<Boundary> {
+priv struct CutEdge { left: u64, right: u64, start: i64, tail: i64 }
+
+priv fn picture_track(s: Editor) -> Vec<u64> {
     let clips = s.project.cut.clips
-    let plan = clawcut.plan(clips, s.project.assets)
-    let sources = clawcut.source_index(s.project.assets)
     let picture = Vec.new<u64>()
     for i in 0..clips.len() { if clips[i].track == "video" { picture.push(i) } }
-    if picture.is_empty() { return [] }
-    let final_index = picture[picture.len()-1]
-    let picture_end = plan.starts[final_index]+clips[final_index].frames
-    let out = Vec.new<Boundary>()
+    move picture
+}
+
+// The toolbar needs only the count. Do the more expensive overlap and
+// restoration checks only when building the actual review list.
+priv fn cut_edges(s: Editor, picture: Vec<u64>) -> Vec<CutEdge> {
+    let clips = s.project.cut.clips
+    let sources = clawcut.source_index(s.project.assets)
+    let out = Vec.new<CutEdge>()
     for i in 0..(picture.len()+1) {
         let left = if i > 0 { picture[i-1] } else { clips.len() }
         let right = picture.get(i) ?? clips.len()
@@ -71,7 +76,21 @@ priv fn boundaries(s: Editor) -> Vec<Boundary> {
                 if s.project.assets[a].kind == "video" { start = c.offset }
             }
         }
-        if start <= 0 && tail <= 0 { continue }
+        if start > 0 || tail > 0 { out.push(CutEdge { left, right, start, tail }) }
+    }
+    move out
+}
+
+priv fn boundaries(s: Editor) -> Vec<Boundary> {
+    let picture = picture_track(s)
+    if picture.is_empty() { return [] }
+    let clips = s.project.cut.clips
+    let plan = clawcut.plan(clips, s.project.assets)
+    let final_index = picture[picture.len()-1]
+    let picture_end = plan.starts[final_index]+clips[final_index].frames
+    let out = Vec.new<Boundary>()
+    for edge in cut_edges(s, picture) {
+        let CutEdge { left, right, start, tail } = edge
         let last = right == clips.len()
         let same = !last && left < clips.len() && (clips[left].asset ?? "") == (clips[right].asset ?? "")
         let head = !same && start > 0
@@ -120,7 +139,7 @@ priv fn stop_join(mut s: Editor) {
 
 priv fn refresh_joins(mut s: Editor) {
     if s.joins.current.is_none() && s.joins.reviewed.is_empty() { return }
-    if s.panel == .Cuts && s.review is .Idle { stop_join(mut s) }
+    if s.popup is .Tool { tool: .Cuts } && s.review is .Idle { stop_join(mut s) }
     if s.joins.reviewed.is_empty() { return }
     let marks = Set.new<str>()
     for b in boundaries(s) {
@@ -159,7 +178,7 @@ priv fn play_join(mut s: Editor, b: Boundary, move draft: Option<clawcut.Cut>) {
 }
 
 priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
-    if s.panel != .Cuts || !s.right || s.full || !(s.popup is .Closed) || revision != s.rev { return }
+    if !(s.popup is .Tool { tool: .Cuts }) || revision != s.rev { return }
     let joins = boundaries(s)
     if joins.is_empty() { return }
     let i = current_join(s, joins)
@@ -218,7 +237,7 @@ priv fn join_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, eve
         width, 30.0, title, if active { SELECTED } else { CONTROL }, if active { OUTLINE } else { LINE }, 14.0, enabled)
 }
 
-priv fn join_panel(mut v: ui.View<Action>, s: Editor) {
+priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
     let joins = boundaries(s)
     if joins.is_empty() { label(mut v, s, "No video splits or trims yet."); return }
     let i = current_join(s, joins)
@@ -226,47 +245,65 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor) {
     let idle = s.playback != .Playing
     let marked = s.joins.reviewed.contains(b.key)
     let pending = s.joins.reviewed.len() < joins.len()
-    v.row("listen", ui.Box { gap: 6.0 }) { mut v =>
-        join_button(mut v, s, b.key, "Go to cut ${i+1}", .Go { index: i }, 106.0)
-        if idle { join_button(mut v, s, b.key, "Play across", .Play, 116.0) }
-        else { join_button(mut v, s, b.key, "Stop", .Stop, 116.0) }
-    }
-    label(mut v, s, "${timecode(b.at)}   •   ${b.label}", 13.0, 2)
-    if b.skipped > 0 {
-        label(mut v, s, name(s.project, s.project.cut.clips[b.index]))
-        label(mut v, s, "${b.skipped} frames skipped • ${saved_time(b.skipped)}", 12.0, 1, DIM)
-        if independent(s) { label(mut v, s, "Independent audio stays in place.", 12.0, 1, DIM) }
-        v.row("footage", ui.Box { gap: 6.0 }) { mut v =>
-            join_button(mut v, s, b.key, "Preview restore", .Preview, 116.0, idle && s.storage == .Idle)
-            join_button(mut v, s, b.key, "Restore ${b.skipped}f", .Restore, 106.0, idle && s.storage == .Idle)
+    let w = width-260.0
+    v.row("example", ui.Box { gap: 20.0, h: fixed(278.0) }) { mut v =>
+        v.col("preview", ui.Box { w: fixed(w), gap: 7.0 }) { mut v =>
+            let h = w*9.0/16.0
+            if s.image.is_none() {
+                v.rect("pending", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, ACTIVE, 6.0) })
+            } else {
+                v.image_styled("picture", ui.Size { w, h }, s.image, paint(mut v, s, ACTIVE, 6.0))
+            }
+            let title = if s.audition is .Playing { mode: .Proposed, .. } { "Previewing restored footage" }
+                else if s.audition is .Failed { .. } { s.status.clone() }
+                else { name(s.project, s.project.cut.clips[b.index]) }
+            label(mut v, s, "${timecode(preview_frame(s))}    $title", 12.0, 1, DIM)
+        }
+        v.col("controls", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            label(mut v, s, "Cut ${i+1} of ${joins.len()}   ·   ${b.label}", 16.0, 2)
+            label(mut v, s, "At ${timecode(b.at)}", 13.0, 1, DIM)
+            v.row("listen", ui.Box { gap: 6.0 }) { mut v =>
+                join_button(mut v, s, b.key, "Go to cut ${i+1}", .Go { index: i }, 106.0)
+                if idle { join_button(mut v, s, b.key, "Play across", .Play, 116.0) }
+                else { join_button(mut v, s, b.key, "Stop", .Stop, 116.0) }
+            }
+            if b.skipped > 0 {
+                label(mut v, s, "${b.skipped} frames skipped • ${saved_time(b.skipped)}", 12.0, 1, DIM)
+                if independent(s) { label(mut v, s, "Independent audio stays in place.", 12.0, 1, DIM) }
+                v.row("footage", ui.Box { gap: 6.0 }) { mut v =>
+                    join_button(mut v, s, b.key, "Preview restore", .Preview, 116.0, idle && s.storage == .Idle)
+                    join_button(mut v, s, b.key, "Restore ${b.skipped}f", .Restore, 106.0, idle && s.storage == .Idle)
+                }
+            }
+            v.row("progress", ui.Box { gap: 6.0 }) { mut v =>
+                join_button(mut v, s, b.key, if marked { "Unmark" } else { "Mark reviewed" }, .Mark, 106.0, idle)
+                if marked { join_button(mut v, s, b.key, "Next unreviewed", .Next, 116.0, idle && pending) }
+                else { join_button(mut v, s, b.key, "Mark & next", .MarkNext, 116.0, idle) }
+            }
+            v.row("jump", ui.Box { gap: 5.0 }) { mut v =>
+                let spec = ui.FieldSpec { w: fixed(56.0), h: fixed(30.0), font: .Some(face(13.0, 0)),
+                    style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, LINE), border_w: 1.0 }) }
+                v.field("number", "Cut #", s.joins.number, spec) { move value => Action.JoinNumber { value: move value } }
+                let n = std.num.parse_u64(s.joins.number) ?? 0
+                join_button(mut v, s, b.key, "Jump", .Go { index: if n > 0 { n-1 } else { 0 } }, 52.0, n > 0 && n <= joins.len())
+                join_button(mut v, s, b.key, if s.joins.order == .Timeline { "Longest first" } else { "Timeline order" }, .Order, 110.0)
+            }
         }
     }
-    if s.review is .Idle && s.audition is .Playing { mode: .Proposed, .. } { label(mut v, s, "Previewing restored footage") }
-    if s.audition is .Failed { .. } { label(mut v, s, s.status) }
-    label(mut v, s, "${s.joins.reviewed.len()} of ${joins.len()} reviewed this session", 12.0, 1, DIM)
-    v.row("progress", ui.Box { gap: 6.0 }) { mut v =>
-        join_button(mut v, s, b.key, if marked { "Unmark" } else { "Mark reviewed" }, .Mark, 106.0, idle)
-        if marked { join_button(mut v, s, b.key, "Next unreviewed", .Next, 116.0, idle && pending) }
-        else { join_button(mut v, s, b.key, "Mark & next", .MarkNext, 116.0, idle) }
+    line(mut v, s, "queue")
+    label(mut v, s, "Current timeline    ·    ${s.joins.reviewed.len()} of ${joins.len()} reviewed", 14.0, 2)
+    v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        let first = i/8*8
+        let end = std.num.min(first+8, joins.len())
+        if first > 0 { join_button(mut v, s, b.key, "Previous cuts", .Go { index: first-1 }, width-10.0) }
+        for j in first..end {
+            let item = joins[j]
+            let mark = if s.joins.reviewed.contains(item.key) { "✓ " } else { "" }
+            let text = "$mark${j+1}.  ${timecode(item.at)}  ${item.label}"
+            join_button(mut v, s, b.key, text, .Go { index: j }, width-10.0, true, i == j)
+        }
+        if end < joins.len() { join_button(mut v, s, b.key, "More cuts", .Go { index: end }, width-10.0) }
     }
-    v.row("jump", ui.Box { gap: 5.0 }) { mut v =>
-        let spec = ui.FieldSpec { w: fixed(56.0), h: fixed(30.0), font: .Some(face(13.0, 0)),
-            style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, LINE), border_w: 1.0 }) }
-        v.field("number", "Cut #", s.joins.number, spec) { move value => Action.JoinNumber { value: move value } }
-        let n = std.num.parse_u64(s.joins.number) ?? 0
-        join_button(mut v, s, b.key, "Jump", .Go { index: if n > 0 { n-1 } else { 0 } }, 52.0, n > 0 && n <= joins.len())
-        join_button(mut v, s, b.key, if s.joins.order == .Timeline { "Longest first" } else { "Timeline order" }, .Order, 110.0)
-    }
-    let first = i/8*8
-    let end = std.num.min(first+8, joins.len())
-    if first > 0 { join_button(mut v, s, b.key, "Previous cuts", .Go { index: first-1 }, 228.0) }
-    for j in first..end {
-        let item = joins[j]
-        let mark = if s.joins.reviewed.contains(item.key) { "✓ " } else { "" }
-        let text = "$mark${j+1}.  ${timecode(item.at)}  ${item.label}"
-        join_button(mut v, s, b.key, text, .Go { index: j }, 228.0, true, i == j)
-    }
-    if end < joins.len() { join_button(mut v, s, b.key, "More cuts", .Go { index: end }, 228.0) }
 }
 
 priv fn join_event(s: Editor, event: JoinAction) -> Action {
@@ -276,7 +313,7 @@ priv fn join_event(s: Editor, event: JoinAction) -> Action {
 }
 
 priv fn cuts_screen(s: Editor, mut v: ui.View<Action>) {
-    agent(mut v, s, 360.0)
+    popup(s, mut v)
 }
 
 test "timeline join play button auditions both sides of a split" {
@@ -285,12 +322,12 @@ test "timeline join play button auditions both sides of a split" {
     act(mut s, .Seek { frame: 80 })
     act(mut s, .Edit { op: "split" })
     act(mut s, .Seek { frame: 0 })
-    act(mut s, .Panel { panel: .Cuts })
+    act(mut s, .Tool { tool: .Cuts })
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, cuts_screen)
-    let row = ui.Id.root().child("agent").child("details").child("listen")
+    let row = ui.Id.root().child("tool").child("paper").child("example").child("controls").child("listen")
     let .Some(play) = scene.rect_of(row.child("Play across").child("hit")) else { assert false; return }
     scene.input_with(mut s, .Down { x: play.x+5.0, y: play.y+5.0 }, cuts_screen, handle)
     scene.input_with(mut s, .Up { x: play.x+5.0, y: play.y+5.0 }, cuts_screen, handle)
@@ -309,7 +346,7 @@ test "timeline join marks, jumps and ordering stay local and stale restores fail
     let .Some(s) = example() else { assert false; return }
     s.project.cut.clips[0].offset = 10
     s.project.cut.clips[0].frames = 80
-    act(mut s, .Panel { panel: .Cuts })
+    act(mut s, .Tool { tool: .Cuts })
     let head = join_event(s, .Restore)
     act(mut s, join_event(s, .MarkNext))
     assert s.frame == 79 && s.joins.reviewed.len() == 1
@@ -329,10 +366,10 @@ test "timeline join marks, jumps and ordering stay local and stale restores fail
     assert duration(s) == 120 && s.project.cut.clips[0].offset == 0
     assert boundaries(s).is_empty() && s.joins.reviewed.is_empty()
     act(mut s, .Undo)
-    assert s.panel == .Cuts && boundaries(s)[0].skipped == 10
+    assert s.popup is .Tool { tool: .Cuts } && boundaries(s)[0].skipped == 10
 }
 
-test "timeline join jump from an approved MCP panel ends with the last picture" {
+test "timeline join jump from an approved MCP dialog ends with the last picture" {
     let .Some(s) = example() else { assert false; return }
     let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true}"#)?
     s.project.assets.push(move audio)
@@ -341,15 +378,15 @@ test "timeline join jump from an approved MCP panel ends with the last picture" 
     s.project.cut.clips[0].offset = 10
     s.project.cut.clips[0].frames = 80
     let reply = submit_tool(mut s, "request_action", r#"{"action":"timelineCuts","revision":1}"#)
-    assert !reply.error && s.review is .Pending { .. } && s.panel != .Cuts
+    assert !reply.error && s.review is .Pending { .. } && s.popup is .Closed
     act(mut s, .Decide { approve: true })
-    assert s.panel == .Cuts && s.review is .Idle
-    let scene = ui.Scene.open<Action>(2048, 360.0, 900.0)
+    assert s.popup is .Tool { tool: .Cuts } && s.review is .Idle
+    let scene = ui.Scene.open<Action>(2048, 1100.0, 900.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     act(mut s, .JoinNumber { value: "2" })
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, cuts_screen)
-    let row = ui.Id.root().child("agent").child("details").child("jump")
+    let row = ui.Id.root().child("tool").child("paper").child("example").child("controls").child("jump")
     let .Some(jump) = scene.rect_of(row.child("Jump").child("hit")) else { assert false; return }
     scene.input_with(mut s, .Down { x: jump.x+5.0, y: jump.y+5.0 }, cuts_screen, handle)
     scene.input_with(mut s, .Up { x: jump.x+5.0, y: jump.y+5.0 }, cuts_screen, handle)
@@ -360,7 +397,8 @@ test "timeline join jump from an approved MCP panel ends with the last picture" 
     assert preview_frame(s) == 7 && s.audition is .Idle
     act(mut s, join_event(s, .Preview))
     assert audio_cues(s)[1].frames == 90
-    act(mut s, .Panel { panel: .Agent })
+    act(mut s, .Dismiss)
+    assert s.popup is .Closed
     assert s.audition is .Idle && s.joins.draft.is_none() && s.playback == .Paused
     assert s.rev == 1 && s.past.is_empty() && s.selection.is_empty()
 }
@@ -373,7 +411,7 @@ test "timeline join preview and restore use the same linked update and one undo"
     let ranges = json(r#"{"results":[{"ranges":[{"start":25,"end":45}]}]}"#)
     assert !scanned(mut s, json("{}"), ranges, "batch").error
     act(mut s, .Decide { approve: true })
-    act(mut s, .Panel { panel: .Cuts })
+    act(mut s, .Tool { tool: .Cuts })
     let before = s.rev
     let past = s.past.len()
     act(mut s, join_event(s, .Play))
@@ -399,7 +437,7 @@ test "timeline join preview and restore use the same linked update and one undo"
     act(mut s, .Undo)
     assert duration(s) == 100 && boundaries(s)[0].skipped == 20
     act(mut s, .Redo)
-    assert duration(s) == 120 && s.panel == .Cuts
+    assert duration(s) == 120 && s.popup is .Tool { tool: .Cuts }
 }
 
 test "timeline join rejects partial reuse, ambiguous edges and held heads" {
@@ -413,7 +451,7 @@ test "timeline join rejects partial reuse, ambiguous edges and held heads" {
     c.id = "c"
     c.offset = 79
     s.project.cut.clips = [a.clone(), b.clone(), c.clone()]
-    act(mut s, .Panel { panel: .Cuts })
+    act(mut s, .Tool { tool: .Cuts })
     assert boundaries(s)[0].skipped == 0
     act(mut s, join_event(s, .Restore))
     let other = s.project.assets[0].clone()

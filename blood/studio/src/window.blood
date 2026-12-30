@@ -80,6 +80,11 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     }
     if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
     if (inserting || previous is .Prompts) && s.popup is .Closed { cmds.focus(question_id()) }
+    if s.popup is .Tool { tool } && !(previous is .Tool { .. }) {
+        let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+        if annotation(tool) { cmds.focus(paper.child("entry")) }
+        else { cmds.focus(paper.child("heading").child("done").child("hit")) }
+    }
     setup_focus(previous, s.popup, mut cmds)
 }
 
@@ -88,6 +93,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
 priv enum CaptureFrame { Private, Redraw, Public }
 
 priv fn private_surface(popup: Popup) -> bool {
+    if popup is .Tool { tool } { return annotation(tool) }
     popup is .Settings { .. } | .Context | .Prompts
 }
 

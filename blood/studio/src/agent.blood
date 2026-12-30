@@ -169,8 +169,7 @@ pub fn ask(mut s: Editor) {
     if route is .ReviewCuts {
         s.question.set("")
         s.dialogue.recall = .Draft
-        s.playback = .Paused
-        s.panel = .Cuts
+        open_tool(mut s, .Cuts)
         return
     }
     let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }

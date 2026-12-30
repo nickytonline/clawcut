@@ -107,25 +107,20 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
             if action == "undo" { act(mut s, .Undo) } else { act(mut s, .Redo) }
             if s.rev == before { return result("No more history", true) }
         },
-        "history" | "clip" | "shortcuts" => {
-            s.full = false
-            let panel = match action { "history" => Panel.History, "clip" => Panel.Clip, _ => Panel.Shortcuts }
-            act(mut s, .Panel { panel })
+        "history" | "clip" | "shortcuts" | "projectSettings" | "transcript" | "timelineCuts" | "card" | "note" => {
+            let tool = match action {
+                "history" => EditorTool.History, "clip" => EditorTool.Clip, "shortcuts" => EditorTool.Shortcuts,
+                "transcript" => EditorTool.Speech, "timelineCuts" => EditorTool.Cuts,
+                "card" => EditorTool.Card, "note" => EditorTool.Note, _ => EditorTool.Preferences,
+            }
+            act(mut s, .Tool { tool })
+            if !(s.popup is .Tool { .. }) { return result("Finish the current editor action first.", true) }
         },
         "agentSettings" => act(mut s, .Setup { event: .Agent }),
-        "projectSettings" | "transcript" | "timelineCuts" => {
-            let panel = match action {
-                "transcript" => Panel.Speech, "timelineCuts" => Panel.Cuts,
-                _ => Panel.Preferences,
-            }
-            s.full = false
-            act(mut s, .Panel { panel })
-        },
         "beat" => act(mut s, .Edit { op: "beat" }),
         "save" => act(mut s, .Save),
         "import" => act(mut s, .Import),
         "export" => act(mut s, .Export),
-        "card" | "note" => act(mut s, .Describe { title: action == "card" }),
         "notes" => {
             s.full = false
             s.left = true
