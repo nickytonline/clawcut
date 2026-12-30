@@ -47,6 +47,9 @@ pub enum Action {
     Question { text: str }
     Ask
     CancelQuestion
+    NewChat
+    ChatHistory
+    OpenChat { id: u64 }
     Decide { approve: bool }
     PauseReview { event: PauseAction }
     FindPauses
@@ -107,6 +110,8 @@ pub struct Editor {
     review: Review = .Idle
     model: str = ""
     question: str = ""
+    dialogue: Dialogue = Dialogue {}
+    // Local follow-ups from the current Agent pause scan.
     messages: Vec<str> = []
     sequence: u64 = 0
     chat: Chat = .Idle
@@ -340,6 +345,9 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Question { text } => s.question = move text
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
+        .NewChat => switch_chat(mut s, .None)
+        .ChatHistory => chat_history(mut s)
+        .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .CancelScan => {}
         .FindPauses => find_pauses(mut s, .None)
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
