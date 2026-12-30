@@ -54,7 +54,7 @@ open -n -a "/Applications/Clawcut Blood.app" --env "CLAWCUT_STUDIO_HOME=$sample/
 
 Omit `--connect` to leave MCP off. With it enabled, follow [Verify the native client](#verify-the-native-client) in the installed window. Keep its session command private.
 
-The [launcher](../desktop/blood-macos/launcher.m) starts the bundled Python broker. The [packager](../desktop/package-blood.mjs) includes the Blood editor and workers, Pillow, Tk, Node service hosts, FFmpeg, FFprobe and FFplay. Media license notices and source locations are in `Contents/Resources/Licenses/media/`. Models, Whisper, Docker and [OpenShell](openclaw.md#openshell-setup) are separate installations. Editing and export work offline. The app stores settings and cache data outside the bundle; use a disposable library to avoid changing shared assets.
+The [launcher](../desktop/blood-macos/launcher.m) starts the bundled `clawcut-native`. The [packager](../desktop/package-blood.mjs) includes the Blood editor and workers, Python, Pillow, Tk, Node service hosts, FFmpeg, FFprobe and FFplay. Media license notices and source locations are in `Contents/Resources/Licenses/media/`. Models, Whisper, Docker and [OpenShell](openclaw.md#openshell-setup) are separate installations. Editing and export work offline. The app stores settings and cache data outside the bundle; use a disposable library to avoid changing shared assets.
 
 **Verification:** [Desktop CI](../.github/workflows/desktop.yml) runs [the installer check](../tests/blood-dmg.mjs) on macOS arm64. It verifies and mounts the DMG, copies the app to a path with spaces, ejects the image, checks signatures and library paths, exercises the bundled runtimes with a system-only `PATH` and compares the installed stdio contract with Electron. It uploads the DMG and checksum together in a separate artifact.
 
@@ -101,11 +101,11 @@ sample="$(mktemp -d)"
 demo="$sample/Flight analytics"
 mkdir "$sample/library"
 .venv/bin/python -m tests.studio_project "$demo"
-CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.studio \
+CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
   "$demo" --global-assets "$sample/library" --connect
 ```
 
-To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. The launcher picker needs Tk.
+To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. Run `out/clawcut-native --help` for launch options. The editor looks for Python in `.venv` beside `out/`, then on `PATH`. An absolute `CLAWCUT_PYTHON` overrides both. The older `python -m backend.studio` command forwards to Blood.
 
 The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. The local broker opens the system folder dialog through Tk. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
 
@@ -129,7 +129,7 @@ Launch with `--connect`. Choose **MCP → Connect an agent** in the toolbar, or 
 
 Start a new client session and try the read-only prompt in the guide. **Server available** describes the editor. A response about your cut verifies that the client connected. Use **Tools** to search the server’s catalog and inspect its hints. For a scripted client, discover tools with `tools/list`. Use `get_editor_state` with empty arguments before each command and pass its revision on the same connection. Media paths stay out of the state response.
 
-**MCP → Access** controls all local clients of this window. **Review** is the default. **This session** or `--direct` allows immediate commands until you switch projects or quit. **Always allow** saves direct access across projects and restarts on this device. You still need `--connect` at launch. Choose **Review** to revoke direct access. A failed save can leave an older choice on disk. Retry before switching or quitting.
+**MCP → Access** controls all local clients of this window. **Review** is the default. With `--connect`, **This session** or `--direct` lets clients split clips, apply ordinary `propose_edits` batches and save without asking for each change. This grant expires on project switch or quit. **Always allow** saves direct access across projects and restarts on this device. Choose **Review** to revoke direct access. A failed save can leave an older choice on disk. Retry before switching or quitting.
 
 Under **Transcript access**, choose **Allow**, **Block** or **Use device default** for this project folder. The default starts blocked. Allowing access shares speech and timings from unused takes as well as the timeline. These choices stay on this device and are separate from command access and built-in Agent approvals.
 
@@ -139,19 +139,19 @@ After [building the model and window](#run-a-disposable-sample), run these from 
 
 | Command | Coverage |
 | --- | --- |
-| `mise exec -- node --test tests/studio-contract.mjs` | Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
+| `mise exec -- node --test tests/studio-contract.mjs` | Checks worker isolation and cleanup after a failed import. Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
 | `mise exec -- node desktop/python.mjs -m unittest tests.test_studio` | Checks file operations, preview and export without a display. |
 | `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
 | `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Checks two clients, session expiry on project switch, transcript sharing, revocation, edits, stale revisions, history, seeking, previews and review protection with synthetic projects. |
 
-`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `backend.studio` launch command. Capture pauses in Agent Settings and MCP setup to avoid recording private paths. Only capture disposable projects for publication.
+`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `clawcut-native` launch command. Capture pauses in Agent Settings and MCP setup to avoid recording private paths. Only capture disposable projects for publication.
 
 ### Ask OpenClaw from the native panel
 
 Use the [OpenShell setup](openclaw.md#openshell-setup) and an installed local Ollama model. After the [sample build](#run-a-disposable-sample), close the first window and run this in the same shell. Substitute the model name from `ollama list`. Add `--connect` to test external MCP alongside the panel.
 
 ```sh
-CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.studio \
+CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
   "$demo" --global-assets "$sample/library" --openclaw qwen2.5:7b
 ```
 
@@ -163,10 +163,11 @@ A response can suggest timeline edits. Only **Apply changes** commits those sugg
 
 The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
 
+- [Blood startup](../blood/studio/src/launch.blood) creates a private session directory, starts a local Python worker for the chosen project and waits for the validated manifest before advertising MCP. On a project switch it stops the old worker and service hosts, clears project data and opens the next project on the same connection. Startup imports and `--direct` apply only to the first project. On exit Blood removes the session directory.
 - An external client speaks JSON-RPC over stdio to [the Blood server](../blood/studio/src/server.blood) in the same executable. It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The [client bridge](../blood/studio/src/mcp.blood) checks for a reply every 25 ms for about ten seconds. File and service jobs allow up to 30 minutes. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
 - The [project broker](../backend/studio.py) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 
-The native window is experimental. Full OpenClaw tool and conversation coverage, the transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles launch, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. Keep using the packaged editor for production projects.
+The native window is experimental. Full OpenClaw tool and conversation coverage, the transcript and multiselect workflows, device-level audio synchronization, complete desktop shortcuts, packaging and host coverage still need work. Python still handles pickers, imports, thumbnails, title artwork, source checks, audio monitoring and FFmpeg export. If the media worker stops, save your edits and reopen the project. Keep using the packaged editor for production projects.
 
 ### Native transcript cache
 

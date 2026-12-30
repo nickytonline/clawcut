@@ -8,7 +8,6 @@ from pathlib import Path
 from uuid import UUID
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import wave
@@ -128,21 +127,27 @@ def launch_services(root, config, library):
 
 @contextmanager
 def editor(root, config, *options):
-    launcher = [sys.executable, "-m", "backend.studio"]
+    launcher = [Path("out/clawcut-native.exe" if os.name == "nt" else "out/clawcut-native").resolve()]
     env = dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))
     if APP:
         launcher = [Path(APP)/"Contents/MacOS/Clawcut Blood"]
         env = dict(HOME=str(root.parent), PATH="/usr/bin:/bin:/usr/sbin:/sbin",
                    SDL_AUDIODRIVER="dummy", CLAWCUT_STUDIO_HOME=str(config))
-    with subprocess.Popen([*launcher, root, "--connect", *options], text=True,
-                          stdout=subprocess.PIPE, env=env, cwd=root.parent if APP else None) as window:
+    # A stale outer window must confer neither its session nor direct access.
+    env.update(CLAWCUT_SESSION=str(config), CLAWCUT_DIRECT="1")
+    with subprocess.Popen([*launcher, root.name, "--connect", *options], text=True,
+                          stdout=subprocess.PIPE, env=env, cwd=root.parent) as window:
         command = json.loads(window.stdout.readline().removeprefix("MCP command "))
         session = Path(command[-1])
         try:
+            assert len(command) == 3 and command[1] == "--mcp"
+            assert session.is_absolute() and session != config
             if APP:
-                assert len(command) == 3 and command[1] == "--mcp"
                 assert Path(command[0]) == Path(APP).resolve()/"Contents/Resources/app/out/clawcut-native"
-            assert (session/"library").is_file()
+            else:
+                assert Path(command[0]) == launcher[0]
+            if os.name != "nt":
+                assert session.stat().st_mode & 0o777 == 0o700
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env=env) as client:
                 try:
@@ -266,13 +271,13 @@ def check(client, session, command, root):
         time.sleep(.05)
     saved = read()
     assert not saved["unsaved"] and saved["revision"] == pending["revision"]
-    if sys.platform != "win32":
+    if os.name != "nt":
         assert (new/"project.json").stat().st_mode & 0o777 == 0o600
     assert json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
     destination = new.parent.resolve()/"Saved title.mp4"
     exported = json.loads(tool(client, "export_video", revision=saved["revision"],
                                path=str(destination), fps=30, resolution="1080p",
-                               formats=[], source="markers", rememberResolution=False))
+                               formats=[], source="markers", rememberResolution=True))
     assert exported["status"] == "exported" and exported["version"] == "v001"
     probe = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json",
@@ -281,8 +286,9 @@ def check(client, session, command, root):
     assert (stream["width"], stream["height"], stream["r_frame_rate"], stream["nb_frames"]) == (
         1920, 1080, "30/1", "60"), stream
     assert read()["revision"] == saved["revision"]
+    assert (root.parent/"config/resolution").read_text() == "1080p"
     act("undo")
-    if sys.platform != "win32":
+    if os.name != "nt":
         import fcntl
         with (new/"project.json.lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

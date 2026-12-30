@@ -330,7 +330,7 @@ This section applies to the Electron reference. Exercise the Blood window with [
 - **Window and state:** The [Blood window](../blood/studio/src/window.blood) owns the project, selection, review and undo history. Route input through [typed actions and explicit transitions](../blood/studio/src/main.blood). Keep the same validation and undo semantics across UI, Agent and MCP edits.
 - **Editing engine:** Share the [Blood engine](../blood/src) across the native window, the reference renderer via WebAssembly and the media worker via a native library. Keep frame math and the preview and export plan consistent.
 - **MCP:** Run the [stdio server](../blood/studio/src/server.blood) from the editor executable. The live window validates each revision and owns approval. Test both the tool contract and the result in the running editor.
-- **During migration:** The [Python broker](../backend/studio.py) launches the window and coordinates file and media work. Node hosts [OpenClaw](../desktop/studio-agent.mjs) and [shared services](../desktop/studio-services.mjs). Keep the project on the host and enforce OpenShell isolation as these responsibilities move.
+- **During migration:** [Blood](../blood/studio/src/launch.blood) owns startup, the private session and project switches. It starts a [Python worker](../backend/studio.py) for local file dialogs, validation and media work. Node hosts [OpenClaw](../desktop/studio-agent.mjs) and [shared services](../desktop/studio-services.mjs). Keep the project on the host and enforce OpenShell isolation as these responsibilities move.
 
 ### Both editors
 

@@ -1,5 +1,5 @@
 // Launch Services supplies neither a useful cwd nor a developer's PATH.
-// Keep the broker as the main process. It owns the picker, session and window.
+// Blood owns the window and resolves the media worker relative to itself.
 #import <Foundation/Foundation.h>
 #include <unistd.h>
 
@@ -27,14 +27,8 @@ int main(int argc, char **argv) {
             setenv("TCL_LIBRARY", [resources stringByAppendingPathComponent:@"lib/tcl9.0"].fileSystemRepresentation, 1) ||
             setenv("TK_LIBRARY", [resources stringByAppendingPathComponent:@"lib/tk9.0"].fileSystemRepresentation, 1)) return 1;
 
-        char **args = calloc(argc + 4, sizeof(char *));
-        if (!args) return 1;
-        args[0] = (char *)python.fileSystemRepresentation;
-        args[1] = "-B";
-        args[2] = "-m";
-        args[3] = "backend.studio";
-        for (int i = 1; i < argc; i++) args[i + 3] = argv[i];
-        execv(args[0], args);
+        argv[0] = (char *)[resources stringByAppendingPathComponent:@"app/out/clawcut-native"].fileSystemRepresentation;
+        execv(argv[0], argv);
         perror("Cannot launch Clawcut Blood");
         return 1;
     }

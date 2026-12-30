@@ -2,7 +2,7 @@
 
 ## Blood editor preview
 
-- **The wrong editor opens.** `npm run dev` starts Electron. [Build `studio.main` and launch through `backend.studio`](desktop.md#run-a-disposable-sample) for Blood. Rebuild the window after editing its sources.
+- **The wrong editor opens.** `npm run dev` starts Electron. [Build `studio.main` and run `out/clawcut-native`](desktop.md#run-a-disposable-sample) for Blood. Rebuild the window after editing its sources.
 - **Preview or project services are missing.** Run `mise exec -- npm run build:model` with the [Blood and WebAssembly toolchain](desktop.md#toolchain) ready. Relaunch with Node on PATH.
 - **MCP cannot connect.** Launch with `--connect`. Use the [command for this window](desktop.md#verify-the-native-client) including its arguments. A command from a closed session expires.
 - **Ask OpenClaw is missing.** [Launch with `--openclaw MODEL`](desktop.md#ask-openclaw-from-the-native-panel) using a model from `ollama list`. Check Docker and OpenShell if the first request fails.

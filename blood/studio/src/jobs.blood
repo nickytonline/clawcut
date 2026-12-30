@@ -7,7 +7,7 @@ pub enum Work {
     Queued { call: Call }
     Waiting { call: Call, file: str, id: str, since: u64 }
     CancellingScan { id: str, file: str }
-    Switching
+    Switching { project: str, client: str }
 }
 
 priv fn scanning(s: Editor) -> bool {
@@ -200,6 +200,19 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
 }
 
 priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.worker == .Stopped {
+        let client: Option<str> = match s.work {
+            .Queued { call } if domain(call.name).is_empty() => .Some(request.clone()),
+            .Waiting { call, file, .. } if domain(call.name).is_empty() => .Some(file.clone()),
+            _ => .None,
+        }
+        if client is .Some(file) {
+            s.work = .Idle
+            s.status = MEDIA_STOPPED
+            if !file.is_empty() { let _ = write("$dir/answer-$file", std.json.encode(result(MEDIA_STOPPED, true))) }
+            return
+        }
+    }
     if s.work is .Waiting { call, file, .. } {
         if call.name == "review_cuts" && !file.is_empty() && (std.sys.Fs.exists("$dir/cancel-$file") ?? false) {
             act(mut s, .CancelScan)
@@ -244,8 +257,9 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             if original.name == "open_project" || original.name == "create_project" || original.name == "choose_folder" {
                 if value(data, "status") == "ready" {
                     if document(prop(data, "project").encode()) is .Some(candidate) {
-                        if project(candidate).is_some() && write("$dir/switch", client) {
-                            s.work = .Switching
+                        let path = value(data, "folder")
+                        if project(candidate).is_some() && std.path.OsPath.from_str(path).is_absolute() {
+                            s.work = .Switching { project: path, client: client.clone() }
                             return
                         }
                     }

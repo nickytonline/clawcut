@@ -34,16 +34,6 @@ priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     job.encode()
 }
 
-priv fn service_start() -> Option<std.sys.PipeChild> needs { std.sys.Env, std.sys.Process } {
-    let script = std.sys.Env.var("CLAWCUT_SERVICES") ?? return .None
-    std.sys.Process.ignore_sigpipe()
-    let cmd = std.sys.command("node")
-    cmd.stdout = .Null
-    cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, script)
-    .Some(std.sys.spawn_stdin(cmd) ?? return .None)
-}
-
 priv struct Sync {
     version: str = ""
     shared: bool = false

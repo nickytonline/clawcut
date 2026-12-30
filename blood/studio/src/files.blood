@@ -143,15 +143,17 @@ test "New, Open and Close protect edits; cancelling the picker retains history" 
         assert write("./done-$id", r#"{"status":"cancelled"}"#)
         work_io(mut s, mut doc, ".", "")
         assert s.storage == .Idle && s.work is .Idle && s.past.len() == 1 && s.rev != s.saved
-        assert s.status == "Folder selection cancelled" && take("./switch").is_none()
+        assert s.status == "Folder selection cancelled"
         act(mut s, .Leave { target: .Open })
         act(mut s, .ResolveLeave { save: false })
         storage(mut s, mut doc, mut file, ".", ".")
         work_io(mut s, mut doc, ".", "")
         let .Waiting { id: next, .. } = s.work else { assert false; return }
         assert !(prop(json(take("./work-$next") ?? ""), "create").as_bool() ?? true)
-        assert write("./done-$next", "{\"status\":\"ready\",\"project\":${std.json.encode(doc)}}")
+        let path = if std.os.target() == .Windows { "C:\\Demo" } else { "/Demo" }
+        assert write("./done-$next", "{\"status\":\"ready\",\"folder\":${std.json.encode(path)},\"project\":${std.json.encode(doc)}}")
         work_io(mut s, mut doc, ".", "")
-        assert s.work is .Switching && take("./switch").is_some()
+        let .Switching { project, client } = s.work else { assert false; return }
+        assert project == path && client.is_empty()
     }
 }

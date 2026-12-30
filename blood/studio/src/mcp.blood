@@ -237,7 +237,7 @@ priv fn perform(mut s: Editor, call: Call) -> Reply {
 
 pub fn poll(mut s: Editor, mut doc: Document, dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     work_io(mut s, mut doc, dir, "")
-    if s.work is .Switching { return }
+    if s.work is .Switching { .. } { return }
     let entries = std.sys.Fs.list(dir) ?? return
     for entry in entries {
         let file = entry.name

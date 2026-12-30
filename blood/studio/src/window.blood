@@ -69,6 +69,12 @@ priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.I
 }
 
 priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
+    if s.worker == .Stopped && (s.storage is .Picking | .Importing | .ChoosingFolder { .. } |
+        .Transfer { .. } | .Copying { .. } | .Request { .. } | .Pending { .. }) {
+        s.storage = .Idle
+        s.status = MEDIA_STOPPED
+        return
+    }
     match s.storage {
         .Idle | .ExportDialog { .. } => {}
         .Picking => {
@@ -141,28 +147,30 @@ priv fn next_cut(clips: Vec<clawcut.Clip>, frame: i64, stop: i64) -> i64 {
     stop
 }
 
-priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost } {
-    let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
-    let .Some(doc) = document(info) else { return 3 }
-    let .Some(project) = project(doc) else { return 4 }
-    let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
-    let file = Manifest { path: std.sys.Env.var("CLAWCUT_MANIFEST") ?? return 3,
-        expected: std.sys.Fs.read_text("$session/baseline") ?? return 3 }
+priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, imported: bool, mut worker: std.sys.IoChild) -> Session
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let session = rt.session
+    let home = rt.home
+    let mcp = options.connect
+    let capture = options.capture
+    let info = std.sys.Fs.read_text("$session/input.json") ?? return .Failed
+    let .Some(doc) = document(info) else { return .Failed }
+    let .Some(project) = project(doc) else { return .Failed }
+    let root = std.path.parent_in(std.path.host_flavor(), paths.manifest) ?? return .Failed
+    let file = Manifest { path: paths.manifest.clone(),
+        expected: std.sys.Fs.read_text("$session/baseline") ?? return .Failed }
     let s = Editor { project: move project, connected: mcp }
-    if (std.sys.Env.var("CLAWCUT_IMPORTED") ?? "") == "1" { s.saved = 0 }
+    if imported { s.saved = 0 }
     restore_library(mut s, doc)
-    s.os_dark = (std.sys.Env.var("CLAWCUT_OS_DARK") ?? "") == "1"
-    s.theme = std.sys.Env.var("CLAWCUT_THEME") ?? "light"
-    s.resolution = std.sys.Env.var("CLAWCUT_RESOLUTION") ?? "4K"
-    s.scope = (std.Uuid.v4() ?? return 4).text()
-    s.setup = Setup { root: root.clone(), library: std.sys.Env.var("CLAWCUT_LIBRARY") ?? "",
-        executable: std.sys.Env.var("CLAWCUT_EXECUTABLE") ?? "", session: session.clone() }
-    s.library_enabled = std.sys.Fs.exists("$session/library") ?? false
+    s.os_dark = system_dark()
+    s.scope = (std.Uuid.v4() ?? return .Failed).text()
+    s.setup = Setup { root: root.clone(), library: paths.library.clone(),
+        executable: rt.executable.clone(), session: session.clone() }
+    s.library_enabled = !paths.library.is_empty()
     if s.library_enabled {
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
     }
-    let home = std.sys.Env.var("CLAWCUT_STUDIO_HOME") ?? return 3
-    read_access(mut s, home, root, (std.sys.Env.var("CLAWCUT_DIRECT") ?? "") == "1")
+    read_access(mut s, home, root, options.direct && state is .Start)
     s.workspace.dock = read_dock(home)
     let previous_dock = s.workspace.dock
     let r = ui.app.Runner.open<ui.app.Main, Action>()
@@ -173,22 +181,24 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     }
     shell(s, mut r.sh)
     r.reconcile_windows()
-    if !r.is_open(ui.app.MAIN) { return 5 }
-    let pixels = std.sys.Fs.read("$session/icons.rgba") ?? return 6
-    let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$session/icons.json") ?? return 6) ?? return 6
-    if pixels.len() != names.len()*16384 { return 6 }
+    if !r.is_open(ui.app.MAIN) { return .Failed }
+    let pixels = std.sys.Fs.read("$session/icons.rgba") ?? return .Failed
+    let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$session/icons.json") ?? return .Failed) ?? return .Failed
+    if pixels.len() != names.len()*16384 { return .Failed }
     let _ = r.with_window(ui.app.MAIN) { mut w =>
         for i in 0..names.len() {
             let image = w.upload_image(pixels.view_range(i*16384, (i+1)*16384), 64, 64)
             s.icons.insert(names[i].clone(), image)
         }
     }
-    let model = std.sys.Env.var("CLAWCUT_AGENT_MODEL") ?? ""
+    let model = options.model
     let prefs = preferences(mut s, home)
-    let services = service_start()
+    let services: Option<std.sys.PipeChild> = if mcp && (std.sys.Fs.exists("${rt.base}/out/model.js") ?? false) {
+        node_host(rt, root, "", "studio-services")
+    } else { .None }
     s.services = services.is_some()
     let previous = Sync {}
-    let host = start_agent(model)
+    let host: Option<std.sys.PipeChild> = if model.is_empty() { .None } else { node_host(rt, root, model, "studio-agent") }
     if host.is_some() {
         s.model = model.clone()
         s.panel = .Chat
@@ -201,7 +211,20 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     let ahead = ""
     let next_request = 0u64
     let record = std.time.Timer.start()
+    if mcp {
+        match state {
+            .Start => {
+                let command: Vec<str> = [rt.executable.clone(), "--mcp", session.clone()]
+                let _ = emit("MCP command ${std.json.encode(command)}")
+            },
+            .Switch { client, .. } => {
+                if !client.is_empty() { let _ = write("$session/answer-$client", std.json.encode(result(r#"{"status":"opened"}"#))) }
+            },
+            _ => {},
+        }
+    }
     while r.next(mut s, shell, draw, update) {
+        if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
         remember_dock(home, s.workspace.dock, mut previous_dock)
         if mcp {
             if s.setup.effect is .Saving { .. } {
@@ -215,9 +238,6 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
                 s.setup.effect = if copied { .Copied { part } } else { .CopyFailed }
                 r.invalidate_all()
             }
-            if move take("$session/opened") is .Some(client) {
-                if !client.is_empty() { let _ = write("$session/answer-$client", std.json.encode(result(r#"{"status":"opened"}"#))) }
-            }
             if !s.watch.is_empty() {
                 let _ = write("$session/watch", s.watch)
                 s.watch = ""
@@ -227,7 +247,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
         } else {
             work_io(mut s, mut doc, session, "")
         }
-        if s.work is .Switching { break }
+        if s.work is .Switching { .. } { break }
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
         let now = tick.elapsed_ms()
@@ -245,11 +265,12 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             let serial = std.num.parse_u64(error) ?? 0
             frame_failed(mut s, serial, mut requested)
         }
-        transport(mut s, mut clock, session, now)
+        if s.worker == .Running { transport(mut s, mut clock, session, now) }
+        else if s.playback != .Paused { act(mut s, .WorkerStopped) }
         let frame = preview_frame(s)
         let revision = preview_revision(s)
         let key = "$revision-$frame"
-        if key != shown {
+        if key != shown && s.worker == .Running {
             let file = "$session/$key.rgba"
             if std.sys.Fs.exists(file) ?? false {
                 let pixels = std.sys.Fs.read(file) ?? []
@@ -301,16 +322,17 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     }
     if move services is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
     if move host is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
-    0
+    if s.work is .Switching { project, client } {
+        return .Switch { project: project.clone(), client: client.clone() }
+    }
+    .Closed
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput } {
         let args = std.os.args()
-        if args.contains("--mcp") { return serve(args[args.len()-1]) }
-        let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""
-        if session.is_empty() { std.sys.Stdio.eprintln("Launch with python -m backend.studio"); return 1 }
-        run(session, std.sys.Env.var("CLAWCUT_CAPTURE") ?? "", args.contains("--connect"))
+        if args.len() == 2 && args[0] == "--mcp" { return serve(args[1]) }
+        launch(args)
     }
 }
 
