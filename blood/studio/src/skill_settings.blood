@@ -1,15 +1,21 @@
 namespace studio
 
-// Only the local settings dialog gets this snapshot. Bind every edit to the
-// folder identity, reviewed instructions and grants, including automatic use.
+// Only the local editor gets this snapshot. Bind settings edits and Agent
+// requests to the folder, reviewed instructions and grants, including automatic use.
+pub struct SkillCatalog { stamp: str, items: Vec<std.json.Value> }
+
 priv fn skill_stamp(key: str, items: Vec<std.json.Value>) -> str {
     std.enc.hex_32(std.crypto.sha256("$key:${std.json.encode(items)}"))
 }
 
-priv fn skill_snapshot(root: str, home: str, key: str, bundled: std.json.Value, message: str) -> str needs { std.sys.Fs } {
+priv fn skill_catalog(root: str, home: str, key: str, bundled: std.json.Value) -> Option<SkillCatalog> needs { std.sys.Fs } {
     let items = installed_skills(root, home, key, bundled)
-    if project_identity(root) != .Some(key.clone()) { return SKILLS_CHANGED }
-    let stamp = skill_stamp(key, items)
+    if project_identity(root) != .Some(key.clone()) { return .None }
+    .Some(SkillCatalog { stamp: skill_stamp(key, items), items: move items })
+}
+
+priv fn skill_snapshot(root: str, home: str, key: str, bundled: std.json.Value, message: str) -> str needs { std.sys.Fs } {
+    let SkillCatalog { stamp, items } = skill_catalog(root, home, key, bundled) ?? return SKILLS_CHANGED
     "{\"stamp\":\"$stamp\",\"items\":${std.json.encode(items)},\"message\":${std.json.encode(message)}}"
 }
 

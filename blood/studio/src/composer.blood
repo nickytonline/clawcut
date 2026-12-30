@@ -1,0 +1,170 @@
+namespace studio
+
+// The composer owns a read-only snapshot, separate from the mutating Skills
+// dialog. Loading never locks the timeline or the draft. Leaving chat or
+// opening settings retires the read. Only the current job can become Ready.
+pub enum ComposerSkills {
+    New
+    Loading { id: str, since: u64 }
+    Ready { catalog: SkillCatalog }
+    Failed
+}
+
+priv fn composer_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let active = s.panel == .Chat && s.right && !(s.popup is .Settings { .. })
+    if !active && s.composer is .New { return false }
+    if active && s.worker == .Stopped && s.composer is .Failed { return false }
+    if !active || s.worker == .Stopped {
+        if s.composer is .Loading { id, .. } {
+            let _ = write("$dir/stop-$id", "")
+            discard("$dir/work-$id")
+            discard("$dir/done-$id")
+        }
+        if !active { s.composer = .New }
+        else { s.composer = .Failed }
+        return true
+    }
+    if s.composer is .New {
+        if (try std.Uuid.v4()) is .Ok(uid) {
+            let id = uid.text()
+            if write("$dir/work-$id", r#"{"op":"skillSettings"}"#) {
+                s.composer = .Loading { id: move id, since: now }
+                return true
+            }
+        }
+        s.composer = .Failed
+        return true
+    }
+    if s.composer is .Loading { id, since } {
+        if take("$dir/done-$id") is .Some(raw) {
+            s.composer = match move decode_catalog(json(raw)) {
+                .Some(catalog) => .Ready { catalog: move catalog },
+                .None => .Failed,
+            }
+            return true
+        }
+        if now-since >= 10000 {
+            let _ = write("$dir/stop-$id", "")
+            discard("$dir/work-$id")
+            s.composer = .Failed
+            return true
+        }
+    }
+    false
+}
+
+priv enum DraftRoute {
+    Loading
+    Failed
+    Unknown
+    Pauses
+    Plain
+    Skill { item: std.json.Value }
+}
+
+priv fn draft_route(s: Editor) -> DraftRoute {
+    let text = s.question.trim().clone()
+    // These requests are resolved before either the host or skill broker.
+    if !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
+    match s.composer {
+        .New | .Loading { .. } => .Loading,
+        .Failed => .Failed,
+        .Ready { catalog } => {
+            if text.is_empty() { return .Plain }
+            if move match_skill(catalog.items, text) is .Some(item) { return .Skill { item: move item } }
+            if text.starts_with("/") { return .Unknown }
+            .Plain
+        },
+    }
+}
+
+priv fn route_label(route: DraftRoute, text: str) -> str {
+    match route {
+        .Loading => "Checking skills…",
+        .Failed => "Could not load skills.",
+        .Unknown => "Unknown skill. Check Agent Settings.",
+        .Pauses => "Find pauses locally",
+        .Plain => "",
+        .Skill { item } => {
+            let label = if prop(item, "recipe").is_object() { "Local replay" }
+                else if text.trim().starts_with("/") { "Using" } else { "Auto-matched" }
+            "$label /${value(item, "name")}"
+        },
+    }
+}
+
+priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
+    let text = s.question.trim()
+    if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
+    match route {
+        .Pauses => true,
+        .Skill { item } => !s.model.is_empty() || prop(item, "recipe").is_object(),
+        .Plain => !s.model.is_empty(),
+        _ => false,
+    }
+}
+
+// Use the same projection as the host, including the live, retained assets.
+// The skill stamp, file paths and unselected instructions stay out of it.
+priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
+    let guidance: Option<std.json.Value> = match route {
+        .Skill { item } => .Some(item.clone()),
+        .Plain => .None,
+        _ => return .None,
+    }
+    let p = Project { name: "", cut: s.project.cut.clone(), assets: visible_assets(s), defaults: .Null }
+    agent_context(p, s.question.trim().clone(), s.frame, selected_id(s), s.selection, guidance)
+}
+
+priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    let route = draft_route(s)
+    let width = std.num.min(660.0, v.width()-24.0)
+    let height = std.num.min(600.0, v.height()-24.0)
+    v.col("context", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(height), gap: 12.0, pad: ui.Insets.all(22.0),
+            style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, s, "Timeline context", 18.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                button(mut v, s, "close", "Close timeline context", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE)
+            }
+            let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+            let dim = v.style(ui.Style { font: face(13.0, 0), color: ink(s, DIM) })
+            v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                if !(route is .Plain) {
+                    v.text_box("match", route_label(route, s.question), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                }
+                if route is .Pauses {
+                    label(mut v, s, "Clawcut checks for pauses on this device. No model request.", 13.0, 0, DIM)
+                    return
+                }
+                if route is .Loading | .Failed | .Unknown { return }
+                let .Some(ctx) = preview_context(s, route) else {
+                    label(mut v, s, "Could not prepare this request. Check the question and selection.")
+                    return
+                }
+                let recipe = route is .Skill { item } && prop(item, "recipe").is_object()
+                let summary = if recipe { "Clawcut replays these steps locally for review. No model request." }
+                    else if s.model.is_empty() { "No model is running. Launch with --openclaw MODEL to send this request to Ollama." }
+                    else if std.json.encode(ctx).len() > 131072 { "This cut is too large for local model context." }
+                    else { "OpenClaw sends this request and timeline to Ollama (${s.model})." }
+                v.text_box("disclosure", summary, .Fill, .Hug, dim)
+                if route is .Skill { item } {
+                    label(mut v, s, "Skill instructions", 13.0, 2)
+                    v.text_box("instructions", value(item, "instructions"), .Fill, .Hug, body)
+                    if recipe {
+                        label(mut v, s, "Saved steps", 13.0, 2)
+                        v.text_box("steps", std.json.encode_pretty(prop(item, "recipe")), .Fill, .Hug, body)
+                    }
+                }
+                label(mut v, s, "Current request and timeline", 13.0, 2)
+                v.col("request", ui.Box { pad: ui.Insets.all(12.0), style: paint(mut v, s, TRACK, 6.0) }) { mut v =>
+                    v.text_box("json", std.json.encode_pretty(ctx), .Fill, .Hug, body)
+                }
+            }
+        }
+    }
+}

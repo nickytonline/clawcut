@@ -138,23 +138,20 @@ test(
     });
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood Agent ")));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
-    const root = path.join(dir, "project");
-    await fs.mkdir(path.join(root, ".clawcut"), { recursive: true });
-    const { key } = await projectIdentity(root);
+    const { project: root, home, run } = await settingsBroker(t, 30000);
     const folder = path.join(root, "skills", "framing");
     await fs.mkdir(folder, { recursive: true });
     const skill = path.join(folder, "SKILL.md");
     const text = "# Framing\nKeep the chart visible.";
     await fs.writeFile(skill, text);
-    const grants = path.join(dir, "project-skills");
-    await fs.mkdir(grants);
-    const digest = createHash("sha256")
-      .update(JSON.stringify(["framing", "Framing", text, false]))
-      .digest("hex");
-    await fs.writeFile(
-      path.join(grants, key + ".json"),
-      JSON.stringify([{ name: "framing", digest, automatic: false }]),
-    );
+    const read = () => run({ op: "skillSettings" });
+    const approved = await run({
+      op: "skillSettings",
+      stamp: (await read()).stamp,
+      action: "approve",
+      name: "framing",
+    });
+    assert.equal(approved.items[0].approved, true);
     const cli = path.join(dir, "openshell.mjs");
     await fs.writeFile(
       cli,
@@ -175,14 +172,14 @@ test(
           CLAWCUT_OPENSHELL: cli,
           CLAWCUT_SESSION: dir,
           CLAWCUT_PROJECT: root,
-          CLAWCUT_STUDIO_HOME: dir,
+          CLAWCUT_STUDIO_HOME: home,
           CLAWCUT_AGENT_MODEL: "fixture:local",
         },
       });
       const exit = once(worker, "exit");
       try {
         if (mode === "ok") {
-          for (const id of [1, 2]) {
+          for (const id of [1, 2, 3]) {
             const project = {
               version: 1,
               name: "Private name",
@@ -193,14 +190,15 @@ test(
               markers: [],
             };
             const question =
-              id === 2 ? "What if I switch to portrait?" : "/framing Switch to portrait";
+              id === 3 ? "What if I switch to portrait?" : "/framing Switch to portrait";
+            const skillStamp = id === 3 ? (await read()).stamp : approved.stamp;
             await fs.writeFile(
               path.join(dir, `ask-${id}`),
-              JSON.stringify({ project, question, revision: 1, batch: [], frame: 0 }),
+              JSON.stringify({ project, question, skillStamp, revision: 1, batch: [], frame: 0 }),
             );
             await fs.writeFile(path.join(dir, "next"), `{"id":${id},"end":9000000000000000000}`);
             await fs.rename(path.join(dir, "next"), path.join(dir, "ask"));
-            if (id === 2) break;
+            if (id === 3) break;
             const file = path.join(dir, `reply-${id}`);
             while (
               !(await fs.stat(file).catch(() => null)) &&
@@ -209,6 +207,11 @@ test(
             )
               await delay(20);
             const result = JSON.parse(await fs.readFile(file));
+            if (id === 2) {
+              assert.match(result.error, /Skills changed/);
+              assert.equal(requests.length, 1);
+              continue;
+            }
             assert.deepEqual(result.edits, [{ op: "portrait", portrait: true }]);
             assert.doesNotMatch(JSON.stringify(result), /untrusted/);
             const context = JSON.parse(requests[0].body.messages[1].content);
@@ -241,7 +244,7 @@ test(
           );
           assert.equal(requests[0].path, "/v1/chat/completions");
           assert.doesNotMatch(JSON.stringify(requests), /Private name|untrusted guest text/);
-          assert.equal((await fs.readdir(dir)).includes("reply-2"), false);
+          assert.equal((await fs.readdir(dir)).includes("reply-3"), false);
         }
       } finally {
         worker.stdin.end();
@@ -372,7 +375,7 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
 
-async function settingsBroker(t) {
+async function settingsBroker(t, timeout = 15000) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood policy ")));
   const [session, project, library, home] = ["session", "project", "library", "user"].map((p) =>
     path.join(dir, p),
@@ -382,7 +385,7 @@ async function settingsBroker(t) {
     cwd: dir,
     env: { ...process.env, HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home },
     stdio: ["pipe", "pipe", "inherit"],
-    timeout: 15000,
+    timeout,
   });
   const exit = once(child, "exit");
   t.after(async () => {

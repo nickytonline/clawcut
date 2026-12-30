@@ -177,7 +177,7 @@ After [building the model and window](#run-a-disposable-sample), run these from 
 | `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
 | `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Checks two clients, session expiry on project switch, transcript sharing, revocation, edits, stale revisions, history, seeking, previews and review protection with synthetic projects. |
 
-`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the native launch command. Capture pauses in Agent Settings and MCP setup to avoid recording private paths. Only capture disposable projects for publication.
+`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the native launch command. Capture pauses in Settings, MCP setup and Timeline context to avoid recording private paths and skill instructions. Only capture disposable projects for publication.
 
 ### Ask OpenClaw from the native panel
 
@@ -189,6 +189,8 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- "out/$editor" \
 ```
 
 In the Agent panel, try `How long is this cut?` or `Switch to portrait` and choose **Ask OpenClaw**. The [Blood host](../blood/studio/src/agent_host.blood) checks the local model, starts one project Gateway in OpenShell and waits for MCP discovery. You can ask while it starts. If startup fails, check the model and sandbox, then ask again. Editing remains available offline.
+
+The [composer](../blood/studio/src/composer.blood) loads project skills through the local broker when you enter chat or return from settings. It matches the current draft in memory. **Timeline context** shows the first request, including any matching instructions. Opening the preview makes no model request. The host and offline broker recheck the project identity, skill contents and approvals at submission. A mismatch keeps your draft and reloads the list. Review it before sending again.
 
 The [Gateway bridge](../blood/studio/src/gateway.blood) accepts one decision per turn. Only after authenticated discovery does Blood send the [current question and limited context](../blood/studio/src/planner.blood) to Ollama at `127.0.0.1:11434`. This includes clip timing, selection, notes, beat positions, requested media metadata and the instructions of a selected skill. Only the current request can select an approved skill. Manual visual recipes run locally through the same edit review without a model call. The host resolves names locally. Chat history, media files, paths, gateway messages and credentials stay out of the prompt. The panel supports cut questions, pause reviews and proposed timeline edits. It has no remote model, web, file, global library or rendering tools. Each question allows eight decisions and three minutes. Cancelling or switching projects retires the sandbox.
 

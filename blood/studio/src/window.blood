@@ -274,6 +274,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         schedule_save(mut s, now)
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
+        if composer_io(mut s, session, now) { r.invalidate_all() }
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
@@ -328,8 +329,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             r.invalidate_all()
             last = move view
         }
-        // Setup can display local paths and the private stdio command.
-        if !capture.is_empty() && !(s.popup is .Settings { .. }) && record.elapsed_ms() >= 90 {
+        // Settings and the context dialog can display private paths, session details or instructions.
+        if !capture.is_empty() && !(s.popup is .Settings { .. } | .Context) && record.elapsed_ms() >= 90 {
             let path = "$capture/${std.sys.Clock.now()}.png"
             let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
             record = std.time.Timer.start()

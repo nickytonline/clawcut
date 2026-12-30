@@ -18,14 +18,15 @@ priv fn transition(phase: HostPhase, event: HostEvent) -> HostPhase {
     .Closed
 }
 
-priv fn run_planner(mut g: Gateway, raw: str, model: str, items: Vec<std.json.Value>, end: u64) -> Option<str>
+priv fn run_planner(mut g: Gateway, raw: str, model: str, catalog: Option<SkillCatalog>, end: u64) -> Option<str>
     needs { std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
-    let request = resolve_request(raw, items) ?? return .None
-    if !write_bridge(mut g, workspace_skills(items), end) { return .None }
+    let request = resolve_request(raw, catalog) ?? return .None
     let plan = match move request {
         .Reply { raw: reply } => return .Some(move reply),
         .Plan { p, ctx } => Planning { p: move p, ctx: move ctx, model: model.clone() },
     }
+    let .Some(fresh) = catalog else { return .None }
+    if !write_bridge(mut g, workspace_skills(fresh.items), end) { return .None }
     for _ in 0..8 {
         if std.json.encode(plan.ctx).len() > 131072 { return .Some(r#"{"answer":"This cut is too large for local model context.","edits":[]}"#) }
         let step = gateway_turn(mut g, .Some(plan.clone()), end) ?? return .None
