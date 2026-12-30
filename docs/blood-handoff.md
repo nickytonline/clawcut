@@ -18,6 +18,29 @@ The [native smoke test](../tests/studio_smoke.py) cancels a scan with eight elig
 
 To check the [native dialog](../blood/studio/src/review.blood), switch **Play next** off while **Next cut** is visible. Check that the same cut stays selected. Try **Stop**, a changed decision, closing the review, and a missing source or audio device. Playback should stop without applying the draft. Verify device sync and playback recovery on Windows and Linux.
 
+## Blood UI support
+
+Clawcut still pins [Blood 0.0.25](../blood/package.lock). The [UI platform notes](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/README.md) and the [0.0.26 notes](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/ui/README.md) describe the same Linux gaps and experimental Windows host. Switching releases alone does not establish parity.
+
+| Platform and feature | What works today | What still needs a framework change or verification |
+| --- | --- | --- |
+| Application menus | The in-window project menu and shortcuts dispatch typed editor actions. | `ui.Menu` can encode commands. `ui.app.Runner` does not install the menu or route its selection. [macOS #4132](https://github.com/anomalyco/blood/issues/4132) tracks the menu bar. Verify focused-window routing, disabled items, shortcut conflicts and stale selections. Windows and Linux need their own host integration. |
+| Folder and file selection | The local Python broker uses Tk. Opening by path and MCP project switching do not need a picker. | [Linux #171](https://github.com/anomalyco/blood/issues/171): `ui.desktop` returns `Unsupported`. [Windows #214](https://github.com/anomalyco/blood/issues/214): the compiler rejects inline assembly in the header chain for `desktop_win.c`. Clawcut reproduced this on the Windows runner. Keep the package out of the shared build until it links there. |
+| Linux horizontal scrolling | Timeline navigation, zoom and scrubbing work through editor controls. | [#687](https://github.com/anomalyco/blood/issues/687): the Wayland and X11 hosts drop horizontal wheel input. Test a real trackpad as well as X11 buttons 6/7. Check direction, fractional deltas, modifiers and vertical scrolling. |
+| Linux accessibility | Clawcut can label controls and handle keyboard input. | [#173](https://github.com/anomalyco/blood/issues/173): the host disables AT-SPI. Check the proposed adapter with Orca for focus, names, roles, values and activation, including custom timeline controls. |
+| Wayland text input | Ordinary keyboard entry works in fields. | [#174](https://github.com/anomalyco/blood/issues/174): upstream is missing the complete text-input-v3 integration. Test composition, candidate selection and focus loss with Fcitx5 or IBus, including switching windows mid-composition. |
+
+Separate experimental patches against [Blood `c62c3ca2`](https://github.com/anomalyco/blood/commit/c62c3ca2f03f6e3f3863a8bc4bb906ecd0abfc32) cover macOS menu dispatch, GTK 3 file dialogs and both Linux horizontal scroll paths. They are outside the Clawcut build. The menu patch needs a backport for 0.0.25. Check [the wheel changes in #12326](https://github.com/anomalyco/blood/pull/12326) before integrating the scroll patch. Blood currently [asks contributors to use issues](https://github.com/anomalyco/blood/blob/c62c3ca2f03f6e3f3863a8bc4bb906ecd0abfc32/.github/PULL_REQUEST_TEMPLATE.md). Check the existing proposals on #173, #174 and #214 before starting another implementation.
+
+The [desktop workflow](../.github/workflows/desktop.yml) builds `studio.main` and runs the isolated MCP contract on macOS, Windows and Ubuntu. The Ubuntu window test uses Xvfb, software Vulkan, wgpu-native v29 and dummy audio. A passing X11 smoke test cannot verify Wayland input, a physical audio device, a screen reader or GPU performance.
+
+### Clawcut work remaining
+
+- Compare the [resizable workspace](../blood/studio/src/workspace.blood) across display scales, narrow windows and keyboard-only navigation. Docking cycles through three positions. Panel sizes last for the window. Verify focus restoration after closing dialogs and keyboard access to each timeline command.
+- Complete the Agent settings, permissions and MCP connection guides described in the [PRD](PRD.md#project-folder-and-agent-boundary). [Chat history](../blood/studio/src/agent.blood) stays in the current window. It provides a readable transcript; earlier turns are excluded from model requests.
+- Check [existing cut restoration](../blood/studio/src/joins.blood), [export settings](../blood/studio/src/export.blood), [autosave](../blood/studio/src/preferences.blood) and [local audio monitoring](../backend/studio_audio.py) with long projects. Verify timing across FFmpeg passes on real devices. Active encoding still lacks a cancel control. Check shutdown while busy, concurrent saves and disconnects during folder switches. A comparison before atomic replacement cannot prevent an external writer from racing the replacement.
+- Keep the Electron package runnable until native packaging, project isolation, visual comparisons and actual window tests pass on each supported OS.
+
 ## Implementation map
 
 | Area | Implementation | What to check next |

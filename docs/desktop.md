@@ -36,7 +36,7 @@ mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 
 ### Run a disposable sample
 
-These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. Use a Python build with Tk for the **Add** file picker. The window requests Inter from the OS, so install Inter locally for matching metrics.
+These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. Use a Python build with Tk for file and folder pickers and export confirmations. The window requests Inter from the OS, so install Inter locally for matching metrics. For other platforms see the [native build checks and UI limits](blood-handoff.md#blood-ui-support).
 
 Build the shared model, engine, preview and transcript workers, then the separate window executable:
 
