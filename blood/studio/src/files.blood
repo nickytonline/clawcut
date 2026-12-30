@@ -1,0 +1,132 @@
+namespace studio
+
+// Only an explicit Discard or a successful save may advance a dirty project
+// to the picker or close the window. A cancelled picker keeps the live edit.
+@derive(Copy, Eq)
+pub enum Departure { Stay, New, Open, Close }
+
+priv fn depart(target: Departure) -> Storage {
+    match target {
+        .Stay => .Idle,
+        .Close => .Closing,
+        .New | .Open => .ChoosingFolder { create: target == .New },
+    }
+}
+
+priv fn leave_dialog(mut v: ui.View<Action>, s: Editor) {
+    v.col("leave", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("paper", ui.Box { w: fixed(446.0), pad: ui.Insets.all(20.0), gap: 16.0,
+            style: paint(mut v, s, WHITE, 10.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            label(mut v, s, "Save changes before leaving?", 17.0, 2)
+            label(mut v, s, "Discard loses unsaved changes to this project.", 13.0, 1, DIM)
+            v.row("choices", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                button(mut v, s, "cancel", "Cancel", "", .Dismiss, 88.0, 32.0, "Cancel", WHITE, LINE)
+                button(mut v, s, "discard", "Discard changes", "", .ResolveLeave { save: false }, 88.0, 32.0, "Discard", WHITE, LINE)
+                button(mut v, s, "save", "Save and continue", "Save", .ResolveLeave { save: true }, 92.0, 32.0, "Save", CONTROL, OUTLINE)
+            }
+        }
+    }
+}
+
+// This is window-private data. It never enters the project, Agent or MCP snapshot.
+priv struct Manifest { path: str, expected: str }
+
+priv fn save_manifest(mut file: Manifest, doc: Document) -> str needs { std.sys.Fs } {
+    let failed = "Save failed. Check the project folder and permissions."
+    let changed = "Project changed on disk. Save a copy or reopen the project."
+    let next = std.json.encode(doc)
+    if next.len() > 33554432 || project(doc).is_none() { return "Cannot save an invalid or oversized project." }
+    let info = std.sys.Fs.stat(file.path) ?? return changed
+    if info.kind != .File || info.len != file.expected.len() { return changed }
+    let current = std.sys.Fs.read_text(file.path) ?? return failed
+    if current != file.expected { return changed }
+    std.sys.Fs.write_durable(file.path, std.bytes.of_str(next), .Stable) catch {
+        std.sys.IoError { .. } => return failed
+    }
+    file.expected = move next
+    ""
+}
+
+priv fn save_current(mut s: Editor, mut file: Manifest, doc: Document) -> bool needs { std.sys.Fs } {
+    let error = save_manifest(mut file, snapshot_document(s, doc))
+    if !error.is_empty() { s.status = move error; return false }
+    s.saved = s.rev
+    s.status = "Project saved"
+    true
+}
+
+priv fn choose_folder(mut s: Editor, create: bool) needs { ui.desktop.Host } {
+    s.storage = .Idle
+    let opts = ui.desktop.OpenFileOptions {
+        title: .Some(if create { "Choose an empty project folder" } else { "Open project folder" }),
+        prompt: .Some(if create { "Create project" } else { "Open project" }),
+        can_choose_files: false, can_choose_directories: true,
+    }
+    let args = json("{\"create\":$create}")
+    match try ui.desktop.open_files(opts) {
+        .Ok(.Some(paths)) => {
+            if paths.len() != 1 || !absolute(paths[0]) { s.status = "Choose a local folder."; return }
+            put(mut args, "path", string(paths[0]))
+        },
+        .Ok(.None) => { s.status = "Folder selection cancelled"; return },
+        .Err(.Unsupported) => {}, // The broker supplies a folder picker on Linux.
+        .Err(_) => { s.status = "Could not open the folder picker."; return },
+    }
+    let _ = queue_job(mut s, Call { name: "choose_folder", arguments: .Some(move args) })
+    s.status = if create { "Creating project…" } else { "Opening project…" }
+}
+
+test "saving replaces only the opened manifest and refuses a concurrent change" {
+    let raw = r#"{"version":1,"name":"Sample","portrait":false,"assets":[],"clips":[],"notes":[],"markers":[]}"#
+    let .Some(doc) = document(raw) else { assert false; return }
+    let file = Manifest { path: "./project.json", expected: raw.clone() }
+    provide { std.sys.MemFs } {
+        assert write(file.path, raw)
+        doc.cut.portrait = true
+        assert save_manifest(mut file, doc).is_empty()
+        let .Some(reopened) = document(std.sys.Fs.read_text(file.path) ?? "") else { assert false; return }
+        assert reopened.cut.portrait
+        doc.cut.portrait = false
+        assert save_manifest(mut file, doc).is_empty()
+        let changed = file.expected.replace("Sample", "Edited")
+        assert write(file.path, changed)
+        assert save_manifest(mut file, doc).contains("changed on disk")
+        assert (std.sys.Fs.read_text(file.path) ?? "") == changed
+    }
+}
+
+test "New, Open and Close protect edits; cancelling the picker retains history" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Edit { op: "portrait" })
+    for target in [Departure.New, Departure.Open, Departure.Close] {
+        act(mut s, .Leave { target })
+        assert s.popup is .Leave { .. } && s.storage == .Idle
+        act(mut s, .Undo)
+        assert s.rev == 2
+        act(mut s, .Dismiss)
+        act(mut s, .ResolveLeave { save: false })
+        assert s.storage == .Idle && s.rev != s.saved
+    }
+    act(mut s, .Leave { target: .Close })
+    act(mut s, .ResolveLeave { save: true })
+    assert s.storage is .Saving { after: .Close }
+    let .Some(doc) = document(r#"{"version":1,"name":"Sample","portrait":false,"assets":[],"clips":[],"notes":[],"markers":[]}"#) else { assert false; return }
+    let file = Manifest { path: "./missing.json", expected: "" }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, ui.desktop.Host.Memory } {
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.storage == .Idle && s.rev != s.saved
+        act(mut s, .Leave { target: .New })
+        act(mut s, .ResolveLeave { save: false })
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.storage == .Idle && s.work is .Idle && s.past.len() == 1 && s.rev != s.saved
+        let calls = ui.desktop.MemoryDesktopCtrl.open_calls()
+        assert calls.len() == 1 && calls[0].can_choose_directories && !calls[0].can_choose_files
+        act(mut s, .Leave { target: .Open })
+        act(mut s, .ResolveLeave { save: false })
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["~/Other"]))
+        storage(mut s, mut doc, mut file, ".", ".")
+        let .Queued { call } = s.work else { assert false; return }
+        assert value(json(worker_job(s, call)), "path") == "~/Other"
+    }
+}

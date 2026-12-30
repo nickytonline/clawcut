@@ -139,7 +139,12 @@ def check(client, session, command, root):
     assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
     empty = read()
     assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision
-    tool(client, "open_project", revision=empty["revision"], path=str(root))
+    tool(client, "propose_edits", revision=empty["revision"], edits=[
+        dict(op="card", text="Saved title", position="start", frames=60)])
+    act("save")
+    assert not read()["unsaved"] and json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
+    assert not list(new.glob("project-*.json"))
+    tool(client, "open_project", revision=read()["revision"], path=str(root))
     before = read()
     revision = before["revision"]
     assert before["duration"] == 360

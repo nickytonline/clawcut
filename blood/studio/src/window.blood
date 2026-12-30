@@ -46,6 +46,8 @@ priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
 
 priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
     sh.window(ui.app.MAIN, "Clawcut", 1400.0, 900.0)
+    sh.on_close(.Leave { target: .Close })
+    sh.on_quit(.Leave { target: .Close })
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut _cmds: ui.Cmds<Action>) {
@@ -66,7 +68,7 @@ priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.I
     r.invalidate_all()
 }
 
-priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
+priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str, session: str) needs { std.sys.Fs, std.sys.Random, ui.desktop.Host } {
     match s.storage {
         .Idle => {}
         .Picking => {
@@ -82,9 +84,13 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
                 s.storage = .Idle
             }
         }
-        .Saving => {
+        .Closing => {}
+        .ChoosingFolder { create } => choose_folder(mut s, create)
+        .Saving { after } => {
+            s.storage = if save_current(mut s, mut file, doc) { depart(after) } else { .Idle }
+        }
+        .SaveCopy => {
             s.status = save_copy(root, snapshot_document(s, doc))
-            if s.status.starts_with("Saved ") { s.saved = s.rev }
             s.storage = .Idle
         }
         .Exporting => {
@@ -123,12 +129,7 @@ priv fn storage(mut s: Editor, mut doc: Document, root: str, session: str) needs
                         s.status = "Project changed • kept both copies"
                         return
                     }
-                    let saved = save_copy(root, snapshot_document(s, doc))
-                    if !saved.starts_with("Saved ") {
-                        s.status = "Save failed • global asset retained"
-                        return
-                    }
-                    s.saved = s.rev
+                    if !save_current(mut s, mut file, doc) { return }
                     s.storage = .Request { task: .Delete, target, revision: s.rev }
                 }
             }
@@ -152,12 +153,15 @@ priv fn next_cut(clips: Vec<clawcut.Clip>, frame: i64, stop: i64) -> i64 {
     stop
 }
 
-priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost } {
+priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
     let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
     let .Some(doc) = document(info) else { return 3 }
     let .Some(project) = project(doc) else { return 4 }
     let root = std.sys.Env.var("CLAWCUT_PROJECT") ?? return 3
+    let file = Manifest { path: std.sys.Env.var("CLAWCUT_MANIFEST") ?? return 3,
+        expected: std.sys.Fs.read_text("$session/baseline") ?? return 3 }
     let s = Editor { project: move project, connected: mcp }
+    if (std.sys.Env.var("CLAWCUT_IMPORTED") ?? "") == "1" { s.saved = 0 }
     restore_library(mut s, doc)
     s.os_dark = (std.sys.Env.var("CLAWCUT_OS_DARK") ?? "") == "1"
     s.theme = std.sys.Env.var("CLAWCUT_THEME") ?? "light"
@@ -205,8 +209,8 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     let record = std.time.Timer.start()
     while r.next(mut s, shell, draw, update) {
         if mcp {
-            if move take("$session/opened") is .Some(file) {
-                let _ = write("$session/answer-$file", std.json.encode(result(r#"{"status":"opened"}"#)))
+            if move take("$session/opened") is .Some(client) {
+                if !client.is_empty() { let _ = write("$session/answer-$client", std.json.encode(result(r#"{"status":"opened"}"#))) }
             }
             if !s.watch.is_empty() {
                 let _ = write("$session/watch", s.watch)
@@ -214,13 +218,14 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             }
             sync(mut s, doc, session, mut previous, mut services)
             poll(mut s, mut doc, session)
-            if s.work is .Switching { break }
         } else {
             work_io(mut s, mut doc, session, "")
         }
+        if s.work is .Switching { break }
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
-        storage(mut s, mut doc, root, session)
+        storage(mut s, mut doc, mut file, root, session)
+        if s.storage == .Closing { break }
         let now = tick.elapsed_ms()
         if move host is .Some(child) {
             chat_io(mut s, doc, session, mut child, now)
@@ -291,7 +296,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
         if args.contains("--mcp") { return serve(args[args.len()-1]) }
         let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""

@@ -22,7 +22,7 @@ pub fn prompt(mut s: Editor, task: Task, target: Target) {
             s.draft = s.project.cut.clips[index].card.clone() ?? return
         }
         .All => { if s.project.assets.len() == s.removed.len()+s.timeline_only.len() && (s.project.cut.cards ?? []).is_empty() { return } }
-        .Lane | .MediaTypes => return
+        .Lane | .MediaTypes | .Project => return
     }
     s.playback = .Paused
     s.popup = .Confirm { task, target }
@@ -51,7 +51,7 @@ pub fn dialog(s: Editor, mut v: ui.View<Action>, task: Task, target: Target) {
                     label(mut v, s, "Use this asset in any project on this device.")
                     label(mut v, s, "Existing clips will keep playing from this project.")
                 } else if task == .Move {
-                    label(mut v, s, "Save a project copy and remove the global entry.")
+                    label(mut v, s, "Save the project and remove the global entry.")
                     label(mut v, s, "Undo won’t restore the global copy.")
                 } else if global {
                     label(mut v, s, "Remove this entry from Global assets.")

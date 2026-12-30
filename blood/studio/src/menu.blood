@@ -6,6 +6,7 @@ pub enum Target {
     Clip { index: u64 }
     Lane
     MediaTypes
+    Project
     All
 }
 
@@ -17,6 +18,7 @@ pub enum Popup {
     Closed
     Menu { target: Target, x: f32, y: f32, focus: u64 }
     Confirm { task: Task, target: Target }
+    Leave { target: Departure }
 }
 
 priv struct Item {
@@ -81,7 +83,7 @@ pub fn open_menu(mut s: Editor, target: Target, x: f32, y: f32, frame: i64) {
             if frame >= 0 { seek(mut s, frame) }
             s.selection.clear()
         }
-        .MediaTypes => {}
+        .MediaTypes | .Project => {}
         .All => return
     }
     if target != .MediaTypes { s.playback = .Paused }
@@ -91,6 +93,16 @@ pub fn open_menu(mut s: Editor, target: Target, x: f32, y: f32, frame: i64) {
 
 priv fn commands(s: Editor, target: Target) -> Vec<Item> {
     let items = Vec.new<Item>()
+    if target == .Project {
+        let mod = if std.os.target() == .MacOs { "⌘" } else { "Ctrl+" }
+        let idle = s.storage == .Idle && s.chat is .Idle
+        items.push(Item { title: "New project…", glyph: "Plus", key: "${mod}N", action: .Leave { target: .New }, enabled: idle })
+        items.push(Item { title: "Open project…", glyph: "FolderOpen", key: "${mod}O", action: .Leave { target: .Open }, enabled: idle })
+        items.push(Item { title: "Save", glyph: "Save", key: "${mod}S", action: .Save, enabled: s.storage == .Idle, divider: true })
+        items.push(Item { title: "Save a copy", glyph: "Save", action: .SaveCopy, enabled: s.storage == .Idle })
+        items.push(Item { title: "Project summary", glyph: "ListChecks", action: .Panel { panel: .Summary }, divider: true })
+        return move items
+    }
     if target == .MediaTypes {
         let names: Vec<str> = ["All media", "Video", "Audio", "Images", "Title cards"]
         let kinds: Vec<str> = ["", "video", "audio", "image", "card"]
@@ -172,6 +184,8 @@ pub fn choose(mut s: Editor, row: u64) {
 }
 
 pub fn shortcuts(mut v: ui.View<Action>) {
+    v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Leave { target: .New })
+    v.key(.Char { ch: 111 }, ui.Mods { cmd: true }, .Leave { target: .Open })
     v.key(.Space, ui.Mods {}, .Toggle)
     v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 })
     v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import)
@@ -195,6 +209,10 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
     v.button_box("dismiss", "Close menu", .Fill, .Fill,
         v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
     v.on_input(|move e| if e.kind is .Down { button: .Right, .. } { .Send(.Dismiss) } else { .Pass })
+    if s.popup is .Leave { .. } {
+        leave_dialog(mut v, s)
+        return
+    }
     if s.popup is .Confirm { task, target } {
         dialog(s, mut v, task, target)
         return

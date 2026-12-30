@@ -19,7 +19,10 @@ pub enum Playback {
 @derive(Copy, Eq)
 pub enum Storage {
     Idle
-    Saving
+    Saving { after: Departure }
+    SaveCopy
+    ChoosingFolder { create: bool }
+    Closing
     Picking
     Importing
     Exporting
@@ -89,6 +92,9 @@ pub enum Action {
     Undo
     Redo
     Save
+    SaveCopy
+    Leave { target: Departure }
+    ResolveLeave { save: bool }
     Export
 }
 
@@ -295,6 +301,15 @@ priv fn operate(mut s: Editor, op: str) -> str {
 pub fn act(mut s: Editor, move msg: Action) {
     if msg is .CancelScan { cancel_scan(mut s); return }
     if !(s.work is .Idle) { return }
+    if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Leave { target } {
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .ResolveLeave { save } {
+            s.popup = .Closed
+            s.storage = if save { .Saving { after: target } } else { depart(target) }
+        }
+        return
+    }
     if !(s.review is .Idle) {
         if msg is .Limit { file } { adjust(mut s, file) }
         if msg is .Preview {
@@ -416,7 +431,18 @@ pub fn act(mut s: Editor, move msg: Action) {
             else if op == "card" || op == "comment" || op == "beat" { s.input = "" }
         }
         .Add { index } => place(mut s, index, -1, "")
-        .Save => { if s.storage == .Idle { s.storage = .Saving } }
+        .Save => { if s.storage == .Idle { s.storage = .Saving { after: .Stay } } }
+        .SaveCopy => { if s.storage == .Idle { s.storage = .SaveCopy } }
+        .Leave { target } => {
+            if s.storage != .Idle || !(s.chat is .Idle) || !(s.popup is .Closed) {
+                s.status = "Finish the current action before leaving this project."
+                return
+            }
+            s.playback = .Paused
+            if s.rev != s.saved { s.popup = .Leave { target } }
+            else { s.storage = depart(target) }
+        }
+        .ResolveLeave { .. } => {}
         .Export => { if s.storage == .Idle { s.storage = .Exporting } }
     }
 }
