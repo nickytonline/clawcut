@@ -110,8 +110,19 @@ class TestStudio(unittest.TestCase):
         frame = (self.base/"4-1.rgba").read_bytes()
         self.assertEqual(len(frame), 1280*720*4)
         self.assertGreater(frame[1], frame[0])
-        self.assertEqual(studio.service(self.project, self.base, doc, {**job, "op": "export"}),
-                         "Exported to exports/v001")
+        dest = self.base/"Chart.mp4"
+        options = dict(fps=30, formats=[], source="markers", resolution="1080p",
+                       path=str(dest), rememberResolution=True)
+        export = {**job, "op": "export", "options": options}
+        with patch.object(studio.studio_files, "confirm", return_value=False):
+            result = studio.media_job(self.project, self.base, doc, [], export)
+            self.assertEqual(result, {"status": "cancelled"})
+        self.assertFalse(dest.exists() or (self.base/"resolution").exists())
+        with patch.object(studio.studio_files, "confirm", return_value=True):
+            result = studio.media_job(self.project, self.base, doc, [], export)
+        self.assertEqual((result["status"], result["version"]), ("exported", "v001"))
+        self.assertEqual((self.base/"resolution").read_bytes(), b"1080p")
+        self.assertEqual(dest.read_bytes(), (self.project/"exports/v001/video.mp4").read_bytes())
         report = json.loads((self.project/"exports/v001/report.json").read_bytes())
         self.assertEqual(report["project"], doc)
 

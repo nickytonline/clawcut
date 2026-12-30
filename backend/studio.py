@@ -132,15 +132,11 @@ def service(root, session, original, job):
         if "assets" in job:
             metadata = {a["id"]: a for a in original["assets"]}
             project["assets"] = [dict(metadata[a["id"]], name=a["name"]) for a in job["assets"]]
-        if "options" in job:
-            result = studio_files.export(root, project, plan, job["options"])
-            if result["status"] == "exported" and job["options"]["rememberResolution"]:
-                publish(session/"resolution", result["resolution"].encode())
-                result["remembered"] = True
-            return result
-        result = media.process(root, dict(op="export", plan=plan, project=project,
-                                          options=dict(fps=30, formats=[], source="markers")))
-        return "Exported to exports/" + result["version"]
+        result = studio_files.export(root, project, plan, job["options"])
+        if result["status"] == "exported" and job["options"]["rememberResolution"]:
+            publish(session/"resolution", result["resolution"].encode())
+            result["remembered"] = True
+        return result
     if op != "frame":
         raise ValueError("Unknown operation")
     preview(root, session, plan, rev, job["frame"])
@@ -481,24 +477,19 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                     response = b"null"
                 request.unlink()
                 publish(session/"transfer-result", response)
-            for op in ("export", "frame"):
-                path = session/(op+".json")
-                if not path.exists():
-                    continue
+            path = session/"frame.json"
+            if path.exists():
                 path.replace(session/"job.json")
                 audition = 0
                 try:
                     job = json.loads((session/"job.json").read_bytes())
+                    if job["op"] != "frame":
+                        raise ValueError("Expected a preview frame")
                     audition = job.get("audition", 0)
-                    result = service(root, session, original, job)
-                    if result:
-                        publish(session/"result", result.encode())
+                    service(root, session, original, job)
                 except Exception as exc:
                     print(exc, file=sys.stderr)
-                    if op == "frame":
-                        publish(session/"error", str(audition).encode())
-                    else:
-                        publish(session/"result", b"export failed")
+                    publish(session/"error", str(audition).encode())
             item = pending.popleft() if pending else None
             if item is not None:
                 try:

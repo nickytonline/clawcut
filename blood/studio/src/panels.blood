@@ -300,6 +300,11 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             } else { label(mut v, s, "Launch with --connect to enable MCP.") }
         }
         .History => {
+            if !s.exports.is_empty() {
+                label(mut v, s, "Exports this session", 16.0, 2)
+                label(mut v, s, "Project copies in exports/", 12.0, 0, DIM)
+                for entry in s.exports { label(mut v, s, entry, 12.0) }
+            }
             label(mut v, s, "Edit history", 16.0, 2)
             for entry in s.history { label(mut v, s, entry) }
         }
@@ -315,6 +320,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, "F2    Rename selected media")
             label(mut v, s, "S    Split at playhead")
             label(mut v, s, "N    Note       M    Story beat")
+            label(mut v, s, "${export_key()}    Export video")
             label(mut v, s, "⌘ Z         Undo")
             label(mut v, s, "⇧ ⌘ Z     Redo")
         }

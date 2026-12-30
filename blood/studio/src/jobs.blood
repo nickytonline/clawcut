@@ -67,7 +67,7 @@ priv fn extracted(plan: clawcut.Extraction, status: str) -> Reply {
 priv fn queue_job(mut s: Editor, call: Call) -> Reply {
     s.playback = .Paused
     s.work = .Queued { call: call.clone() }
-    s.status = "Working   /   ${call.name}"
+    s.status = if call.name == "export_video" { "Exporting MP4…" } else { "Working   /   ${call.name}" }
     result("")
 }
 
@@ -100,27 +100,7 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
             return extracted(plan, "pending_review")
         }
     } else if name == "export_video" {
-        if duration(s) == 0 { return result("The timeline is empty.", true) }
-        if !path.is_empty() && !absolute(path) { return result("Supply an absolute or ~/ folder or MP4 path.", true) }
-        let options = export_options(s, raw)
-        let formats = std.json.decode<Vec<str>>(prop(options, "formats").encode()) ?? return result("Invalid sidecars", true)
-        let seen = Set.new<str>()
-        for item in formats {
-            if seen.contains(item) { return result("Duplicate sidecar format.", true) }
-            seen.insert(item.clone())
-        }
-        if !formats.is_empty() {
-            let sources = clawcut.snapshot(s.project.cut, visible_assets(s)).captionSources
-            if !(if value(options, "source") == "audio" { sources.audio } else { sources.markers }) {
-                return result("No captions available from this source.", true)
-            }
-        }
-        if (prop(raw, "rememberResolution").as_bool() ?? false) && prop(raw, "resolution").is_null() {
-            return result("Supply an explicit resolution to remember.", true)
-        }
-        steps.push("Export ${value(options, "resolution")} at ${prop(options, "fps").as_i64() ?? 60} fps")
-        steps.push(if path.is_empty() { "Choose a destination in Clawcut" } else { path.clone() })
-        if !formats.is_empty() { steps.push("Captions from ${value(options, "source")} • ${std.text.join(formats, ", ")}") }
+        return prepare_export(mut s, raw, .Mcp)
     } else {
         if s.project.assets.len() >= 500 { return result("Project asset limit reached.", true) }
         let data = value(raw, "data")
@@ -130,15 +110,6 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     }
     if !s.direct { return review_command(mut s, call, steps) }
     queue_job(mut s, call)
-}
-
-priv fn export_options(s: Editor, raw: std.json.Value) -> std.json.Value {
-    let defaults = prop(json(state(s)), "exportDefaults")
-    for key in ["resolution", "fps", "formats", "source", "rememberResolution", "path"] {
-        let item = prop(raw, key)
-        if !item.is_null() { put(mut defaults, key, item) }
-    }
-    defaults
 }
 
 priv fn worker_job(s: Editor, call: Call) -> str {
@@ -154,7 +125,7 @@ priv fn worker_job(s: Editor, call: Call) -> str {
         let job = Job { op: "export", rev: s.rev, frame: s.frame, cut: s.project.cut.clone(),
             plan: clawcut.compile(s.project.cut.clips, s.project.assets), assets: .Some(visible_assets(s)) }
         let data = json(std.json.encode(job))
-        put(mut data, "options", export_options(s, raw))
+        put(mut data, "options", export_options(s, raw, caption_sources(s)))
         return data.encode()
     }
     if name == "open_project" || name == "create_project" {
@@ -257,8 +228,9 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                 s.work = .Waiting { call: call.clone(), file: request.clone(), id: move id, since: std.sys.Clock.now() }
                 return
             }
+            let failed = if call.name == "export_video" { "Export failed • worker unavailable" } else { "Worker unavailable" }
             s.work = .Idle
-            s.status = "Worker unavailable"
+            s.status = move failed
             if !request.is_empty() { let _ = write("$dir/answer-$request", std.json.encode(result(s.status, true))) }
         },
         .Waiting { id, call, file, since } => {
@@ -298,7 +270,8 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                 finish_service(mut s, original, data)
             } else { finish_job(mut s, mut doc, original, data) }
             if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, client); return }
-            s.status = if reply.error { reply.text.clone() } else { "${original.name}   /   ${value(json(reply.text), "status")}" }
+            if original.name == "export_video" { export_status(mut s, reply) }
+            else { s.status = if reply.error { reply.text.clone() } else { "${original.name}   /   ${value(json(reply.text), "status")}" } }
             if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(reply)) }
         },
         _ => {},

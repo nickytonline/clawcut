@@ -35,7 +35,8 @@ priv fn format_form(choices: std.json.Value, suggestion: std.json.Value) -> std.
         required.push("resolution")
     }
     if prop(choices, "fps").is_null() {
-        let item = json(r#"{"type":"string","title":"Frame rate (fps)","enum":["30","60"],"default":"60"}"#)
+        let item = json(r#"{"type":"string","title":"Frame rate (fps)","enum":["30","60"]}"#)
+        put(mut item, "default", string("${prop(suggestion, "fps").as_i64() ?? 60}"))
         put(mut props, "fps", item)
         required.push("fps")
     }
