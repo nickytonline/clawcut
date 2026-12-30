@@ -16,12 +16,13 @@ pub enum ModelAction {
     Refresh
     Choose { name: str }
     Browse { plan: Provider }
+    Link { event: LinkEvent }
     Confirm
     Keep
 }
 
 priv fn model_ready(s: Editor) -> bool {
-    if s.model.is_empty() || provider_for(s.model) != s.provider_tab { return false }
+    if linking(link_state(s, s.provider_tab)) || s.model.is_empty() || provider_for(s.model) != s.provider_tab { return false }
     match s.models {
         .Ready { names } | .SaveFailed { names } => names.contains(s.model),
         .Unchecked => true,
@@ -39,7 +40,8 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
         }
         return
     }
-    if s.models is .Checking { .. } { return }
+    if event is .Link { event: link } { link_action(mut s, link); return }
+    if linking(link_state(s, s.provider_tab)) || s.models is .Checking { .. } { return }
     if s.models is .Consent { name, names } {
         if event is .Keep { s.models = .Ready { names: names.clone() } }
         else if event is .Confirm && s.chat is .Idle {
@@ -218,6 +220,7 @@ priv fn models_page(mut v: ui.View<Action>, s: Editor) {
         }
         return
     }
+    if linking(link_state(s, plan)) { let _ = connection_view(mut v, s); return }
     v.row("ollama", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         label(mut v, s, if local { "Local Ollama" } else { "$title subscription" }, 15.0, 2)
         v.rect("space", ui.Box { w: .Fill })
@@ -225,6 +228,7 @@ priv fn models_page(mut v: ui.View<Action>, s: Editor) {
             96.0, 32.0, "Refresh", WHITE, LINE, 15.0, !(s.models is .Checking { .. } | .Saving { .. }))
     }
     label(mut v, s, if local { "Models run locally. Your choice applies across projects on this device." } else { "Your plan and organization determine available models and usage charges." }, 13.0, 0, DIM)
+    if connection_view(mut v, s) { return }
     if !(s.chat is .Idle) { label(mut v, s, "Wait for this request to finish or stop it before switching models.") }
     if s.models is .SaveFailed { .. } { label(mut v, s, "Could not save your choice. Select a model to try again.") }
     if provider_for(s.model) == plan && !s.model.is_empty() && !model_ready(s) && !(s.models is .Checking { .. } | .Saving { .. }) {
@@ -234,6 +238,7 @@ priv fn models_page(mut v: ui.View<Action>, s: Editor) {
         .Unchecked | .Checking { .. } => label(mut v, s, "Checking $title…"),
         .Unavailable => {
             if local { label(mut v, s, "Ollama is unavailable. Start Ollama on this computer, then refresh.") }
+            else if s.setup.terminal { label(mut v, s, "Connect your $title account or refresh after setup.") }
             else { label(mut v, s, "Could not verify $title. From the Clawcut folder, run npm run setup:${subscription_key(plan)} in Terminal, then refresh.") }
         },
         .Consent { .. } => {},

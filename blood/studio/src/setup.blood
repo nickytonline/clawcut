@@ -72,6 +72,8 @@ pub enum SetupEffect {
 }
 
 pub struct Setup {
+    links: Connections = Connections {}
+    terminal: bool = false
     skills: SkillPage = .New
     network: NetworkForm = NetworkForm {}
     executable: str = ""
@@ -124,6 +126,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
 priv fn close_setup(mut s: Editor) {
     if s.models is .Saving { .. } { return }
     if s.setup.effect is .Saving { .. } { return }
+    s.setup.links = Connections {}
     leave_models(mut s)
     s.setup.guide = ""
     s.setup.network = NetworkForm {}

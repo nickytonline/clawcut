@@ -109,14 +109,10 @@ priv struct Subscription {
 // separate from project files. No agent command runs under this identity.
 priv fn subscription(root: str, plan: Provider) -> Option<Subscription>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    if plan == .Ollama || !absolute(root) { return .None }
-    let parent = std.sys.Fs.resolve(std.sys.home_dir() ?? return .None) ?? return .None
-    let home = native_path(native_path(parent, ".clawcut"), subscription_key(plan))
+    let home = account_home(root, plan, false) ?? return .None
     let config = native_path(home, "openclaw.json")
     let state = native_path(home, "state")
-    if (std.sys.Fs.resolve(home) ?? "") != home || (std.sys.Fs.lstat(home) ?? return .None).kind != .Dir ||
-        !outside_project(root, config) || !outside_project(home, native_path(root, "project.json")) ||
-        !regular(config) || (std.sys.Fs.lstat(state) ?? return .None).kind != .Dir { return .None }
+    if !regular(config) || (std.sys.Fs.lstat(state) ?? return .None).kind != .Dir { return .None }
     if !provider_config(plan, json(bounded_file(config, 262144) ?? return .None)) { return .None }
     let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
     let out = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None

@@ -199,6 +199,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     s.scope = (std.Uuid.v4() ?? return .Failed).text()
     s.setup = Setup { root: root.clone(), library: paths.library.clone(),
         executable: rt.executable.clone(), session: session.clone() }
+    s.setup.terminal = login_script(rt.base, root, .ChatGPT).is_some() && login_script(rt.base, root, .Copilot).is_some()
     s.library_enabled = !paths.library.is_empty()
     if s.library_enabled {
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
@@ -300,6 +301,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
         if composer_io(mut s, session, now) { r.invalidate_all() }
+        if connection_tick(mut s, rt, now) { r.invalidate_all() }
         if s.panel == .Chat && s.models is .Unchecked { refresh_models(mut s) }
         if s.models is .Saving { .. } {
             save_model(mut s, home)

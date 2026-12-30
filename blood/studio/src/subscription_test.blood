@@ -61,3 +61,43 @@ test "subscription configuration limits the provider and rejects fallback profil
     put(mut config, "auth", json(r#"{"order":{"openai":["openai:clawcut","openai:other"]}}"#))
     assert !provider_config(.ChatGPT, config)
 }
+
+test "connection attempts use fresh results, survive provider tabs and stop after ten minutes" {
+    let .Some(s) = example() else { assert false; return }
+    s.setup.terminal = true
+    s.model = "offline"
+    s.question = "How many clips?"
+    act(mut s, .Setup { event: .Agent })
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    finish_models(mut s, s.sequence, "")
+    models_event(mut s, .Link { event: .OpenTerminal })
+    assert link_state(s, .ChatGPT) == .Idle
+    models_event(mut s, .Link { event: .Connect })
+    assert link_state(s, .ChatGPT) == .Confirm
+    models_event(mut s, .Link { event: .Cancel })
+    assert link_state(s, .ChatGPT) == .Idle
+    models_event(mut s, .Link { event: .Connect })
+    models_event(mut s, .Link { event: .OpenTerminal })
+    assert link_state(s, .ChatGPT) == .Opening
+    let pending = LinkState.Waiting { since: 100, deadline: 600000, next: 1000 }
+    set_link(mut s, .ChatGPT, pending)
+    assert link_result(pending, 1000, 99, "connected") is .Waiting { .. }
+    assert link_result(pending, 1000, 100, "connected") == .Connected
+    assert link_result(pending, 1000, 100, "failed") == .Failed
+    assert link_result(pending, 1000, 100, "certificate") == .Certificate
+    assert link_result(pending, 600000, 100, "connected") == .TimedOut
+    models_event(mut s, .Link { event: .Connect })
+    assert link_state(s, .ChatGPT) == pending
+    models_event(mut s, .Browse { plan: .Copilot })
+    finish_models(mut s, s.sequence, "")
+    models_event(mut s, .Link { event: .Connect })
+    assert link_state(s, .Copilot) == .Confirm && link_state(s, .ChatGPT) == pending
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    models_event(mut s, .Link { event: .StopWaiting })
+    assert link_state(s, .ChatGPT) == .Stopped
+    assert link_result(link_state(s, .ChatGPT), 2000, 150, "connected") == .Stopped
+    set_link(mut s, .Copilot, pending)
+    act(mut s, .Dismiss)
+    assert link_state(s, .ChatGPT) == .Idle && link_state(s, .Copilot) == .Idle
+    assert s.model == "offline" && s.question == "How many clips?" && s.chat is .Idle
+}

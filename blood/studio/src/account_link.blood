@@ -1,0 +1,171 @@
+namespace studio
+
+// The external Terminal owns authentication. Closing settings stops all
+// checks. Switching tabs preserves both independent connection attempts.
+@derive(Copy, Eq)
+pub enum LinkState {
+    Idle
+    Confirm
+    Opening
+    Waiting { since: i64, deadline: u64, next: u64 }
+    Stopped
+    TimedOut
+    Failed
+    Certificate
+    Connected
+}
+
+@derive(Copy, Eq)
+pub enum LinkEvent { Connect, OpenTerminal, Cancel, StopWaiting }
+
+pub struct Connections {
+    chatgpt: LinkState = .Idle
+    copilot: LinkState = .Idle
+}
+
+priv fn link_state(s: Editor, plan: Provider) -> LinkState {
+    match plan { .ChatGPT => s.setup.links.chatgpt, .Copilot => s.setup.links.copilot, .Ollama => .Idle }
+}
+
+priv fn set_link(mut s: Editor, plan: Provider, state: LinkState) {
+    if plan == .ChatGPT { s.setup.links.chatgpt = state }
+    if plan == .Copilot { s.setup.links.copilot = state }
+}
+
+priv fn linking(state: LinkState) -> bool {
+    state is .Confirm | .Opening | .Waiting { .. }
+}
+
+priv fn link_action(mut s: Editor, event: LinkEvent) {
+    let plan = s.provider_tab
+    if plan == .Ollama || !(s.chat is .Idle) || !s.setup.terminal || s.models is .Consent { .. } | .Saving { .. } { return }
+    let current = link_state(s, plan)
+    let state: LinkState = match event {
+        .Connect => { if linking(current) || s.models is .Checking { .. } { return }; .Confirm },
+        .Cancel => { if current != .Confirm { return }; .Idle },
+        .OpenTerminal => { if current != .Confirm { return }; .Opening },
+        .StopWaiting => { if !(current is .Waiting { .. }) { return }; .Stopped },
+    }
+    set_link(mut s, plan, state)
+}
+
+priv fn login_script(base: str, root: str, plan: Provider) -> Option<str> needs { std.sys.Fs } {
+    if plan == .Ollama || std.os.target() != .MacOs { return .None }
+    let file = native_path(native_path(base, "desktop"), "connect-${subscription_key(plan)}.command")
+    if !regular(file) || (std.sys.Fs.resolve(file) ?? "") != file || !outside_project(root, file) { return .None }
+    .Some(move file)
+}
+
+// Refuse linked provider directories and projects nested in an account.
+// A missing directory is allowed only for an explicit first sign-in.
+priv fn account_home(root: str, plan: Provider, create: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if plan == .Ollama || !absolute(root) { return .None }
+    let parent = std.sys.Fs.resolve(std.sys.home_dir() ?? return .None) ?? return .None
+    let base = native_path(parent, ".clawcut")
+    let home = native_path(base, subscription_key(plan))
+    for dir in [base.clone(), home.clone()] {
+        let st = std.sys.Fs.lstat(dir) catch {
+            std.sys.IoError { kind, .. } => {
+                if create && kind == .NotFound && outside_project(root, dir) { return .Some(home.clone()) }
+                return .None
+            }
+        }
+        if st.kind != .Dir || (std.sys.Fs.resolve(dir) ?? "") != dir { return .None }
+    }
+    if !outside_project(root, native_path(home, "openclaw.json")) ||
+        !outside_project(home, native_path(root, "project.json")) { return .None }
+    .Some(move home)
+}
+
+priv fn open_login(rt: Runtime, root: str, plan: Provider) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let script = login_script(rt.base, root, plan) ?? return false
+    if account_home(root, plan, true).is_none() { return false }
+    let cmd = std.sys.command("/usr/bin/open")
+    add_args(mut cmd, ["-a", "Terminal", script.clone()])
+    cmd.timeout_ns = 3_000_000_000
+    let result = std.sys.Process.run(cmd) ?? return false
+    !result.timed_out && result.status is .Code { code: 0 }
+}
+
+priv fn link_result(state: LinkState, now: u64, modified: i64, result: str) -> LinkState {
+    let .Waiting { since, deadline, .. } = state else { return state }
+    if now >= deadline { return .TimedOut }
+    if modified >= since {
+        match result {
+            "connected" => return .Connected,
+            "certificate" => return .Certificate,
+            "failed" => return .Failed,
+            _ => {},
+        }
+    }
+    .Waiting { since, deadline, next: now+1000 }
+}
+
+priv fn poll_login(root: str, plan: Provider, state: LinkState, now: u64) -> LinkState needs { std.sys.Fs, std.sys.Env } {
+    let retry = link_result(state, now, 0, "")
+    if retry == .TimedOut { return retry }
+    let dir = account_home(root, plan, false) ?? return retry
+    let path = native_path(dir, "clawcut-signin-result")
+    let before = std.sys.Fs.lstat(path) ?? return retry
+    if before.kind != .File { return retry }
+    let text = bounded_file(path, 32) ?? return retry
+    if before != (std.sys.Fs.lstat(path) ?? return retry) { return retry }
+    link_result(state, now, before.modified.ns, text)
+}
+
+priv fn connection_tick(mut s: Editor, rt: Runtime, now: u64) -> bool
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let changed = false
+    for plan in [Provider.ChatGPT, Provider.Copilot] {
+        let current = link_state(s, plan)
+        let state = if current == .Opening {
+            let since = std.sys.Clock.wall().ns
+            if open_login(rt, s.setup.root, plan) { LinkState.Waiting { since, deadline: now+600000, next: now+1000 } }
+            else { LinkState.Failed }
+        } else if current is .Waiting { deadline, next, .. } && (now >= next || now >= deadline) {
+            poll_login(s.setup.root, plan, current, now)
+        } else { continue }
+        set_link(mut s, plan, state)
+        if state == .Connected && s.provider_tab == plan { refresh_models(mut s) }
+        if !(current is .Waiting { .. } && state is .Waiting { .. }) { changed = true }
+    }
+    changed
+}
+
+priv fn login_button(mut v: ui.View<Action>, s: Editor, key: str, caption: str, event: LinkEvent) {
+    button(mut v, s, key, caption, "", .Setup { event: .Models { event: .Link { event } } },
+        190.0, 33.0, caption, WHITE, LINE, 14.0, s.chat is .Idle)
+}
+
+priv fn connection_view(mut v: ui.View<Action>, s: Editor) -> bool {
+    let plan = s.provider_tab
+    if plan == .Ollama || !s.setup.terminal { return false }
+    let title = provider_name(plan)
+    let state = link_state(s, plan)
+    match state {
+        .Confirm => {
+            label(mut v, s, "Connect $title through OpenClaw?", 15.0, 2)
+            label(mut v, s, "Terminal will install the optional OpenClaw provider CLI if needed. No project text is sent during setup.", 13.0, 0, DIM)
+            label(mut v, s, if plan == .ChatGPT { "Approve plan sharing in your browser." } else { "Enter the one-time code on GitHub. Keep it private." })
+            v.row("open", ui.Box { gap: 8.0 }) { mut v =>
+                login_button(mut v, s, "cancel", "Cancel", .Cancel)
+                login_button(mut v, s, "terminal", "Open Terminal", .OpenTerminal)
+            }
+            return true
+        },
+        .Waiting { .. } | .Opening => {
+            label(mut v, s, "Waiting for $title in Terminal. Stopping these checks leaves Terminal open.")
+            login_button(mut v, s, "stop", "Stop waiting", .StopWaiting)
+            return true
+        },
+        .Certificate => label(mut v, s, "OpenClaw could not verify the sign-in certificate. Check your network before trying again."),
+        .Failed => label(mut v, s, "Sign-in failed. Check Terminal and try again."),
+        .Stopped => label(mut v, s, "Stopped checking. Refresh when sign-in finishes in Terminal."),
+        .TimedOut => label(mut v, s, "No result after ten minutes. Check Terminal and refresh."),
+        _ => {},
+    }
+    if !(s.models is .Checking { .. }) {
+        login_button(mut v, s, "connectPlan", if s.models is .Ready { .. } | .SaveFailed { .. } { "Check connection" } else { "Connect to $title" }, .Connect)
+    }
+    false
+}
