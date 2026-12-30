@@ -98,8 +98,8 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     match route {
         .Pauses => true,
-        .Skill { item } => !s.model.is_empty() || prop(item, "recipe").is_object(),
-        .Plain => !s.model.is_empty(),
+        .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
+        .Plain => model_ready(s),
         _ => false,
     }
 }
@@ -148,7 +148,7 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                 }
                 let recipe = route is .Skill { item } && prop(item, "recipe").is_object()
                 let summary = if recipe { "Clawcut replays these steps locally for review. No model request." }
-                    else if s.model.is_empty() { "No model is running. Launch with --openclaw MODEL to send this request to Ollama." }
+                    else if !model_ready(s) { "Choose an available model in Agent Settings to send this request to Ollama." }
                     else if std.json.encode(ctx).len() > 131072 { "This cut is too large for local model context." }
                     else { "OpenClaw sends this request and timeline to Ollama (${s.model})." }
                 v.text_box("disclosure", summary, .Fill, .Hug, dim)

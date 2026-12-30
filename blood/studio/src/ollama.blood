@@ -3,20 +3,39 @@ namespace studio
 // Only local tags and completions are reachable. HTTP/1.0 with Connection:
 // close keeps the response framing simple. Never use a proxy, follow a
 // redirect or pass through guest headers, credentials or a guest request.
-priv fn installed_model(name: str, tags: std.json.Value) -> bool {
-    if !local_model(name) || !unique_keys(tags) { return false }
-    let .List { items } = prop(tags, "models") else { return false }
-    let found = false
+// Use one filter for the chooser, host startup and each completion. A
+// second tag with the same name disqualifies both, even if one is remote.
+priv fn local_models(tags: std.json.Value) -> Option<Vec<str>> {
+    if !unique_keys(tags) { return .None }
+    let .List { items } = prop(tags, "models") else { return .None }
+    let eligible = Map.new<str, bool>()
     for i in 0..items.len() {
         let item = items[i]
-        if value(item, "name") != name { continue }
-        if found { return false }
+        let name = value(item, "name")
+        if !local_model(name) { continue }
+        let ok = !(try eligible.get(name)).is_ok()
         for key in ["remote_host", "remote_model"] {
-            if (try item.get(key)) is .Ok(field) && field.as_str() != .Some("") { return false }
+            if (try item.get(key)) is .Ok(field) && field.as_str() != .Some("") { ok = false }
         }
-        found = true
+        eligible.insert(name.clone(), ok)
     }
-    found
+    let names: Vec<str> = []
+    for i in 0..items.len() {
+        let name = value(items[i], "name")
+        if eligible.get(name) ?? false { names.push(name.clone()) }
+    }
+    .Some(move names)
+}
+
+priv fn installed_model(name: str, tags: std.json.Value) -> bool {
+    let .Some(names) = local_models(tags) else { return false }
+    names.contains(name)
+}
+
+priv fn list_models() -> u8 needs { std.sys.Clock, std.sys.Net, std.os.Libc, PipeInput, std.sys.Stdio } {
+    let .Some(tags) = ollama("", std.sys.Clock.now()+3_000_000_000, false) else { return 1 }
+    let .Some(names) = local_models(tags) else { return 1 }
+    if emit(std.json.encode(names)) { 0 } else { 1 }
 }
 
 priv fn local_model(name: str) -> bool {

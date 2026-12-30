@@ -12,7 +12,7 @@ pub enum Chat {
 priv enum AgentPhase { Starting, Ready, Retiring { since: u64 } }
 priv enum AgentRuntime {
     Disabled
-    Running { child: std.sys.IoChild, phase: AgentPhase }
+    Running { child: std.sys.IoChild, phase: AgentPhase, model: str }
     Unavailable
 }
 
@@ -152,7 +152,7 @@ pub fn ask(mut s: Editor) {
     if !can_submit(s, route) {
         s.status = match route {
             .Loading | .Failed | .Unknown => route_label(route, text.clone()),
-            _ => "Launch with --openclaw MODEL for other questions. Find pauses works locally.",
+            _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
         }
         return
     }
@@ -384,29 +384,32 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
     if local {
         if s.chat is .Cancelling { .. } { s.chat = .Idle }
         if !(s.chat is .Queued { .. }) { return move host }
-    } else if move host is .Running { child, phase } {
+    } else if move host is .Running { child, phase, model } {
         let exit = child.try_wait() ?? .Some(.Unknown)
         if phase is .Retiring { since } {
-            if exit.is_none() && now-since < 22000 { return .Running { child: move child, phase } }
+            if exit.is_none() && now-since < 22000 { return .Running { child: move child, phase, model: move model } }
             child.abort()
             host = .Unavailable
         } else if exit.is_some() {
             child.abort()
             host = .Unavailable
-            let reason = if exit is .Some(.Code { code: 3 }) { "Local Ollama model unavailable. Ask to retry." }
-                else { "Check OpenShell and Docker. Ask to retry." }
+            let reason = if exit is .Some(.Code { code: 3 }) && model == s.model {
+                if !(s.models is .Checking { .. } | .Saving { .. }) { refresh_models(mut s) }
+                "Local Ollama model unavailable. Refresh Models to retry."
+            } else { "Check OpenShell and Docker. Ask to retry." }
             if s.chat is .Waiting { .. } { s.chat = .Idle; failed_turn(mut s, reason) }
-            else if s.chat is .Idle { s.status = reason.clone() }
-        } else if s.chat is .Cancelling { .. } {
+            else if model == s.model && s.chat is .Idle { s.status = reason.clone() }
+        } else if model != s.model || s.chat is .Cancelling { .. } {
+            // Preserve a question queued for the new model until the old host exits.
             child.close_stdin()
-            s.chat = .Idle
-            return .Running { child: move child, phase: .Retiring { since: now } }
+            if s.chat is .Cancelling { .. } { s.chat = .Idle }
+            return .Running { child: move child, phase: .Retiring { since: now }, model: move model }
         } else {
             if phase is .Starting && take("$dir/ready").is_some() {
                 phase = .Ready
                 if s.chat is .Idle { s.status = "OpenClaw ready" }
             }
-            host = .Running { child: move child, phase }
+            host = .Running { child: move child, phase, model: move model }
         }
     } else { host = if s.model.is_empty() { .Disabled } else { .Unavailable } }
     if s.chat is .Cancelling { .. } { s.chat = .Idle }
@@ -422,7 +425,7 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         host = match move host {
             .Unavailable => agent_host(rt, root, s.model),
             .Disabled => AgentRuntime.Disabled,
-            .Running { child, phase } => AgentRuntime.Running { child: move child, phase },
+            .Running { child, phase, model } => AgentRuntime.Running { child: move child, phase, model: move model },
         }
     }
     let raw = std.json.encode(request)
@@ -487,8 +490,8 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         }
         return
     }
-    label(mut v, s, if s.model.is_empty() { "OpenClaw is not running" } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
-    label(mut v, s, if s.model.is_empty() { "Find pauses and saved recipes run locally. Try /clean-opening on a selected video. Launch with --openclaw MODEL for other questions." } else { "For model requests, Ollama receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run without a model." }, 12.0, 0, DIM)
+    label(mut v, s, model_label(s), 12.0, 1, DIM)
+    label(mut v, s, if !model_ready(s) { "Find pauses and saved recipes work locally. For other questions, choose an available model in Agent Settings." } else { "For model requests, Ollama receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run without a model." }, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
@@ -518,8 +521,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                         124.0, 30.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
                     if route is .Failed && s.worker == .Running {
                         button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, 72.0, 29.0, "Retry", WHITE, LINE)
-                    } else if route is .Skill { item } && s.model.is_empty() && !prop(item, "recipe").is_object() {
-                        label(mut v, s, "Needs a model", 12.0, 1, DIM)
+                    } else {
+                        button(mut v, s, "models", model_label(s), "Cpu", .Setup { event: .Agent },
+                            94.0, 30.0, "Models", WHITE, LINE, 14.0)
                     }
                 }
             }
@@ -532,7 +536,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     let caption = match route {
                         .Pauses => "Find pauses",
                         .Skill { .. } | .Unknown => "Use skill",
-                        _ => if s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" },
+                        _ => "Ask OpenClaw",
                     }
                     button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0, can_submit(s, route))
                 } else {

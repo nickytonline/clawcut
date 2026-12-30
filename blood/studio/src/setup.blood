@@ -93,6 +93,7 @@ pub enum SetupAction {
     Connect
     Permissions
     AgentTab { tab: AgentTab }
+    Models { event: ModelAction }
     Network { event: NetworkAction }
     Skills { event: SkillAction }
     Tab { tab: McpTab }
@@ -117,9 +118,11 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
         _ => return,
     }
     s.popup = .Settings { page }
+    if page is .Agent { tab: .Models } { model_action(mut s, .Refresh) }
 }
 
 priv fn close_setup(mut s: Editor) {
+    if s.models is .Saving { .. } { return }
     if s.setup.effect is .Saving { .. } { return }
     s.setup.guide = ""
     s.setup.network = NetworkForm {}
@@ -134,6 +137,7 @@ priv fn close_setup(mut s: Editor) {
 // The editor owns navigation and authorization. No setup event is a wire
 // command. Global settings can change only the device transcript default.
 priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
+    if s.models is .Saving { .. } { return }
     if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
     if page == .Global {
         if event is .Resolution { value } {
@@ -151,9 +155,11 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
         if event is .Connect { s.popup = .Settings { page: .Mcp { tab: .Connect, back: .Some(tab) } } }
         if event is .AgentTab { tab: next } {
             s.popup = .Settings { page: .Agent { tab: next } }
+            if next == .Models && next != tab { model_action(mut s, .Refresh) }
             if next == .Skills && next != tab { load_skills(mut s) }
             if next == .Network && s.setup.network.page is .New { load_network(mut s) }
         }
+        if tab == .Models && event is .Models { event: change } { model_action(mut s, change) }
         if tab == .Skills && event is .Skills { event: change } { skill_action(mut s, change) }
         if tab == .Network && move event is .Network { event: change } { network_action(mut s, move change) }
         return

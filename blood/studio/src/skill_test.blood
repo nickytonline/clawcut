@@ -378,7 +378,7 @@ test "focused composer controls take Enter and Space before timeline shortcuts" 
 
     s.composer = loaded_skills([])
     setup_click(mut scene, mut s, box.child("question"))
-    for _ in 0..3 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
+    for _ in 0..4 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
     assert scene.focused() == box.child("actions").child("ask").child("hit")
     scene.input_with(mut s, .Key { key: .Space }, screen, handle)
     assert s.chat is .Queued { id: 1, .. } && s.playback == .Paused

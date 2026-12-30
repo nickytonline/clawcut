@@ -123,6 +123,7 @@ pub struct Editor {
     review: Review = .Idle
     joins: JoinReview = JoinReview {}
     model: str = ""
+    models: ModelList = .Unchecked
     question: str = ""
     composer: ComposerSkills = .New
     dialogue: Dialogue = Dialogue {}

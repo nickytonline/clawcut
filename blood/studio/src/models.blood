@@ -1,0 +1,176 @@
+namespace studio
+
+// The catalog is device-local. A refresh never replaces a selected model.
+// The first available model is a session default until an explicit save.
+pub enum ModelList {
+    Unchecked
+    Checking { id: u64 }
+    Ready { names: Vec<str> }
+    Unavailable
+    Saving { names: Vec<str>, name: str }
+    SaveFailed { names: Vec<str> }
+}
+
+pub enum ModelAction {
+    Refresh
+    Choose { name: str }
+}
+
+priv fn model_ready(s: Editor) -> bool {
+    if s.model.is_empty() { return false }
+    match s.models {
+        .Ready { names } | .SaveFailed { names } => names.contains(s.model),
+        .Unchecked => true,
+        _ => false,
+    }
+}
+
+priv fn model_action(mut s: Editor, event: ModelAction) {
+    if !(s.popup is .Settings { page: .Agent { tab: .Models } }) { return }
+    if s.models is .Checking { .. } | .Saving { .. } { return }
+    if event is .Refresh {
+        refresh_models(mut s)
+        return
+    }
+    let .Choose { name } = event else { return }
+    if !(s.chat is .Idle) || !local_model(name) { return }
+    if s.models is .Ready { names } | .SaveFailed { names } {
+        if names.contains(name) { s.models = .Saving { names: names.clone(), name: name.clone() } }
+    }
+}
+
+priv fn refresh_models(mut s: Editor) {
+    s.sequence += 1
+    s.models = .Checking { id: s.sequence }
+}
+
+priv fn restore_model(mut s: Editor, home: str, override_name: str) needs { std.sys.Fs } {
+    let name = if override_name.is_empty() { std.sys.Fs.read_text(std.path.join(home, "local-model")) ?? "" }
+        else { override_name.clone() }
+    if !local_model(name) { return }
+    s.model = move name
+    s.panel = .Chat
+    refresh_models(mut s)
+}
+
+priv fn save_model(mut s: Editor, home: str) needs { std.sys.Fs, std.sys.Random } {
+    let .Saving { names, name } = s.models else { return }
+    if !replace_permission(std.path.join(home, "local-model"), name) {
+        s.models = .SaveFailed { names: names.clone() }
+        return
+    }
+    s.model = name.clone()
+    s.models = .Ready { names: names.clone() }
+    s.status = "Selected Ollama · ${s.model}"
+    close_setup(mut s)
+    s.panel = .Chat
+}
+
+priv fn finish_models(mut s: Editor, id: u64, raw: str) {
+    let .Checking { id: current } = s.models else { return }
+    if id != current { return }
+    s.models = .Unavailable
+    let names = std.json.decode<Vec<str>>(raw) ?? return
+    for name in names { if !local_model(name) { return } }
+    if s.model.is_empty() && !names.is_empty() { s.model = names[0].clone() }
+    s.models = .Ready { names: move names }
+}
+
+// Read tags off the UI thread without tying up playback or the media broker.
+// The short, read-only probe can finish after the dialog closes. The window
+// owns its pipe and always retires it on project switch or shutdown.
+priv enum ModelProbe {
+    Idle
+    Reading { id: u64, since: u64, child: std.sys.IoChild, data: std.bytes.Bytes }
+}
+
+priv fn model_tick(mut s: Editor, rt: Runtime, move probe: ModelProbe, now: u64) -> ModelProbe
+    needs { std.sys.Process } {
+    if move probe is .Reading { id, since, child, data } {
+        if now-since < 5000 && data.len() <= 2097152 {
+            let n = child.read_stdout_within(mut data, 1_000_000) catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind == .TimedOut { return .Reading { id, since, child: move child, data: move data } }
+                    child.abort()
+                    finish_models(mut s, id, "")
+                    return .Idle
+                }
+            }
+            if n != 0 && data.view_of()[data.len()-1] != 10 {
+                return .Reading { id, since, child: move child, data: move data }
+            }
+            child.abort()
+            finish_models(mut s, id, data.into_str() ?? "")
+            return .Idle
+        }
+        child.abort()
+        finish_models(mut s, id, "")
+        return .Idle
+    }
+    let .Checking { id } = s.models else { return .Idle }
+    let cmd = std.sys.command(rt.executable)
+    cmd.cwd = rt.base.clone()
+    std.sys.arg(mut cmd, "--ollama-models")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => { finish_models(mut s, id, ""); return .Idle }
+    }
+    .Reading { id, since: now, child: move child, data: std.bytes.Bytes.new() }
+}
+
+priv fn model_label(s: Editor) -> str {
+    if s.models is .Checking { .. } { return "Checking Ollama…" }
+    if s.model.is_empty() { return "Choose a local model" }
+    if !model_ready(s) { return "Unavailable · ${s.model}" }
+    "Ollama   ·   ${s.model}"
+}
+
+priv fn model_tile(mut v: ui.View<Action>, s: Editor, name: str) {
+    let selected = s.model == name
+    let bg = if selected { SELECTED } else { WHITE }
+    let edge = if selected { ACTIVE } else { LINE }
+    v.stack(name, ui.Box { w: .Fill, style: paint(mut v, s, bg, 7.0, edge) }) { mut v =>
+        v.row("face", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets.all(13.0) }) { mut v =>
+            if selected { icon(mut v, s, "Check", 16.0) }
+            v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+        }
+        if s.chat is .Idle {
+            let msg = Action.Setup { event: .Models { event: .Choose { name: name.clone() } } }
+            hit(mut v, if selected { "$name, selected" } else { name.clone() }, msg.clone())
+            v.on_key(.Enter, ui.Mods {}, msg.clone())
+            v.on_key(.Space, ui.Mods {}, msg.clone())
+        }
+    }
+}
+
+priv fn models_page(mut v: ui.View<Action>, s: Editor) {
+    v.row("ollama", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        label(mut v, s, "Local Ollama", 15.0, 2)
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "refresh", "Refresh Ollama models", "RefreshCw", .Setup { event: .Models { event: .Refresh } },
+            96.0, 32.0, "Refresh", WHITE, LINE, 15.0, !(s.models is .Checking { .. } | .Saving { .. }))
+    }
+    label(mut v, s, "Models run locally. Your choice applies across projects on this device.", 13.0, 0, DIM)
+    if !(s.chat is .Idle) { label(mut v, s, "Wait for this request to finish or stop it before switching models.") }
+    if s.models is .SaveFailed { .. } { label(mut v, s, "Could not save your choice. Select a model to try again.") }
+    if !s.model.is_empty() && !model_ready(s) && !(s.models is .Checking { .. } | .Saving { .. }) {
+        label(mut v, s, "Selected model unavailable · ${s.model}")
+    }
+    match s.models {
+        .Unchecked | .Checking { .. } => label(mut v, s, "Checking Ollama…"),
+        .Unavailable => label(mut v, s, "Ollama is unavailable. Start Ollama on this computer, then refresh."),
+        .Saving { .. } => label(mut v, s, "Saving your choice…"),
+        .Ready { names } | .SaveFailed { names } => {
+            if names.is_empty() { label(mut v, s, "No local models found. Install a model in Ollama, then refresh.") }
+            for i in 0..names.len() {
+                if i%2 != 0 { continue }
+                v.row("pair-$i", ui.Box { gap: 10.0 }) { mut v =>
+                    model_tile(mut v, s, names[i])
+                    if i+1 < names.len() { model_tile(mut v, s, names[i+1]) }
+                    else { v.rect("space", ui.Box { w: .Fill }) }
+                }
+            }
+        },
+    }
+    label(mut v, s, "OpenClaw runs in OpenShell when you ask a question. Review the text in Timeline context before sending.", 13.0, 0, DIM)
+}

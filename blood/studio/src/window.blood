@@ -229,12 +229,12 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             s.icons.insert(names[i].clone(), image)
         }
     }
-    let model = options.model
+    let model = match state { .Switch { model, .. } => model.clone(), _ => options.model.clone() }
+    restore_model(mut s, home, model)
+    let probe = ModelProbe.Idle
     let previous = Sync {}
-    let agent = agent_host(rt, root, model)
-    if !model.is_empty() {
-        s.model = model.clone()
-        s.panel = .Chat
+    let agent = if state is .Start { agent_host(rt, root, options.model) } else { AgentRuntime.Disabled }
+    if state is .Start && !options.model.is_empty() {
         s.status = if agent is .Unavailable { "OpenClaw unavailable. Ask to retry." } else { "Starting OpenClaw…" }
     }
     let last = ""
@@ -300,6 +300,15 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
         if composer_io(mut s, session, now) { r.invalidate_all() }
+        if s.panel == .Chat && s.models is .Unchecked { refresh_models(mut s) }
+        if s.models is .Saving { .. } {
+            save_model(mut s, home)
+            r.invalidate_all()
+        }
+        if s.models is .Checking { .. } {
+            probe = model_tick(mut s, rt, move probe, now)
+            if !(s.models is .Checking { .. }) { r.invalidate_all() }
+        }
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
@@ -374,12 +383,13 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }
+    if move probe is .Reading { child, .. } { child.abort() }
     match move agent {
         .Disabled | .Unavailable => {},
         .Running { child, .. } => stop_sandbox(move child),
     }
     if s.work is .Switching { project, client } {
-        return .Switch { project: project.clone(), client: client.clone() }
+        return .Switch { project: project.clone(), client: client.clone(), model: s.model.clone() }
     }
     .Closed
 }
@@ -409,6 +419,7 @@ pub fn application() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, st
     std.sys.Stdio, std.sys.Net, std.os.Libc, ui.WindowHost, PipeInput, AppIdentity, FrameDriver } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--agent-host" { return agent_worker() }
+    if args.len() == 1 && args[0] == "--ollama-models" { return list_models() }
     if args.len() == 2 && args[0] == "--ollama-check" {
         let deadline = std.sys.Clock.now()+3_000_000_000
         return local_model_probe(args[1], deadline)

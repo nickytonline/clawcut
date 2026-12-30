@@ -4,7 +4,7 @@ namespace studio
 // Only a validated folder job can return Switch. Closed and Failed are final.
 priv enum Session {
     Start
-    Switch { project: str, client: str }
+    Switch { project: str, client: str, model: str }
     Closed
     Failed
 }
@@ -168,7 +168,7 @@ priv fn agent_host(rt: Runtime, root: str, model: str) -> AgentRuntime
     std.sys.arg(mut cmd, "--agent-host")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
         own_group: true, reset_sigpipe: true }) ?? return .Unavailable
-    .Running { child: move child, phase: .Starting }
+    .Running { child: move child, phase: .Starting, model: model.clone() }
 }
 
 // A single request and reply precede file-based media work. Keep stdin open
@@ -260,7 +260,7 @@ test "native launch applies creation and imports once and keeps the library on s
     assert options.connect && options.direct && options.model == "local:7b"
     assert first.create && first.project == std.path.join_in(std.path.host_flavor(), cwd, "New clip")
     assert first.imports.len() == 2 && first.imports[1].ends_with("b.jpg")
-    let .Some(next) = opening(.Switch { project: cwd.clone(), client: "request" }, options) else { assert false; return }
+    let .Some(next) = opening(.Switch { project: cwd.clone(), client: "request", model: "" }, options) else { assert false; return }
     assert next.project == cwd && !next.create && next.imports.is_empty()
     assert next.library == first.library && first.library.ends_with("Shared")
     assert opening(.Closed, options).is_none() && opening(.Failed, options).is_none()

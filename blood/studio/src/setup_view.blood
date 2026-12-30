@@ -235,9 +235,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
     else {
         v.scroll("details", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
             if tab == .Models {
-                label(mut v, s, "Local Ollama", 15.0, 2)
-                label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable the built-in Agent." } else { "Selected model   ·   ${s.model}" })
-                label(mut v, s, "The built-in Agent runs through OpenShell. It receives your question and timeline context as text. Review proposed edits in Clawcut.")
+                models_page(mut v, s)
             } else {
                 label(mut v, s, "Project folder", 14.0, 2)
                 label(mut v, s, s.setup.root)
@@ -256,7 +254,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
+    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 458.0, .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
