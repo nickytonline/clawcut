@@ -6,8 +6,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { catalog } from "../desktop/editor-mcp.mjs";
 import { saveNetwork } from "../desktop/project-network.mjs";
 import { projectIdentity } from "../desktop/project-files.mjs";
@@ -54,6 +57,64 @@ test("native media worker validates project scope and exits when the owner close
     assert.equal(run({ session, open }).status, 1);
   }
 });
+
+test(
+  "native speech reuses stable hashes and rejects replaced recordings",
+  {
+    skip: process.platform === "win32",
+  },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood speech ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "recording");
+    const bytes = Buffer.alloc(16 * 1024 * 1024);
+    await fs.writeFile(file, bytes);
+    const stat = () => fs.stat(file, { bigint: true });
+    const stamp = (s) => [s.dev, 0, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
+    const lookup = async (s, status = 0) => {
+      const task = { path: file, stamp: stamp(s), frames: 3600, at: 0, key: "" };
+      await fs.writeFile(path.join(dir, "task"), JSON.stringify(task));
+      const run = spawnSync(executable, ["--speech-task", dir], {
+        cwd: dir,
+        env: { HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: dir },
+        timeout: 10000,
+      });
+      assert.equal(run.status, status, run.error?.message ?? run.stderr.toString());
+      const result = path.join(dir, "result");
+      if (status) return assert.rejects(fs.access(result), { code: "ENOENT" });
+      const key = `whisper-base-a0-v1:3600:3600:${createHash("sha256").update(bytes).digest("hex")}`;
+      assert.deepEqual(JSON.parse(await fs.readFile(result)), { key, chunks: [] });
+      await fs.unlink(result);
+    };
+    const original = await stat();
+    if (original.ctimeNs % 100n !== 0n && original.dev && original.ino) {
+      // Wait only until the real file crosses the two-second reuse threshold.
+      await delay(Math.max(0, Number(original.ctimeNs / 1000000n) + 2001 - Date.now()));
+      await lookup(original);
+      const fingerprint = stamp(original).replace(":0:", ":");
+      const row = () => {
+        const db = new DatabaseSync(path.join(dir, "clawcut.sqlite"), { readOnly: true });
+        try {
+          return db.prepare("SELECT rowid FROM recordings WHERE fingerprint=?").get(fingerprint)
+            .rowid;
+        } finally {
+          db.close();
+        }
+      };
+      const first = row();
+      await lookup(original);
+      // A second Remember would replace the row, changing its rowid.
+      assert.equal(row(), first);
+    } else {
+      await lookup(original);
+    }
+    bytes[0] = 1;
+    await fs.writeFile(file + ".new", bytes);
+    await fs.rename(file + ".new", file);
+    await lookup(original, 2);
+    await lookup(await stat());
+  },
+);
 
 test("native web extraction is offline, bounded and independent of the current directory", () => {
   const run = (data) =>

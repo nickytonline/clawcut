@@ -60,10 +60,14 @@ priv fn speech_cut(s: Editor) -> SpeechCut {
     SpeechCut { revision: s.version.clone(), shared: share_speech(s), sources, audible: ranges }
 }
 
+priv fn recording_identity(st: std.sys.Stat) -> str {
+    "${st.dev}:${st.inode_hi}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
+}
+
 priv fn recording_stamp(path: str) -> str needs { std.sys.Fs } {
     let st = std.sys.Fs.lstat(path) ?? return ""
     if st.kind != .File || (std.sys.Fs.resolve(path) ?? "") != path { return "" }
-    "${st.dev}:${st.inode_hi}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
+    recording_identity(st)
 }
 
 priv fn sync_speech(mut index: Speech, doc: Document, root: str, cut: SpeechCut) needs { std.sys.Fs } {

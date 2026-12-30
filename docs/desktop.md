@@ -181,7 +181,9 @@ With `--connect`, the [Blood scheduler](../blood/studio/src/scheduler.blood) res
 
 The cache contains timed words, recording fingerprints and content hashes. Keep it private. On POSIX the worker sets mode `0600`; on Windows use a private profile directory so the database inherits its access controls. For compatibility tests use a disposable copy of a closed database. A live database can have uncheckpointed changes in sidecar files.
 
-Each request releases its database lock before returning. Speech requests allow three seconds of lock contention. The native scheduler currently hashes each recording on open and checks file identity before returning words. A damaged cache is left in place. The worker does not retry a write after a connection failure. Local MCP clients receive coverage only until transcript access is allowed in the editor.
+On macOS and Linux, Blood can reuse a saved hash for recordings of at least 16 MiB on the same device as the cache. The file must have a usable identifier and a precise change time at least two seconds old. Blood matches the device, inode, size, modification time and change time against the same fingerprint format Electron uses. It hashes the file again on a miss, on Windows or when these checks fail. It rechecks file identity before returning words.
+
+Each request releases its database lock before returning. Speech requests allow three seconds of lock contention. A damaged cache is left in place. The worker does not retry a write after a connection failure. Local MCP clients receive coverage only until transcript access is allowed in the editor.
 
 ## Ubuntu sandbox
 
