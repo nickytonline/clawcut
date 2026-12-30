@@ -1,52 +1,5 @@
 namespace studio
 
-// Idle accepts a single window job. Running owns the private task folder and
-// pipe until exit; a timeout, revoked grant or shutdown closes stdin so the
-// child can delete the sandbox. Publish only the original job's completion.
-priv enum WebProcess {
-    Idle
-    Running { id: str, since: u64, checked: u64, child: std.sys.IoChild }
-}
-
-priv fn start_web(b: Broker, job: std.json.Value, temp: str) -> Option<std.sys.IoChild>
-    needs { std.sys.Fs, std.sys.Process } {
-    let task = WebTask { root: b.root.clone(), files: b.permissions.clone() ?? return .None,
-        op: value(job, "op"), input: prop(job, "input") }
-    if !private_dir(temp) || !write("$temp/task", std.json.encode(task)) { return .None }
-    let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
-    add_args(mut cmd, ["--web-task", temp.clone()])
-    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
-        own_group: false, reset_sigpipe: true }) ?? return .None)
-}
-
-priv fn stop_web(move child: std.sys.IoChild) needs { std.sys.Process } {
-    child.close_stdin()
-    let _ = child.wait_within(17_000_000_000) ?? .None
-    child.abort()
-}
-
-priv fn web_io(b: Broker, move state: WebProcess) -> WebProcess
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    let .Running { id, since, checked, child } = move state else { return .Idle }
-    let temp = "${b.session}/web"
-    let exit = child.try_wait() ?? .Some(.Unknown)
-    let now = std.sys.Clock.now()
-    if exit.is_none() && now-checked < 200_000_000 { return .Running { id, since, checked, child: move child } }
-    let expired = now-since >= 280_000_000_000
-    let current = if studio_home() is .Some(home) {
-        b.permissions.is_some() && network_files(b.root, home) == b.permissions
-    } else { false }
-    if exit.is_none() && current && !expired { return .Running { id, since, checked: now, child: move child } }
-    stop_web(move child)
-    let failed = web_error("Could not complete the OpenShell web request.")
-    let reply = if !current { POLICY_CHANGED } else if expired { web_error("Web request timed out.") }
-        else if exit is .Some(.Code { code: 0 }) { bounded_file("$temp/result", 11534336) ?? failed.clone() }
-        else { failed.clone() }
-    cleanup_tree(temp)
-    let _ = write("${b.session}/done-$id", reply)
-    .Idle
-}
-
 @derive(std.Json)
 priv struct WebTask {
     root: str

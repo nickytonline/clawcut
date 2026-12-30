@@ -85,20 +85,23 @@ function checkRuntime() {
   const png = fs.readFileSync(card);
   assert.equal(png.readUInt32BE(16), 1280);
   assert.equal(png.readUInt32BE(20), 720);
-  // Check the optional compatibility entry points with the harness's Node.
-  for (const host of ["studio-agent", "studio-services"]) {
-    execFileSync(process.execPath, [path.join(resources, `app/desktop/${host}.mjs`)], {
-      ...clean,
-      input: "",
-      env: {
-        ...env,
-        CLAWCUT_PROJECT: tmp,
-        CLAWCUT_STUDIO_HOME: tmp,
-        CLAWCUT_SESSION: tmp,
-        CLAWCUT_AGENT_MODEL: "offline",
-      },
-    });
-  }
+  assert.equal(fs.existsSync(path.join(resources, "app/desktop/studio-services.mjs")), false);
+  assert.match(
+    JSON.parse(fs.readFileSync(path.join(out, "render.json"))).policy,
+    /network_policies: \{\}/,
+  );
+  // Check the optional OpenClaw host with the harness's Node.
+  execFileSync(process.execPath, [path.join(resources, "app/desktop/studio-agent.mjs")], {
+    ...clean,
+    input: "",
+    env: {
+      ...env,
+      CLAWCUT_PROJECT: tmp,
+      CLAWCUT_STUDIO_HOME: tmp,
+      CLAWCUT_SESSION: tmp,
+      CLAWCUT_AGENT_MODEL: "offline",
+    },
+  });
   for (const tool of ["ffmpeg", "ffprobe"]) {
     execFileSync(path.join(bin, tool), ["-version"], clean);
   }

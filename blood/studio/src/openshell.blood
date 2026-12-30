@@ -49,19 +49,24 @@ priv fn resolve_shell(root: str) -> Option<OpenShell> needs { std.sys.Fs, std.sy
     let cli = shell_cli(base) ?? return .None
     // Compare directory identities as well as normalized spellings, including
     // on case-insensitive volumes and through symlinks.
-    let project = std.sys.Fs.stat(root) ?? return .None
-    let dir = std.path.parent_in(std.path.host_flavor(), cli) ?? return .None
-    loop {
-        let info = std.sys.Fs.stat(dir) ?? return .None
-        if info.dev == project.dev && info.inode == project.inode && info.inode_hi == project.inode_hi { return .None }
-        if std.path.is_root_in(std.path.host_flavor(), dir) { break }
-        dir = std.path.parent_in(std.path.host_flavor(), dir) ?? return .None
-    }
+    if !outside_project(root, cli) { return .None }
     let env = Vec.new<str>()
     for key in ["HOME", "PATH", "USERPROFILE", "SystemRoot", "LOCALAPPDATA", "APPDATA"] {
         if std.sys.Env.var_non_empty(key) is .Some(text) { env.push("$key=$text") }
     }
     .Some(OpenShell { cli, gateway, env })
+}
+
+priv fn outside_project(root: str, cli: str) -> bool needs { std.sys.Fs } {
+    let project = std.sys.Fs.stat(root) ?? return false
+    let dir = std.path.parent_in(std.path.host_flavor(), cli) ?? return false
+    loop {
+        let info = std.sys.Fs.stat(dir) ?? return false
+        if info.dev == project.dev && info.inode == project.inode && info.inode_hi == project.inode_hi { return false }
+        if std.path.is_root_in(std.path.host_flavor(), dir) { break }
+        dir = std.path.parent_in(std.path.host_flavor(), dir) ?? return false
+    }
+    true
 }
 
 priv fn shell_command(os: OpenShell, args: Vec<str>, ms: u64) -> std.sys.Command {
@@ -77,10 +82,14 @@ priv fn shell_command(os: OpenShell, args: Vec<str>, ms: u64) -> std.sys.Command
 // operation. Deleting an already-created sandbox still runs after hangup.
 priv fn shell_run(os: OpenShell, args: Vec<str>, limit: u64, ms: u64, input: str = "", cleanup: bool = false) -> Option<str>
     needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
-    if !cleanup && !owner_alive() { return .None }
-    let cmd = shell_command(os, args, ms)
+    bounded_command(shell_command(os, args, ms), limit, ms, input, cleanup)
+}
+
+priv fn bounded_command(cmd: std.sys.Command, limit: u64, ms: u64, input: str = "", cleanup: bool = false, group: bool = false) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    if ms == 0 || (!cleanup && !owner_alive()) { return .None }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
-        own_group: false, reset_sigpipe: true }) ?? return .None
+        own_group: group, reset_sigpipe: true }) ?? return .None
     defer child.abort()
     let timer = std.time.Timer.start()
     if !input.is_empty() {
@@ -126,7 +135,7 @@ priv fn same_policy(actual: std.json.Value, expected: std.json.Value) -> bool {
     actual == expected
 }
 
-priv fn effective_policy(raw: str, expected: std.json.Value) -> bool {
+priv fn effective_policy(raw: str, expected: std.json.Value, offline: bool = false) -> bool {
     let reply = json(raw)
     if !unique_keys(reply) || value(reply, "scope") != "sandbox" || value(reply, "policy_source") != "sandbox" ||
         value(reply, "status") != "effective" { return false }
@@ -144,12 +153,18 @@ priv fn effective_policy(raw: str, expected: std.json.Value) -> bool {
                 if dir != "/sandbox" && dir != "/dev/null" && dir != "/tmp" { return false }
             } else {
                 match dir {
-                    "/usr" | "/etc" | "/proc" | "/dev/urandom" | "/lib" | "/var/log" => {},
+                    "/usr" | "/etc" | "/dev/urandom" | "/lib" | "/var/log" => {},
+                    "/proc" => { if offline { return false } },
+                    "/clip.z" | "/sys/fs/cgroup/cpu.max" | "/sys/fs/cgroup/memory.max" |
+                    "/sys/fs/cgroup/memory.swap.max" | "/sys/fs/cgroup/memory.events" |
+                    "/sys/fs/cgroup/memory.stat" | "/sys/fs/cgroup/pids.max" |
+                    "/sys/fs/cgroup/pids.events" => { if !offline { return false } },
                     _ => return false,
                 }
             }
         }
     }
+    if offline { return (try policy.get("network_policies")).is_err() || same_policy(prop(policy, "network_policies"), json("{}")) }
     same_policy(prop(policy, "network_policies"), expected)
 }
 

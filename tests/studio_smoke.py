@@ -171,6 +171,18 @@ def check_access(root, config):
         denied = call(client, "tools/call", name="get_transcript", arguments={"revision": state["revision"]})
         assert denied["structuredContent"]["code"] == "transcript_access_required"
 
+    # Even a direct client can only propose guest code. This must reach
+    # review without Node, Docker or OpenShell installed on the host.
+    with editor(root, config, "--direct") as (client, session, _):
+        before = read(client)
+        proposal = tool(client, "propose_composition", revision=before["revision"],
+                        scenes=[dict(name="Intro", frames=3)], audio=False,
+                        script="def frame(t): return source.copy()")
+        assert json.loads(proposal)["status"] == "pending_review"
+        after = read(client)
+        assert after["pendingReview"] and after["revision"] == before["revision"]
+        assert after["clips"] == before["clips"] and not (session/"sandbox").exists()
+
     with editor(root, config) as (client, _, _):
         assert not read(client)["direct"]
         blocked(client)

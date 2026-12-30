@@ -17,7 +17,6 @@ priv fn domain(name: str) -> str {
 }
 
 priv fn speech_tool(name: str) -> bool { name == "get_transcript" || name == "seek_to_speech" }
-priv fn host_tool(name: str) -> bool { creative(name) }
 priv fn web_operation(op: str) -> bool { op == "search" || op == "document" || op == "discover" || op == "download" }
 
 priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
@@ -44,8 +43,7 @@ priv struct Sync {
     last: str = ""
 }
 
-priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync, mut host: Option<std.sys.PipeChild>)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
+priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync) needs { std.sys.Fs, std.sys.Random } {
     let dir = rt.session
     if s.version_rev != s.rev {
         let uid = std.Uuid.v4() ?? return
@@ -66,22 +64,6 @@ priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync, mut host: Option<st
         if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == shared {
             s.speech = move status
         }
-    }
-    // Only start the compatibility host on demand. Ordinary edits, previews
-    // and speech lookups do not need the model or a JavaScript runtime.
-    if !s.signal_id.is_empty() {
-        let sent = false
-        let process: Option<std.sys.PipeChild> = if move host is .Some(child) { .Some(move child) }
-            else { node_host(rt, s.setup.root, "", "studio-services") }
-        if move process is .Some(child) {
-            sent = signal(mut child, s.signal_id)
-            host = .Some(move child)
-        } else { host = .None }
-        if !sent {
-            s.services = false
-            let _ = write("$dir/done-${s.signal_id}", r#"{"error":"Service unavailable."}"#)
-        }
-        s.signal_id = ""
     }
     let status = s.speech.clone()
     put(mut status, "uri", string("clawcut://project/${s.scope}/transcript"))

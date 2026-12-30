@@ -7,7 +7,7 @@ import trie from "tldts/dist/cjs/src/data/trie.js";
 import { createHash } from "node:crypto";
 import { blockedIPv4, publicIPv6 } from "../src/network-ranges.ts";
 import { publicCidrs } from "./public-cidrs.mjs";
-import { agentImage } from "./openshell-config.mjs";
+import { agentImage, mediaImage } from "./openshell-config.mjs";
 import { python } from "./python.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -157,6 +157,13 @@ if (!suffixes.has("co.uk") || !suffixes.has("github.io") || !suffixes.has("!www.
 }
 const table = [...suffixes].join("\n") + "\n";
 writeFileSync(path.join(out, "suffixes.txt"), table);
+writeFileSync(
+  path.join(out, "render.json"),
+  JSON.stringify({
+    image: mediaImage,
+    policy: readFileSync(path.join(root, "desktop/media-sandbox/policy.yaml"), "utf8"),
+  }),
+);
 writeFileSync(
   path.join(out, "web.json"),
   JSON.stringify({

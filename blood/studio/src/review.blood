@@ -16,6 +16,7 @@ pub fn decide(mut s: Editor, approve: bool) {
     }
     if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
     if !approve || revision != s.rev {
+        if command is .Some(call) && call.name == "install_preview" { s.watch = "discard" }
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
         s.activity = s.status.clone()
@@ -23,6 +24,7 @@ pub fn decide(mut s: Editor, approve: bool) {
     }
     if command is .Some(call) {
         let accepted = call.clone()
+        if accepted.name == "install_preview" { s.watch = "stop" }
         s.review = .Idle
         let reply = execute(mut s, accepted)
         if reply.error { s.status = reply.text.clone() }

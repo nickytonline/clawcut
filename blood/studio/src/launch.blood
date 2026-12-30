@@ -158,7 +158,7 @@ priv fn host_env() -> Vec<str> needs { std.sys.Env } {
     move env
 }
 
-priv fn node_host(rt: Runtime, root: str, model: str, script: str) -> Option<std.sys.PipeChild>
+priv fn agent_host(rt: Runtime, root: str, model: str) -> Option<std.sys.PipeChild>
     needs { std.sys.Env, std.sys.Process } {
     let env = host_env()
     env.push("CLAWCUT_SESSION=${rt.session}")
@@ -170,7 +170,7 @@ priv fn node_host(rt: Runtime, root: str, model: str, script: str) -> Option<std
     cmd.env = .Some(move env)
     cmd.stdout = .Null
     cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, "${rt.base}/desktop/$script.mjs")
+    std.sys.arg(mut cmd, "${rt.base}/desktop/studio-agent.mjs")
     .Some(std.sys.spawn_stdin(cmd) ?? return .None)
 }
 
@@ -209,7 +209,7 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
             run(rt, options, state, paths, !request.imports.is_empty(), mut child)
         } else { Session.Failed }
     child.close_stdin()
-    let grace = if std.sys.Fs.exists("${rt.session}/web") ?? false { 19_000_000_000u64 } else { 3_000_000_000u64 }
+    let grace = if std.sys.Fs.exists("${rt.session}/sandbox") ?? false { 24_000_000_000u64 } else { 3_000_000_000u64 }
     let status = child.wait_within(grace) ?? .None
     // Also retire a picker or ffplay left behind by a worker that already exited.
     child.abort()

@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -211,6 +211,110 @@ test(
     assert.match(revoked.result.error, /changed network permissions/);
     assert.equal(revoked.calls, "create verify probe get delete ");
     assert.equal((await run("ok")).calls, "");
+  },
+);
+
+test(
+  "native offline jobs verify limits, cancel, stage for review and install only on approval",
+  { skip: process.platform === "win32" || /\s/.test(process.execPath), timeout: 45000 },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood render ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const session = path.join(dir, "session");
+    const project = path.join(dir, "project");
+    const library = path.join(dir, "library");
+    await Promise.all([session, project, library].map((p) => fs.mkdir(p, { mode: 0o700 })));
+    const cli = path.join(dir, "openshell.mjs");
+    const fixture = await fs.readFile(new URL("./studio-render-fixture.mjs", import.meta.url));
+    for (const file of [cli, path.join(dir, "docker-tools.mjs")]) {
+      await fs.writeFile(file, `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    }
+    // OrbStack routes by the invoked name. Resolving this link before
+    // spawning the CLI would invoke docker-tools without selecting Docker.
+    await fs.symlink("docker-tools.mjs", path.join(dir, "docker"));
+    for (const tool of ["ffprobe", "ffmpeg"]) {
+      const source = app
+        ? path.join(app, "Contents/Resources/bin", tool)
+        : spawnSync("which", [tool], { encoding: "utf8" }).stdout.trim();
+      await fs.symlink(source, path.join(dir, tool));
+    }
+    const child = spawn(executable, ["--media-worker"], {
+      cwd: dir,
+      env: { HOME: dir, PATH: dir, CLAWCUT_OPENSHELL: cli },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    t.after(() => child.kill());
+    child.stdin.write(JSON.stringify({ session, open: { project, library, create: true } }) + "\n");
+    const [ready] = await once(child.stdout, "data");
+    const doc = JSON.parse(await fs.readFile(JSON.parse(ready).manifest));
+    const calls = path.join(dir, "calls");
+    const scene = {
+      op: "scene",
+      revision: randomUUID(),
+      project: doc,
+      limits: { memoryMiB: 2048, fileMiB: 64 },
+      input: {
+        scenes: [{ name: "Intro", frames: 2 }],
+        audio: false,
+        script: "def frame(t): return source",
+      },
+    };
+    async function run(scenario, task = scene) {
+      await fs.writeFile(calls, "");
+      await fs.writeFile(path.join(dir, "scenario"), scenario);
+      const id = randomUUID();
+      await fs.writeFile(path.join(session, "tmp-job"), JSON.stringify(task));
+      await fs.rename(path.join(session, "tmp-job"), path.join(session, `work-${id}`));
+      const deadline = Date.now() + 10000;
+      let cancelled = false;
+      while (Date.now() < deadline) {
+        const log = await fs.readFile(calls, "utf8");
+        if (scenario === "cancel" && log.includes("render ") && !cancelled) {
+          await fs.writeFile(path.join(session, `stop-${id}`), "");
+          cancelled = true;
+        }
+        if ((await fs.readdir(session)).includes(`done-${id}`)) {
+          const reply = JSON.parse(await fs.readFile(path.join(session, `done-${id}`)));
+          assert.ok(!(await fs.readdir(session)).includes("sandbox"));
+          if (task.op !== "rendered")
+            assert.match(await fs.readFile(calls, "utf8"), /delete clean $/);
+          return reply;
+        }
+        await delay(25);
+      }
+      assert.fail(`${scenario}: ${await fs.readFile(calls, "utf8")}`);
+    }
+    assert.ok((await run("unverified")).error);
+    assert.equal(
+      await fs.readFile(calls, "utf8"),
+      "create verify identify restrict probe delete clean ",
+    );
+    for (const failure of ["short", "excess"]) assert.ok((await run(failure)).error);
+    assert.equal((await run("limit")).renderLimit, "memory");
+    assert.equal((await run("cancel")).status, "cancelled");
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
+    const { files, preview } = await run("ok");
+    assert.equal(files[0].name, "Intro.mp4");
+    assert.ok((await fs.stat(path.join(session, "draft", preview + ".mp4"))).size > 0);
+    assert.ok(!(await fs.readdir(project)).includes("media"));
+    const { assets } = await run("apply", { op: "rendered", files });
+    assert.equal(assets[0].frames, 2);
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
+    const effect = await run("effect", {
+      ...scene,
+      op: "effect",
+      project: {
+        ...doc,
+        assets,
+        clips: [{ id: "c", asset: assets[0].id, frames: 2, fade: false }],
+      },
+      input: { clipId: "c", description: "Flip", script: "def edit(source, i): return source" },
+    });
+    assert.match(await fs.readFile(calls, "utf8"), /probe copy render events delete clean/);
+    assert.equal(effect.files[0].name, "Clip edit.mp4");
+    assert.equal((await fs.readdir(path.join(project, "media"))).length, 1);
+    child.stdin.end();
+    assert.equal((await once(child, "exit"))[0], 0);
   },
 );
 
