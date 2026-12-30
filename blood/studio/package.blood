@@ -3,7 +3,7 @@ Package {
     src: "src"
     entry: "studio.main"
     ffi: Ffi {
-        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity"]
+        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity", "clawcut_system_dark"]
         macos: Link { c_sources: ["identity.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
     }
     deps: [

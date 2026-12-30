@@ -38,14 +38,14 @@ priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64, size: f32) {
         v.stack("thumb", ui.Box { w: fixed(size), h: fixed(thumb_height), style: paint(mut v, s, 0x101114, 6.0, border) }) { mut v =>
             if kind == "card" {
                 v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    label(mut v, s, card_text, 10.0, 2, WHITE)
+                    media_label(mut v, card_text, 2)
                 }
             } else if !pic.is_none() {
                 v.image_styled("image", ui.Size { w: size, h: thumb_height }, pic, paint(mut v, s, 0x101114, 6.0))
             }
             v.col("time", ui.Box { h: .Fill, pad: ui.Insets.all(4.0), align: .End, justify: .End }) { mut v =>
                 v.row("duration", ui.Box { w: .Hug, style: paint(mut v, s, 0x08090c, 3.0), pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-                    label(mut v, s, stamp(frames), 10.0, 1, WHITE)
+                    media_label(mut v, stamp(frames), 1)
                 }
             }
             hit(mut v, "Select $title", .Pick { index: i })

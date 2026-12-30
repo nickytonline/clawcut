@@ -339,9 +339,12 @@ pub fn act(mut s: Editor, move msg: Action) {
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
     if s.popup is .Settings { page } {
-        if msg is .Dismiss { close_setup(mut s) }
-        if move msg is .Setup { event } { setup_action(mut s, page, move event) }
-        return
+        // Global settings reuses the device preferences from Project settings.
+        if page != .Global || !(msg is .ToggleAutosave | .Appearance { .. }) {
+            if msg is .Dismiss { close_setup(mut s) }
+            if move msg is .Setup { event } { setup_action(mut s, page, move event) }
+            return
+        }
     }
     if s.popup is .Leave { target } {
         if msg is .Dismiss { s.popup = .Closed }

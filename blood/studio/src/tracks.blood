@@ -73,7 +73,7 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
                     }
                 } else if c.card.is_some() {
                     gap(mut v, "g", 7.0)
-                    label(mut v, s, title, 10.0, 1, WHITE)
+                    media_label(mut v, title, 1)
                 }
             }
         }

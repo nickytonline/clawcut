@@ -6,6 +6,12 @@ priv fn access_name(mode: Access) -> str {
 
 priv fn setup_focus(previous: Popup, current: Popup, mut cmds: ui.Cmds<Action>) {
     let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+    if current is .Settings { page: .Global } && previous is .Closed {
+        cmds.focus(paper.child("heading").child("close").child("hit"))
+    }
+    if previous is .Settings { page: .Global } && current is .Closed {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("settings").child("hit"))
+    }
     if previous is .Settings { page: .Mcp { back: .Some(_), .. } } &&
         current is .Settings { page: .Agent { .. } } {
         cmds.focus(paper.child("connect"))
@@ -149,10 +155,49 @@ priv fn access_page(mut v: ui.View<Action>, s: Editor) {
             }
         }
         label(mut v, s, "Device default for all projects", 13.0, 2)
-        v.row("device", ui.Box { gap: 8.0 }) { mut v =>
-            for allow in [false, true] {
-                option_button(mut v, s, if allow { "Allow" } else { "Block" }, .Change { change: .DeviceSpeech { allow } }, allow == s.transcript_access.device)
+        device_speech(mut v, s)
+    }
+}
+
+priv fn device_speech(mut v: ui.View<Action>, s: Editor) {
+    v.row("device", ui.Box { gap: 8.0 }) { mut v =>
+        for allow in [false, true] {
+            option_button(mut v, s, if allow { "Allow" } else { "Block" }, .Change { change: .DeviceSpeech { allow } }, allow == s.transcript_access.device)
+        }
+    }
+}
+
+priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
+    v.scroll("global", ui.Box { h: .Fill, gap: 11.0 }) { mut v =>
+        label(mut v, s, "These settings apply to every project on this device.", 13.0, 1, DIM)
+        label(mut v, s, "Appearance", 15.0, 2)
+        v.row("appearance", ui.Box { gap: 8.0 }) { mut v =>
+            for theme in ["light", "dark", "system"] {
+                let title = match theme { "light" => "Light", "dark" => "Dark", _ => "Use system" }
+                let active = theme == s.theme
+                button(mut v, s, theme, title, if active { "Check" } else { "" }, .Appearance { theme: theme.clone() },
+                    (width-60.0)/3.0, 35.0, title, if active { SELECTED } else { WHITE }, if active { OUTLINE } else { LINE })
             }
+        }
+        line(mut v, s, "save-rule")
+        v.row("save", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            let caption = if s.autosave is .Off { "Autosave: Off" } else { "Autosave: On" }
+            button(mut v, s, "autosave", caption, "Save", .ToggleAutosave, 160.0, 35.0, caption, CONTROL, LINE)
+            label(mut v, s, "Save two seconds after the last edit.", 13.0, 1, DIM)
+        }
+        label(mut v, s, "Default export resolution", 15.0, 2)
+        v.row("resolution", ui.Box { gap: 8.0 }) { mut v =>
+            for value in ["1080p", "1440p", "4K"] {
+                option_button(mut v, s, value, .Resolution { value: value.clone() }, value == s.resolution)
+            }
+        }
+        line(mut v, s, "speech-rule")
+        label(mut v, s, "Transcript access", 15.0, 2)
+        label(mut v, s, "Local MCP clients can read speech and timings, including unused takes. A project can override this default.", 13.0, 1, DIM)
+        device_speech(mut v, s)
+        if s.setup.effect is .SaveFailed { .. } {
+            label(mut v, s, "Could not save the transcript preference.")
+            option_button(mut v, s, "Retry", .Retry)
         }
     }
 }
@@ -184,14 +229,16 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let height = std.num.min(if page is .Agent { .. } { 330.0 } else { 580.0 }, v.height()-24.0)
+    let preferred: f32 = match page { .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
+    let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
         v.col("paper", ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(22.0), gap: 13.0,
             style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
             v.row("heading", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
-                if page is .Agent { .. } { label(mut v, s, "Agent Settings", 18.0, 2) }
+                if page == .Global { label(mut v, s, "Global settings", 18.0, 2) }
+                else if page is .Agent { .. } { label(mut v, s, "Agent Settings", 18.0, 2) }
                 else {
                     label(mut v, s, "Local MCP", 18.0, 2)
                     label(mut v, s, if s.connected { "Server available" } else { "Server off" }, 13.0, 1, DIM)
@@ -202,6 +249,7 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
                 }
                 button(mut v, s, "close", "Close settings", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE)
             }
+            if page == .Global { global_settings(mut v, s, width); return }
             if page is .Agent { tab } { agent_settings(mut v, s, tab); return }
             let .Mcp { tab, .. } = page else { return }
             v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>

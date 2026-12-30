@@ -50,6 +50,7 @@ pub enum McpTab { Connect, Tools, Access }
 
 @derive(Copy, Eq)
 pub enum SetupPage {
+    Global
     Agent { tab: AgentTab }
     Mcp { tab: McpTab, back: Option<AgentTab> }
 }
@@ -83,6 +84,8 @@ pub struct Setup {
 }
 
 pub enum SetupAction {
+    Global
+    Resolution { value: str }
     Agent
     Toolbar
     Connect
@@ -102,6 +105,7 @@ pub enum SetupAction {
 priv fn open_setup(mut s: Editor, move event: SetupAction) {
     if !(s.popup is .Closed) || s.storage != .Idle { return }
     let page: SetupPage = match event {
+        .Global => .Global,
         .Agent => .Agent { tab: .Models },
         .Toolbar => .Mcp { tab: if direct(s) { .Access } else { .Connect }, back: .None },
         .Connect => .Mcp { tab: .Connect, back: .None },
@@ -122,9 +126,21 @@ priv fn close_setup(mut s: Editor) {
 }
 
 // The editor owns navigation and authorization. No setup event is a wire
-// command. Only the Access page can enqueue a permission write.
+// command. Global settings can change only the device transcript default.
 priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
+    if page == .Global {
+        if event is .Resolution { value } {
+            if value == "1080p" || value == "1440p" || value == "4K" { s.resolution = value.clone() }
+        }
+        if event is .Change { change: .DeviceSpeech { allow } } {
+            s.setup.effect = .Saving { change: .DeviceSpeech { allow } }
+        }
+        if event is .Retry && s.setup.effect is .SaveFailed { change: .DeviceSpeech { allow } } {
+            s.setup.effect = .Saving { change: .DeviceSpeech { allow } }
+        }
+        return
+    }
     if page is .Agent { tab } {
         if event is .Connect { s.popup = .Settings { page: .Mcp { tab: .Connect, back: .Some(tab) } } }
         if event is .AgentTab { tab: next } { s.popup = .Settings { page: .Agent { tab: next } } }

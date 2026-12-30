@@ -174,3 +174,47 @@ test "MCP setup keeps the built-in Agent under review and disabled MCP cannot gr
     assert submit_tool(mut s, "propose_edits", args).text.contains("applied")
     assert s.rev == 2 && s.project.cut.clips[0].frames == 45
 }
+
+test "the toolbar gear opens device preferences without selection or MCP and the Agent gear stays separate" {
+    let .Some(s) = example() else { assert false; return }
+    s.selection.clear()
+    s.connected = false
+    s.input = "Keep my note"
+    let initial = s.rev
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let root = ui.Id.root().child("workspace")
+    let editor = root.child("editor")
+    let paper = root.child("setup").child("paper")
+    let settings = paper.child("global")
+    setup_click(mut scene, mut s, editor.child("toolbar").child("settings"))
+    assert s.popup is .Settings { page: .Global }
+    act(mut s, .Edit { op: "split" })
+    act(mut s, .Setup { event: .Change { change: .Control { mode: .Always } } })
+    assert s.setup.effect == .Idle && s.rev == initial
+    setup_click(mut scene, mut s, settings.child("appearance").child("dark"))
+    assert s.theme == "dark"
+    setup_click(mut scene, mut s, settings.child("appearance").child("system"))
+    assert s.theme == "system"
+    setup_click(mut scene, mut s, settings.child("save").child("autosave"))
+    assert s.autosave is .Off
+    setup_click(mut scene, mut s, settings.child("resolution").child("1080p"))
+    assert s.resolution == "1080p"
+    act(mut s, .Setup { event: .Resolution { value: "8K" } })
+    assert s.resolution == "1080p"
+    provide { std.sys.MemFs } {
+        setup_click(mut scene, mut s, settings.child("device").child("Allow"))
+        assert !s.transcript_access.device && s.setup.effect is .Saving { .. }
+        act(mut s, .Dismiss)
+        assert s.popup is .Settings { page: .Global }
+        save_access(mut s, ".")
+        assert s.transcript_access.device && s.setup.effect == .Idle
+    }
+    setup_click(mut scene, mut s, paper.child("heading").child("close"))
+    assert s.popup is .Closed && s.rev == initial && s.input == "Keep my note"
+    setup_click(mut scene, mut s, editor.child("workspace").child("agent").child("head").child("settings"))
+    assert s.popup is .Settings { page: .Agent { tab: .Models } }
+    act(mut s, .Appearance { theme: "light" })
+    act(mut s, .Setup { event: .Resolution { value: "4K" } })
+    assert s.theme == "system" && s.resolution == "1080p"
+}

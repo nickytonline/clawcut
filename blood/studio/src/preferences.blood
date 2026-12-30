@@ -29,12 +29,8 @@ priv fn schedule_save(mut s: Editor, now: u64) {
 
 priv struct Preferences { theme: str, autosave: bool, resolution: str }
 
-priv fn system_dark() -> bool needs { std.sys.Process } {
-    if std.os.target() != .MacOs { return false }
-    let cmd = std.sys.command("/usr/bin/defaults")
-    for arg in ["read", "-g", "AppleInterfaceStyle"] { std.sys.arg(mut cmd, arg) }
-    std.sys.timeout(mut cmd, 2_000_000_000)
-    (std.sys.Process.run(cmd) ?? return false).stdout.trim() == "Dark"
+priv fn dark_appearance(s: Editor) -> bool {
+    s.theme == "dark" || s.theme == "system" && s.os_dark
 }
 
 priv fn preferences(mut s: Editor, home: str) -> Preferences needs { std.sys.Fs } {
@@ -123,4 +119,20 @@ test "disabling autosave drops a deadline and persists independently of MCP" {
         let _ = preferences(mut other, ".")
         assert other.theme == "light" && other.resolution == "4K"
     }
+}
+
+test "system appearance follows live changes and explicit themes override the desktop" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Appearance { theme: "system" })
+    s.os_dark = false
+    assert !dark_appearance(s)
+    s.os_dark = true
+    assert dark_appearance(s)
+    s.os_dark = false
+    assert !dark_appearance(s)
+    act(mut s, .Appearance { theme: "dark" })
+    assert dark_appearance(s)
+    act(mut s, .Appearance { theme: "light" })
+    s.os_dark = true
+    assert !dark_appearance(s)
 }

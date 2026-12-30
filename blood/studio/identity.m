@@ -13,3 +13,13 @@ void clawcut_window_identity(const uint8_t *bytes, size_t length) {
         NSApp.applicationIconImage = icon;
     }
 }
+
+// The editor can override its own window appearance. Read the application
+// appearance so switching back to Use system follows the desktop again.
+int32_t clawcut_system_dark(void) {
+    @autoreleasepool {
+        NSAppearanceName match = [NSApp.effectiveAppearance
+            bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [match isEqualToString:NSAppearanceNameDarkAqua];
+    }
+}
