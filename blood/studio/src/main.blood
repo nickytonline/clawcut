@@ -75,6 +75,7 @@ pub enum Action {
     Transfer { promote: bool, index: u64 }
     Pick { index: u64 }
     Zoom { delta: i64 }
+    Workspace { event: WorkspaceAction }
     Sidebar { left: bool }
     Full
     Snap
@@ -137,6 +138,8 @@ pub struct Editor {
     filter: str = ""
     picked: Option<u64> = .None
     zoom_quarters: i64 = 4
+    workspace: Workspace = Workspace {}
+    // Logical visibility (Media, Agent), independent of their dock positions.
     left: bool = true
     right: bool = true
     full: bool = false
@@ -386,6 +389,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
         .Pick { index } => { s.picked = .Some(index); s.selection.clear() }
         .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
+        .Workspace { event } => workspace_action(mut s, event)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap

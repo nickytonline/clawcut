@@ -1,0 +1,368 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Dock { Right, Left, Above }
+
+// Match the reference editor: only the Agent dock is a device preference.
+// No home (e.g. a standalone scene) means no filesystem access.
+priv fn read_dock(home: str) -> Dock needs { std.sys.Fs } {
+    if home.is_empty() { return .Right }
+    let saved = std.sys.Fs.read_text(std.path.join(home, "agent-layout")) ?? return .Right
+    match saved { "left" => .Left, "above" => .Above, _ => .Right }
+}
+
+priv fn remember_dock(home: str, dock: Dock, mut previous: Dock) needs { std.sys.Fs } {
+    if dock == previous || home.is_empty() { return }
+    // An unavailable preference folder must not cause retries every frame.
+    previous = dock
+    let value = match dock { .Left => "left", .Above => "above", .Right => "right" }
+    let _ = write(std.path.join(home, "agent-layout"), value)
+}
+
+@derive(Copy, Eq)
+pub enum Split { Media, Agent, Timeline }
+
+@derive(Copy)
+pub enum Resize { Idle, Dragging { split: Split, origin: f32 } }
+
+pub struct Workspace {
+    dock: Dock = .Right
+    media: f32 = 272.0
+    agent: f32 = 360.0
+    timeline: f32 = 298.0
+    resize: Resize = .Idle
+}
+
+@derive(Copy)
+pub struct Extent { size: f32, min: f32, max: f32 }
+
+pub enum WorkspaceAction {
+    Dock { position: Dock }
+    Adjust { split: Split, size: f32 }
+    Drag { split: Split, kind: ui.DragKind, range: Extent, delta: f32 }
+}
+
+priv fn set_size(mut w: Workspace, split: Split, size: f32) {
+    match split {
+        .Media => w.media = size
+        .Agent => w.agent = size
+        .Timeline => w.timeline = size
+    }
+}
+
+priv fn workspace_action(mut s: Editor, event: WorkspaceAction) {
+    if s.full || !(s.popup is .Closed) { return }
+    match event {
+        .Dock { position } => {
+            s.workspace.resize = .Idle
+            s.workspace.dock = position
+        }
+        .Adjust { split, size } => {
+            if s.workspace.resize is .Idle { set_size(mut s.workspace, split, size) }
+        }
+        .Drag { split, kind, range, delta } => {
+            if kind == .Start {
+                s.workspace.resize = .Dragging { split, origin: range.size }
+                return
+            }
+            let .Dragging { split: owner, origin } = s.workspace.resize else { return }
+            if owner != split { return }
+            if kind == .End || kind == .Cancel { s.workspace.resize = .Idle }
+            if kind == .Cancel { return }
+            let next = std.num.clamp(origin+delta, range.min, range.max)
+            if next != range.size { set_size(mut s.workspace, split, next) }
+        }
+    }
+}
+
+priv const GRIP: f32 = 8.0
+
+@derive(Copy)
+priv struct Geometry {
+    media: Extent
+    agent: Extent
+    timeline: Extent
+    viewer_width: f32
+    viewer_height: f32
+    track_x: f32
+    track_width: f32
+}
+
+priv fn extent(visible: bool, preferred: f32, low: f32, high: f32) -> Extent {
+    let max = std.num.max(low, high)
+    Extent { size: if visible { std.num.clamp(preferred, low, max) } else { 0.0 }, min: low, max }
+}
+
+// Keep preferred dimensions when a smaller window temporarily limits a panel.
+// Rendering and drops share these bounds, including the full-height left dock.
+priv fn geometry(s: Editor, w: f32, h: f32) -> Geometry {
+    let width = std.num.max(900.0, w)
+    let height = std.num.max(642.0, h)
+    let show_agent = s.right && !s.full
+    let media_max = width-368.0-if show_agent { 310.0 } else { 0.0 }
+    let media = extent(s.left && !s.full, s.workspace.media, 222.0, std.num.min(370.0, media_max))
+    let agent_max = width-std.num.max(600.0, media.size+368.0)
+    let agent = extent(show_agent, s.workspace.agent, 310.0, std.num.min(560.0, agent_max))
+    let height_limit = std.num.min(height*0.48, height-64.0-GRIP-330.0)
+    let timeline = extent(!s.full, s.workspace.timeline, 240.0, std.num.min(470.0, height_limit))
+    Geometry { media, agent, timeline,
+        viewer_width: width-media.size-agent.size,
+        viewer_height: height-64.0-timeline.size-if s.full { 0.0 } else { GRIP },
+        track_x: if s.workspace.dock == .Left { agent.size } else { 0.0 },
+        track_width: if s.workspace.dock == .Above { width } else { width-agent.size } }
+}
+
+priv fn resize_to(split: Split, range: Extent, size: f32) -> Action {
+    .Workspace { event: .Adjust { split, size: std.num.clamp(size, range.min, range.max) } }
+}
+
+priv fn grip(mut v: ui.View<Action>, s: Editor, split: Split, range: Extent) {
+    let horizontal = split == .Timeline
+    let left = if split == .Agent { s.workspace.dock == .Left } else { split == .Media && s.workspace.dock != .Left }
+    let direction: f32 = if left { 1.0 } else { -1.0 }
+    let title = match split { .Media => "Media panel width", .Agent => "Agent panel width", .Timeline => "Timeline height" }
+    let w: ui.Sizing = if horizontal { .Fill } else { fixed(GRIP) }
+    let h: ui.Sizing = if horizontal { fixed(GRIP) } else { .Fill }
+    v.stack(title, ui.Box { w, h, style: paint(mut v, s, TOOLBAR) }) { mut v =>
+        v.row("center", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            v.rect("handle", ui.Box { w: fixed(if horizontal { 40.0 } else { 3.0 }),
+                h: fixed(if horizontal { 3.0 } else { 40.0 }), style: paint(mut v, s, OUTLINE, 1.5) })
+        }
+        let style = v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT), font: face(1.0, 0),
+            hover_bg: ink(s, LINE), pressed_bg: ink(s, DIM), clip_children: true })
+        v.button_box("hit", title, .Fill, .Fill, style, resize_to(split, range, range.size))
+        v.describe_range(range.size, range.min, range.max, true, true)
+        v.on_key(.Left, ui.Mods {}, resize_to(split, range, range.size-12.0*direction))
+        v.on_key(.Up, ui.Mods {}, resize_to(split, range, range.size-12.0*direction))
+        v.on_key(.Right, ui.Mods {}, resize_to(split, range, range.size+12.0*direction))
+        v.on_key(.Down, ui.Mods {}, resize_to(split, range, range.size+12.0*direction))
+        v.on_key(.Home, ui.Mods {}, resize_to(split, range, range.min))
+        v.on_key(.End, ui.Mods {}, resize_to(split, range, range.max))
+        let defaults = Workspace {}
+        let initial = match split { .Media => defaults.media, .Agent => defaults.agent, .Timeline => defaults.timeline }
+        v.on_key(.Enter, ui.Mods {}, resize_to(split, range, initial))
+        v.on_key(.Space, ui.Mods {}, resize_to(split, range, initial))
+        v.on_drag { e =>
+            let delta = direction * if horizontal { e.dy } else { e.dx }
+            .Some(.Workspace { event: .Drag { split, kind: e.kind, range, delta } })
+        }
+    }
+}
+
+// Give focused workspace buttons priority over the editor's Enter and Space
+// shortcuts. Attach bindings to the actual platform button inside the icon.
+priv fn workspace_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: str, move action: Action) {
+    v.stack(key, ui.Box { w: fixed(31.0), h: fixed(31.0) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, s, glyph)
+        }
+        hit(mut v, title, action.clone())
+        v.on_key(.Enter, ui.Mods {}, action.clone())
+        v.on_key(.Space, ui.Mods {}, action.clone())
+    }
+}
+
+priv fn dock_button(mut v: ui.View<Action>, s: Editor) {
+    let next: Dock = match s.workspace.dock { .Right => .Left, .Left => .Above, .Above => .Right }
+    let title = match next { .Right => "Dock Agent on right", .Left => "Dock Agent on left", .Above => "Dock Agent above timeline" }
+    workspace_button(mut v, s, "dock", title, "PanelsTopLeft", .Workspace { event: .Dock { position: next } })
+}
+
+priv fn restore_button(mut v: ui.View<Action>, s: Editor, left: bool) {
+    let media = left != (s.workspace.dock == .Left)
+    if s.full || (media && s.left) || (!media && s.right) { return }
+    workspace_button(mut v, s, if media { "open" } else { "right" }, if media { "Show media" } else { "Show agent" },
+        if left { "PanelLeftOpen" } else { "PanelRightOpen" }, .Sidebar { left: media })
+}
+
+priv fn workspace(mut v: ui.View<Action>, s: Editor) {
+    let g = geometry(s, v.width(), v.height())
+    let dock = s.workspace.dock
+    v.row("workspace", ui.Box { h: .Fill }) { mut v =>
+        if dock == .Left && g.agent.size > 0.0 {
+            agent(mut v, s, g.agent.size-GRIP)
+            grip(mut v, s, .Agent, g.agent)
+        }
+        v.col("desk", ui.Box { w: fixed(g.track_width), h: .Fill }) { mut v =>
+            v.row("deck", ui.Box { h: .Fill }) { mut v =>
+                if dock != .Left && g.media.size > 0.0 {
+                    library(mut v, s, g.media.size-GRIP)
+                    grip(mut v, s, .Media, g.media)
+                }
+                viewer(mut v, s, g.viewer_width, g.viewer_height)
+                if dock == .Left && g.media.size > 0.0 {
+                    grip(mut v, s, .Media, g.media)
+                    library(mut v, s, g.media.size-GRIP)
+                }
+                if dock == .Above && g.agent.size > 0.0 {
+                    grip(mut v, s, .Agent, g.agent)
+                    agent(mut v, s, g.agent.size-GRIP)
+                }
+            }
+            if !s.full {
+                grip(mut v, s, .Timeline, g.timeline)
+                timeline(mut v, s, g.track_width, g.timeline.size)
+            }
+        }
+        if dock == .Right && g.agent.size > 0.0 {
+            grip(mut v, s, .Agent, g.agent)
+            agent(mut v, s, g.agent.size-GRIP)
+        }
+    }
+}
+
+test "workspace divider moves the library controls with the pointer" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 271.0, y: 300.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 371.0, y: 300.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Up { x: 371.0, y: 300.0 }, screen, handle)
+    assert s.workspace.media == 370.0 && s.workspace.resize is .Idle
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 343.0, 87.0)
+    assert !s.left
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 31.0, 87.0)
+    assert s.left && s.workspace.media == 370.0
+}
+
+test "workspace divider arrows, Home and End own focus without seeking or stopping playback" {
+    let .Some(s) = example() else { assert false; return }
+    s.playback = .Playing
+    s.frame = 37
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 268.0, 250.0)
+    scene.input_with(mut s, .Key { key: .Right }, screen, handle)
+    assert s.workspace.media == 284.0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Home }, screen, handle)
+    assert s.workspace.media == 222.0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1044.0, 500.0)
+    scene.input_with(mut s, .Key { key: .Left }, screen, handle)
+    assert s.workspace.agent == 372.0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 500.0, 598.0)
+    scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+    assert s.workspace.timeline == 310.0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .End }, screen, handle)
+    assert s.workspace.timeline == 432.0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.workspace.timeline == 298.0
+    assert s.frame == 37 && s.playback == .Playing && s.rev == 1 && s.past.is_empty()
+}
+
+test "workspace divider cancellation ends capture and ignores late movement" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 500.0, y: 598.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 505.0, y: 510.0 }, screen, handle)
+    assert s.workspace.timeline == 386.0 && s.workspace.resize is .Dragging { split: .Timeline, .. }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Cancel, screen, handle)
+    scene.input_with(mut s, .Move { x: 500.0, y: 415.0 }, screen, handle)
+    assert s.workspace.timeline == 386.0 && s.workspace.resize is .Idle
+    let g = geometry(s, 1400.0, 900.0)
+    act(mut s, .Workspace { event: .Drag { split: .Timeline, kind: .End, range: g.timeline, delta: -120.0 } })
+    assert s.workspace.timeline == 386.0
+}
+
+test "workspace docking mirrors controls and keeps drops, drafts and timeline aligned" {
+    let .Some(s) = example() else { assert false; return }
+    s.question = "Keep this draft"
+    s.input = "Note"
+    s.workspace.timeline = 400.0
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let row = ui.Id.root().child("workspace").child("editor").child("workspace")
+    let desk = row.child("desk")
+    let deck = desk.child("deck")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(button) = scene.rect_of(row.child("agent").child("head").child("dock")) else { assert false; return }
+    click(mut scene, mut s, button.x+10.0, button.y+10.0)
+    assert s.workspace.dock == .Left
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(library) = scene.rect_of(deck.child("library")) else { assert false; return }
+    let .Some(track) = scene.rect_of(desk.child("timeline")) else { assert false; return }
+    assert library.x+library.w == 1400.0 && track.x == 360.0 && track.y == 500.0
+    click(mut scene, mut s, 356.0, 360.0)
+    scene.input_with(mut s, .Key { key: .Right }, screen, handle)
+    assert s.workspace.agent == 372.0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 1180.0, y: 201.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 340.0, y: 605.0 }, screen, handle)
+    assert s.rev == 1
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 1180.0, y: 201.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 720.0, y: 605.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: 720.0, y: 605.0 }, screen, handle)
+    assert s.rev == 2 && duration(s) == 240
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Focus { id: row.child("agent").child("head").child("dock").child("hit") }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.workspace.dock == .Above
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(agent) = scene.rect_of(deck.child("agent")) else { assert false; return }
+    let .Some(full) = scene.rect_of(desk.child("timeline")) else { assert false; return }
+    assert agent.y+agent.h <= full.y && full.w == 1400.0
+    assert s.question == "Keep this draft" && s.input == "Note" && s.rev == 2
+    scene.input_with(mut s, .Focus { id: deck.child("agent").child("head").child("dock").child("hit") }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.workspace.dock == .Right && s.playback == .Paused
+}
+
+test "workspace limits preserve small window controls and restore preferred sizes" {
+    let .Some(s) = example() else { assert false; return }
+    s.workspace.media = 370.0
+    s.workspace.agent = 560.0
+    s.workspace.timeline = 470.0
+    s.panel = .Chat
+    for width in [900.0f32, 1000.0, 1140.0, 1400.0] {
+        let scene = ui.Scene.open<Action>(2048, width, 680.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let row = ui.Id.root().child("workspace").child("editor").child("workspace")
+        let desk = row.child("desk")
+        let .Some(preview) = scene.rect_of(desk.child("deck").child("preview")) else { assert false; return }
+        let .Some(agent) = scene.rect_of(row.child("agent")) else { assert false; return }
+        let .Some(settings) = scene.rect_of(row.child("agent").child("head").child("settings")) else { assert false; return }
+        let .Some(fit) = scene.rect_of(desk.child("timeline").child("bar").child("fit")) else { assert false; return }
+        assert preview.w >= 368.0 && preview.h >= 330.0
+        assert settings.x+settings.w <= width && agent.x+agent.w == width
+        assert fit.x+fit.w <= agent.x-GRIP
+    }
+    let g = geometry(s, 1600.0, 1080.0)
+    assert g.media.size == 370.0 && g.agent.size == 560.0 && g.timeline.size == 470.0
+    act(mut s, .Sidebar { left: false })
+    assert geometry(s, 1600.0, 1080.0).track_width == 1600.0
+    act(mut s, .Full)
+    assert geometry(s, 1600.0, 1080.0).viewer_width == 1600.0
+}
+
+test "workspace remembers only valid Agent positions on this device" {
+    provide { std.sys.MemFs } {
+        let previous = read_dock(".")
+        assert previous == .Right
+        for dock in [Dock.Left, Dock.Above, Dock.Right] {
+            remember_dock(".", dock, mut previous)
+            assert read_dock(".") == dock
+        }
+        assert write(std.path.join(".", "agent-layout"), "other")
+        assert read_dock(".") == .Right
+        remember_dock("", .Left, mut previous)
+        assert read_dock("") == .Right
+    }
+}

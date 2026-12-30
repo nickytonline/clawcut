@@ -37,20 +37,18 @@ pub fn place(mut s: Editor, index: u64, frame: i64, lane: str) {
 pub fn drop_asset(s: Editor, index: u64, w: f32, h: f32, e: ui.DragEvent) -> Option<Action> {
     if e.kind == .Start { return .Some(.Pick { index }) }
     if e.kind != .End || s.full || s.tab != .Assets { return .None }
-    let width = w-GUTTER-END_PAD-if s.right { std.num.min(360.0, w*0.27) } else { 0.0 }
-    let y = e.y - (h-212.0)
-    if e.x < GUTTER || e.x >= GUTTER+width || y < 0.0 || y >= 200.0 { return .None }
-    let video: f32 = 82.0
-    let voice: f32 = 82.0
-    let music: f32 = 141.0
-    for c in s.project.cut.clips {
-        if c.track == "clipAudio" { video = 63.0; voice = 107.0; music = 151.0 }
-    }
-    if y >= video && y < voice { return .None }
-    let lane = if y < video { "video" } else if y < music { "voice" } else { "music" }
+    let g = geometry(s, w, h)
+    let width = g.track_width-GUTTER-END_PAD
+    let x = e.x-g.track_x-GUTTER
+    let y = e.y-(h-g.timeline.size+LANE_TOP)
+    let sizes = lane_sizes(s, g.timeline.size)
+    let voice = sizes.video+if sizes.linked { sizes.audio } else { 0.0 }
+    if x < 0.0 || x >= width || y < 0.0 || y >= voice+2.0*sizes.audio { return .None }
+    if y >= sizes.video && y < voice { return .None }
+    let lane = if y < sizes.video { "video" } else if y < voice+sizes.audio { "voice" } else { "music" }
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
     let span = visible_span(plan.duration, s.zoom_quarters)
-    let frame = (s.frame/span)*span + ((e.x-GUTTER)*span.to_f32()/width+0.5).to_i64()
+    let frame = (s.frame/span)*span + (x*span.to_f32()/width+0.5).to_i64()
     frame = snapped(s, plan.starts, frame, span, width)
     .Some(.Drop { index, frame, lane })
 }

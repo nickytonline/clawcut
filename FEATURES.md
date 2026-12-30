@@ -13,6 +13,8 @@
 
 To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or [connect an external MCP client](docs/desktop.md#verify-the-native-client). Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
 
+Drag a divider to resize Media, Agent or the timeline. With the divider focused, use the arrow keys to resize, Home or End for the limits, and Enter or Space to reset. The dock button in the Agent heading cycles between the left side, above the timeline and the right side. The editor remembers the dock on this device.
+
 For a recording with pauses, choose **Review cuts → Find pauses**. Press Escape or **Cancel scan** to stop analysis. In the review, **Play proposal** previews one cut. Choose **Play all from start** to hear the proposals in order, or turn on **Play next** and start at any cut. **Original** always stops after one example. **Stop** or switching **Play next** off during the gap keeps you on the current cut. Only **Apply** changes the timeline.
 
 ## Packaged editor
