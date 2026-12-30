@@ -53,6 +53,7 @@ pub enum Action {
     Question { text: str }
     EditQuestion { change: ui.FieldChange }
     RecallQuestion { step: RecallStep }
+    Prompts { event: PromptEvent }
     Ask
     CancelQuestion
     InspectContext
@@ -345,6 +346,11 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Prompts {
+        if msg is .Dismiss { s.popup = .Closed }
+        if move msg is .Prompts { event } { prompt_event(mut s, move event) }
+        return
+    }
     if s.popup is .Context {
         if msg is .Dismiss { s.popup = .Closed }
         return
@@ -397,6 +403,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if s.chat is .Idle && s.question.apply_change(change) == .Changed { s.dialogue.recall = .Draft }
         }
         .RecallQuestion { step } => recall_question(mut s, step)
+        .Prompts { event } => prompt_event(mut s, move event)
         .InspectContext => {
             if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {
                 s.playback = .Paused

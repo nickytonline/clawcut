@@ -33,3 +33,128 @@ test "composer leaves discussion, other requests and named skills out of local c
     s.question.set("/pacing Review cuts")
     assert draft_route(s) is .Skill { .. }
 }
+
+test "composer offers two starters on an empty chat and keeps Prompts beside context" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let agent = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent")
+    assert scene.rect_of(agent.child("composer").child("box").child("inspect").child("prompts").child("hit")).is_some()
+    for title in ["Summarize this cut", "Suggest tighter trims"] {
+        assert scene.rect_of(chat_details_id().child(title).child("hit")).is_some()
+    }
+}
+
+priv fn prompt_list_id() -> ui.Id {
+    ui.Id.root().child("workspace").child("prompts").child("anchor").child("paper").child("list")
+}
+
+test "composer Prompts appends without sending, leaves text untouched on Escape and restores focus" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let agent = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent")
+    let button = agent.child("composer").child("box").child("inspect").child("prompts").child("hit")
+    setup_click(mut scene, mut s, chat_details_id().child("Summarize this cut").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == question_id() && s.question.value == "Summarize this cut"
+    setup_click(mut scene, mut s, button)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Prompts && scene.focused() == prompt_list_id().child("choice-2").child("hit")
+    assert scene.rect_of(prompt_list_id().child("choice-1").child("hit")).is_none()
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == prompt_list_id().child("choice-3").child("hit")
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && scene.focused() == question_id() && s.question.value == "Summarize this cut"
+    setup_click(mut scene, mut s, button)
+    setup_click(mut scene, mut s, prompt_list_id().child("choice-4").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.question.value == "Summarize this cut Review open notes" && scene.focused() == question_id()
+    assert s.rev == 1 && s.sequence == 0 && s.chat is .Idle && s.playback == .Paused
+    completed_question(mut s, "How long is this?")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(chat_details_id().child("Summarize this cut").child("hit")).is_none()
+    assert scene.rect_of(button).is_some()
+}
+
+test "composer Prompts replaces only approved skill commands and respects draft and request limits" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([json(r#"{"name":"pacing","approved":true}"#),
+        json(r#"{"name":"private","approved":false}"#), json(r#"{"name":"recap","approved":true}"#)])
+    act(mut s, .Question { text: "  Summarize this cut" })
+    for name in ["pacing", "recap"] {
+        act(mut s, .Prompts { event: .Open })
+        act(mut s, .Prompts { event: .Insert { choice: .Pauses } })
+        act(mut s, .Prompts { event: .Insert { choice: .Skill { name: "private" } } })
+        assert s.popup is .Prompts
+        act(mut s, .Prompts { event: .Insert { choice: .Skill { name: name.clone() } } })
+        assert s.question.value == "/$name Summarize this cut" && s.popup is .Closed && s.sequence == 0
+    }
+    s.question.set("/literal text")
+    assert prompt_text(s, .Skill { name: "recap" }) == "/recap /literal text"
+    s.question.set(std.text.repeat("é", 999))
+    act(mut s, .Prompts { event: .Open })
+    act(mut s, .Prompts { event: .Insert { choice: .Notes } })
+    assert s.popup is .Prompts && s.question.value.len() == 1998
+    act(mut s, .Dismiss)
+    s.question.set("Give me the runtime")
+    act(mut s, .Ask)
+    act(mut s, .Prompts { event: .Open })
+    act(mut s, .Prompts { event: .Insert { choice: .Trims } })
+    assert s.popup is .Closed && s.chat is .Queued { .. } && s.question.value == "Give me the runtime"
+}
+
+test "composer clip prompts resolve the current target at insertion and respect provider and approval" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([json(r#"{"name":"overview","approved":true}"#)])
+    s.model = "@copilot/gpt-5"
+    act(mut s, .Prompts { event: .Open })
+    s.composer = loaded_skills([])
+    act(mut s, .Prompts { event: .Insert { choice: .Skill { name: "overview" } } })
+    act(mut s, .Prompts { event: .Insert { choice: .DeadAir } })
+    assert s.popup is .Prompts && s.question.value.is_empty()
+    act(mut s, .Prompts { event: .Insert { choice: .Half } })
+    assert s.question.value == "Keep only the first half of the video clip at the playhead."
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Question { text: "" })
+    act(mut s, .Prompts { event: .Open })
+    act(mut s, .Prompts { event: .Insert { choice: .FiveSeconds } })
+    assert s.question.value == "Keep only the first 5 seconds of the selected clip."
+    assert s.sequence == 0 && s.rev == 1 && s.chat is .Idle
+}
+
+test "composer Prompts keyboard skips disabled rows and wraps to the last entry" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let button = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent")
+        .child("composer").child("box").child("inspect").child("prompts").child("hit")
+    setup_click(mut scene, mut s, button)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == prompt_list_id().child("choice-1").child("hit")
+    scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == prompt_list_id().child("choice-8").child("hit")
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && scene.focused() == question_id()
+    assert s.question.value == "Find pauses" && s.chat is .Idle && s.work is .Idle
+}

@@ -65,5 +65,8 @@
   "FolderLock",
   "Wrench",
   "ShieldCheck",
-  "BookOpen"
+  "BookOpen",
+  "TextQuote",
+  "ScanSearch",
+  "MessageSquareText"
 ]

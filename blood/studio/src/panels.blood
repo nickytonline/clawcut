@@ -198,13 +198,17 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
     }
 }
 
-priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, move action: Action) {
+priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, move action: Action, enabled: bool = true) {
     v.stack(text, ui.Box { h: fixed(33.0) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
             icon(mut v, s, glyph, 16.0)
-            label(mut v, s, text, 13.0, 1, 0x273142)
+            label(mut v, s, text, 13.0, 1, if enabled { 0x273142 } else { OUTLINE })
         }
-        hit(mut v, text, action.clone())
+        if enabled {
+            hit(mut v, text, action.clone())
+            v.on_key(.Enter, ui.Mods {}, action.clone())
+            v.on_key(.Space, ui.Mods {}, action.clone())
+        }
     }
 }
 

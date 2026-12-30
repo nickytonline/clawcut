@@ -62,6 +62,11 @@ priv fn question_id() -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if s.popup is .Prompts && msg is .Prompts { event: .Move { from, step } } {
+        if step == 1 || step == -1 { prompt_focus(mut cmds, s, from, step) }
+        return
+    }
+    let inserting = msg is .Prompts { event: .Insert { .. } }
     let previous = s.popup
     let sending = msg is .Ask && s.chat is .Idle
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. }
@@ -69,6 +74,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     if (sending && s.chat is .Queued { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
         cmds.focus(question_id())
     }
+    if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
+    if (inserting || previous is .Prompts) && s.popup is .Closed { cmds.focus(question_id()) }
     setup_focus(previous, s.popup, mut cmds)
 }
 
@@ -77,7 +84,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
 priv enum CaptureFrame { Private, Redraw, Public }
 
 priv fn private_surface(popup: Popup) -> bool {
-    popup is .Settings { .. } | .Context
+    popup is .Settings { .. } | .Context | .Prompts
 }
 
 priv fn capture_frame(private_before: bool, popup: Popup) -> CaptureFrame {
@@ -88,6 +95,8 @@ priv fn capture_frame(private_before: bool, popup: Popup) -> CaptureFrame {
 
 test "diagnostic capture waits for a public frame after private dialogs close" {
     let settings = Popup.Settings { page: .Agent { tab: .Skills } }
+    assert capture_frame(false, .Prompts) is .Private
+    assert capture_frame(private_surface(.Prompts), .Closed) is .Redraw
     assert capture_frame(false, .Context) is .Private
     assert capture_frame(true, .Context) is .Private
     assert capture_frame(true, settings) is .Private

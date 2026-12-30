@@ -19,6 +19,8 @@ To manage public HTTPS access for MCP web requests, open the Agent gear and choo
 
 To use a local model, [set up OpenShell and Ollama](docs/desktop.md#ask-openclaw-from-the-native-panel), then choose **Models** in the chat composer or **Agent Settings → Models**. Pick an installed Ollama model. Your draft stays in place and Clawcut remembers the choice across projects. If the model is unavailable, start Ollama or reinstall the model and choose **Refresh**. You can still run local recipes and find pauses.
 
+In an empty chat, choose **Summarize this cut** or **Suggest tighter trims**. Open **Prompts** for approved skills, timeline questions and clip prompts. Choosing a prompt puts it in the message field for you to edit. To inspect existing video splits and trims locally, start with a blank message, choose **Review cuts** and press Enter.
+
 In the message field, press **Enter** to send. **Escape** or **Stop request** keeps your draft for another try. In an empty field, press **↑** to recall an answered question from this project and **↓** to move forward. Editing a question ends recall. Press Enter only when you want to send it again.
 
 For an optional subscription, see [ChatGPT and GitHub Copilot in Blood](docs/desktop.md#use-a-subscription-in-blood). Pick **OpenAI** or **GitHub Copilot** in Models. Review what the provider receives before confirming a model. Check **Timeline context** before sending. Sign out from the same tab to remove that account’s local sign-in. Clawcut keeps the selected model unavailable until you reconnect or choose another model.

@@ -192,6 +192,10 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- "out/$editor" \
 
 In the Agent panel, try `How long is this cut?` or `Switch to portrait` and choose **Ask OpenClaw**. The [Blood host](../blood/studio/src/agent_host.blood) checks the local model, starts one project Gateway in OpenShell and waits for MCP discovery. You can ask while it starts. If startup fails, check the model and sandbox, then ask again. Editing remains available offline.
 
+Use [Prompts](../blood/studio/src/prompts.blood) throughout a chat. Navigate with the arrow keys, choose with Enter or Space and close with Escape. Choosing a prompt never sends it. Timeline questions append to your single-line draft with a space. Choosing an approved skill replaces the previous approved slash command and keeps the rest. Review the updated draft and context before submitting.
+
+Start with an empty field for **Find pauses** or **Review cuts**. Review cuts opens the local timeline panel when a video has splits or trims. Clip prompts refer to the selection or to the video under the playhead. **Remove dead air** is available with Ollama. Image animation, visual inspection, custom edits and sequence generation still need built-in Agent support before they can be offered here.
+
 Press Enter in the message field to submit once. The field stays read-only until the request finishes. Escape in the field or **Stop request** stops the current request, keeps the draft and leaves earlier answers in place. The editor ignores late proposals. If a pause scan has already started, use the scan’s own cancel control.
 
 With an empty field, press ↑ to [recall](../blood/studio/src/recall.blood) answered questions across the project’s chats in this window. Press ↓ to return to a newer question or a blank draft. Editing the text ends recall. Stopped and failed requests are skipped. Recalling a question never sends it. Open Timeline context to check the current selection and skill before submitting.

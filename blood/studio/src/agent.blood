@@ -510,7 +510,16 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         else { "For model requests, $provider receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run locally." }
     label(mut v, s, help, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
-    if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
+    if count == 0 {
+        label(mut v, s, "What would you like to edit?", 15.0, 2)
+        for choice in [PromptChoice.Summary, PromptChoice.Trims] {
+            let title = if choice == .Summary { "Summarize this cut" } else { "Suggest tighter trims" }
+            let glyph = if choice == .Summary { "ListVideo" } else { "Scissors" }
+            suggestion(mut v, s, glyph, title, .Prompts { event: .Insert { choice: choice.clone() } },
+                chat_ready(s) && prompt_text(s, choice).len() <= 2000)
+        }
+        suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })
+    }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
     for i in 0..count {
         let turn = s.dialogue.turns[count-1-i]
@@ -562,12 +571,15 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 v.row("inspect", ui.Box { align: .Center, gap: 8.0, h: fixed(34.0) }) { mut v =>
                     button(mut v, s, "context", "Timeline context", "ListVideo", .InspectContext,
                         124.0, 30.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    let compact = geometry(s, v.width(), v.height()).agent.size < 348.0
                     if route is .Failed && s.worker == .Running {
                         button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, 72.0, 29.0, "Retry", WHITE, LINE)
                     } else {
                         button(mut v, s, "models", model_label(s), "Cpu", .Setup { event: .Agent },
-                            94.0, 30.0, "Models", WHITE, LINE, 14.0)
+                            78.0, 30.0, "Models", WHITE, LINE, 14.0)
                     }
+                    button(mut v, s, "prompts", "Prompts", "TextQuote", .Prompts { event: .Open },
+                        if compact { 31.0 } else { 84.0 }, 30.0, if compact { "" } else { "Prompts" }, WHITE, LINE, 15.0, chat_ready(s))
                 }
             }
             v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
