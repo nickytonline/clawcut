@@ -69,11 +69,11 @@ test("platform title artwork works without a display or interpreter on PATH", as
     assert.equal(png.readUInt32BE(16), width);
     assert.equal(png.readUInt32BE(20), height);
     const decoded = spawnSync(
-      "ffmpeg",
+      app ? path.join(app, "Contents/Resources/bin/ffmpeg") : "ffmpeg",
       ["-v", "error", "-i", dest, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
       { maxBuffer: 4 << 20 },
     );
-    assert.equal(decoded.status, 0);
+    assert.equal(decoded.status, 0, decoded.error?.message ?? decoded.stderr?.toString());
     const rgb = decoded.stdout;
     assert.deepEqual([...rgb.subarray(0, 3)], [21, 24, 36]);
     assert.ok(

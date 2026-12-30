@@ -53,6 +53,6 @@ if (process.platform === "darwin") {
     "/reference:System.Drawing.dll",
     "/reference:System.Windows.Forms.dll",
     "/reference:System.Runtime.Serialization.dll",
-    "blood-windows/Panels.cs",
+    path.join("blood-windows", "Panels.cs"),
   ]);
 }
