@@ -1,0 +1,35 @@
+namespace studio
+
+test "composer sends Review cuts to existing cuts locally without creating a turn" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    act(mut s, .Question { text: "Review cuts" })
+    act(mut s, .Ask)
+    assert s.chat is .Idle && s.question.value == "Review cuts" && s.panel == .Chat
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 45 })
+    act(mut s, .Edit { op: "split" })
+    assert !boundaries(s).is_empty()
+    let revision = s.rev
+    for question in ["Review cuts", "Please review my timeline cuts!"] {
+        act(mut s, .Panel { panel: .Chat })
+        act(mut s, .Question { text: question.clone() })
+        act(mut s, .Ask)
+        assert s.panel == .Cuts && s.question.value.is_empty()
+        assert s.chat is .Idle && s.dialogue.turns.is_empty() && s.rev == revision
+        s.model = "@chatgpt/gpt-5"
+    }
+}
+
+test "composer leaves discussion, other requests and named skills out of local cut review" {
+    let .Some(s) = example() else { assert false; return }
+    s.composer = loaded_skills([json(r#"{"name":"pacing","approved":true}"#)])
+    s.model = "local"
+    for text in ["Can we review cuts?", "Review cuts and make it shorter", "Find cuts"] {
+        s.question.set(text)
+        assert draft_route(s) is .Plain
+    }
+    s.question.set("/pacing Review cuts")
+    assert draft_route(s) is .Skill { .. }
+}

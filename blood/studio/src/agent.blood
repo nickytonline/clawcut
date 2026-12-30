@@ -154,8 +154,16 @@ pub fn ask(mut s: Editor) {
     if !can_submit(s, route) {
         s.status = match route {
             .Loading | .Failed | .Unknown => route_label(route, text.clone()),
+            .ReviewCuts => "Split or trim a video first, or ask to find pauses.",
             _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
         }
+        return
+    }
+    if route is .ReviewCuts {
+        s.question.set("")
+        s.dialogue.recall = .Draft
+        s.playback = .Paused
+        s.panel = .Cuts
         return
     }
     let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
@@ -570,6 +578,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 } else if idle {
                     let caption = match route {
                         .Pauses => "Find pauses",
+                        .ReviewCuts => "Review cuts",
                         .Skill { .. } | .Unknown => "Use skill",
                         _ => "Ask OpenClaw",
                     }
