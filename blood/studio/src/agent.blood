@@ -31,6 +31,7 @@ pub enum TurnResult {
 pub enum TurnSource {
     Model { name: str }
     Skill
+    Trim
     Pauses
 }
 
@@ -128,6 +129,7 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Model { name } => model_destination(name),
         .Skill => "Local skill",
+        .Trim => "Local trim",
         .Pauses => "Local pause scan",
     }
 }
@@ -141,6 +143,7 @@ priv fn local_turn(s: Editor) -> bool {
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
     match source {
         .Skill => "Checking project skills…",
+        .Trim => "Preparing a local trim…",
         .Pauses => "Checking for pauses…",
         .Model { .. } => if queued { "Contacting OpenClaw…" } else { "Waiting for OpenClaw…" },
     }
@@ -172,6 +175,7 @@ pub fn ask(mut s: Editor) {
     keep_notices(mut s)
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
+        else if route is .Trim { TurnSource.Trim }
         else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
         else { TurnSource.Model { name: s.model.clone() } }
     s.status = pending_label(source, true)
@@ -246,7 +250,9 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     let value = "{\"revision\":\"$revision\",\"edits\":${std.json.encode(edits)}}"
     let args = std.json.decode<Params>(value) ?? return "Invalid OpenClaw proposal"
     let data = std.json.decode<std.json.Value>(value) ?? return "Invalid OpenClaw proposal"
-    let origin = if local_turn(s) { "local skill" } else { "OpenClaw" }
+    let n = s.dialogue.turns.len()
+    let origin = if n > 0 && s.dialogue.turns[n-1].source is .Trim { "local trim" }
+        else if local_turn(s) { "local skill" } else { "OpenClaw" }
     propose(mut s, "openclaw", data, args, origin)
 }
 
@@ -590,6 +596,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 } else if idle {
                     let caption = match route {
                         .Pauses => "Find pauses",
+                        .Trim => "Local trim",
                         .ReviewCuts => "Review cuts",
                         .Skill { .. } | .Unknown => "Use skill",
                         _ => "Ask OpenClaw",

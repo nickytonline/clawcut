@@ -59,6 +59,7 @@ priv enum DraftRoute {
     Unknown
     Pauses
     ReviewCuts
+    Trim
     Plain
     Skill { item: std.json.Value }
 }
@@ -75,6 +76,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
             if move match_skill(catalog.items, text) is .Some(item) { return .Skill { item: move item } }
             if text.starts_with("/") { return .Unknown }
             if intent(std.text.lower(text), r#"^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$"#) { return .ReviewCuts }
+            if provider_for(s.model) == .Ollama && direct_trim(s.project, text, s.frame, selected_id(s)).is_some() { return .Trim }
             .Plain
         },
     }
@@ -87,6 +89,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
         .Unknown => "Unknown skill. Check Agent Settings.",
         .Pauses => "Find pauses locally",
         .ReviewCuts => "Review existing cuts locally",
+        .Trim => "Local trim",
         .Plain => "",
         .Skill { item } => {
             let label = if prop(item, "recipe").is_object() { "Local replay" }
@@ -100,7 +103,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     match route {
-        .Pauses => true,
+        .Pauses | .Trim => true,
         .ReviewCuts => !boundaries(s).is_empty(),
         .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
         .Plain => model_ready(s),
@@ -140,6 +143,10 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
             v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                 if !(route is .Plain) {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                }
+                if route is .Trim {
+                    v.text_box("trim", "Clawcut prepares this trim on this device for your review. No model request.", .Fill, .Hug, body)
+                    return
                 }
                 if route is .ReviewCuts {
                     label(mut v, s, "Clawcut opens the current timeline’s splits and trims on this device. No model request.", 13.0, 0, DIM)

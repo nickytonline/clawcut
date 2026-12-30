@@ -1,0 +1,131 @@
+namespace studio
+
+// Recognize a complete, single-clip command. Only the local broker may
+// produce an edit from it. The composer uses the same resolver for disclosure.
+priv enum TrimAmount { Half, Keep { frames: i64 }, RemoveStart { frames: i64 } }
+priv struct LocalTrim { index: u64, amount: TrimAmount }
+
+priv fn trim_target(p: Project, target: str, frame: i64, selected: Option<str>) -> Option<u64> {
+    let clips = p.cut.clips
+    match target {
+        "" | "the clip" | "clip" | "selected clip" | "the selected clip" | "this" | "this clip" | "this one" => {
+            let i = clawcut.clip_index(clips, selected ?? return .None)
+            if i < clips.len() { return .Some(i) }
+            return .None
+        },
+        "clip at the playhead" | "the clip at the playhead" | "video clip at the playhead" | "the video clip at the playhead" => {
+            let plan = clawcut.plan(clips, p.assets)
+            for i in 0..clips.len() {
+                if clips[i].track == "video" && plan.starts[i] <= frame && frame < plan.starts[i]+clips[i].frames {
+                    return .Some(i)
+                }
+            }
+            return .None
+        },
+        _ => {},
+    }
+    // A mention within a longer instruction is never a target. Resolve
+    // repeated uses of the exact filename or stem only via the selection.
+    let ids = Set.new<str>()
+    for asset in p.assets {
+        let full = std.text.lower(asset.name ?? continue)
+        let stem = full[0..(full.rfind(".") ?? full.len())].clone()
+        for candidate in [full.clone(), stem.clone()] {
+            if !candidate.is_empty() && (target == candidate || target == "the $candidate") { ids.insert(asset.id.clone()) }
+        }
+    }
+    let found: Option<u64> = .None
+    let count = 0u64
+    for i in 0..clips.len() {
+        if !ids.contains(clips[i].asset ?? "") { continue }
+        if selected is .Some(id) && id == clips[i].id { return .Some(i) }
+        found = .Some(i)
+        count += 1
+    }
+    if count == 1 { found } else { .None }
+}
+
+priv fn trim_seconds(raw: str) -> Option<i64> {
+    let words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+    for i in 1..words.len() { if words[i] == raw { return .Some(i.to_i64()*30) } }
+    let n = std.num.parse_f64(raw.replace(",", ".")) ?? return .None
+    if !(n > 0.0 && n <= 21600.0) { return .None }
+    .Some((n*30.0).round().to_i64())
+}
+
+priv fn trim_match(text: str, pattern: str) -> Option<(str, str)> {
+    let re = regex.Matcher.compile(pattern, regex.CompileOptions { unicode: false, budget: .Runtime }) ?? return .None
+    let groups = re.captures(text) ?? return .None
+    let first = if groups.get(1) is .Some(a) { text[a.lo..a.hi].clone() } else { "" }
+    let second = if groups.get(2) is .Some(b) { text[b.lo..b.hi].clone() } else { "" }
+    .Some((move first, move second))
+}
+
+priv fn trim_command(question: str) -> Option<(str, TrimAmount)> {
+    let text = std.text.lower(question.trim().clone())
+    if text.starts_with("please ") { text = text[7..text.len()].trim_start().clone() }
+    if text.ends_with(".") || text.ends_with("!") { text = text[0..text.len()-1].clone() }
+    if text.starts_with("cut ") && text.ends_with(" in half") && text.len() > 12 {
+        return .Some((text[4..text.len()-8].clone(), .Half))
+    }
+    let number = r#"(?:[0-9]+(?:[.,][0-9]+)?|[a-z]+)"#
+    let units = " *(?:s|secs?|seconds?)"
+    if text.starts_with("keep ") {
+        let prefix = "^keep (?:only )?(?:the )?first "
+        if trim_match(text, "${prefix}half(?: of (.+))?$") is .Some((target, _)) { return .Some((target.clone(), .Half)) }
+        let (raw, target) = trim_match(text, "$prefix($number)$units(?: of (.+))?$") ?? return .None
+        return .Some((move target, .Keep { frames: trim_seconds(raw) ?? return .None }))
+    }
+    if !(text.starts_with("trim ") || text.starts_with("cut ") || text.starts_with("shorten ") ||
+        text.starts_with("remove ") || text.starts_with("take ")) { return .None }
+    if text.contains(" to ") && trim_match(text, "^(?:trim|cut)(?: (.+))? to (?:the first )?($number)$units(?: from the beginning)?$") is .Some((target, raw)) {
+        return .Some((target.clone(), .Keep { frames: trim_seconds(raw) ?? return .None }))
+    }
+    for suffix in [", keeping its original end", ", keeping the original end"] {
+        if text.ends_with(suffix) { text = text[0..text.len()-suffix.len()].clone(); break }
+    }
+    let start = "(?:the )?(?:beginning|start|front)"
+    if text.contains(" by ") && trim_match(text, "^(?:cut|trim|shorten) (.+) by ($number)$units (?:starting )?from $start$") is .Some((target, raw)) {
+        return .Some((target.clone(), .RemoveStart { frames: trim_seconds(raw) ?? return .None }))
+    }
+    let verb = "^(?:cut|remove|trim|take) "
+    for pattern in ["$verb($number)$units (?:off|from) $start(?: of (.+))?$", "$verb(?:the )?first ($number)$units off (.+)$"] {
+        if trim_match(text, pattern) is .Some((raw, target)) {
+            return .Some((target.clone(), .RemoveStart { frames: trim_seconds(raw) ?? return .None }))
+        }
+    }
+    .None
+}
+
+priv fn direct_trim(p: Project, question: str, frame: i64, selected: Option<str>) -> Option<LocalTrim> {
+    let (target, amount) = trim_command(question) ?? return .None
+    let index = trim_target(p, target, frame, selected) ?? return .None
+    .Some(LocalTrim { index, amount: move amount })
+}
+
+priv fn trim_explanation(text: str) -> str {
+    std.json.encode(Answer { answer: text.clone(), edits: [], pauseScan: .None })
+}
+
+priv fn trim_reply(p: Project, request: LocalTrim) -> str {
+    let clip = p.cut.clips[request.index]
+    let i = clawcut.source_index(p.assets).get(clip.asset ?? "") ?? p.assets.len()
+    if i >= p.assets.len() || !(p.assets[i].kind is "video" | "audio") {
+        return trim_explanation("Choose a video or audio clip on the timeline.")
+    }
+    let frames = match request.amount {
+        .Half => clip.frames/2,
+        .Keep { frames: n } => n,
+        .RemoveStart { frames: n } => clip.frames-n,
+    }
+    if frames == clip.frames { return trim_explanation("The clip already has that duration.") }
+    if frames < 1 && request.amount is .RemoveStart { .. } {
+        return trim_explanation("Leave at least one frame at the end of the clip.")
+    }
+    if frames < 1 || frames > clip.frames {
+        return trim_explanation("Choose a duration between one frame and ${clip.frames} frames for this cut.")
+    }
+    let offset = if request.amount is .RemoveStart { .. } { clip.offset+clip.frames-frames } else { clip.offset }
+    let edit = json("{\"op\":\"trim\",\"id\":${std.json.encode(clip.id)},\"offset\":$offset,\"frames\":$frames}")
+    std.json.encode(Answer { answer: "Review the proposed trim before applying it.", edits: [move edit], pauseScan: .None })
+}

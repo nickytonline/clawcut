@@ -89,7 +89,7 @@ priv enum ResolvedRequest {
     Plan { p: Project, ctx: AgentContext }
 }
 
-priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>) -> Option<ResolvedRequest> {
+priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = false) -> Option<ResolvedRequest> {
     let input = json(raw)
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], ["selected"]) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
@@ -105,21 +105,24 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>) -> Option<Resolve
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
     let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance) ?? return .None
+    if local && guidance.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
+        return .Some(.Reply { raw: trim_reply(p, trim) })
+    }
     if guidance is .Some(item) && prop(item, "recipe").is_object() {
         return .Some(.Reply { raw: skill_replay(ctx, item) })
     }
     .Some(.Plan { p: move p, ctx: move ctx })
 }
 
-// With no model, the private project broker handles the same numbered
-// request/reply protocol. It can return recipe proposals but never run a plan.
+// Local requests use the private broker even with a model configured.
+// It can return a trim or recipe proposal but never run a model plan.
 priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let id = prop(json(command), "id").as_u64() ?? return
     let file = "${b.session}/ask-$id"
     let raw = bounded_file(file, 33554432) ?? ""
     discard(file)
     let catalog = agent_catalog(b.root, studio_home() ?? "")
-    let answer = match move resolve_request(raw, catalog) {
+    let answer = match move resolve_request(raw, catalog, true) {
         .Some(.Reply { raw: reply }) => move reply,
         .Some(.Plan { .. }) => r#"{"answer":"This skill needs a model. Launch with --openclaw MODEL.","edits":[]}"#,
         .None => r#"{"answer":"Could not review this skill. Check the current project.","edits":[]}"#,
