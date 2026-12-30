@@ -54,7 +54,7 @@ priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64, size: f32) {
             if !shared { v.on_drag(|e| drop_asset(s, i, width, height, e)) }
             v.on_key(.Delete, ui.Mods {}, .Prompt { task: .Delete, target })
             v.on_key(.Backspace, ui.Mods {}, .Prompt { task: .Delete, target })
-            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: if s.workspace.dock == .Left { width-230.0 } else { 90.0 }, y: 240.0, frame: -1 })
+            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: if s.workspace.dock == .Left { width-230.0 } else { 90.0 }, y: titlebar_height()+240.0, frame: -1 })
             v.on_key(.F { n: 2 }, ui.Mods {}, .Prompt { task: .Rename, target })
             v.row("tools", ui.Box { pad: ui.Insets.all(4.0), justify: .SpaceBetween }) { mut v =>
                 if shared {
@@ -114,7 +114,7 @@ priv fn grid(mut v: ui.View<Action>, s: Editor, width: f32) {
             field(mut v, s, "search", if s.filter.is_empty() { "Search" } else { s.filter.clone() }, s.query, width-166.0, true)
         }
         button(mut v, s, "filter", "Filter by media type", "Funnel",
-            .Context { target: .MediaTypes, x: filter_x, y: 160.0, frame: -1 }, 32.0, 32.0, "",
+            .Context { target: .MediaTypes, x: filter_x, y: titlebar_height()+160.0, frame: -1 }, 32.0, 32.0, "",
             if s.filter.is_empty() { CONTROL } else { SELECTED }, OUTLINE, 15.0)
         let index = s.picked ?? items_source.len()
         if shared {

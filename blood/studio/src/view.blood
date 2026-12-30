@@ -111,10 +111,19 @@ pub fn name(p: Project, clip: clawcut.Clip) -> str {
     "Clip"
 }
 
+// Blood's macOS content view extends behind the native window buttons.
+// Other desktop hosts already place their title bar outside the content view.
+priv fn titlebar_height() -> f32 { if std.os.target() == .MacOs { 32.0 } else { 0.0 } }
+priv const TOOLBAR_HEIGHT: f32 = 64.0
+
 priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
-    v.row("toolbar", ui.Box { h: fixed(63.0), style: paint(mut v, s, TOOLBAR), align: .Center,
+    let top = titlebar_height()
+    if top > 0.0 {
+        v.rect("titlebar", ui.Box { h: fixed(top-1.0) })
+        line(mut v, s, "titlebar-line")
+    }
+    v.row("toolbar", ui.Box { h: fixed(TOOLBAR_HEIGHT-1.0), style: paint(mut v, s, TOOLBAR), align: .Center,
         pad: ui.Insets.xy(15.0, 0.0), gap: 5.0 }) { mut v =>
-        if std.os.target() == .MacOs { gap(mut v, "window-buttons", 62.0) }
         icon(mut v, s, "Claw", 31.0)
         label(mut v, s, "Clawcut", 18.0, 3)
         gap(mut v, "a", 8.0)
@@ -122,7 +131,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         gap(mut v, "b", 12.0)
         icon(mut v, s, "FolderOpen")
         label(mut v, s, s.project.name, 14.0)
-        button(mut v, s, "project", "Project menu", "ChevronDown", .Context { target: .Project, x: 158.0, y: 54.0, frame: -1 }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
+        button(mut v, s, "project", "Project menu", "ChevronDown", .Context { target: .Project, x: 158.0, y: top+54.0, frame: -1 }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
         button(mut v, s, "settings", "Clip settings", "Settings", .Panel { panel: .Clip })
         let status = if s.rev == s.saved { "Saved" } else { "Save" }
         button(mut v, s, "save", "Save project", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)

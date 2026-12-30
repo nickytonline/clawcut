@@ -103,11 +103,12 @@ priv fn geometry(s: Editor, w: f32, h: f32) -> Geometry {
     let media = extent(s.left && !s.full, s.workspace.media, 222.0, std.num.min(370.0, media_max))
     let agent_max = width-std.num.max(600.0, media.size+368.0)
     let agent = extent(show_agent, s.workspace.agent, 310.0, std.num.min(560.0, agent_max))
-    let height_limit = std.num.min(height*0.48, height-64.0-GRIP-330.0)
+    let available = height-titlebar_height()-TOOLBAR_HEIGHT
+    let height_limit = std.num.min(height*0.48, available-GRIP-330.0)
     let timeline = extent(!s.full, s.workspace.timeline, 240.0, std.num.min(470.0, height_limit))
     Geometry { media, agent, timeline,
         viewer_width: width-media.size-agent.size,
-        viewer_height: height-64.0-timeline.size-if s.full { 0.0 } else { GRIP },
+        viewer_height: available-timeline.size-if s.full { 0.0 } else { GRIP },
         track_x: if s.workspace.dock == .Left { agent.size } else { 0.0 },
         track_width: if s.workspace.dock == .Above { width } else { width-agent.size } }
 }
@@ -223,10 +224,10 @@ test "workspace divider moves the library controls with the pointer" {
     scene.input_with(mut s, .Up { x: 371.0, y: 300.0 }, screen, handle)
     assert s.workspace.media == 370.0 && s.workspace.resize is .Idle
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 343.0, 87.0)
+    click(mut scene, mut s, 343.0, titlebar_height()+87.0)
     assert !s.left
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 31.0, 87.0)
+    click(mut scene, mut s, 31.0, titlebar_height()+87.0)
     assert s.left && s.workspace.media == 370.0
 }
 
