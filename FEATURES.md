@@ -17,6 +17,10 @@ Drag a divider to resize Media, Agent or the timeline. With the divider focused,
 
 To manage public HTTPS access for MCP web requests, open the Agent gear and choose **Network**. Enter a domain and an optional path prefix such as `/images`. Choose **Add** to review the rule, then select **Include subdomains** only if needed. **Save** approves the list on this device. To revoke access, remove a rule or choose **Clear list**, then save. Closing the dialog discards unsaved changes.
 
+Open **Agent Settings → Skills** to inspect built-in and project skills. **Add a skill** copies a Markdown file or a folder containing `SKILL.md` into this project and enables it on this computer. Expand a skill that came with the project or changed on disk to review its instructions before enabling it. Type `/name` in chat, or turn on **Use automatically** to match the current request. **Share over MCP** separately lets local clients read the instructions and settings. They may send them to their model.
+
+To try a recipe offline, select the Overview video and open **Find pauses or run a skill**. Type `/clean-opening` and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
+
 After a split or trim, open **Review cuts** and choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
 
 With OpenClaw enabled, **New chat** keeps the previous conversation under **History**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation lets you read it again; earlier messages stay out of model requests.

@@ -211,6 +211,8 @@ priv fn platform_call(session: str, data: std.json.Value) -> Option<str>
     let helper = if std.os.target() == .Windows { "out/clawcut-panels.exe" } else { "out/clawcut-panels" }
     let cmd = std.sys.command(std.sys.Fs.resolve(helper) ?? return .None)
     std.sys.arg(mut cmd, path)
+    if value(data, "op") == "downloadSkill" { cmd.timeout_ns = 30_000_000_000 }
+    if value(data, "op") == "skill" { cmd.timeout_ns = 240_000_000_000 }
     let out = std.sys.Process.run(cmd) ?? return .None
     if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
     if value(data, "op") == "card" { return .Some("") }
@@ -278,6 +280,7 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
         "scan" => scan_batch(b, job, stop),
         "network" => .Some(network_settings(mut b, job)),
         "grant" => .Some(grant_domain(mut b, prop(job, "input"))),
+        "skillSettings" => .Some(skill_settings(b, job, stop)),
         "skills" => {
             let bundled = json(resource("skills.json", 262144) ?? "{}")
             .Some(shared_skills(b.root, studio_home() ?? return .None, bundled))
@@ -327,6 +330,7 @@ priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProce
         let _ = write(done, answer)
         if take(stop).is_some() { discard(done) }
     }
+    if take("$dir/ask") is .Some(command) { offline_skill(b, command) }
     if take("$dir/import").is_some() { let _ = write("$dir/import-result", picked_file(mut b)) }
     if take("$dir/transfer.json") is .Some(raw) {
         let job: Option<LibraryJob> = try std.json.decode<LibraryJob>(raw)

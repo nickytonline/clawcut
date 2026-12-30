@@ -27,6 +27,8 @@ function start() {
 it("reloads UI modules, rebuilds other Blood sources and ignores compiler output", () => {
   expect(changeKind("studio/src/view.blood")).toBe("frame");
   expect(changeKind(String.raw`studio\src\tracks.blood`)).toBe("frame");
+  expect(changeKind("studio/src/skill_view.blood")).toBe("frame");
+  expect(changeKind("studio/src/skill_settings.blood")).toBe("host");
   expect(changeKind("studio/src/window.blood")).toBe("host");
   expect(changeKind("dev/module.c")).toBe("host");
   expect(changeKind("src/timeline.blood")).toBe("resources");

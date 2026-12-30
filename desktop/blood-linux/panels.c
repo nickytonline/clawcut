@@ -90,7 +90,21 @@ static int run(json_object *job) {
     if (!strcmp(op, "card")) return card(job);
     if (!gtk_init_check(NULL, NULL)) return 1;
     char *answer = NULL;
-    if (!strcmp(op, "confirm")) {
+    if (!strcmp(op, "trashSkill")) {
+        GFile *folder = g_file_new_for_path(message);
+        if (g_file_trash(folder, NULL, NULL)) answer = g_strdup("yes");
+        g_object_unref(folder);
+    } else if (!strcmp(op, "skill")) {
+        GtkWidget *dialog = gtk_file_chooser_dialog_new("Choose a Markdown file or open a skill folder",
+            NULL, GTK_FILE_CHOOSER_ACTION_OPEN, "Cancel", GTK_RESPONSE_CANCEL,
+            "Use current folder", GTK_RESPONSE_APPLY, "Open", GTK_RESPONSE_ACCEPT, NULL);
+        GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
+        gtk_file_chooser_set_create_folders(chooser, FALSE);
+        int response = gtk_dialog_run(GTK_DIALOG(dialog));
+        if (response == GTK_RESPONSE_ACCEPT) answer = gtk_file_chooser_get_filename(chooser);
+        if (response == GTK_RESPONSE_APPLY) answer = gtk_file_chooser_get_current_folder(chooser);
+        gtk_widget_destroy(dialog);
+    } else if (!strcmp(op, "confirm")) {
         GtkWidget *alert = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
             GTK_BUTTONS_NONE, "%s", message);
         gtk_dialog_add_buttons(GTK_DIALOG(alert), "Cancel", GTK_RESPONSE_CANCEL, "Continue", GTK_RESPONSE_ACCEPT, NULL);

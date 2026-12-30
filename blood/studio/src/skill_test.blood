@@ -1,0 +1,163 @@
+namespace studio
+
+priv fn skill_fixture() -> std.json.Value {
+    let item = imported_markdown("Pacing.md", "# Check dead air\nRead each pause.")
+    put(mut item, "approved", .Bool { value: false })
+    put(mut item, "automatic", .Bool { value: false })
+    move item
+}
+
+test "skill import keeps plain Markdown and reports invalid fields and header lines" {
+    let item = imported_markdown("Long Notes.markdown", normalized_skill("# Title\r\nNotes."))
+    assert value(item, "name") == "long-notes" && value(item, "instructions") == "# Title\nNotes."
+    assert skill_slug(native_path("Pacing tips", "SKILL.md")) == "pacing-tips"
+    let header = "---\nname: demo\ndescription: Try this\n"
+    let tagged = imported_markdown("anything.md", "${header}disable-model-invocation: true\n---\nTest")
+    assert value(tagged, "name") == "demo" && skill_flag(tagged, "manualOnly")
+    assert value(imported_markdown("a.md", header), "error").contains("closing")
+    assert value(imported_markdown("a.md", "${header}name: other\n---\nTest"), "error").contains("line 4")
+    assert value(imported_markdown("a.md", "---\nname: xyz\n---\nText"), "error").contains("description")
+    assert value(imported_markdown("a.md", "${header}---\n"), "error").contains("instructions")
+}
+
+test "project skill approval, automatic use and MCP sharing are independent" {
+    let item = skill_fixture()
+    assert !change_grant(mut item, "shared") && !change_grant(mut item, "automatic")
+    assert change_grant(mut item, "approve") && !change_grant(mut item, "approve")
+    assert !skill_flag(skill_grant(item), "shared")
+    assert change_grant(mut item, "shared") && !skill_flag(skill_grant(item), "automatic")
+    assert change_grant(mut item, "automatic") && skill_flag(skill_grant(item), "shared")
+    assert change_grant(mut item, "shared") && !skill_flag(skill_grant(item), "shared")
+    put(mut item, "manualOnly", .Bool { value: true })
+    assert !change_grant(mut item, "automatic") && !skill_flag(skill_grant(item), "automatic")
+    put(mut item, "builtIn", .Bool { value: true })
+    assert !change_grant(mut item, "shared")
+}
+
+test "Agent skill matching uses only approved instructions and rejects ambiguous automatic matches" {
+    let item = skill_fixture()
+    assert match_skill([item.clone()], "/pacing").is_none()
+    assert workspace_skills([item.clone()]) == r#"{"skills":[]}"#
+    assert change_grant(mut item, "approve")
+    assert match_skill([item.clone()], "/pacing Review timing").is_some()
+    assert match_skill([item.clone()], "/pacing-two").is_none()
+    assert match_skill([item.clone()], "How is the pacing?").is_none()
+    assert change_grant(mut item, "automatic")
+    assert match_skill([item.clone()], "How is the pacing?").is_some()
+    assert match_skill([item.clone()], "Find dead air").is_some()
+    assert match_skill([item.clone()], "Find dead dead").is_none()
+    assert match_skill([item.clone()], "/missing pacing").is_none()
+    let other = item.clone()
+    put(mut other, "name", string("timing"))
+    assert match_skill([item.clone(), other.clone()], "Find dead air").is_none()
+    assert value(match_skill([item.clone(), other.clone()], "/timing") ?? .Null, "name") == "timing"
+    put(mut item, "manualOnly", .Bool { value: true })
+    assert match_skill([item.clone()], "pacing").is_none()
+    assert workspace_skills([item.clone()]).contains("Read each pause.")
+}
+
+test "Skills review gates edits, ignores late replies and reloads after stale changes" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Setup { event: .Agent })
+    act(mut s, skill_event(.Add))
+    assert s.work is .Idle
+    act(mut s, .Setup { event: .AgentTab { tab: .Skills } })
+    assert s.work is .SkillsQueued { .. }
+    let item = skill_fixture()
+    let stamp = skill_stamp("project", [item.clone()])
+    let data = "{\"stamp\":\"$stamp\",\"items\":[${item.encode()}],\"message\":\"\"}"
+    finish_skills(mut s, data)
+    act(mut s, skill_event(.Approve { name: "pacing" }))
+    assert s.work is .Idle
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+    let row = paper.child("skills").child("pacing")
+    setup_click(mut scene, mut s, row.child("head").child("summary"))
+    act(mut s, skill_event(.Share { name: "pacing" }))
+    assert s.work is .Idle && !state(s).contains("Read each pause.")
+    setup_click(mut scene, mut s, row.child("approve"))
+    let .SkillsQueued { job } = s.work else { assert false; return }
+    assert value(json(job), "action") == "approve" && value(json(job), "stamp") == stamp
+    act(mut s, .Dismiss)
+    assert s.popup is .Settings { page: .Agent { tab: .Skills } }
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        s.work = .SkillsPending { id: "old", since: 0 }
+        skills_io(mut s, ".", 300_000_000_000)
+        assert s.setup.skills is .Failed && s.work is .Idle
+        assert write("./done-old", data)
+        act(mut s, skill_event(.Reload))
+        skills_io(mut s, ".", 0)
+        let .SkillsPending { id, .. } = s.work else { assert false; return }
+        assert write("./done-$id", SKILLS_CHANGED)
+        skills_io(mut s, ".", 1)
+        assert s.setup.skills is .Failed && s.work is .Idle
+    }
+    act(mut s, .Dismiss)
+    assert s.setup.skills is .New
+}
+
+test "skill import stages supporting files and refuses duplicates and cancelled copies" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let root = if std.os.target() == .Windows { "C:\\" } else { "/" }
+        let folder = native_path(root, "Demo")
+        let dir = native_path(root, "skills")
+        let stop = native_path(root, "stop")
+        assert absolute(folder)
+        assert private_dir(folder)
+        assert (std.sys.Fs.resolve(folder) ?? "bad") == folder
+        assert write(native_path(folder, "SKILL.md"), "# Demo\nCheck titles.")
+        assert write(native_path(folder, "support.txt"), "Private")
+        assert write(native_path(folder, ".hidden"), "Skip")
+        let item = import_skill(dir, folder, stop)
+
+        assert value(item, "name") == "demo"
+        let target = native_path(dir, "demo")
+        assert bounded_file(native_path(target, "support.txt"), 16) == .Some("Private")
+        assert !regular(native_path(target, ".hidden"))
+        assert value(import_skill(dir, folder, stop), "error").contains("already exists")
+        let other = native_path(root, "Other.md")
+        assert write(other, "Check the timing.")
+        assert write(stop, "")
+        assert !value(import_skill(dir, other, stop), "error").is_empty()
+        assert !(std.sys.Fs.exists(native_path(dir, "other")) ?? true)
+    }
+}
+
+test "saved skill recipe targets one visual and extra instructions never authorize replay" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"v","kind":"video","name":"Overview.mp4","path":"media/demo.mp4","frames":120,"audio":true}],"clips":[{"id":"overview","asset":"v","frames":100,"fade":false}],"portrait":false,"notes":[],"markers":[]}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let q = Question { revision: 1, question: "/opening", selected: .Some("overview"), batch: [], frame: 0, project: doc.clone() }
+    let .Some(ctx) = agent_context(p, q) else { assert false; return }
+    let item = json(r#"{"name":"opening","recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
+    ctx.question = ""
+    let .Some(answer) = decode_answer(skill_replay(ctx, item)) else { assert false; return }
+    assert answer.edits.len() == 1 && value(answer.edits[0], "id") == "overview"
+    ctx.question = "on everything"
+    let .Some(check) = decode_answer(skill_replay(ctx, item)) else { assert false; return }
+    assert check.edits.is_empty()
+    ctx.question = ""
+    ctx.selected = .None
+    ctx.playhead = 105
+    let .Some(missing) = decode_answer(skill_replay(ctx, item)) else { assert false; return }
+    assert missing.edits.is_empty()
+}
+
+test "offline skill replay stays pending until approved and undo restores the clip" {
+    let .Some(s) = example() else { assert false; return }
+    s.connected = false
+    s.question = "/clean-opening"
+    act(mut s, .Ask)
+    assert s.chat is .Queued { id: 1, .. } && s.model.is_empty()
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), [item.clone()]) else { assert false; return }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, raw)
+    assert s.review is .Pending { origin: "local skill", .. } && s.project.cut.clips[0].openingHold.is_none()
+    act(mut s, .Decide { approve: true })
+    assert s.project.cut.clips[0].openingHold == .Some(3)
+    act(mut s, .Undo)
+    assert s.project.cut.clips[0].openingHold.is_none()
+}

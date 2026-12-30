@@ -18,7 +18,7 @@ test "Agent and MCP settings show icons inside clickable tabs in both themes" {
     for theme in ["light", "dark"] {
         let .Some(s) = example() else { assert false; return }
         s.theme = theme.clone()
-        for glyph in ["Cpu", "Globe", "FolderLock", "Plug", "Wrench", "ShieldCheck"] {
+        for glyph in ["Cpu", "Globe", "BookOpen", "FolderLock", "Plug", "Wrench", "ShieldCheck"] {
             s.icons.insert(if theme == "dark" { "${glyph}-white" } else { glyph.clone() }, ui.ImageId { raw: 1u32 })
         }
         let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
@@ -36,6 +36,9 @@ test "Agent and MCP settings show icons inside clickable tabs in both themes" {
         setup_click(mut scene, mut s, tab_icon(tabs, "Connect an agent", "Plug"))
         assert s.popup is .Settings { page: .Mcp { tab: .Connect, .. } }
         setup_click(mut scene, mut s, paper.child("heading").child("back"))
+        setup_click(mut scene, mut s, tab_icon(tabs, "Skills", "BookOpen"))
+        assert s.popup is .Settings { page: .Agent { tab: .Skills } }
+        finish_skills(mut s, "")
         setup_click(mut scene, mut s, tab_icon(tabs, "Network", "Globe"))
         assert s.popup is .Settings { page: .Agent { tab: .Network } }
     }
