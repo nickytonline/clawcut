@@ -303,6 +303,10 @@ priv fn operate(mut s: Editor, op: str) -> str {
 
 pub fn act(mut s: Editor, move msg: Action) {
     if msg is .CancelScan { cancel_scan(mut s); return }
+    if msg is .Leave { .. } && (!(s.work is .Idle) || !(s.review is .Idle)) {
+        s.status = "Finish the current action before leaving this project."
+        return
+    }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
     if s.popup is .Leave { target } {

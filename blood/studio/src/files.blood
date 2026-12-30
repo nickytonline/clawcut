@@ -37,12 +37,28 @@ priv fn save_manifest(mut file: Manifest, doc: Document) -> str needs { std.sys.
     let changed = "Project changed on disk. Save a copy or reopen the project."
     let next = std.json.encode(doc)
     if next.len() > 33554432 || project(doc).is_none() { return "Cannot save an invalid or oversized project." }
+    // Lock a stable sibling, not the inode replaced by the commit. Keep it
+    // across saves so two windows cannot lock different copies after unlink.
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${file.path}.lock"), .ReadWriteCreateNoFollow, 0o600) ?? return failed
+    defer std.sys.Fs.close(move lock) catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { .. } => return "Could not lock the project. Retry after other saves finish."
+    }
     let info = std.sys.Fs.stat(file.path) ?? return changed
     if info.kind != .File || info.len != file.expected.len() { return changed }
     let current = std.sys.Fs.read_text(file.path) ?? return failed
     if current != file.expected { return changed }
-    std.sys.Fs.write_durable(file.path, std.bytes.of_str(next), .Stable) catch {
-        std.sys.IoError { .. } => return failed
+    let staged = std.sys.AtomicFile.create(file.path, info.mode.to_u32() & 0o777) ?? return failed
+    staged.write_all(std.bytes.of_str(next)) catch {
+        std.sys.IoError { .. } => { staged.abort(); return failed }
+    }
+    staged.commit_durable_staged(.Stable) catch {
+        std.sys.AtomicCommitError.SyncDir { .. } => {
+            file.expected = move next
+            return "Project written but the folder could not be synced. Retry Save."
+        },
+        std.sys.AtomicCommitError.Sync { .. } | std.sys.AtomicCommitError.Close { .. } |
+        std.sys.AtomicCommitError.Rename { .. } => return failed,
     }
     file.expected = move next
     ""
@@ -87,6 +103,13 @@ test "saving replaces only the opened manifest and refuses a concurrent change" 
         assert save_manifest(mut file, doc).contains("changed on disk")
         assert (std.sys.Fs.read_text(file.path) ?? "") == changed
     }
+}
+
+test "Close explains when a pending operation keeps the window open" {
+    let .Some(s) = example() else { assert false; return }
+    s.work = .Waiting { id: "job", call: Call { name: "review_cuts", arguments: .None }, file: "", since: 0 }
+    act(mut s, .Leave { target: .Close })
+    assert s.storage == .Idle && s.status.contains("Finish the current action")
 }
 
 test "New, Open and Close protect edits; cancelling the picker retains history" {

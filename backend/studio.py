@@ -80,7 +80,7 @@ def read_project(root, filename):
             or not path.is_file() or path.stat().st_size > 32 << 20):
         raise ValueError("Choose a project folder with a regular project.json")
     raw = path.read_bytes()
-    project = json.loads(raw.decode("utf-8"))
+    project = json.loads(raw.decode("utf-8-sig"))
     if project["version"] != 1 or len(project["assets"]) > 500 or len(project["clips"]) > 500:
         raise ValueError("Unsupported Clawcut project")
     for asset in project["assets"]:

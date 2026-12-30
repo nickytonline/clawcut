@@ -50,6 +50,13 @@ class TestStudio(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio.read_project(self.library, "../Sample project/project.json")
 
+    def test_utf8_bom_is_preserved_in_the_save_baseline(self):
+        raw = json.dumps(dict(version=1, assets=[], clips=[])).encode('utf-8-sig')
+        (self.project/"project.json").write_bytes(raw)
+        doc, baseline = studio.read_project(self.project, "project.json")
+        self.assertEqual(doc["version"], 1)
+        self.assertEqual(baseline, raw)
+
     def test_pause_scan_uses_project_assets_and_aborts_on_decode_failure(self):
         doc = dict(assets=[dict(id="v", path="media/video.mov"), dict(id="a", path="media/audio.wav")])
         scans = [dict(asset=asset, offset=i*30, frames=120, includeEdges=True, path="../outside")

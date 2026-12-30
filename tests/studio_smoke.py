@@ -139,6 +139,7 @@ def check(client, session, command, root):
     assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
     empty = read()
     assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision
+    (new/"project.json").chmod(0o600)
     tool(client, "propose_edits", revision=empty["revision"], edits=[
         dict(op="card", text="Saved title", position="start", frames=60)])
     pending = read()
@@ -148,8 +149,16 @@ def check(client, session, command, root):
         time.sleep(.05)
     saved = read()
     assert not saved["unsaved"] and saved["revision"] == pending["revision"]
+    if sys.platform != "win32":
+        assert (new/"project.json").stat().st_mode & 0o777 == 0o600
     assert json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
     act("undo")
+    if sys.platform != "win32":
+        import fcntl
+        with (new/"project.json.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            act("save")
+            assert read()["unsaved"] and json.loads((new/"project.json").read_bytes())["clips"]
     act("save")
     assert not read()["unsaved"] and not json.loads((new/"project.json").read_bytes())["clips"]
     assert not list(new.glob("project-*.json"))
