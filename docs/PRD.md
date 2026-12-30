@@ -5,7 +5,7 @@
 
 ## Native migration
 
-Build the [native Blood editor](desktop.md#blood-editor-preview) and serve local MCP from the same executable. Preserve version 1 projects. Move Clawcut-owned runtime work into Blood, including the hosts that integrate with OpenClaw and OpenShell. Those two projects remain separate. The finished app must work without Electron, Node.js, Python or a platform-specific MCP relay. Measure startup, playback and package size against the previous build.
+Build the [native Blood editor](desktop.md#blood-editor-preview) and serve local MCP from the same executable. Preserve version 1 projects. Move Clawcut-owned runtime work into Blood, including the integration hosts for OpenClaw and OpenShell. OpenClaw and OpenShell remain separate projects and are never converted or bundled as Clawcut code. Keep only a minimal JavaScript adapter where their external protocols require it. The finished app must work without Electron or Python and should not require Node.js outside that adapter. Measure startup, playback and package size against the previous build.
 
 Keep FFmpeg and FFprobe for local inspection, decoding, analysis and export throughout the migration. Blood owns timeline decisions and the render plan. Keep the same media behavior when changing which process runs the tools.
 

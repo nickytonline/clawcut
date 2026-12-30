@@ -69,7 +69,10 @@ priv fn launch_options(args: Vec<str>, cwd: str) -> Option<Launch> {
             "--global-assets" | "--import" | "--capture" | "--openclaw" => {
                 if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") { return .None }
                 let path = std.path.join_in(std.path.host_flavor(), cwd, args[i])
-                if arg == "--openclaw" { options.model = args[i].clone() }
+                if arg == "--openclaw" {
+                    if !valid_local_model(args[i]) { return .None }
+                    options.model = args[i].clone()
+                }
                 else if arg == "--capture" { options.capture = move path }
                 else if arg == "--import" { options.first.imports.push(move path) }
                 else { options.first.library = move path }
@@ -248,6 +251,9 @@ test "native launch rejects malformed options and keeps MCP and OpenClaw opt-in"
     assert launch_options(["--capture"], ".").is_none()
     assert launch_options(["first", "second"], ".").is_none()
     assert launch_options(["--worker"], ".").is_none()
+    for model in ["", "qwen3 cloud", "qwen3:8b cloud", "qwen3?query", "qwen3:8b\n--direct"] {
+        assert launch_options(["--openclaw", model.clone()], ".").is_none()
+    }
 }
 
 test "native launch applies creation and imports once and keeps the library on switch" {

@@ -251,10 +251,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         schedule_save(mut s, now)
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
-        if move host is .Some(child) {
-            chat_io(mut s, doc, session, mut child, now)
-            host = .Some(move child)
-        } else { host = .None }
+        chat_io(mut s, doc, session, mut host, now)
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
         if move take("$session/error") is .Some(error) {
