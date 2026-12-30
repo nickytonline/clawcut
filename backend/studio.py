@@ -340,8 +340,7 @@ def media_job(root, session, original, pending, job, *, stopped=lambda: False):
                 control=lambda args: scan_command(args, stopped)))
         return dict(results=results)
     if job["op"] == "folder":
-        # ui.desktop on Linux currently returns Unsupported. Only a local
-        # folder command can request a picker; MCP always supplies a path.
+        # Only the local folder command requests a picker. MCP always supplies a path.
         name = job["path"] if "path" in job else studio_files.pick_folder(job["create"])
         if not name:
             return dict(status="cancelled")

@@ -81,7 +81,7 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.
 
 To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. The launcher picker needs Tk.
 
-The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. The running editor uses Blood’s folder picker on macOS and Windows and Tk on Linux. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**.
+The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. The local broker opens the system folder dialog through Tk. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
 
 **Save** updates the opened manifest (`project.json` when opening a folder). If the manifest changed externally, save a copy before reopening. **Save a copy** writes `project-<uuid>.json` beside the manifest and keeps the current project open. Pass the copy as the launch argument to edit it separately. **Export** writes a version in `exports/`.
 

@@ -68,7 +68,7 @@ priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.I
     r.invalidate_all()
 }
 
-priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str, session: str) needs { std.sys.Fs, std.sys.Random, ui.desktop.Host } {
+priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
     match s.storage {
         .Idle => {}
         .Picking => {
@@ -153,7 +153,7 @@ priv fn next_cut(clips: Vec<clawcut.Clip>, frame: i64, stop: i64) -> i64 {
     stop
 }
 
-priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
+priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, ui.WindowHost } {
     let info = std.sys.Fs.read_text("$session/input.json") ?? return 2
     let .Some(doc) = document(info) else { return 3 }
     let .Some(project) = project(doc) else { return 4 }
@@ -300,7 +300,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput } {
         let args = std.os.args()
         if args.contains("--mcp") { return serve(args[args.len()-1]) }
         let session = std.sys.Env.var("CLAWCUT_SESSION") ?? ""

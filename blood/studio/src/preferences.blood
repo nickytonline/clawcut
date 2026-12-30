@@ -53,7 +53,7 @@ test "autosave waits two seconds after edits or undo, respects leave confirmatio
     let .Some(p) = project(doc) else { assert false; return }
     let s = Editor { project: move p }
     let file = Manifest { path: "./project.json", expected: raw.clone() }
-    provide { std.sys.MemFs, std.sys.Random.Fixed, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
         assert write(file.path, raw)
         act(mut s, .Seek { frame: 10 })
         schedule_save(mut s, 0)

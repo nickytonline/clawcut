@@ -61,23 +61,11 @@ priv fn save_current(mut s: Editor, mut file: Manifest, doc: Document) -> bool n
     true
 }
 
-priv fn choose_folder(mut s: Editor, create: bool) needs { ui.desktop.Host } {
+// Keep OS dialogs in the local broker until ui.desktop can link on Windows
+// (anomalyco/blood#214) and provides a Linux chooser (#171).
+priv fn choose_folder(mut s: Editor, create: bool) {
     s.storage = .Idle
-    let opts = ui.desktop.OpenFileOptions {
-        title: .Some(if create { "Choose an empty project folder" } else { "Open project folder" }),
-        prompt: .Some(if create { "Create project" } else { "Open project" }),
-        can_choose_files: false, can_choose_directories: true,
-    }
     let args = json("{\"create\":$create}")
-    match try ui.desktop.open_files(opts) {
-        .Ok(.Some(paths)) => {
-            if paths.len() != 1 || !absolute(paths[0]) { s.status = "Choose a local folder."; return }
-            put(mut args, "path", string(paths[0]))
-        },
-        .Ok(.None) => { s.status = "Folder selection cancelled"; return },
-        .Err(.Unsupported) => {}, // The broker supplies a folder picker on Linux.
-        .Err(_) => { s.status = "Could not open the folder picker."; return },
-    }
     let _ = queue_job(mut s, Call { name: "choose_folder", arguments: .Some(move args) })
     s.status = if create { "Creating project…" } else { "Opening project…" }
 }
@@ -118,20 +106,29 @@ test "New, Open and Close protect edits; cancelling the picker retains history" 
     assert s.storage is .Saving { after: .Close }
     let .Some(doc) = document(r#"{"version":1,"name":"Sample","portrait":false,"assets":[],"clips":[],"notes":[],"markers":[]}"#) else { assert false; return }
     let file = Manifest { path: "./missing.json", expected: "" }
-    provide { std.sys.MemFs, std.sys.Random.Fixed, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
         storage(mut s, mut doc, mut file, ".", ".")
         assert s.storage == .Idle && s.rev != s.saved
         act(mut s, .Leave { target: .New })
         act(mut s, .ResolveLeave { save: false })
         storage(mut s, mut doc, mut file, ".", ".")
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let request = json(take("./work-$id") ?? "")
+        assert value(request, "op") == "folder" && (prop(request, "create").as_bool() ?? false)
+        assert prop(request, "path").is_null()
+        assert write("./done-$id", r#"{"status":"cancelled"}"#)
+        work_io(mut s, mut doc, ".", "")
         assert s.storage == .Idle && s.work is .Idle && s.past.len() == 1 && s.rev != s.saved
-        let calls = ui.desktop.MemoryDesktopCtrl.open_calls()
-        assert calls.len() == 1 && calls[0].can_choose_directories && !calls[0].can_choose_files
+        assert s.status == "Folder selection cancelled" && take("./switch").is_none()
         act(mut s, .Leave { target: .Open })
         act(mut s, .ResolveLeave { save: false })
-        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["~/Other"]))
         storage(mut s, mut doc, mut file, ".", ".")
-        let .Queued { call } = s.work else { assert false; return }
-        assert value(json(worker_job(s, call)), "path") == "~/Other"
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: next, .. } = s.work else { assert false; return }
+        assert !(prop(json(take("./work-$next") ?? ""), "create").as_bool() ?? true)
+        assert write("./done-$next", "{\"status\":\"ready\",\"project\":${std.json.encode(doc)}}")
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Switching && take("./switch").is_some()
     }
 }
