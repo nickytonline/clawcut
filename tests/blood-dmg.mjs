@@ -111,18 +111,8 @@ function checkRuntime() {
     JSON.parse(fs.readFileSync(path.join(out, "render.json"))).policy,
     /network_policies: \{\}/,
   );
-  // Check the optional OpenClaw host with the harness's Node.
-  execFileSync(process.execPath, [path.join(resources, "app/desktop/studio-agent.mjs")], {
-    ...clean,
-    input: "",
-    env: {
-      ...env,
-      CLAWCUT_PROJECT: tmp,
-      CLAWCUT_STUDIO_HOME: tmp,
-      CLAWCUT_SESSION: tmp,
-      CLAWCUT_AGENT_MODEL: "offline",
-    },
-  });
+  assert.equal(fs.existsSync(path.join(resources, "app/desktop")), false);
+  assert.equal(spawnSync(path.join(out, "clawcut-native"), ["--agent-host"], clean).status, 2);
   for (const tool of ["ffmpeg", "ffprobe"]) {
     execFileSync(path.join(bin, tool), ["-version"], clean);
   }

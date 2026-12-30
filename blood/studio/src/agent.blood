@@ -9,10 +9,10 @@ pub enum Chat {
     Cancelling { id: u64 }
 }
 
-pub enum AgentRuntime {
+priv enum AgentPhase { Starting, Ready, Retiring { since: u64 } }
+priv enum AgentRuntime {
     Disabled
-    Checking { child: std.sys.IoChild }
-    Connected { child: std.sys.PipeChild }
+    Running { child: std.sys.IoChild, phase: AgentPhase }
     Unavailable
 }
 
@@ -200,19 +200,6 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
     true
 }
 
-priv fn host_signal(mut host: AgentRuntime, text: str) -> bool needs { std.sys.Process } {
-    match move host {
-        .Disabled => { host = .Disabled; false },
-        .Checking { child } => { host = AgentRuntime.Checking { child: move child }; false },
-        .Connected { child } => {
-            let sent = signal(mut child, text)
-            host = AgentRuntime.Connected { child: move child }
-            sent
-        },
-        .Unavailable => { host = .Unavailable; false },
-    }
-}
-
 // Freeze the submitted text, playhead and selection on Ask. Read the cut
 // only after confirming its revision, and leave later draft edits alone.
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
@@ -334,40 +321,65 @@ priv fn expire_question(mut s: Editor, now: u64) {
     failed_turn(mut s, if revision != s.rev { "Cut changed. Ask again." } else { "OpenClaw timed out." })
 }
 
-pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: AgentRuntime, now: u64)
-    needs { std.sys.Fs, std.sys.Process } {
-    // Drain a timeout or stale request in this tick so the composer returns
-    // to idle on the same redraw that presents the failure.
+// Never block the UI waiting for sandbox deletion. Queue a retry until the
+// old worker exits, then recreate its private directory and both tokens.
+priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let dir = "${rt.session}/agent"
     expire_question(mut s, now)
-    match s.chat {
-        .Idle => {},
-        .Queued { id, revision, .. } => {
-            let .Some(request) = queued_question(s, doc) else {
-                s.chat = .Idle
-                failed_turn(mut s, "The cut changed. Ask again.")
-                return
-            }
-            if finish_local_pause(mut s, request, id, revision, now) { return }
-            if !write("$session/ask-$id", std.json.encode(request)) || !host_signal(mut host, "ask $id") {
-                std.sys.Fs.remove("$session/ask-$id") catch { std.sys.IoError { .. } => {} }
-                s.chat = .Idle
-                failed_turn(mut s, "OpenClaw is not running. Check the local model and host runtime.")
-                return
-            }
-            s.chat = .Waiting { id, revision, since: now }
-            s.status = "Waiting for OpenClaw…"
-        },
-        .Waiting { id, .. } => {
-            if move take("$session/reply-$id") is .Some(raw) {
-                received(mut s, id, raw)
-            }
-        },
-        .Cancelling { id } => {
-            let _ = host_signal(mut host, "cancel $id")
-            let _ = take("$session/reply-$id")
-            s.chat = .Idle
-        },
+    if s.chat is .Waiting { id, .. } {
+        if move take("$dir/reply-$id") is .Some(raw) { received(mut s, id, raw) }
     }
+    if move host is .Running { child, phase } {
+        let exit = child.try_wait() ?? .Some(.Unknown)
+        if phase is .Retiring { since } {
+            if exit.is_none() && now-since < 22000 { return .Running { child: move child, phase } }
+            child.abort()
+            host = .Unavailable
+        } else if exit.is_some() {
+            child.abort()
+            host = .Unavailable
+            let reason = if exit is .Some(.Code { code: 3 }) { "Local Ollama model unavailable. Ask to retry." }
+                else { "Check OpenShell and Docker. Ask to retry." }
+            if s.chat is .Waiting { .. } { s.chat = .Idle; failed_turn(mut s, reason) }
+            else if s.chat is .Idle { s.status = reason.clone() }
+        } else if s.chat is .Cancelling { .. } {
+            child.close_stdin()
+            s.chat = .Idle
+            return .Running { child: move child, phase: .Retiring { since: now } }
+        } else {
+            if phase is .Starting && take("$dir/ready").is_some() {
+                phase = .Ready
+                if s.chat is .Idle { s.status = "OpenClaw ready" }
+            }
+            host = .Running { child: move child, phase }
+        }
+    } else { host = if s.model.is_empty() { .Disabled } else { .Unavailable } }
+    if s.chat is .Cancelling { .. } { s.chat = .Idle }
+    let .Queued { id, revision, .. } = s.chat else { return move host }
+    let .Some(request) = queued_question(s, doc) else {
+        s.chat = .Idle
+        failed_turn(mut s, "The cut changed. Ask again.")
+        return move host
+    }
+    if finish_local_pause(mut s, request, id, revision, now) { return move host }
+    host = match move host {
+        .Unavailable => agent_host(rt, root, s.model),
+        .Disabled => AgentRuntime.Disabled,
+        .Running { child, phase } => AgentRuntime.Running { child: move child, phase },
+    }
+    let raw = std.json.encode(request)
+    let end = std.sys.Clock.now()+180_000_000_000
+    if !(host is .Running { .. }) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
+        !write("$dir/ask", "{\"id\":$id,\"end\":$end}") {
+        discard("$dir/ask-$id")
+        s.chat = .Idle
+        failed_turn(mut s, "Could not submit the question. Check OpenClaw and retry.")
+    } else {
+        s.chat = .Waiting { id, revision, since: now }
+        s.status = "Waiting for OpenClaw…"
+    }
+    move host
 }
 
 priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: bool) {
@@ -418,9 +430,7 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         }
         return
     }
-    label(mut v, s, if s.model.is_empty() {
-        if s.status == "Checking local model…" { "Checking local model…" } else { "OpenClaw is not running" }
-    } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
+    label(mut v, s, if s.model.is_empty() { "OpenClaw is not running" } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
     label(mut v, s, if s.model.is_empty() { "Find pauses runs locally without a model. Launch with --openclaw MODEL for other questions. Chat history stays in this window." } else { "Only this question and timeline context go to the local model. Chat history stays in this window. Review edits before applying." }, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }

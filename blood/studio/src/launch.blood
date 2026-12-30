@@ -161,31 +161,25 @@ priv fn host_env() -> Vec<str> needs { std.sys.Env } {
     move env
 }
 
-priv fn agent_model_check(rt: Runtime, model: str) -> Option<std.sys.IoChild>
-    needs { std.sys.Env, std.sys.Process } {
-    let cmd = std.sys.command(rt.executable)
-    cmd.cwd = rt.base.clone()
-    cmd.env = .Some(host_env())
-    std.sys.arg(mut cmd, "--ollama-check")
-    std.sys.arg(mut cmd, model)
-    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
-        own_group: true, reset_sigpipe: true }) ?? return .None)
-}
-
-priv fn agent_host(rt: Runtime, root: str, model: str) -> Option<std.sys.PipeChild>
-    needs { std.sys.Env, std.sys.Process } {
+priv fn agent_host(rt: Runtime, root: str, model: str) -> AgentRuntime
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if model.is_empty() { return .Disabled }
+    let dir = "${rt.session}/agent"
+    cleanup_tree(dir)
+    if !private_dir(dir) { return .Unavailable }
     let env = host_env()
-    env.push("CLAWCUT_SESSION=${rt.session}")
+    env.push("CLAWCUT_SESSION=$dir")
     env.push("CLAWCUT_PROJECT=$root")
     env.push("CLAWCUT_STUDIO_HOME=${rt.home}")
     env.push("CLAWCUT_AGENT_MODEL=$model")
     std.sys.Process.ignore_sigpipe()
-    let cmd = std.sys.command("node")
+    let cmd = std.sys.command(rt.executable)
+    cmd.cwd = rt.base.clone()
     cmd.env = .Some(move env)
-    cmd.stdout = .Null
-    cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, "${rt.base}/desktop/studio-agent.mjs")
-    .Some(std.sys.spawn_stdin(cmd) ?? return .None)
+    std.sys.arg(mut cmd, "--agent-host")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .Unavailable
+    .Running { child: move child, phase: .Starting }
 }
 
 // A single request and reply precede file-based media work. Keep stdin open
