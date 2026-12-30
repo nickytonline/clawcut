@@ -91,7 +91,7 @@ The menu beside the project name offers **New project**, **Open project**, **Sav
 
 Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
 
-Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level, with a limit of 24 remaining audio cues per playback start. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
+Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level. It handles up to 500 cues by sending successive FFmpeg mixes to one player. Each pass opens at most 24 inputs. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
 
 The shared library defaults to **Documents/Clawcut/global-assets**. Clawcut uses the folder chosen in desktop settings when one is configured. To isolate a test session, pass an existing folder with `--global-assets DIR`. If a configured folder is offline, the project still opens.
 
