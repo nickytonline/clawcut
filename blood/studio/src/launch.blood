@@ -44,7 +44,7 @@ priv struct Prepared {
     library: str
 }
 
-priv const USAGE: str = "Usage: clawcut-native [PROJECT] [--new] [--import FILE ...] [--global-assets DIR] [--capture NEW_DIR] [--connect] [--direct] [--openclaw MODEL]"
+priv const USAGE: str = "[PROJECT] [--new] [--import FILE ...] [--global-assets DIR] [--capture NEW_DIR] [--connect] [--direct] [--openclaw MODEL]"
 
 priv const HELP: str = r#"Open a project folder or JSON manifest. Omit PROJECT to choose a folder.
   --new                Create a project in an empty folder
@@ -190,7 +190,7 @@ priv fn prepare_worker(mut child: std.sys.IoChild, request: OpenProject, dir: st
 }
 
 priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenProject) -> Session
-    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity } {
     let cmd = std.sys.command(rt.executable)
     cmd.cwd = rt.base.clone()
     // Without an override the library follows the desktop settings directory.
@@ -215,10 +215,12 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
 }
 
 priv fn launch(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost } {
-    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { let _ = emit("$USAGE\n\n$HELP"); return 0 }
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity } {
+    let name = if std.os.target() == .MacOs { "Clawcut" } else { "clawcut-native" }
+    let usage = "Usage: $name $USAGE"
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { let _ = emit("$usage\n\n$HELP"); return 0 }
     let .Some(options) = launch_options(args, std.sys.Fs.resolve(".") ?? return 1) else {
-        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Stdio.eprintln(usage)
         return 2
     }
     if !options.capture.is_empty() && !private_dir(options.capture) {

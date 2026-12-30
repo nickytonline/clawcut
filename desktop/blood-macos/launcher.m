@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
         unsetenv("CLAWCUT_PYTHON");
         if (setenv("PATH", [paths componentsJoinedByString:@":"].fileSystemRepresentation, 1)) return 1;
 
-        argv[0] = (char *)[resources stringByAppendingPathComponent:@"app/out/clawcut-native"].fileSystemRepresentation;
+        argv[0] = (char *)[resources stringByAppendingPathComponent:@"app/out/Clawcut"].fileSystemRepresentation;
         execv(argv[0], argv);
         perror("Cannot launch Clawcut Blood");
         return 1;

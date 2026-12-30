@@ -54,7 +54,7 @@ open -n -a "/Applications/Clawcut Blood.app" --env "CLAWCUT_STUDIO_HOME=$sample/
 
 Omit `--connect` to leave MCP off. With it enabled, follow [Verify the native client](#verify-the-native-client) in the installed window. Keep its session command private.
 
-The [launcher](../desktop/blood-macos/launcher.m) starts the bundled `clawcut-native`. The [packager](../desktop/package-blood.mjs) includes the Blood binaries, an AppKit helper, FFmpeg, FFprobe and FFplay. The app runs offline without Python, Node or Electron for editing, preview, export, built-in skills and cached transcript access. Media licenses and source locations are in `Contents/Resources/Licenses/media/`. Settings and cache data live outside the bundle.
+The [launcher](../desktop/blood-macos/launcher.m) starts the bundled `Clawcut` executable. The [packager](../desktop/package-blood.mjs) includes the Blood binaries, an AppKit helper, FFmpeg, FFprobe and FFplay. The app runs offline without Python, Node or Electron for editing, preview, export, built-in skills and cached transcript access. Media licenses and source locations are in `Contents/Resources/Licenses/media/`. Settings and cache data live outside the bundle.
 
 The [Blood skill loader](../blood/studio/src/project_skills.blood) reads plain Markdown and the scalar YAML headers and visual recipes written by Clawcut. It skips unsupported YAML features. Project skills must already have a matching approval and explicit MCP sharing on this device. The broker checks the directory identity, file content and sharing grant again on each list, read or replay. The native window does not yet include the Electron skill management controls.
 
@@ -76,9 +76,11 @@ Build the shared model, engine, preview and transcript workers, then the separat
 
 ```sh
 mise exec -- npm run build:model
+editor=clawcut-native
+if [ "$(uname -s)" = Darwin ]; then editor=Clawcut; fi
 cd blood
 blood --frozen test
-blood --frozen build studio.main -o ../out/clawcut-native
+blood --frozen build studio.main -o "../out/$editor"
 cd ..
 ```
 
@@ -91,8 +93,10 @@ To skip the TypeScript model, build the workers, AppKit helper and resources fro
 
 ```sh
 mise exec -- npm run build:blood
+editor=clawcut-native
+if [ "$(uname -s)" = Darwin ]; then editor=Clawcut; fi
 cd blood
-blood --frozen build studio.main --release --opt s -o ../out/clawcut-native
+blood --frozen build studio.main --release --opt s -o "../out/$editor"
 cd ..
 ```
 
@@ -107,11 +111,11 @@ sample="$(mktemp -d)"
 demo="$sample/Flight analytics"
 mkdir "$sample/library"
 .venv/bin/python -m tests.studio_project "$demo"
-CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
+CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- "out/$editor" \
   "$demo" --global-assets "$sample/library" --connect
 ```
 
-To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. Run `out/clawcut-native --help` for launch options. On Windows use the `.exe` suffix. The sample generator and the older `python -m backend.studio` forwarding command still use Python.
+To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. For launch options, run `out/Clawcut --help` on macOS or `out/clawcut-native --help` on Linux. On Windows use `out/clawcut-native.exe`. The macOS executable name also appears in Command–Tab. The sample generator and the older `python -m backend.studio` forwarding command still use Python.
 
 The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
 
@@ -152,14 +156,14 @@ After [building the model and window](#run-a-disposable-sample), run these from 
 | `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
 | `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Checks two clients, session expiry on project switch, transcript sharing, revocation, edits, stale revisions, history, seeking, previews and review protection with synthetic projects. |
 
-`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `clawcut-native` launch command. Capture pauses in Agent Settings and MCP setup to avoid recording private paths. Only capture disposable projects for publication.
+`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the native launch command. Capture pauses in Agent Settings and MCP setup to avoid recording private paths. Only capture disposable projects for publication.
 
 ### Ask OpenClaw from the native panel
 
 Use the [OpenShell setup](openclaw.md#openshell-setup) and an installed local Ollama model. After the [sample build](#run-a-disposable-sample), close the first window and run this in the same shell. Substitute the model name from `ollama list`. Add `--connect` to test external MCP alongside the panel.
 
 ```sh
-CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
+CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- "out/$editor" \
   "$demo" --global-assets "$sample/library" --openclaw qwen2.5:7b
 ```
 
@@ -175,7 +179,7 @@ A response can suggest timeline edits. Only **Apply changes** commits those sugg
 
 The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, context menus and shortcuts dispatch typed [actions](../blood/studio/src/main.blood) in the same process. The packaged Electron build still uses [preload IPC](../desktop/preload.cjs).
 
-- [Blood startup](../blood/studio/src/launch.blood) creates a private session directory, starts `clawcut-native --media-worker` for the chosen project and waits for the validated manifest before advertising MCP. On a project switch it stops the old worker and service hosts, clears project data and opens the next project on the same connection. Startup imports and `--direct` apply only to the first project. On exit Blood removes the session directory.
+- [Blood startup](../blood/studio/src/launch.blood) creates a private session directory, starts the same executable with `--media-worker` for the chosen project and waits for the validated manifest before advertising MCP. On a project switch it stops the old worker and service hosts, clears project data and opens the next project on the same connection. Startup imports and `--direct` apply only to the first project. On exit Blood removes the session directory.
 - An external client speaks JSON-RPC over stdio to [the Blood server](../blood/studio/src/server.blood) in the same executable. It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The [client bridge](../blood/studio/src/mcp.blood) checks for a reply every 25 ms for about ten seconds. File and service jobs allow up to 30 minutes. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
 - The [project broker](../blood/studio/src/broker.blood) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
 - The broker owns [media preparation](../blood/studio/src/media.blood), [pause scans](../blood/studio/src/analysis.blood), [monitoring](../blood/studio/src/mixer.blood), [encoding](../blood/studio/src/encoder.blood) and [version publication](../blood/studio/src/publish.blood).

@@ -40,6 +40,12 @@ function checkContents() {
     clean,
   );
   assert.equal(id.trim(), "com.clawcut.blood");
+  const display = execFileSync(
+    "plutil",
+    ["-extract", "CFBundleDisplayName", "raw", path.join(app, "Contents/Info.plist")],
+    clean,
+  );
+  assert.equal(display.trim(), "Clawcut");
   const icons = path.join(tmp, "Claw.iconset");
   execFileSync(
     "iconutil",
@@ -56,7 +62,9 @@ function checkContents() {
   }
   assert.equal(fs.existsSync(path.join(resources, "app/out/clawcut-artwork")), false);
   assert.ok(fs.existsSync(path.join(resources, "Licenses/character-entities.txt")));
-  for (const file of audit(app)) {
+  const binaries = audit(app);
+  assert.ok(binaries.includes(path.join(resources, "app/out/Clawcut")));
+  for (const file of binaries) {
     execFileSync("codesign", ["--verify", "--strict", file]);
   }
   let bytes = 0;
@@ -112,7 +120,7 @@ function checkRuntime() {
     /network_policies: \{\}/,
   );
   assert.equal(fs.existsSync(path.join(resources, "app/desktop")), false);
-  assert.equal(spawnSync(path.join(out, "clawcut-native"), ["--agent-host"], clean).status, 2);
+  assert.equal(spawnSync(path.join(out, "Clawcut"), ["--agent-host"], clean).status, 2);
   for (const tool of ["ffmpeg", "ffprobe"]) {
     execFileSync(path.join(bin, tool), ["-version"], clean);
   }

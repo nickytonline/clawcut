@@ -19,7 +19,11 @@ import { projectIdentity } from "../desktop/project-files.mjs";
 const app = process.env.CLAWCUT_BLOOD_APP;
 const executable = path.resolve(
   app ? path.join(app, "Contents/Resources/app/out") : "out",
-  process.platform === "win32" ? "clawcut-native.exe" : "clawcut-native",
+  process.platform === "darwin"
+    ? "Clawcut"
+    : process.platform === "win32"
+      ? "clawcut-native.exe"
+      : "clawcut-native",
 );
 const byName = (a, b) => a.name.localeCompare(b.name);
 

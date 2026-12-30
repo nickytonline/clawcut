@@ -118,7 +118,10 @@ export function audit(app) {
     if (!item.isFile()) {
       continue;
     }
-    if (!/\.(?:so|dylib)$/.test(file) && !/\/MacOS\/|\/bin\/[^/.]+$|\/out\/clawcut-/.test(file)) {
+    if (
+      !/\.(?:so|dylib)$/.test(file) &&
+      !/\/MacOS\/|\/bin\/[^/.]+$|\/out\/(?:Clawcut$|clawcut-)/.test(file)
+    ) {
       continue;
     }
     const { libraries, rpaths } = inspect(file);

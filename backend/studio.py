@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageOps
 from . import media, studio_audio, studio_files
 
 BINARY = Path(__file__).resolve().parents[1] / "out" / (
+    "Clawcut" if sys.platform == "darwin" else
     "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
 PREVIEW = BINARY.with_name("clawcut-preview" + BINARY.suffix)
 ART = Path(__file__).resolve().parents[1] / "blood" / "studio"
