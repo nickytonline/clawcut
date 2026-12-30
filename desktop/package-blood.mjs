@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { build } from "vite-plus";
+import manifest from "../package.json" with { type: "json" };
 import { python } from "./python.mjs";
 import { audit, bundleMedia } from "./blood-macos/macho.mjs";
 
@@ -122,7 +123,7 @@ icon.save(sys.argv[2])`,
   // Target the machine that actually runs the installed smoke checks. Some
   // Homebrew codecs specify a later minor release than the host running them.
   const minimum = execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).trim();
-  const { version } = JSON.parse(fs.readFileSync("package.json"));
+  const { version } = manifest;
   const plist = path.join(contents, "Info.plist");
   fs.writeFileSync(
     plist,
