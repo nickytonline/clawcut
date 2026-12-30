@@ -298,3 +298,48 @@ test "composer reads once, ignores late results after cancellation and recovers 
         assert s.composer is .New
     }
 }
+
+test "composer replays through the broker even with an unavailable model and a newer draft" {
+    let .Some(s) = example() else { assert false; return }
+    let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
+    s.model = "fixture:local"
+    s.composer = loaded_skills([item.clone()])
+    s.question = "/clean-opening"
+    act(mut s, .Ask)
+    act(mut s, .Question { text: "How long is the cut?" })
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([item.clone()]))) else { assert false; return }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let rt = Runtime { executable: "", base: ".", home: ".", session: "." }
+        let host = agent_tick(mut s, rt, ".", doc, .Unavailable, 1)
+        assert s.chat is .Waiting { id: 1, .. } && host is .Unavailable
+        assert take("./ask").is_some() && take("./ask-1") == .Some(std.json.encode(q))
+        assert write("./reply-1", raw)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 2)
+        assert s.review is .Pending { origin: "local skill", .. }
+        assert s.question == "How long is the cut?"
+        act(mut s, .Decide { approve: false })
+        assert s.project.cut.clips[0].openingHold.is_none()
+
+        act(mut s, .Question { text: "/clean-opening" })
+        act(mut s, .Ask)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 3)
+        assert s.chat is .Waiting { id: 2, .. }
+        act(mut s, .CancelQuestion)
+        assert write("./reply-2", raw)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 4)
+        assert s.chat is .Idle && s.review is .Idle && s.dialogue.turns[1].result is .Some(.Cancelled)
+        match move host {
+            .Unavailable => {},
+            .Disabled => { assert false },
+            .Running { child, .. } => { child.abort(); assert false },
+        }
+    }
+    act(mut s, .Question { text: "How long is the cut?" })
+    act(mut s, .Ask)
+    assert !local_turn(s)
+    s.model = "other:local"
+    assert turn_label(s.dialogue.turns[2].source) == "fixture:local"
+    assert turn_label(s.dialogue.turns[0].source) == "Local skill"
+}
