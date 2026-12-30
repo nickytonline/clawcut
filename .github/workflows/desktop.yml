@@ -64,6 +64,7 @@ jobs:
         run: ./setup --install-only
       - run: go -C cmd/clawcut-mcp test ${{ runner.os == 'macOS' && '-race' || '' }} ./...
       - run: npm run build
+        id: build
       # On Windows, the rebuild job below runs this and the MCP check.
       - name: Check repeat build
         if: runner.os != 'Windows'
@@ -91,6 +92,35 @@ jobs:
         run: |
           test -n "${{ steps.upload.outputs.artifact-id }}"
           echo "[Download ${{ steps.archive.outputs.name }}](${{ steps.upload.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
+
+      # Reuse the model and workers from npm run build. Keep the Blood checks
+      # independent of failures in the Electron smoke tests and archive steps.
+      - name: Install the Blood window renderer on Ubuntu
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        id: renderer
+        run: |
+          # Blood otherwise compiles headless stubs. Mesa provides software Vulkan.
+          sudo apt-get install -y clang-19 lld-19 libwayland-dev libxcb1-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-dejavu-core mesa-vulkan-drivers
+          archive="$RUNNER_TEMP/wgpu.zip"
+          curl -fsSL --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$archive"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $archive" | sha256sum -c -
+          sudo unzip -oq "$archive" 'include/webgpu/*.h' lib/libwgpu_native.so -d /usr/local
+          echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
+      - name: Build the native Blood window
+        id: studio
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os != 'Linux' || steps.renderer.outcome == 'success') }}
+        working-directory: blood
+        run: blood --frozen build studio.main -o ../out/clawcut-native${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Verify the Blood executable's isolated stdio contract
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' }}
+        run: node --test tests/studio-contract.mjs
+      - name: Exercise the Blood window with live stdio clients
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" node desktop/python.mjs -m tests.studio_smoke
 
   rebuild:
     name: rebuild and MCP (windows-latest)
