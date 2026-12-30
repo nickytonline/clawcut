@@ -118,8 +118,10 @@ pub fn field(mut v: ui.View<Action>, s: Editor, key: str, placeholder: str, inpu
     let spec = ui.FieldSpec { w: fixed(width), h: fixed(30.0), font: .Some(face(13.0, 0)), style: st }
     if search {
         v.field(key, placeholder, input, spec) { move value => Action.Search { value: move value } }
+        selectable_text(mut v)
     } else {
         v.field(key, placeholder, input, spec) { move value => Action.Input { value: move value } }
+        selectable_text(mut v)
     }
 }
 

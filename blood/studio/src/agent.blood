@@ -587,6 +587,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     "Ask about this cut…  ↑ for history"
                 } else { "Ask about this cut…" }
                 v.text_field("question", hint, s.question, spec) { move change => Action.EditQuestion { change: move change } }
+                selectable_text(mut v)
                 if recall {
                     v.on_key(.Up, ui.Mods {}, .RecallQuestion { step: .Older })
                     v.on_key(.Down, ui.Mods {}, .RecallQuestion { step: .Newer })

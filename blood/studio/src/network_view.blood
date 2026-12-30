@@ -31,6 +31,7 @@ priv fn network_rule(mut v: ui.View<Action>, s: Editor, rule: DomainRule, index:
             v.field("prefix", "Whole host", rule.pathPrefix ?? "", network_field(mut v, s)) { move text =>
                 network_event(.EditPath { index, text: move text })
             }
+            selectable_text(mut v)
             v.describe_label("Path prefix for $host")
         }
     }
@@ -65,12 +66,14 @@ priv fn network_page(mut v: ui.View<Action>, s: Editor) {
             v.col("site", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 label(mut v, s, "Allowed sites")
                 v.field("host", "e.g. example.org", form.host, network_field(mut v, s)) { move text => network_event(.Host { text: move text }) }
+                selectable_text(mut v)
                 v.describe_label("Allowed site")
                 v.on_key(.Enter, ui.Mods {}, network_event(.Add))
             }
             v.col("path", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 label(mut v, s, "Path prefix")
                 v.field("prefix", "e.g. /images", form.prefix, network_field(mut v, s)) { move text => network_event(.Prefix { text: move text }) }
+                selectable_text(mut v)
                 v.describe_label("Path prefix")
                 v.on_key(.Enter, ui.Mods {}, network_event(.Add))
             }

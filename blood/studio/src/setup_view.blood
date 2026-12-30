@@ -119,6 +119,7 @@ priv fn tools_page(mut v: ui.View<Action>, s: Editor) {
     v.field("query", "Search tool names and descriptions", s.setup.query, field) { move text =>
         Action.Setup { event: .Search { text: move text } }
     }
+    selectable_text(mut v)
     v.row("filters", ui.Box { gap: 6.0 }) { mut v =>
         for filter in [ToolFilter.All, ToolFilter.Read, ToolFilter.Write, ToolFilter.External] {
             option_button(mut v, s, filter_label(filter), .Filter { filter }, filter == s.setup.filter)

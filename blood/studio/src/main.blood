@@ -47,6 +47,7 @@ priv const MEDIA_STOPPED: str = "Media worker stopped. Save and reopen."
 
 pub enum Action {
     WorkerStopped
+    SelectText { request: FieldSelection }
     Preview
     Limit { file: bool }
     Setup { event: SetupAction }
@@ -139,6 +140,7 @@ pub struct Editor {
     sequence: u64 = 0
     chat: Chat = .Idle
     draft: str = ""
+    field_selection: Option<FieldSelection> = .None
     removed: Vec<u64> = []
     timeline_only: Vec<u64> = []
     retired: Vec<u64> = []
@@ -338,6 +340,7 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .SelectText { request } { s.field_selection = .Some(request.clone()); return }
     if msg is .WorkerStopped {
         s.worker = .Stopped
         s.playback = .Paused
@@ -409,7 +412,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         if stop { return }
     }
     match move msg {
-        .Preview | .Limit { .. } | .WorkerStopped => {}
+        .Preview | .Limit { .. } | .WorkerStopped | .SelectText { .. } => {}
         .Setup { event } => open_setup(mut s, move event)
         .Question { text } => { if s.chat is .Idle { s.question.set(text); s.dialogue.recall = .Draft } }
         .EditQuestion { change } => {

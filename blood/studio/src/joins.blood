@@ -253,6 +253,7 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor) {
         let spec = ui.FieldSpec { w: fixed(56.0), h: fixed(30.0), font: .Some(face(13.0, 0)),
             style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, LINE), border_w: 1.0 }) }
         v.field("number", "Cut #", s.joins.number, spec) { move value => Action.JoinNumber { value: move value } }
+        selectable_text(mut v)
         let n = std.num.parse_u64(s.joins.number) ?? 0
         join_button(mut v, s, b.key, "Jump", .Go { index: if n > 0 { n-1 } else { 0 } }, 52.0, n > 0 && n <= joins.len())
         join_button(mut v, s, b.key, if s.joins.order == .Timeline { "Longest first" } else { "Timeline order" }, .Order, 110.0)

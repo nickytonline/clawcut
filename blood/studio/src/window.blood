@@ -87,6 +87,10 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
     if previous is .Closed && s.popup is .AssetPicker { reference_focus(mut cmds, s, 0, 0) }
     if (inserting || previous is .Prompts | .AssetPicker) && s.popup is .Closed { cmds.focus(question_id(s.workspace.dock)) }
+    if !(previous is .Confirm { .. }) && s.popup is .Confirm { task: .Rename, .. } {
+        cmds.focus(draft_id())
+        s.field_selection = .Some(FieldSelection { id: draft_id(), range: .All })
+    }
     setup_focus(previous, s.popup, s.workspace.dock, mut cmds)
 }
 
@@ -432,7 +436,15 @@ pub service FrameDriver {
 }
 
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
-    r.next(mut s, shell, draw, update)
+    let running = r.next(mut s, shell, draw, update)
+    if running && s.field_selection.is_some() {
+        let index = r.find_slot(ui.app.MAIN) ?? return running
+        let slot = r.take_slot(index) ?? return running
+        select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
+        slot.session.dirty = true
+        r.restore_slot(index, move slot)
+    }
+    running
 }
 
 priv layer Builtin: FrameDriver needs { ui.WindowHost } {
