@@ -31,3 +31,5 @@ jobs:
       - uses: ./.github/actions/npm-downloads
       - run: npm ci --ignore-scripts
       - run: npm run test:conversation
+        env:
+          CLAWCUT_SKIP_STUDIO_RESOURCES: "1"

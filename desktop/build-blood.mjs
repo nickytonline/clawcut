@@ -78,6 +78,11 @@ for (const worker of ["preview", "transcripts"]) {
   );
 }
 
+// Only jobs that never build or run the native editor may omit its resources.
+if (process.env.CLAWCUT_SKIP_STUDIO_RESOURCES === "1") {
+  process.exit(0);
+}
+
 // Expand the icon atlas once at build time, never on window startup.
 execFileSync(
   python,

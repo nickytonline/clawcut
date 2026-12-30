@@ -49,5 +49,7 @@ jobs:
       - uses: ./.github/actions/npm-downloads
       - run: npm ci --ignore-scripts
       - run: npm run build:desktop
+        env:
+          CLAWCUT_SKIP_STUDIO_RESOURCES: "1"
       - run: npm run build:mcp -- --production
       - run: node_modules/.bin/vp test run desktop/mcp-adapter.test.mjs desktop/mcp-socket.test.mjs src/McpSetup.test.ts
