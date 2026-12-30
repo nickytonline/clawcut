@@ -56,6 +56,7 @@ pub enum Action {
     Prompts { event: PromptEvent }
     Ask
     CancelQuestion
+    Sharing { event: SharingAction }
     InspectContext
     RetrySkills
     NewChat
@@ -132,6 +133,9 @@ pub struct Editor {
     provider_tab: Provider = .Ollama
     question: ui.TextField = ui.TextField {}
     composer: ComposerSkills = .New
+    sharing: Sharing = .Queued { change: .Load }
+    once_names: Option<Vec<str>> = .None
+    disclosure: Disclosure = .Editing
     dialogue: Dialogue = Dialogue {}
     // Local follow-ups from the current Agent pause scan.
     messages: Vec<str> = []
@@ -337,6 +341,7 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if !(msg is .Sharing { event: .Send } | .Ask) { s.disclosure = .Editing }
     if msg is .WorkerStopped {
         s.worker = .Stopped
         s.playback = .Paused
@@ -355,6 +360,11 @@ pub fn act(mut s: Editor, move msg: Action) {
     if s.popup is .Prompts {
         if msg is .Dismiss { s.popup = .Closed }
         if move msg is .Prompts { event } { prompt_event(mut s, move event) }
+        return
+    }
+    if s.popup is .Sharing {
+        if msg is .Dismiss { s.popup = .Closed }
+        if move msg is .Sharing { event } { sharing_action(mut s, event) }
         return
     }
     if s.popup is .Context {
@@ -411,6 +421,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         }
         .RecallQuestion { step } => recall_question(mut s, step)
         .Prompts { event } => prompt_event(mut s, move event)
+        .Sharing { event } => sharing_action(mut s, event)
         .InspectContext => {
             if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {
                 s.playback = .Paused

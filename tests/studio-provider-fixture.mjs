@@ -40,13 +40,29 @@ if (args[0] === "models") {
   const input = fs.readFileSync(0, "utf8");
   assert.doesNotMatch(input, /untrusted guest text|Private name|CLAWCUT_PROJECT|project\.json/);
   const context = JSON.parse(input.split("\n\n").at(-1));
-  assert.equal(context.question, "Switch this cut to portrait");
+  assert.doesNotMatch(input, /private\.mp4|media\/|remembered|skillStamp/);
   assert.equal(context.duration, 0);
-  fs.appendFileSync("requests", provider + "\n");
-  const text = JSON.stringify({
-    answer: "Review portrait",
-    edits: [{ op: "portrait", portrait: true }],
-  });
+  let result;
+  if (context.question === "What is in Media?") {
+    assert.equal(context.names, undefined);
+    assert.equal(context.mediaCount, 1);
+    if (context.observations.length === 0) {
+      assert.doesNotMatch(input, /Overview/);
+      result = { tool: "media__list_media", arguments: { offset: 0 } };
+    } else {
+      const [page] = context.observations;
+      assert.equal(page.tool, "list_media");
+      const [asset] = page.assets;
+      assert.equal(asset.id, "a");
+      assert.equal(asset.path, undefined);
+      result = { answer: asset.name ?? "No labels", edits: [] };
+    }
+  } else {
+    assert.equal(context.question, "Switch this cut to portrait");
+    fs.appendFileSync("requests", provider + "\n");
+    result = { answer: "Review portrait", edits: [{ op: "portrait", portrait: true }] };
+  }
+  const text = JSON.stringify(result);
   console.log(
     JSON.stringify({
       ok: true,

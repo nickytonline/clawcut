@@ -29,9 +29,13 @@ In the message field, press **Enter** to send. **Escape** or **Stop request** ke
 
 For an optional subscription, see [ChatGPT and GitHub Copilot in Blood](docs/desktop.md#use-a-subscription-in-blood). Pick **OpenAI** or **GitHub Copilot** in Models. Review what the provider receives before confirming a model. Check **Timeline context** before sending. Sign out from the same tab to remove that account’s local sign-in. Clawcut keeps the selected model unavailable until you reconnect or choose another model.
 
+For a remote question, choose the plan button below your draft to open **Sharing & send options**. Turn off **Send without asking** to review each send across projects and providers on this device. **Send once** submits the question. **Cancel** keeps the draft and sharing choice. Proposed edits still need your approval.
+
+**Share Media names** starts off. Choose **This request only** or **Always for this project** to preview the names a provider can request. The project choice includes future additions and applies to both plans on this device. Choose **Off** to revoke it. A copy of the project starts with names off.
+
 Open **Agent Settings → Skills** to inspect built-in and project skills. **Add a skill** copies a Markdown file or a folder containing `SKILL.md` into this project and enables it on this computer. Expand a skill that came with the project or changed on disk to review its instructions before enabling it. Type `/name` in chat, or turn on **Use automatically** to match the current request. **Share over MCP** separately lets local clients read the instructions and settings. They may send them to their model.
 
-Before you send, **Using** identifies a skill you named and **Auto-matched** identifies one Clawcut picked from your message. Open **Timeline context** to check the instructions, question and timeline. From the message field, press Tab and then Enter or Space to open it. Escape returns to the draft. An unknown or unapproved command stays in the draft. If a skill changes before you send, review the updated context and try again.
+Before you send, **Using** identifies a skill you named and **Auto-matched** identifies one Clawcut picked from your message. Open **Timeline context** to check the instructions, question and timeline. From the message field, press Tab twice for remote requests or once for local requests, then Enter or Space to open it. Escape returns to the draft. An unknown or unapproved command stays in the draft. If a skill changes before you send, review the updated context and try again.
 
 To try a recipe offline, select the Overview video and open **Find pauses or run a skill**. Type `/clean-opening`. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 

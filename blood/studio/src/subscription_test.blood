@@ -104,6 +104,7 @@ test "connection attempts use fresh results, survive provider tabs and stop afte
 
 test "subscription sign-out keeps the selected provider and cancels only its own pending request" {
     let .Some(s) = example() else { assert false; return }
+    s.sharing = .Ready { prefs: SharingPrefs { key: "test", direct: true, project: false } }
     s.model = "@copilot/gpt-5"
     s.provider_tab = .Copilot
     s.models = .Ready { names: [s.model.clone()] }

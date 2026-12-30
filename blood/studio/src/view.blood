@@ -98,7 +98,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if s.review is .Pending { trim: .Some(_), .. } && msg is .TrimReview { .. } | .Decide { .. } {
                 trim_keys(mut v, s, key, msg)
             }
-            if msg is .Setup { event: .Agent } | .Setup { event: .Models { .. } } | .Prompts { .. } | .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
+            if msg is .Setup { event: .Agent } | .Setup { event: .Models { .. } } | .Prompts { .. } | .Sharing { .. } | .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
                 v.on_key(.Enter, ui.Mods {}, msg.clone())
                 v.on_key(.Space, ui.Mods {}, msg.clone())
             }
@@ -241,7 +241,7 @@ pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
 
 priv fn editor(s: Editor, mut v: ui.View<Action>) {
     v.col("editor", ui.Box { h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
-        if s.popup is .Closed && s.review is .Idle && !scanning(s) && !rendering(s) { shortcuts(mut v) }
+        if s.popup is .Closed && s.review is .Idle && !scanning(s) && !rendering(s) { shortcuts(mut v, s.disclosure is .Confirming { .. }) }
         toolbar(mut v, s)
         workspace(mut v, s)
     }

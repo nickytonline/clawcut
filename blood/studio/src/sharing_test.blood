@@ -1,0 +1,200 @@
+namespace studio
+
+test "remote sharing is available only for a remote request and never sends a draft while opening or closing" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    s.question.set("How many video clips are there?")
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let agent = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent")
+    let button = agent.child("composer").child("box").child("sharing").child("hit")
+    s.model = "local"
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(button).is_none()
+    s.model = "@chatgpt/gpt-5.6"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names: [s.model.clone()] }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert model_ready(s) && draft_route(s) is .Plain
+    assert scene.rect_of(button).is_some()
+    setup_click(mut scene, mut s, button)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert !(s.popup is .Closed) && s.chat is .Idle && s.dialogue.turns.is_empty()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && s.question.value == "How many video clips are there?"
+    assert s.dialogue.turns.is_empty() && s.chat is .Idle
+    s.question.set("Find pauses")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(button).is_none()
+}
+
+priv fn sharing_example() -> Option<Editor> {
+    let s = example() ?? return .None
+    s.panel = .Chat
+    s.model = "@chatgpt/gpt-5.6"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names: [s.model.clone()] }
+    s.composer = loaded_skills([])
+    s.question.set("What is in Media?")
+    s.sharing = .Ready { prefs: SharingPrefs { key: skill_stamp("test", []), direct: false, project: false } }
+    .Some(move s)
+}
+
+test "remote sharing asks again after cancel, keeps a draft and consumes names only on send" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    act(mut s, .Sharing { event: .Send })
+    act(mut s, .Sharing { event: .Choose { scope: .Project } })
+    assert s.chat is .Idle && sharing_scope(s) == .Off
+    act(mut s, .Sharing { event: .Open })
+    act(mut s, .Sharing { event: .Choose { scope: .Once } })
+    assert s.sharing is .Ready { .. } && sharing_scope(s) == .Once
+    act(mut s, .Dismiss)
+    act(mut s, .Ask)
+    act(mut s, .Ask)
+    assert s.disclosure is .Confirming { .. } && s.dialogue.turns.is_empty()
+    act(mut s, .Sharing { event: .Cancel })
+    act(mut s, .Sharing { event: .Send })
+    assert s.disclosure is .Editing && s.chat is .Idle && sharing_scope(s) == .Once
+    assert s.question.value == "What is in Media?"
+    act(mut s, .Ask)
+    act(mut s, .Question { text: "List the Media assets." })
+    act(mut s, .Sharing { event: .Send })
+    assert s.disclosure is .Editing && s.chat is .Idle
+    act(mut s, .Ask)
+    s.rev += 1
+    act(mut s, .Sharing { event: .Send })
+    assert s.chat is .Idle && s.disclosure is .Confirming { .. }
+    act(mut s, .Sharing { event: .Send })
+    let .Queued { names: .Some(grant), .. } = s.chat else { assert false; return }
+    assert !grant.remembered && grant.names == ["Overview"] && sharing_scope(s) == .Off
+    act(mut s, .CancelQuestion)
+    assert s.question.value == "List the Media assets."
+    act(mut s, .Ask)
+    act(mut s, .Sharing { event: .Send })
+    assert s.chat is .Queued { names: .None, .. }
+}
+
+test "remote sharing never carries once to another chat, provider or changed asset list" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.once_names = .Some(["Overview"])
+    s.project.assets[0].name = .Some("Updated")
+    assert name_approval(s).is_none()
+    s.once_names = .Some(["Updated"])
+    act(mut s, .Ask)
+    act(mut s, .NewChat)
+    assert s.once_names.is_none() && s.disclosure is .Editing && s.question.value.is_empty()
+    s.question.set("What is in Media?")
+    s.once_names = .Some(["Updated"])
+    s.provider_tab = .Ollama
+    s.models = .Saving { name: "local", names: ["local"] }
+    provide { std.sys.MemFs, std.sys.Random.Fixed } { save_model(mut s, ".") }
+    assert s.model == "local" && sharing_scope(s) == .Off
+    s.provider_tab = .Copilot
+    s.model = "@copilot/gpt-5"
+    s.models = .Ready { names: [s.model.clone()] }
+    s.sharing = .Ready { prefs: SharingPrefs { key: skill_stamp("test", []), direct: true, project: true } }
+    s.project.assets.push(s.project.assets[0].clone())
+    s.project.assets[1].id = "added"
+    s.project.assets[1].name = .Some("Weekly report")
+    assert name_approval(s) is .Some(a) && a.remembered && a.names == ["Updated","Weekly report"]
+    s.removed.push(1)
+    act(mut s, .Ask)
+    assert s.chat is .Queued { names: .Some(names), .. } && names.names == ["Updated"]
+}
+
+test "remote sharing failed saves, superseded replies, timeout and retry never grant names" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    act(mut s, .Sharing { event: .Open })
+    act(mut s, .Sharing { event: .Choose { scope: .Project } })
+    let .Queued { change } = s.sharing else { assert false; return }
+    let prefs = SharingPrefs { key: skill_stamp("test", []), direct: false, project: true }
+    s.sharing = .Waiting { change, id: "pending", since: 0 }
+    sharing_result(mut s, "pending", "{}")
+    assert s.sharing is .Failed { .. } && sharing_scope(s) == .Off
+    act(mut s, .Dismiss)
+    act(mut s, .Ask)
+    assert s.chat is .Idle
+    act(mut s, .Sharing { event: .Open })
+    act(mut s, .Sharing { event: .Retry })
+    assert s.sharing is .Queued { change: .Names { scope: .Project } }
+    s.sharing = .Waiting { change, id: "retry", since: 0 }
+    sharing_result(mut s, "pending", std.json.encode(prefs))
+    assert s.sharing is .Waiting { .. }
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert sharing_io(mut s, ".", 10000)
+    }
+    sharing_result(mut s, "retry", std.json.encode(prefs))
+    assert s.sharing is .Failed { .. } && name_approval(s).is_none()
+    act(mut s, .Sharing { event: .Retry })
+    s.sharing = .Waiting { change, id: "fresh", since: 10001 }
+    sharing_result(mut s, "fresh", std.json.encode(prefs))
+    assert sharing_scope(s) == .Project
+    act(mut s, .Sharing { event: .Choose { scope: .Off } })
+    assert name_approval(s).is_none()
+    act(mut s, .Dismiss)
+    act(mut s, .Question { text: "Find pauses" })
+    act(mut s, .Ask)
+    assert s.chat is .Queued { names: .None, .. }
+}
+
+test "remote sharing labels only the approved tool page and rejects stale or local grants" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Private project","assets":[{"id":"source","kind":"video","name":"Overview","path":"media/private.mp4","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"portrait":false,"notes":[],"markers":[]}"#) else { assert false; return }
+    s.once_names = .Some(["Overview"])
+    act(mut s, .Ask)
+    act(mut s, .Sharing { event: .Send })
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let raw = std.json.encode(q)
+    let catalog = test_catalog([])
+    assert resolve_request(raw, .Some(catalog.clone())).is_none()
+    assert resolve_request(raw, .Some(catalog.clone()), .Broker).is_none()
+    let .Some(.Plan { p, ctx, names }) = resolve_request(raw, .Some(catalog.clone()), .Subscription) else { assert false; return }
+    assert names.is_some() && !std.json.encode(ctx).contains("Overview")
+    let call = r#"{"tool":"media__list_media","arguments":{"offset":0}}"#
+    for allowed in [true, false] {
+        let .Some(d) = planner_decision(ctx, p, call, allowed) else { assert false; return }
+        let .Read { observation } = d.step else { assert false; return }
+        assert observation.encode().contains("Overview") == allowed && !observation.encode().contains("private")
+    }
+    assert planner_decision(ctx, p, r#"{"tool":"media__list_media","arguments":{"names":true}}"#).is_none()
+    put(mut q.project.assets[0], "name", string("New name"))
+    assert resolve_request(std.json.encode(q), .Some(catalog.clone()), .Subscription) is .Some(.Reply { raw: error }) && error == SHARING_CHANGED
+    assert capture_frame(false, .Sharing) is .Private && capture_frame(private_surface(.Sharing), .Closed) is .Redraw
+}
+
+test "remote sharing keyboard controls win over timeline shortcuts in narrow and wide layouts" {
+    for narrow in [true, false] {
+        let .Some(s) = sharing_example() else { assert false; return }
+        s.workspace.agent = if narrow { 310.0 } else { 560.0 }
+        s.theme = if narrow { "light" } else { "dark" }
+        let scene = ui.Scene.open<Action>(4096, if narrow { 900.0 } else { 1400.0 }, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let box = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        setup_click(mut scene, mut s, box.child("question"))
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        assert scene.focused() == box.child("sharing").child("hit")
+        scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Sharing && s.playback == .Paused
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == box.child("question")
+        for enter in [true, false, true] {
+            scene.input_with(mut s, .Key { key: if enter { .Enter } else { .Escape } }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.panel == .Chat && s.chat is .Idle
+        }
+        assert s.disclosure is .Confirming { .. } && scene.focused() == box.child("actions").child("cancel").child("hit")
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        assert scene.focused() == box.child("actions").child("send").child("hit")
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        assert s.chat is .Queued { .. } && s.dialogue.turns.len() == 1
+    }
+}

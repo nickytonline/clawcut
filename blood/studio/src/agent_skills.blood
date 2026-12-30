@@ -86,12 +86,19 @@ priv fn skill_replay(ctx: AgentContext, item: std.json.Value) -> str {
 
 priv enum ResolvedRequest {
     Reply { raw: str }
-    Plan { p: Project, ctx: AgentContext }
+    Plan { p: Project, ctx: AgentContext, names: Option<NameApproval> }
 }
 
-priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = false) -> Option<ResolvedRequest> {
+@derive(Copy, Eq)
+priv enum RequestTarget { Broker, Ollama, Subscription }
+
+priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTarget = .Ollama) -> Option<ResolvedRequest> {
     let input = json(raw)
-    let optional: Vec<str> = if local { ["selected", "priorTrim"] } else { ["selected"] }
+    let optional: Vec<str> = match target {
+        .Broker => ["selected", "priorTrim"],
+        .Ollama => ["selected"],
+        .Subscription => ["selected", "names"],
+    }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
     if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
@@ -101,23 +108,29 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
     if q.skillStamp != catalog.stamp { return .Some(.Reply { raw: SKILLS_CHANGED }) }
     let doc = document(prop(input, "project").encode()) ?? return .None
     let p = project(doc) ?? return .None
+    if q.names is .Some(grant) {
+        if target != .Subscription || grant.names.is_empty() || grant.names != media_names(p.assets) ||
+            !shape(prop(input, "names"), ["key","remembered","names"], []) {
+            return .Some(.Reply { raw: SHARING_CHANGED })
+        }
+    }
     let guidance = match_skill(catalog.items, q.question)
     if guidance.is_none() && q.question.starts_with("/") {
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
     let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance) ?? return .None
     if q.priorTrim is .Some(prior) {
-        if !local || guidance.is_some() { return .None }
+        if target != .Broker || guidance.is_some() { return .None }
         let reply = corrected_answer(p, q.question, prior) ?? return .None
         return .Some(.Reply { raw: std.json.encode(reply) })
     }
-    if local && guidance.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
+    if target == .Broker && guidance.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
         return .Some(.Reply { raw: trim_reply(p, trim) })
     }
     if guidance is .Some(item) && prop(item, "recipe").is_object() {
         return .Some(.Reply { raw: skill_replay(ctx, item) })
     }
-    .Some(.Plan { p: move p, ctx: move ctx })
+    .Some(.Plan { p: move p, ctx: move ctx, names: q.names.clone() })
 }
 
 // Local requests use the private broker even with a model configured.
@@ -128,7 +141,7 @@ priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, 
     let raw = bounded_file(file, 33554432) ?? ""
     discard(file)
     let catalog = agent_catalog(b.root, studio_home() ?? "")
-    let answer = match move resolve_request(raw, catalog, true) {
+    let answer = match move resolve_request(raw, catalog, .Broker) {
         .Some(.Reply { raw: reply }) => move reply,
         .Some(.Plan { .. }) => r#"{"answer":"This skill needs a model. Launch with --openclaw MODEL.","edits":[]}"#,
         .None => r#"{"answer":"Could not review this skill. Check the current project.","edits":[]}"#,

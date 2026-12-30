@@ -106,6 +106,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
 priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
+    if remote_request(s, route) && !(s.sharing is .Ready { .. }) { return false }
     match route {
         .Pauses | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),

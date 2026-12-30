@@ -72,9 +72,17 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     }
     let inserting = msg is .Prompts { event: .Insert { .. } }
     let previous = s.popup
-    let sending = msg is .Ask && s.chat is .Idle
+    let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
+    let cancelling = s.disclosure is .Confirming { .. } && msg is .Sharing { event: .Cancel }
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. }
     act(mut s, move msg)
+    if previous is .Closed && s.popup is .Sharing {
+        cmds.focus(ui.Id.root().child("workspace").child("sharing").child("paper").child("heading").child("done").child("hit"))
+    }
+    if (previous is .Sharing && s.popup is .Closed) || cancelling { cmds.focus(question_id()) }
+    if sending && s.disclosure is .Confirming { .. } {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box").child("actions").child("cancel").child("hit"))
+    }
     if (sending && s.chat is .Queued { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
         cmds.focus(question_id())
     }
@@ -88,7 +96,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
 priv enum CaptureFrame { Private, Redraw, Public }
 
 priv fn private_surface(popup: Popup) -> bool {
-    popup is .Settings { .. } | .Context | .Prompts
+    popup is .Settings { .. } | .Sharing | .Context | .Prompts
 }
 
 priv fn capture_frame(private_before: bool, popup: Popup) -> CaptureFrame {
@@ -321,6 +329,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         schedule_save(mut s, now)
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
+        if sharing_io(mut s, session, now) { r.invalidate_all() }
         if composer_io(mut s, session, now) { r.invalidate_all() }
         if connection_tick(mut s, rt, now) { r.invalidate_all() }
         if s.panel == .Chat && s.models is .Unchecked { refresh_models(mut s) }

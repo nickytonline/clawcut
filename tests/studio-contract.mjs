@@ -132,6 +132,7 @@ test(
     const cli = path.join(dir, "openclaw.mjs");
     await fs.copyFile(new URL("./studio-provider-fixture.mjs", import.meta.url), cli);
     const skillStamp = (await run({ op: "skillSettings" })).stamp;
+    const identity = await projectIdentity(project);
     for (const key of ["chatgpt", "copilot"]) {
       const profile = path.join(dir, ".clawcut", key);
       await fs.mkdir(path.join(profile, "state"), { recursive: true, mode: 0o700 });
@@ -186,7 +187,7 @@ test(
           cwd: dir,
           env: { ...env, CLAWCUT_SESSION: session },
           stdio: ["pipe", "ignore", "inherit"],
-          timeout: 6500,
+          timeout: mode === "subscription" ? 12000 : 6500,
         });
         const exit = once(worker, "exit");
         try {
@@ -207,18 +208,56 @@ test(
               frame: 0,
               batch: [],
             };
-            await fs.writeFile(path.join(session, "ask-1"), JSON.stringify(question));
-            await fs.writeFile(path.join(session, "next"), '{"id":1,"end":9000000000000000000}');
-            await fs.rename(path.join(session, "next"), path.join(session, "ask"));
-            const file = path.join(session, "reply-1");
-            while (
-              !(await fs.stat(file).catch(() => null)) &&
-              worker.exitCode === null &&
-              !worker.signalCode
-            )
-              await delay(20);
-            const reply = JSON.parse(await fs.readFile(file, "utf8"));
+            let id = 0;
+            async function ask(input) {
+              id++;
+              await fs.writeFile(path.join(session, "ask-" + id), JSON.stringify(input));
+              await fs.writeFile(path.join(session, "next"), JSON.stringify({ id, end: 9e18 }));
+              await fs.rename(path.join(session, "next"), path.join(session, "ask"));
+              const file = path.join(session, "reply-" + id);
+              while (
+                !(await fs.stat(file).catch(() => null)) &&
+                worker.exitCode === null &&
+                !worker.signalCode
+              )
+                await delay(20);
+              return JSON.parse(await fs.readFile(file, "utf8"));
+            }
+            const reply = await ask(question);
             assert.deepEqual(reply.edits, [{ op: "portrait", portrait: true }]);
+            const media = {
+              ...question,
+              question: "What is in Media?",
+              project: {
+                ...question.project,
+                assets: [
+                  {
+                    id: "a",
+                    kind: "video",
+                    name: "Overview",
+                    frames: 120,
+                    audio: true,
+                    path: "media/private.mp4",
+                  },
+                ],
+              },
+            };
+            const names = { key: identity.key, remembered: false, names: ["Overview"] };
+            assert.equal((await ask(media)).answer, "No labels");
+            assert.equal((await ask({ ...media, names })).answer, "Overview");
+            assert.equal((await ask(media)).answer, "No labels");
+            for (const invalid of [
+              { ...names, names: ["Outdated"] },
+              { ...names, key: "another folder" },
+              { ...names, remembered: true },
+            ]) {
+              assert.match((await ask({ ...media, names: invalid })).error, /sharing changed/);
+            }
+            await run({ op: "sharing", project: true });
+            const remembered = { ...media, names: { ...names, remembered: true } };
+            assert.equal((await ask(remembered)).answer, "Overview");
+            await run({ op: "sharing", project: false });
+            assert.match((await ask(remembered)).error, /sharing changed/);
             worker.stdin.end();
           }
           const [status] = await exit;
@@ -509,12 +548,16 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
 
-async function settingsBroker(t, timeout = 15000) {
+async function settingsBroker(t, timeout = 15000, source) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood policy ")));
-  const [session, project, library, home] = ["session", "project", "library", "user"].map((p) =>
-    path.join(dir, p),
+  const [session, project, library, localHome] = ["session", "project", "library", "user"].map(
+    (p) => path.join(dir, p),
   );
-  await Promise.all([session, project, library, home].map((p) => fs.mkdir(p, { mode: 0o700 })));
+  await Promise.all(
+    [session, project, library, localHome].map((p) => fs.mkdir(p, { mode: 0o700 })),
+  );
+  const home = source?.home ?? localHome;
+  if (source) await fs.cp(source.project, project, { recursive: true });
   const child = spawn(executable, ["--media-worker"], {
     cwd: dir,
     env: { ...process.env, HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home },
@@ -527,7 +570,9 @@ async function settingsBroker(t, timeout = 15000) {
     await exit;
     await fs.rm(dir, { recursive: true, force: true });
   });
-  child.stdin.write(JSON.stringify({ session, open: { project, library, create: true } }) + "\n");
+  child.stdin.write(
+    JSON.stringify({ session, open: { project, library, create: !source } }) + "\n",
+  );
   await Promise.race([once(child.stdout, "data"), exit.then(() => assert.fail("Worker exited"))]);
   async function run(job) {
     const id = randomUUID();
@@ -547,6 +592,37 @@ async function settingsBroker(t, timeout = 15000) {
   }
   return { run, project, home };
 }
+
+test("Media name grants stay on this device and never follow copied or replaced projects", async (t) => {
+  const first = await settingsBroker(t);
+  const { project, home, run } = first;
+  const { key } = await projectIdentity(project);
+  assert.deepEqual(await run({ op: "sharing" }), { key, direct: true, project: false });
+  assert.ok((await run({ op: "sharing", project: "yes" })).error);
+  assert.ok((await run({ op: "sharing", project: true, direct: false })).error);
+  assert.equal((await run({ op: "sharing", direct: false })).direct, false);
+  assert.deepEqual(await run({ op: "sharing", project: true }), {
+    key,
+    direct: false,
+    project: true,
+  });
+  const file = path.join(home, "media-name-sharing", key + ".json");
+  assert.equal(JSON.parse(await fs.readFile(file, "utf8")), true);
+  const copy = await settingsBroker(t, 15000, first);
+  const copied = await copy.run({ op: "sharing" });
+  assert.notEqual(copied.key, key);
+  assert.equal(copied.project, false);
+  assert.equal(copied.direct, false);
+  await fs.writeFile(file, "null");
+  assert.ok((await run({ op: "sharing" })).error);
+  await fs.writeFile(file, "false\n");
+  assert.equal((await run({ op: "sharing" })).project, false);
+  const cache = path.join(project, ".clawcut");
+  await fs.rename(cache, cache + "-old");
+  await fs.mkdir(cache);
+  assert.ok((await run({ op: "sharing", project: true })).error);
+  assert.equal(JSON.parse(await fs.readFile(file, "utf8")), false);
+});
 
 test("Agent Skills binds approval and sharing to reviewed content and the original project", async (t) => {
   const { run, project, home } = await settingsBroker(t);
