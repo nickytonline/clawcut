@@ -1,0 +1,61 @@
+namespace watcher
+
+@derive(std.Json)
+priv struct Network { agent: str, media: str, destinations: Vec<str> }
+@derive(std.Json)
+priv struct Web { suffixHash: str, image: str, destinations: Vec<str>, policy: str, request: str }
+@derive(std.Json)
+priv struct Render { image: str, policy: str }
+
+priv fn copy(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(from) ?? return false
+    let mode = (std.sys.Fs.stat(from) ?? return false).mode.to_u32() & 0o777
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, mode) ?? return false
+    let ok = (try std.sys.Fs.write_all(fd, bytes.view_of())).is_ok()
+    let closed = (try std.sys.Fs.close(move fd)).is_ok()
+    ok && closed
+}
+
+priv fn text(path: str, value: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write_atomic(path, std.bytes.of_str(value).view_of())).is_ok()
+}
+
+// The Electron compatibility build is the reference for these static tables.
+// Only the explicit maintainer task can replace them. Ordinary runs never
+// promote generated output or a project's skills to trusted built-ins.
+priv fn tables(root: str, refresh: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let reference = "$root/out"
+    let data = "$root/blood/dev/data"
+    let web = std.json.decode<Web>(std.sys.Fs.read_text("$reference/web.json") ?? return false) ?? return false
+    let render = std.json.decode<Render>(std.sys.Fs.read_text("$reference/render.json") ?? return false) ?? return false
+    let net = Network { agent: web.image.clone(), media: render.image.clone(), destinations: web.destinations.clone() }
+    for name in ["network.json", "skills.json", "entities.json", "suffixes.txt"] {
+        let value = if name == "network.json" { std.json.encode(net) } else {
+            std.sys.Fs.read_text("$reference/$name") ?? return false
+        }
+        if refresh {
+            if !text("$data/$name", value) { return false }
+        } else if (std.sys.Fs.read_text("$data/$name") ?? "") != value {
+            std.sys.Stdio.eprintln("Stale $name. Review the source change and run mise run watcher:refresh.")
+            return false
+        }
+    }
+    true
+}
+
+priv fn resources(root: str, bin: str) -> bool needs { std.sys.Fs } {
+    let data = "$root/blood/dev/data"
+    for name in ["entities.json", "skills.json", "suffixes.txt"] {
+        if !copy("$data/$name", "$bin/$name") { return false }
+    }
+    let net = std.json.decode<Network>(std.sys.Fs.read_text("$data/network.json") ?? return false) ?? return false
+    let sandbox = "$root/desktop/sandbox"
+    let web = Web {
+        suffixHash: std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read_text("$bin/suffixes.txt") ?? return false)),
+        image: net.agent.clone(), destinations: net.destinations.clone(),
+        policy: std.sys.Fs.read_text("$sandbox/policy.yaml") ?? return false,
+        request: std.sys.Fs.read_text("$sandbox/web-request.cjs") ?? return false,
+    }
+    let render = Render { image: net.media.clone(), policy: std.sys.Fs.read_text("$root/desktop/media-sandbox/policy.yaml") ?? return false }
+    text("$bin/web.json", std.json.encode(web)) && text("$bin/render.json", std.json.encode(render))
+}

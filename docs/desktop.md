@@ -137,11 +137,26 @@ The book button on a thumbnail moves the asset to **Global assets** after confir
 
 ### Reload the Blood editor on save
 
-Run `mise exec -- npm run dev:blood` from a trusted checkout for an empty project, or
-`mise exec -- npm run dev:blood -- "$demo"` for the disposable sample above.
+From a trusted checkout, install [Blood and FFmpeg](#toolchain) and the [native panel dependencies](#run-a-disposable-sample).
+The development editor needs no npm install, Node runtime or Python environment.
+Fetch both pinned workspaces once and launch an empty project.
+
+```sh
+(cd blood && blood pkg fetch)
+(cd desktop/watcher && blood pkg fetch)
+mise run dev
+```
+
+Run `mise run dev "$demo"` for the disposable sample above. Relative paths start at the repository root.
+The existing `npm run dev:blood` command forwards to the same mise task.
+The [Blood watcher](../desktop/watcher/src/main.blood) listens for filesystem events with the
+`watch` package, batches rapid saves, and invokes the compiler directly. The watcher builds
+the native workers, platform dialogs and icons. It reads [checked-in data](../blood/dev/data/README.md)
+for the built-in skills, entities and network rules. CI compares those tables to the Electron reference.
+
 The watcher prints its directory under `out/blood-dev-*`. It keeps settings, Global assets
 and development builds there. Edits to a supplied project still autosave in that project.
-Close the editor to stop watching.
+Close the editor to stop watching. Run `blood --frozen test` in `desktop/watcher/` to test the watcher separately.
 
 On macOS and Linux, save a change to the toolbar in `blood/studio/src/view.blood`
 to see it in the same window. The watcher builds a Blood frame module for view,

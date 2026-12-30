@@ -1,0 +1,239 @@
+namespace watcher
+
+priv struct Session {
+    root: str, dir: str, home: str, project: str, library: str
+    active: str = ""
+    generation: u64 = 0
+    modules: u64 = 0
+    queue: Queue = Queue {}
+    jobs: Vec<Job> = []
+    index: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Cursor { project: str, frame: i64, selection: Vec<str> }
+
+priv fn profile(root: str, project: str) -> Option<Session> needs { std.sys.Fs, std.sys.Random } {
+    std.sys.Fs.make_dir_all("$root/out") ?? return .None
+    let dir = "$root/out/blood-dev-${(std.Uuid.v4() ?? return .None).text()}"
+    for path in [dir.clone(), "$dir/settings", "$dir/library"] {
+        std.sys.Fs.create_dir_mode(path, 0o700) ?? return .None
+    }
+    if project.is_empty() { std.sys.Fs.create_dir_mode("$dir/Untitled", 0o700) ?? return .None }
+    .Some(Session { root: root.clone(), dir: dir.clone(), project: project.clone(), home: "$dir/settings", library: "$dir/library" })
+}
+
+priv fn fail_build(mut s: Session) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Build failed. Save again to retry.")
+    advance(mut s.queue, .Error, 0)
+}
+
+// A compiler re-exec marks its own process tree. A fresh invocation from
+// PATH must still resolve the editor workspace's pinned compiler.
+priv fn compiler_env() -> Vec<str> needs { std.sys.Env } {
+    let env = Vec.new<str>()
+    for (key, value) in std.sys.Env.vars() {
+        if key != "BLOOD_TOOLCHAIN_ACTIVE" { env.push("$key=$value") }
+    }
+    move env
+}
+
+priv fn compile(mut s: Session, move previous: Option<std.sys.IoChild>) -> Option<std.sys.IoChild>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    if move previous is .Some(child) {
+        if s.queue.phase != .Building { child.abort(); return .None }
+        let status = child.try_wait() ?? .Some(.Unknown)
+        if status.is_none() { return .Some(move child) }
+        child.abort()
+        if !(status is .Some(.Code { code: 0 })) { fail_build(mut s); return .None }
+        s.index += 1
+    }
+    if s.queue.phase != .Building { return .None }
+    if s.index < s.jobs.len() {
+        let cmd = command(s.jobs[s.index])
+        cmd.env = .Some(compiler_env())
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit,
+            own_group: true, reset_sigpipe: true }) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Could not start ${s.jobs[s.index].program}.")
+                fail_build(mut s)
+                return .None
+            }
+        }
+        return .Some(move child)
+    }
+    if s.queue.current == .Frame {
+        if !text("${s.home}/reload", "${s.generation}") { fail_build(mut s); return .None }
+        s.modules += 1
+        advance(mut s.queue, .Built, 0)
+    } else {
+        if !s.active.is_empty() {
+            std.sys.Stdio.eprintln("Restarting when the project is saved and idle.")
+            if !text("${s.home}/restart", "") { fail_build(mut s); return .None }
+        }
+        advance(mut s.queue, .Restart, 0)
+    }
+    .None
+}
+
+priv fn launch(mut s: Session) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let bin = "${s.dir}/${s.generation}/out"
+    let cmd = std.sys.command(executable("$bin/Clawcut"))
+    cmd.cwd = s.root.clone()
+    let env = Vec.new<str>()
+    for (key, value) in std.sys.Env.vars() {
+        if std.text.lower(key) != "clawcut_studio_home" { env.push("$key=$value") }
+    }
+    env.push("CLAWCUT_STUDIO_HOME=${s.home}")
+    cmd.env = .Some(move env)
+    if s.project.is_empty() {
+        std.sys.arg(mut cmd, "${s.dir}/Untitled")
+        std.sys.arg(mut cmd, "--new")
+    } else { std.sys.arg(mut cmd, s.project) }
+    std.sys.arg(mut cmd, "--global-assets")
+    std.sys.arg(mut cmd, s.library)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit,
+        own_group: true, reset_sigpipe: true }) ?? return .None
+    s.active = bin.clone()
+    s.modules = 0
+    advance(mut s.queue, .Built, 0)
+    std.sys.Stdio.eprintln("Watching Blood sources. Close the window to stop.")
+    .Some(move child)
+}
+
+priv fn messages(mut s: Session, mut child: std.sys.IoChild, mut data: std.bytes.Bytes, now: u64)
+    needs { std.sys.Stdio } {
+    let n = child.read_stdout_within(mut data, 1_000_000) ?? return
+    if n == 0 || data.is_empty() || data.view_of()[data.len()-1] != 10 { return }
+    let lines = std.text.from_utf8_lossy(data.view_of())
+    data.clear()
+    for line in lines.lines() {
+        match line.trim() {
+            "restart-required" => {
+                std.sys.Stdio.eprintln("Incompatible frame. Rebuilding the host.")
+                advance(mut s.queue, .Save { scope: .Host }, now)
+            },
+            "reloaded" => std.sys.Stdio.eprintln("Updated the running window."),
+            "restart-failed" => { if s.queue.phase == .Restarting { fail_build(mut s) } },
+            _ => {},
+        }
+    }
+}
+
+priv fn editor(mut s: Session, move old: Option<std.sys.IoChild>, mut data: std.bytes.Bytes, now: u64, mut result: u8)
+    -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    if move old is .Some(child) {
+        messages(mut s, mut child, mut data, now)
+        let status = child.try_wait() ?? .Some(.Unknown)
+        if status.is_none() { return .Some(move child) }
+        child.abort()
+        if !(status is .Some(.Code { code: 0 })) {
+            std.sys.Stdio.eprintln("The editor stopped unexpectedly.")
+            result = 1
+        }
+        if s.queue.phase != .Restarting || result != 0 || !(std.sys.Fs.exists("${s.home}/resume") ?? false) {
+            advance(mut s.queue, .Close, now)
+            return .None
+        }
+        let raw = std.sys.Fs.read_text("${s.home}/resume") ?? ""
+        let .Ok(cursor) = try std.json.decode<Cursor>(raw) else {
+            std.sys.Stdio.eprintln("Could not restore the development session.")
+            result = 1
+            advance(mut s.queue, .Close, now)
+            return .None
+        }
+        s.project = cursor.project.clone()
+        data.clear()
+    }
+    if s.queue.phase != .Restarting { return .None }
+    if move launch(mut s) is .Some(child) { return .Some(move child) }
+    std.sys.Stdio.eprintln("Could not open the compiled editor.")
+    advance(mut s.queue, .Close, now)
+    result = 1
+    .None
+}
+
+priv fn changes(mut files: watch.Watch, source: str, delay: u64) -> Option<Scope>
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let batch = Vec.new<watch.Event>()
+    let overflow = Vec.new<watch.Overflow>()
+    let _ = files.next_batch(mut batch, delay) ?? return .None
+    if files.take_overflow(mut overflow) > 0 {
+        if files.count() == 0 { return .None }
+        return .Some(.Resources)
+    }
+    let scope = Scope.Ignore
+    for entry in batch {
+        if entry.path.len() > source.len()+1 {
+            scope = combine(scope, classify(entry.path[source.len()+1..entry.path.len()]))
+        }
+    }
+    .Some(scope)
+}
+
+priv fn supervise(mut s: Session, mut files: watch.Watch, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.os.Libc } {
+    let host: Option<std.sys.IoChild> = .None
+    let compiler: Option<std.sys.IoChild> = .None
+    let data = std.bytes.Bytes.new()
+    let result = 0u8
+    let source = "${s.root}/blood"
+    advance(mut s.queue, .Save { scope: .Resources }, 0)
+    loop {
+        let observed = changes(mut files, source, if s.queue.phase == .Building { 15 } else { 60 })
+        let now = std.sys.Clock.now()/1_000_000
+        if observed.is_none() {
+            std.sys.Stdio.eprintln("Lost the Blood source directory.")
+            result = 1
+        }
+        if observed.is_none() || (std.sys.Signals.try_recv(signals) ?? .Some(.Term)).is_some() {
+            advance(mut s.queue, .Close, now)
+            if host.is_some() { let _ = text("${s.home}/quit", "") }
+        }
+        advance(mut s.queue, .Save { scope: observed ?? .Ignore }, now)
+        host = editor(mut s, move host, mut data, now, mut result)
+        if s.queue.phase == .Settling {
+            advance(mut s.queue, .Tick, now)
+            if s.queue.phase == .Building {
+                s.generation += 1
+                s.queue.current = build_scope(s.queue.current, host.is_some(), std.os.target() == .Windows, s.modules)
+                s.index = 0
+                if plan(s, s.queue.current) is .Some(jobs) { s.jobs = move jobs }
+                else { fail_build(mut s) }
+            }
+        }
+        compiler = compile(mut s, move compiler)
+        if s.queue.phase == .Closed && host.is_none() { break }
+    }
+    if move compiler is .Some(child) { child.abort() }
+    if move host is .Some(child) { child.abort() }
+    result
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = std.sys.Fs.resolve("../..") ?? return 1
+        let args = std.os.args()
+        if args == ["--refresh"] || args == ["--check-data"] {
+            if tables(root, args[0] == "--refresh") { return 0 }
+            std.sys.Stdio.eprintln("Build reference resources first with npm run build:blood.")
+            return 1
+        }
+        if args.len() > 1 || (!args.is_empty() && args[0].starts_with("-")) {
+            std.sys.Stdio.eprintln("Usage: mise run dev [project folder]")
+            return 2
+        }
+        let project = if args.is_empty() { "" } else { std.path.join_in(std.path.host_flavor(), root, args[0]) }
+        let s = profile(root, project) ?? { std.sys.Stdio.eprintln("Cannot create a development profile in $root/out."); return 1 }
+        let signals = std.sys.Signals.open([.Int, .Term]) ?? return 1
+        defer signals.close() catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not restore signal handlers.") }
+        let files = watch.Watch.open(watch.Config.new()) ?? { std.sys.Stdio.eprintln("Cannot start the filesystem watcher."); return 1 }
+        defer watch.Watch.close(move files)
+        if files.attach("$root/blood").is_none() {
+            std.sys.Stdio.eprintln("Cannot watch $root/blood.")
+            return 1
+        }
+        std.sys.Stdio.eprintln("Development profile ${s.dir}")
+        supervise(mut s, mut files, signals)
+    }
+}

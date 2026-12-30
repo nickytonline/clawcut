@@ -1,0 +1,83 @@
+namespace watcher
+
+@derive(Copy, Eq)
+priv enum Scope { Ignore, Frame, Host, Resources }
+
+priv fn combine(a: Scope, b: Scope) -> Scope {
+    if a == .Resources || b == .Resources { .Resources }
+    else if a == .Host || b == .Host { .Host }
+    else if a == .Frame || b == .Frame { .Frame }
+    else { .Ignore }
+}
+
+// Only code reached exclusively through the frame entry can be swapped in place.
+priv fn classify(relative: str) -> Scope {
+    let path = relative.replace("\\", "/")
+    for part in path.split("/") { if part.starts_with(".") { return .Ignore } }
+    match path {
+        "studio/src/view.blood" | "studio/src/panels.blood" | "studio/src/workspace.blood" |
+        "studio/src/menu.blood" | "studio/src/export_view.blood" | "studio/src/setup_view.blood" |
+        "studio/src/skill_view.blood" | "studio/src/scrubber.blood" | "studio/src/tracks.blood" => .Frame,
+        "studio/icons.png" | "studio/icons.json" | "package.lock" | "workspace.blood" => .Resources,
+        _ => {
+            if !(path.ends_with(".blood") || path.ends_with(".c") || path.ends_with(".m")) { return .Ignore }
+            if path.starts_with("studio/") || path.starts_with("dev/") { .Host } else { .Resources }
+        },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Idle, Settling, Building, Restarting, Failed, Closed }
+
+@derive(Copy)
+priv struct Queue {
+    phase: Phase = .Idle
+    pending: Scope = .Ignore
+    current: Scope = .Ignore
+    due: u64 = 0
+}
+
+@derive(Copy)
+priv enum Event {
+    Save { scope: Scope }
+    Tick
+    Built
+    Error
+    Restart
+    Close
+}
+
+// Times are monotonic milliseconds. Failed work waits for another save.
+// Completions after close are inert, and no build can overtake a pending restart.
+priv fn advance(mut q: Queue, event: Event, now: u64) {
+    if q.phase == .Closed { return }
+    match event {
+        .Close => q = Queue { phase: .Closed },
+        .Save { scope } => {
+            if scope == .Ignore { return }
+            q.pending = combine(q.pending, scope)
+            q.due = now+150
+            if q.phase != .Building && q.phase != .Restarting { q.phase = .Settling }
+        },
+        .Tick => {
+            if q.phase != .Settling || now < q.due { return }
+            q.current = q.pending
+            q.pending = .Ignore
+            q.phase = .Building
+        },
+        .Restart => { if q.phase == .Building { q.phase = .Restarting } },
+        .Built | .Error => {
+            if q.phase != .Building && q.phase != .Restarting { return }
+            let queued = q.pending != .Ignore
+            if event is .Error { q.pending = combine(q.pending, q.current) }
+            q.current = .Ignore
+            q.phase = if queued { .Settling } else if event is .Error { .Failed } else { .Idle }
+        },
+    }
+}
+
+priv fn build_scope(request: Scope, running: bool, windows: bool, modules: u64) -> Scope {
+    if !running { return .Resources }
+    if request == .Frame && (windows || modules >= 32) { return .Host }
+    request
+}

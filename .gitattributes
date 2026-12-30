@@ -1,2 +1,5 @@
 # Keep source, shell scripts and formatting checks consistent on every host.
 * text=auto eol=lf
+# Derived development data. CI checks it against the reference build.
+blood/dev/data/*.json linguist-generated=true
+blood/dev/data/suffixes.txt linguist-generated=true

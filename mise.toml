@@ -23,3 +23,17 @@ run = "go -C cmd/clawcut-mcp run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 description = "Build all MCP targets locally without publishing"
 tools = { goreleaser = "2.20.3" }
 run = "goreleaser build --snapshot --clean"
+
+[tasks.dev]
+alias = "dev:blood"
+description = "Start the Blood editor and reload on save"
+dir = "desktop/watcher"
+run = [
+  "blood --frozen build watcher.main --dev -o ../../out/clawcut-watch.exe",
+  "../../out/clawcut-watch.exe",
+]
+
+[tasks."watcher:refresh"]
+description = "Refresh native development data after building the reference assets"
+dir = "desktop/watcher"
+run = "blood --frozen run watcher.main -- --refresh"

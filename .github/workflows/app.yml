@@ -69,6 +69,14 @@ jobs:
       - name: Check TypeScript, lint and formatting
         if: matrix.suite != 'mcp'
         run: npm run check
+      - name: Test native file watching and compare development resources
+        if: matrix.suite != 'mcp'
+        working-directory: desktop/watcher
+        shell: bash
+        run: |
+          blood pkg fetch
+          blood --frozen test
+          blood --frozen run watcher.main -- --check-data
       - run: npm run test:blood
         if: matrix.suite != 'mcp'
       - name: Run the full Python suite
