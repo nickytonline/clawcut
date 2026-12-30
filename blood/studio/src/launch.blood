@@ -190,7 +190,7 @@ priv fn prepare_worker(mut child: std.sys.IoChild, request: OpenProject, dir: st
 }
 
 priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenProject) -> Session
-    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity, FrameDriver } {
     let cmd = std.sys.command(rt.executable)
     cmd.cwd = rt.base.clone()
     // Without an override the library follows the desktop settings directory.
@@ -215,7 +215,7 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
 }
 
 priv fn launch(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity, FrameDriver } {
     let name = if std.os.target() == .MacOs { "Clawcut" } else { "clawcut-native" }
     let usage = "Usage: $name $USAGE"
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { let _ = emit("$usage\n\n$HELP"); return 0 }
