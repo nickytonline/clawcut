@@ -14,7 +14,9 @@ assert.deepEqual(args.splice(0, 4), [
   "--color",
   "never",
 ]);
-assert.ok(!args.join(" ").includes("cdn.example.org"));
+// The requested host must travel over stdin, never in the process list.
+const demo = new URL("https://cdn.example.org/shots/demo");
+for (const arg of args) assert.equal(arg.includes(demo.hostname), false);
 const policyFile = path.join(dir, "policy.yaml");
 switch (args[1]) {
   case "create":
@@ -66,7 +68,7 @@ switch (args[1]) {
     if (scenario === "redirect") emit({ location: "https://elsewhere.org/video" });
     else if (input.href.endsWith("/index")) emit({ location: "demo#fragment" });
     else {
-      assert.equal(input.href, "https://cdn.example.org/shots/demo");
+      assert.equal(input.href, demo.href);
       emit({
         type: "text/html",
         data: Buffer.from('<a href="/unapproved">Demo</a>').toString("base64"),
