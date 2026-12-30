@@ -196,25 +196,33 @@ priv fn extract_page(src: str, plain: bool, move entities: Map<str,str>) -> Page
     move h.page
 }
 
+priv fn resource(name: str, cap: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let dir = std.path.parent_in(std.path.host_flavor(), exe) ?? return .None
+    bounded_file(native_path(dir, name), cap)
+}
+
+priv fn decode_page(encoded: str, plain: bool) -> Option<Page> needs { std.sys.Fs, std.sys.Process } {
+    if encoded.len() > 1398104 { return .None }
+    let data = std.enc.base64_decode_vec_with(encoded, .Standard, .Strict) ?? return .None
+    if data.len() > 1048576 { return .None }
+    let entities = Map.new<str,str>()
+    if !plain {
+        let table = resource("entities.json", 131072) ?? return .None
+        let records = std.json.decode<Vec<Vec<str>>>(table) ?? return .None
+        for record in records {
+            if record.len() != 2 { return .None }
+            entities.insert(record[0].clone(), record[1].clone())
+        }
+    }
+    .Some(extract_page(std.text.from_utf8_lossy(data.view_of()), plain, move entities))
+}
+
 priv fn web_document() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let request = std.sys.Stdio.read_all_bytes(1400000) ?? return 2
     let job = json(request.into_str() ?? return 2)
     if value(job, "op") != "web-document" { return 2 }
-    let plain = prop(job, "plain").as_bool() ?? return 2
-    let data = std.enc.base64_decode_vec_with(value(job, "data"), .Standard, .Strict) ?? return 2
-    if data.len() > 1048576 { return 2 }
-    let entities = Map.new<str,str>()
-    if !plain {
-        let exe = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return 2) ?? return 2
-        let dir = std.path.parent_in(std.path.host_flavor(), exe) ?? return 2
-        let table = bounded_file(native_path(dir, "entities.json"), 131072) ?? return 2
-        let records = std.json.decode<Vec<Vec<str>>>(table) ?? return 2
-        for record in records {
-            if record.len() != 2 { return 2 }
-            entities.insert(record[0].clone(), record[1].clone())
-        }
-    }
-    let page = extract_page(std.text.from_utf8_lossy(data.view_of()), plain, move entities)
+    let page = decode_page(value(job, "data"), prop(job, "plain").as_bool() ?? return 2) ?? return 2
     if emit(std.json.encode(page)) { 0 } else { 1 }
 }
 

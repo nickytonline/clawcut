@@ -5,9 +5,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { test } from "node:test";
 import { catalog } from "../desktop/editor-mcp.mjs";
+import { saveNetwork } from "../desktop/project-network.mjs";
+import { projectIdentity } from "../desktop/project-files.mjs";
 
 const app = process.env.CLAWCUT_BLOOD_APP;
 const executable = path.resolve(
@@ -75,6 +78,80 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run("invalid!").status, 2);
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
+
+test(
+  "native web jobs verify isolation, recheck redirects and discard revoked results",
+  {
+    skip: process.platform === "win32" || /\s/.test(process.execPath),
+    timeout: 30000,
+  },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood web ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const root = path.join(dir, "project");
+    const home = path.join(dir, "user");
+    const cli = path.join(dir, "openshell.mjs");
+    const calls = path.join(dir, "calls");
+    await fs.mkdir(path.join(root, ".clawcut"), { recursive: true });
+    await saveNetwork(root, home, [
+      { host: "example.org", includeSubdomains: true, pathPrefix: "/shots" },
+    ]);
+    const { key } = await projectIdentity(root);
+    const settings = await fs.readFile(path.join(root, ".clawcut/network.json"), "utf8");
+    const approval = path.join(home, "project-permissions", `${key}.json`);
+    const files = { key, settings, approval: await fs.readFile(approval, "utf8") };
+    // A CLI protocol fixture. Never execute guest code or make a network request.
+    await fs.writeFile(
+      cli,
+      `#!${process.execPath}\n` +
+        (await fs.readFile(new URL("./studio-shell-fixture.mjs", import.meta.url), "utf8")),
+      { mode: 0o700 },
+    );
+    async function run(scenario, url = "https://cdn.example.org/shots/index") {
+      await fs.writeFile(calls, "");
+      await fs.writeFile(path.join(dir, "scenario"), JSON.stringify({ scenario, approval }));
+      await fs.writeFile(
+        path.join(dir, "task"),
+        JSON.stringify({ root, files, op: "document", input: { url } }),
+      );
+      const child = spawn(executable, ["--web-task", dir], {
+        cwd: dir,
+        env: { HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home, CLAWCUT_OPENSHELL: cli },
+        timeout: 8000,
+        stdio: ["pipe", "ignore", "inherit"],
+      });
+      const [status] = await once(child, "exit");
+      assert.equal(status, 0);
+      const result = JSON.parse(await fs.readFile(path.join(dir, "result")));
+      await fs.unlink(path.join(dir, "result"));
+      assert.equal((await fs.readdir(dir)).includes("policy.yaml"), false);
+      return { result, calls: await fs.readFile(calls, "utf8") };
+    }
+    const blocked = await run("ok", "https://example.org/shots2");
+    assert.match(blocked.result.error, /access is off/);
+    assert.equal(blocked.calls, "");
+    for (const failure of ["widened", "unverified"]) {
+      const { result, calls } = await run(failure);
+      assert.match(result.error, /policy|isolation/);
+      assert.equal(
+        calls,
+        failure === "widened" ? "create verify delete " : "create verify probe delete ",
+      );
+    }
+    const ok = await run("ok");
+    assert.equal(ok.calls, "create verify probe get get delete ");
+    assert.equal(ok.result.untrusted, true);
+    assert.equal(ok.result.text, "Demo");
+    assert.equal(ok.result.links[0].allowed, false);
+    const redirect = await run("redirect");
+    assert.match(redirect.result.error, /access is off/);
+    assert.equal(redirect.calls, "create verify probe get delete ");
+    const revoked = await run("revoke");
+    assert.match(revoked.result.error, /changed network permissions/);
+    assert.equal(revoked.calls, "create verify probe get delete ");
+    assert.equal((await run("ok")).calls, "");
+  },
+);
 
 test("native startup isolates its worker and removes a failed session before advertising MCP", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "Blood startup "));

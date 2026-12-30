@@ -67,6 +67,8 @@ async function bundleEditor() {
     "out/icons.rgba",
     "out/skills.json",
     "out/entities.json",
+    "out/suffixes.txt",
+    "out/web.json",
     "out/clawcut-native",
     "out/clawcut-panels",
     "out/clawcut-preview",
@@ -79,6 +81,7 @@ async function bundleEditor() {
     copy(file, `app/${file}`);
   }
   copy("desktop/blood-macos/licenses/Blood.txt", "Licenses/Blood.txt");
+  copy("node_modules/tldts/LICENSE", "Licenses/tldts.txt");
   // The generated HTML entity table comes from the Python standard library.
   const license = execFileSync(python, [
     "-c",

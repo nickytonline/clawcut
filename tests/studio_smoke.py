@@ -174,6 +174,9 @@ def check_access(root, config):
     with editor(root, config) as (client, _, _):
         assert not read(client)["direct"]
         blocked(client)
+        proposal = tool(client, "allow_domain", revision=read(client)["revision"], host="example.org")
+        assert json.loads(proposal)["status"] == "pending_review"
+        assert read(client)["pendingReview"] and not (root/".clawcut/network.json").exists()
 
     # Seed the same device choices exercised by the Blood UI tests. There
     # must be no client command for granting access or accepting a proposal.
@@ -228,6 +231,42 @@ def project_key(root):
     data = json.dumps([str(root.resolve()), str(info.st_dev), str(info.st_ino)],
                       ensure_ascii=False, separators=(",", ":"))
     return sha256(data.encode()).hexdigest()
+
+
+def check_network(client, root, config):
+    def request(name, error=False, **args):
+        state = json.loads(tool(client, "get_editor_state"))
+        return tool(client, name, error=error, revision=state["revision"], **args)
+
+    def grant(host, recursive=False, error=False):
+        return request("allow_domain", error, host=host, includeSubdomains=recursive)
+
+    settings = root/".clawcut/network.json"
+    approval = config/"project-permissions"/(project_key(root)+".json")
+    for host in ("github.io", "co.uk", "test.ck"):
+        assert "specific public domain" in grant(host, True, True)
+    assert not settings.exists() and not approval.exists()
+    assert "HTTPS" in request("fetch_webpage", True, url="http://example.org")
+    assert "access is off" in request("web_search", True, query="public sample")
+    assert json.loads(grant("example.org"))["status"] == "applied"
+    assert "access is off" in request("fetch_webpage", True, url="https://www.example.org/")
+    assert json.loads(grant("example.org", True))["status"] == "applied"
+    assert json.loads(grant("www.example.org"))["status"] == "already_allowed"
+    assert settings.read_bytes() == approval.read_bytes()
+    assert json.loads(settings.read_bytes()) == {"allowedDomains": [
+        {"host": "example.org", "includeSubdomains": True}]}
+    if os.name != "nt":
+        assert approval.stat().st_mode & 0o077 == 0
+    saved = settings.read_bytes()
+    settings.write_text('{"allowedDomains":[]}')
+    assert "changed network permissions" in grant("other.org", error=True)
+    assert approval.read_bytes() == saved
+    settings.write_bytes(saved)
+    approval.unlink()
+    assert "changed network permissions" in request("fetch_webpage", True, url="https://example.org/")
+    assert "changed network permissions" in grant("other.org", error=True)
+    assert not approval.exists() and settings.read_bytes() == saved
+    settings.unlink()
 
 
 def check_skills(client, root, config):
@@ -445,6 +484,7 @@ def check(client, session, command, root, config):
     assert read()["clips"][1]["openingHold"] == 3
     act("undo")
     check_skills(client, root, config)
+    check_network(client, root, config)
     recording = root.parent/"pauses.mov"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",

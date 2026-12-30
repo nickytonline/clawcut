@@ -1,5 +1,4 @@
-// Domain services shared with the OpenClaw host. Only the window owns
-// permissions and issues bounded jobs. There is no JSON-RPC listener here.
+// Temporary host for offline OpenShell rendering. Only the window issues jobs.
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -7,16 +6,13 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { compile, projectSchema } from "../out/model.js";
-import { projectNetwork, saveNetwork } from "./project-network.mjs";
-import { projectWeb, WebError } from "./web.mjs";
-import { createProjectAgent, resolveOpenShell } from "./openclaw.mjs";
+import { resolveOpenShell } from "./openshell-config.mjs";
 import { makeAnimation } from "./animation.mjs";
 import { renderComposition } from "./composition.mjs";
 import { renderLimitReply } from "./media-sandbox.mjs";
 
 const root = process.env.CLAWCUT_PROJECT;
 const session = process.env.CLAWCUT_SESSION;
-const home = process.env.CLAWCUT_STUDIO_HOME;
 const native = path.resolve(
   import.meta.dirname,
   "../out",
@@ -41,7 +37,7 @@ function media({ root }, job, signal) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       native,
-      job.op === "web-document" ? ["--web-document"] : ["--scene", root],
+      ["--scene", root],
       { signal, maxBuffer: 16 << 20 },
       (err, out) => {
         if (err) {
@@ -60,57 +56,8 @@ function media({ root }, job, signal) {
   });
 }
 
-const sessionInfo = { root, network: await projectNetwork(root, home) };
-
-async function changeNetwork(rule) {
-  const current = await projectNetwork(root, home);
-  if (!current.approved || JSON.stringify(current) !== JSON.stringify(sessionInfo.network)) {
-    throw Error("Project permissions changed");
-  }
-  if (
-    current.domains.some(
-      (d) =>
-        !d.pathPrefix &&
-        (d.host === rule.host
-          ? d.includeSubdomains || !rule.includeSubdomains
-          : d.includeSubdomains && rule.host.endsWith("." + d.host)),
-    )
-  ) {
-    return { status: "already_allowed" };
-  }
-  const domains = [...current.domains.filter((d) => d.host !== rule.host || d.pathPrefix), rule];
-  sessionInfo.network = await saveNetwork(root, home, domains, []);
-  await sessionInfo.agent?.close();
-  sessionInfo.agent = undefined;
-  return { status: "applied" };
-}
-
-const page = projectWeb(
-  () => sessionInfo,
-  () => home,
-  media,
-);
-const operations = new Map([
-  ["document", "fetch_webpage"],
-  ["discover", "discover_web_assets"],
-  ["download", "import_web_asset"],
-  ["search", "web_search"],
-]);
 async function perform(job, signal) {
   const { op, input } = job;
-  if (op === "grant") {
-    return changeNetwork({ host: input.host, includeSubdomains: input.includeSubdomains ?? false });
-  }
-  if (operations.has(op)) {
-    sessionInfo.agent ??= createProjectAgent(
-      root,
-      undefined,
-      sessionInfo.network.approved ? sessionInfo.network.domains : [],
-    );
-    return page(sessionInfo, { name: operations.get(op), arguments: input }, signal, {
-      record() {},
-    });
-  }
   if (op === "scene" || op === "effect") {
     const project = projectSchema.parse(job.project);
     const cli = await resolveOpenShell(root);
@@ -163,28 +110,22 @@ async function perform(job, signal) {
 }
 
 const lines = createInterface({ input: process.stdin });
-try {
-  for await (const id of lines) {
-    if (!z.uuid().safeParse(id).success) {
-      continue;
-    }
-    const file = local("domain-" + id);
-    try {
-      const job = JSON.parse(fs.readFileSync(file, "utf8"));
-      fs.unlinkSync(file);
-      publish("done-" + id, await perform(job, AbortSignal.timeout(300_000)));
-    } catch (error) {
-      let info = {
-        error: error instanceof WebError ? error.message : "Local service unavailable.",
-      };
-      try {
-        info = renderLimitReply(error);
-      } catch {
-        // All other errors stay private.
-      }
-      publish("done-" + id, info);
-    }
+for await (const id of lines) {
+  if (!z.uuid().safeParse(id).success) {
+    continue;
   }
-} finally {
-  await sessionInfo.agent?.close();
+  const file = local("domain-" + id);
+  try {
+    const job = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.unlinkSync(file);
+    publish("done-" + id, await perform(job, AbortSignal.timeout(300_000)));
+  } catch (error) {
+    let info = { error: "Local service unavailable." };
+    try {
+      info = renderLimitReply(error);
+    } catch {
+      // All other errors stay private.
+    }
+    publish("done-" + id, info);
+  }
 }

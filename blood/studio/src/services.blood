@@ -17,12 +17,8 @@ priv fn domain(name: str) -> str {
 }
 
 priv fn speech_tool(name: str) -> bool { name == "get_transcript" || name == "seek_to_speech" }
-priv fn host_tool(name: str) -> bool {
-    match domain(name) {
-        "" | "phrases" | "locate" | "skills" => false,
-        _ => true,
-    }
-}
+priv fn host_tool(name: str) -> bool { creative(name) }
+priv fn web_operation(op: str) -> bool { op == "search" || op == "document" || op == "discover" || op == "download" }
 
 priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     let op = domain(call.name)
@@ -102,11 +98,13 @@ priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply
         return queue_job(mut s, call)
     }
     if domain(call.name) == "skills" { return queue_job(mut s, call) }
-    if !s.services { return result("This operation requires Node 26 and the local model files. Check your installation and restart.", true) }
-    if call.name == "allow_domain" && !direct(s) {
+    if call.name == "allow_domain" {
+        if !public_host(value(raw, "host")) { return result("Choose a public domain without a path or port.", true) }
+        if direct(s) { return queue_job(mut s, call) }
         let rule = if prop(raw, "includeSubdomains").as_bool() ?? false { " and its subdomains" } else { "" }
         return review_command(mut s, call, ["Allow read-only HTTPS access to ${value(raw, "host")}$rule in OpenShell"])
     }
+    if !web_operation(domain(call.name)) { return result("Unknown project service.", true) }
     queue_job(mut s, call)
 }
 
@@ -133,6 +131,9 @@ priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply
         return result(info.encode())
     }
     if call.name == "import_web_asset" {
+        if value(raw, "revision") != s.version || s.version_rev != s.rev {
+            return result("The project changed. Refresh the timeline before importing.", true)
+        }
         let args = json("{}")
         put(mut args, "revision", prop(raw, "revision"))
         put(mut args, "name", prop(data, "name"))

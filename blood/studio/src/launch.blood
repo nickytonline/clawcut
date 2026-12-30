@@ -209,7 +209,8 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
             run(rt, options, state, paths, !request.imports.is_empty(), mut child)
         } else { Session.Failed }
     child.close_stdin()
-    let status = child.wait_within(3_000_000_000) ?? .None
+    let grace = if std.sys.Fs.exists("${rt.session}/web") ?? false { 19_000_000_000u64 } else { 3_000_000_000u64 }
+    let status = child.wait_within(grace) ?? .None
     // Also retire a picker or ffplay left behind by a worker that already exited.
     child.abort()
     if status is .Some(exit) && !(exit is .Code { code: 0 }) { return .Failed }

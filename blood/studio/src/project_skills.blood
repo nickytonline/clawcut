@@ -1,15 +1,5 @@
 namespace studio
 
-// Keep device approvals compatible with desktop/project-files.mjs. Copying
-// project files or replacing the settings directory must not carry a grant.
-priv fn project_identity(root: str) -> Option<str> needs { std.sys.Fs } {
-    let dir = native_path(root, ".clawcut")
-    let info = std.sys.Fs.lstat(dir) ?? return .None
-    if info.kind != .Dir || info.inode_hi != 0 || info.inode == 0 || (std.sys.Fs.resolve(dir) ?? "") != dir { return .None }
-    let parts: Vec<str> = [root.clone(), "${info.dev}", "${info.inode}"]
-    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode(parts))))
-}
-
 priv fn skill_name(name: str) -> bool {
     if name.is_empty() || name.len() > 64 || name.starts_with("-") || name.ends_with("-") || name.contains("--") { return false }
     for c in name.chars() {

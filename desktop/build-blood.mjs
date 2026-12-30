@@ -2,6 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parse } from "yaml";
+import { getDomain } from "tldts";
+import trie from "tldts/dist/cjs/src/data/trie.js";
+import { createHash } from "node:crypto";
+import { blockedIPv4, publicIPv6 } from "../src/network-ranges.ts";
+import { publicCidrs } from "./public-cidrs.mjs";
+import { agentImage } from "./openshell-config.mjs";
 import { python } from "./python.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -119,6 +125,48 @@ const items = ["assemble-video", "clean-opening", "extract-audio"].map((name) =>
   };
 });
 writeFileSync(path.join(out, "skills.json"), JSON.stringify({ items }));
+
+// The pinned tldts trie contains ICANN and private suffixes. Blood only
+// needs to know whether the whole host is a suffix when granting recursive
+// access. Expand the multi-label rules once, including wildcard exceptions.
+let offset = 0;
+const labels = Array.from(trie.edgeLength, (length) => {
+  const start = offset;
+  offset += length;
+  return trie.labelText.slice(start, offset);
+});
+const suffixes = new Set();
+function collect(node, name, exception) {
+  if (trie.nodeFlags[node] && name.includes(".")) {
+    suffixes.add((exception ? "!" : "") + name);
+  }
+  for (let i = trie.edgeStart[node]; i < trie.edgeStart[node + 1]; i++) {
+    collect(trie.edgeChild[i], name ? `${labels[i]}.${name}` : labels[i], exception);
+  }
+}
+collect(trie.rulesRoot, "", false);
+collect(trie.exceptionsRoot, "", true);
+for (const rule of suffixes) {
+  const host = rule.replace(/^!/, "").replace(/^\*\./, "test.");
+  if (Boolean(getDomain(host, { allowPrivateDomains: true })) !== rule.startsWith("!")) {
+    throw Error(`Unexpected suffix: ${rule}`);
+  }
+}
+if (!suffixes.has("co.uk") || !suffixes.has("github.io") || !suffixes.has("!www.ck")) {
+  throw Error("Incomplete public suffix data");
+}
+const table = [...suffixes].join("\n") + "\n";
+writeFileSync(path.join(out, "suffixes.txt"), table);
+writeFileSync(
+  path.join(out, "web.json"),
+  JSON.stringify({
+    suffixHash: createHash("sha256").update(table).digest("hex"),
+    image: agentImage,
+    destinations: publicCidrs(blockedIPv4, publicIPv6),
+    policy: readFileSync(path.join(root, "desktop/sandbox/policy.yaml"), "utf8"),
+    request: readFileSync(path.join(root, "desktop/sandbox/web-request.cjs"), "utf8"),
+  }),
+);
 if (process.platform === "darwin") {
   execFileSync("clang", [
     "-Os",
