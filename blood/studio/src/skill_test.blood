@@ -98,8 +98,10 @@ test "Skills review gates edits, ignores late replies and reloads after stale ch
 }
 
 test "skill import stages supporting files and refuses duplicates and cancelled copies" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed } {
-        let root = if std.os.target() == .Windows { "C:\\" } else { "/" }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(temp.path())?
         let folder = native_path(root, "Demo")
         let dir = native_path(root, "skills")
         let stop = native_path(root, "stop")

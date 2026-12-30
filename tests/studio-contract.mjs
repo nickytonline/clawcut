@@ -495,9 +495,8 @@ test("Agent Network reviews the exact project and device files before granting a
   const saved = await save(review, rules);
   assert.equal(saved.approved, true);
   assert.deepEqual(await read(), saved);
-  const approvals = path.join(home, "project-permissions");
-  const [file] = await fs.readdir(approvals);
-  const approval = path.join(approvals, file);
+  const { key } = await projectIdentity(project);
+  const approval = path.join(home, "project-permissions", key + ".json");
   assert.deepEqual(await fs.readFile(settings), await fs.readFile(approval));
   await fs.unlink(approval);
   assert.ok((await save(saved, rules)).error);
