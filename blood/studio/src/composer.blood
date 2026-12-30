@@ -148,8 +148,9 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                 }
                 let recipe = route is .Skill { item } && prop(item, "recipe").is_object()
                 let summary = if recipe { "Clawcut replays these steps locally for review. No model request." }
-                    else if !model_ready(s) { "Choose an available model in Agent Settings to send this request to Ollama." }
-                    else if std.json.encode(ctx).len() > 131072 { "This cut is too large for local model context." }
+                    else if !model_ready(s) { "Choose an available model in Agent Settings to send this request." }
+                    else if std.json.encode(ctx).len() > 131072 { "This cut is too large for model context." }
+                    else if provider_for(s.model) != .Ollama { "OpenClaw sends this text and any requested media details to ${model_destination(s.model)}. Media files stay on this device." }
                     else { "OpenClaw sends this request and timeline to Ollama (${s.model})." }
                 v.text_box("disclosure", summary, .Fill, .Hug, dim)
                 if route is .Skill { item } {

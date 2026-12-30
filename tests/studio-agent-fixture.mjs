@@ -58,7 +58,7 @@ switch (args[1]) {
       const message = await read();
       if (message.skills) {
         updates++;
-        if (updates === 1) {
+        if (updates === 1 && mode !== "subscription") {
           assert.deepEqual(message.skills, [
             {
               name: "framing",

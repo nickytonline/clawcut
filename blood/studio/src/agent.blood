@@ -125,7 +125,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
 
 priv fn turn_label(source: TurnSource) -> str {
     match source {
-        .Model { name } => name.clone(),
+        .Model { name } => model_destination(name),
         .Skill => "Local skill",
         .Pauses => "Local pause scan",
     }
@@ -393,9 +393,11 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         } else if exit.is_some() {
             child.abort()
             host = .Unavailable
-            let reason = if exit is .Some(.Code { code: 3 }) && model == s.model {
+            let remote = provider_for(model) != .Ollama
+            let reason = if model == s.model && (exit is .Some(.Code { code: 3 }) || remote && exit is .Some(.Code { code: 7 })) {
                 if !(s.models is .Checking { .. } | .Saving { .. }) { refresh_models(mut s) }
-                "Local Ollama model unavailable. Refresh Models to retry."
+                if remote { "Could not verify a reply from ${provider_name(provider_for(model))}. Check your connection and refresh Models." }
+                else { "Local Ollama model unavailable. Refresh Models to retry." }
             } else { "Check OpenShell and Docker. Ask to retry." }
             if s.chat is .Waiting { .. } { s.chat = .Idle; failed_turn(mut s, reason) }
             else if model == s.model && s.chat is .Idle { s.status = reason.clone() }
@@ -491,7 +493,10 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         return
     }
     label(mut v, s, model_label(s), 12.0, 1, DIM)
-    label(mut v, s, if !model_ready(s) { "Find pauses and saved recipes work locally. For other questions, choose an available model in Agent Settings." } else { "For model requests, Ollama receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run without a model." }, 12.0, 0, DIM)
+    let provider = provider_name(provider_for(s.model))
+    let help = if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Find pauses and saved recipes work locally. For other questions, choose an available model in Agent Settings." }
+        else { "For model requests, $provider receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run locally." }
+    label(mut v, s, help, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }

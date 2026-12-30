@@ -124,6 +124,7 @@ pub struct Editor {
     joins: JoinReview = JoinReview {}
     model: str = ""
     models: ModelList = .Unchecked
+    provider_tab: Provider = .Ollama
     question: str = ""
     composer: ComposerSkills = .New
     dialogue: Dialogue = Dialogue {}

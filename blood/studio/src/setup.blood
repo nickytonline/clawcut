@@ -124,6 +124,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
 priv fn close_setup(mut s: Editor) {
     if s.models is .Saving { .. } { return }
     if s.setup.effect is .Saving { .. } { return }
+    leave_models(mut s)
     s.setup.guide = ""
     s.setup.network = NetworkForm {}
     s.setup.skills = .New
@@ -152,6 +153,9 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
         return
     }
     if page is .Agent { tab } {
+        if tab == .Models && (event is .Connect || event is .AgentTab { tab: target } && target != .Models) {
+            leave_models(mut s)
+        }
         if event is .Connect { s.popup = .Settings { page: .Mcp { tab: .Connect, back: .Some(tab) } } }
         if event is .AgentTab { tab: next } {
             s.popup = .Settings { page: .Agent { tab: next } }

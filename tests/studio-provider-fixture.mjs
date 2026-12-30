@@ -1,0 +1,60 @@
+// Stateless OpenClaw CLI contract. This process has no account or network.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+const args = process.argv.slice(2);
+const home = process.cwd();
+const chat = path.basename(home) === "chatgpt";
+const provider = chat ? "openai" : "github-copilot";
+const profile = chat ? "openai:clawcut" : "github-copilot:github";
+assert.equal(process.env.HOME, home);
+assert.equal(process.env.OPENCLAW_HOME, home);
+assert.equal(process.env.OPENCLAW_CONFIG_PATH, path.join(home, "openclaw.json"));
+assert.equal(process.env.OPENCLAW_STATE_DIR, path.join(home, "state"));
+for (const key of [
+  "CLAWCUT_PROJECT",
+  "CLAWCUT_SESSION",
+  "OPENAI_API_KEY",
+  "GITHUB_TOKEN",
+  "NODE_OPTIONS",
+])
+  assert.equal(process.env[key], undefined);
+
+const type = chat ? "oauth" : "token";
+if (args[0] === "models") {
+  assert.deepEqual(args, ["models", "auth", "list", "--provider", provider, "--json"]);
+  const saved = fs.existsSync("wrong") ? "api-key" : type;
+  console.log(JSON.stringify({ profiles: [{ id: profile, provider, type: saved }] }));
+} else {
+  const model = "gpt-5.6";
+  assert.deepEqual(args, [
+    "infer",
+    "model",
+    "run",
+    "--local",
+    "--model",
+    provider + "/" + model,
+    "--prompt-stdin",
+    "--json",
+  ]);
+  const input = fs.readFileSync(0, "utf8");
+  assert.doesNotMatch(input, /untrusted guest text|Private name|CLAWCUT_PROJECT|project\.json/);
+  const context = JSON.parse(input.split("\n\n").at(-1));
+  assert.equal(context.question, "Switch this cut to portrait");
+  assert.equal(context.duration, 0);
+  fs.appendFileSync("requests", provider + "\n");
+  const text = JSON.stringify({
+    answer: "Review portrait",
+    edits: [{ op: "portrait", portrait: true }],
+  });
+  console.log(
+    JSON.stringify({
+      ok: true,
+      capability: "model.run",
+      transport: "local",
+      provider,
+      model,
+      outputs: [{ text }],
+    }),
+  );
+}

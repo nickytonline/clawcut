@@ -1,0 +1,63 @@
+namespace studio
+
+test "subscription identities and catalogs cannot select local, API or cross-provider routes" {
+    assert valid_choice("@chatgpt/gpt-5.6") && valid_choice("@copilot/claude-3.5")
+    for bad in ["@openai", "@chatgpt/", "@copilot/", "@chatgpt/claude", "@copilot/-model",
+        "@copilot/gpt/cloud", "@copilot/embedding-1", "@copilot/a\nb", "@chatgpt/gpt-x\n", "@other/gpt-5"] {
+        assert !valid_choice(bad)
+    }
+    let .Some(rows) = subscription_list(.Copilot, r#"["gpt-5","Claude_2"]"#) else { assert false; return }
+    assert rows.len() == 2 && rows[0] == "@copilot/gpt-5" && rows[1] == "@copilot/Claude_2"
+    assert subscription_list(.ChatGPT, r#"["gpt-5","Claude_2"]"#).is_none()
+    assert subscription_list(.ChatGPT, r#"["gpt-5","gpt-5"]"#).is_none()
+    let result = json(r#"{"profiles":[{"provider":"openai","type":"oauth","id":"openai:clawcut"}]}"#)
+    assert signed_in(.ChatGPT, result) && !signed_in(.Copilot, result)
+    assert !signed_in(.ChatGPT, json(r#"{"profiles":[{"provider":"openai","type":"api-key","id":"openai:clawcut"}]}"#))
+    let response = json(r#"{"ok":true,"capability":"model.run","transport":"local","provider":"openai","model":"gpt-5","outputs":[{"text":"answer"}]}"#)
+    assert subscription_output("@chatgpt/gpt-5", response) == .Some("answer")
+    assert subscription_output("@copilot/gpt-5", response).is_none()
+    assert subscription_output("@chatgpt/gpt-4", response).is_none()
+    put(mut response, "transport", string("agent"))
+    assert subscription_output("@chatgpt/gpt-5", response).is_none()
+}
+
+test "subscription model choice requires separate consent, keeps the draft and ignores stale catalogs" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.question = "Can you summarize the cut?"
+    s.composer = loaded_skills([])
+    act(mut s, .Setup { event: .Agent })
+    let old = s.sequence
+    models_event(mut s, .Browse { plan: .ChatGPT })
+    let account = s.sequence
+    finish_models(mut s, old, r#"["local"]"#)
+    assert s.models is .Checking { .. } && s.provider_tab == .ChatGPT
+    finish_models(mut s, account, r#"["@chatgpt/gpt-5"]"#)
+    models_event(mut s, .Choose { name: "@copilot/gpt-5" })
+    assert s.models is .Ready { .. } && s.model == "local"
+    models_event(mut s, .Choose { name: "@chatgpt/gpt-5" })
+    assert s.models is .Consent { .. } && s.model == "local"
+    models_event(mut s, .Keep)
+    models_event(mut s, .Confirm)
+    assert s.models is .Ready { .. } && s.model == "local"
+    models_event(mut s, .Choose { name: "@chatgpt/gpt-5" })
+    act(mut s, .Dismiss)
+    assert s.provider_tab == .Ollama && s.model == "local" && s.models is .Checking { .. }
+    finish_models(mut s, s.sequence, r#"["local"]"#)
+    assert can_submit(s, .Plain) && s.dialogue.turns.is_empty()
+    act(mut s, .Setup { event: .Agent })
+    models_event(mut s, .Browse { plan: .Copilot })
+    finish_models(mut s, s.sequence, r#"["@copilot/gpt-5"]"#)
+    models_event(mut s, .Choose { name: "@copilot/gpt-5" })
+    models_event(mut s, .Confirm)
+    assert s.models is .Saving { name: "@copilot/gpt-5", .. } && s.model == "local"
+    assert s.question == "Can you summarize the cut?" && s.rev == 1 && s.dialogue.turns.is_empty()
+}
+
+test "subscription configuration limits the provider and rejects fallback profiles" {
+    let config = json(r#"{"plugins":{"allow":["openai"]},"auth":{"order":{"openai":["openai:clawcut"]}}}"#)
+    assert provider_config(.ChatGPT, config) && !provider_config(.Copilot, config)
+    put(mut config, "auth", json(r#"{"order":{"openai":["openai:clawcut","openai:other"]}}"#))
+    assert !provider_config(.ChatGPT, config)
+}

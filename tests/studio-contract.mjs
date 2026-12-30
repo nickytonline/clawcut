@@ -105,6 +105,129 @@ test("platform title artwork works without a display or interpreter on PATH", as
 });
 
 test(
+  "native subscription requests require a matching device choice, profile and authenticated Gateway",
+  { skip: process.platform === "win32" || /\s/.test(process.execPath), timeout: 30000 },
+  async (t) => {
+    const { run, project, home } = await settingsBroker(t, 30000);
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood subscriptions ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const shell = path.join(dir, "openshell.mjs");
+    await fs.writeFile(
+      shell,
+      `#!${process.execPath}\n` +
+        (await fs.readFile(new URL("./studio-agent-fixture.mjs", import.meta.url), "utf8")),
+      { mode: 0o700 },
+    );
+    const cli = path.join(dir, "openclaw.mjs");
+    await fs.copyFile(new URL("./studio-provider-fixture.mjs", import.meta.url), cli);
+    const skillStamp = (await run({ op: "skillSettings" })).stamp;
+    for (const key of ["chatgpt", "copilot"]) {
+      const profile = path.join(dir, ".clawcut", key);
+      await fs.mkdir(path.join(profile, "state"), { recursive: true, mode: 0o700 });
+      const provider = key === "chatgpt" ? "openai" : "github-copilot";
+      await fs.writeFile(
+        path.join(profile, "openclaw.json"),
+        JSON.stringify({
+          plugins: { allow: [provider] },
+          auth: {
+            order: { [provider]: [key === "chatgpt" ? "openai:clawcut" : "github-copilot:github"] },
+          },
+        }),
+      );
+      await fs.writeFile(path.join(profile, "clawcut-models.json"), '["gpt-5.6"]');
+      const choice = "@" + key + "/gpt-5.6";
+      const env = {
+        HOME: dir,
+        PATH: path.dirname(process.execPath),
+        OPENAI_API_KEY: "fixture",
+        GITHUB_TOKEN: "fixture",
+        CLAWCUT_OPENCLAW_PROVIDER_CLI: cli,
+        CLAWCUT_OPENSHELL: shell,
+        CLAWCUT_PROJECT: project,
+        CLAWCUT_STUDIO_HOME: home,
+        CLAWCUT_AGENT_MODEL: choice,
+      };
+      async function catalog(root) {
+        const child = spawn(executable, ["--subscription-models", key], {
+          cwd: dir,
+          env: { ...env, CLAWCUT_PROJECT: root },
+          timeout: 5000,
+        });
+        let text = "";
+        child.stdout.on("data", (chunk) => (text += chunk));
+        const [status] = await once(child, "close");
+        return status === 0 ? JSON.parse(text) : null;
+      }
+      assert.deepEqual(await catalog(project), [choice]);
+      assert.equal(await catalog(profile), null);
+      await fs.writeFile(path.join(profile, "wrong"), "");
+      assert.equal(await catalog(project), null);
+      await fs.unlink(path.join(profile, "wrong"));
+      const record = path.join(profile, "requests");
+      for (const mode of ["unselected", "missing", "subscription"]) {
+        const session = await fs.mkdtemp(path.join(dir, "host-"));
+        await fs.writeFile(path.join(dir, "mode"), mode);
+        await fs.writeFile(
+          path.join(home, "model-choice"),
+          mode === "unselected" ? "local:1" : choice,
+        );
+        const worker = spawn(executable, ["--agent-host"], {
+          cwd: dir,
+          env: { ...env, CLAWCUT_SESSION: session },
+          stdio: ["pipe", "ignore", "inherit"],
+          timeout: 6500,
+        });
+        const exit = once(worker, "exit");
+        try {
+          if (mode === "subscription") {
+            const question = {
+              project: {
+                version: 1,
+                name: "Private name",
+                portrait: false,
+                assets: [],
+                clips: [],
+                notes: [],
+                markers: [],
+              },
+              question: "Switch this cut to portrait",
+              skillStamp,
+              revision: 1,
+              frame: 0,
+              batch: [],
+            };
+            await fs.writeFile(path.join(session, "ask-1"), JSON.stringify(question));
+            await fs.writeFile(path.join(session, "next"), '{"id":1,"end":9000000000000000000}');
+            await fs.rename(path.join(session, "next"), path.join(session, "ask"));
+            const file = path.join(session, "reply-1");
+            while (
+              !(await fs.stat(file).catch(() => null)) &&
+              worker.exitCode === null &&
+              !worker.signalCode
+            )
+              await delay(20);
+            const reply = JSON.parse(await fs.readFile(file, "utf8"));
+            assert.deepEqual(reply.edits, [{ op: "portrait", portrait: true }]);
+            worker.stdin.end();
+          }
+          const [status] = await exit;
+          if (mode === "subscription") {
+            assert.equal(status, 0);
+            assert.equal(await fs.readFile(record, "utf8"), provider + "\n");
+          } else {
+            assert.ok(status > 0);
+            await assert.rejects(fs.stat(record), { code: "ENOENT" });
+          }
+        } finally {
+          worker.stdin.end();
+          await exit;
+        }
+      }
+    }
+  },
+);
+
+test(
   "native Agent verifies OpenShell before discovery, reuses a Gateway and retires on hangup",
   {
     skip: process.platform === "win32" || /\s/.test(process.execPath),

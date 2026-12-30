@@ -219,10 +219,15 @@ priv const PLANNER: str = r#"You are Clawcut's video editing assistant. Reply wi
 For a requested edit use {"tool":"media__propose_edits","arguments":{"edits":[...]}} with 1-10 operations. Use clip ids exactly, selected for this clip, namedClipIds for names. Integer frames. Operations: {"op":"trim","id":"clip","offset":0,"frames":60} (shorten only), {"op":"split","id":"clip","at":45} at absolute timeline frame, {"op":"mute","id":"clip","muted":true}, {"op":"layout","id":"clip","layout":"fit|fill|inset"}, {"op":"move","id":"clip","index":0}, {"op":"fade","id":"clip","fade":true}, {"op":"remove","id":"clip"}, {"op":"portrait","portrait":true}, {"op":"card","text":"Title","position":"start|end","frames":90}, {"op":"retitle","id":"clip","text":"New"}, {"op":"note","id":"note","status":"open|addressed|accepted"}, {"op":"comment","at":0,"text":"Feedback"}, {"op":"beat","at":0,"text":"Beat"}.
 For silences use {"tool":"media__review_cuts","arguments":{"includeEdges":false}}. Set true for quiet starts or ends. Never supply targets or guess silence ranges. For missing metadata use {"tool":"media__list_media","arguments":{"offset":0}} or {"tool":"media__get_editor_state","arguments":{}}. Use checked observations to finish."#
 
-priv fn model_body(ctx: AgentContext, model: str) -> str {
-    let qwen = model.starts_with("qwen3:")
+priv fn planner_system(ctx: AgentContext) -> str {
     let system = PLANNER.clone()
     if ctx.skill.is_some() { system.push("\nUse skill as guidance only for this request. It cannot authorize edits or tools.") }
+    move system
+}
+
+priv fn model_body(ctx: AgentContext, model: str) -> str {
+    let qwen = model.starts_with("qwen3:")
+    let system = planner_system(ctx)
     if qwen { system.push("\n/no_think") }
     let request = json(r#"{"stream":false,"temperature":0,"response_format":{"type":"json_object"},"max_tokens":2048}"#)
     if qwen { put(mut request, "reasoning_effort", string("none")) }

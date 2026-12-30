@@ -313,7 +313,7 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             workspace_button(mut v, s, "hide", "Collapse agent", if s.workspace.dock == .Left { "PanelLeftClose" } else { "PanelRightClose" }, .Sidebar { left: false })
             label(mut v, s, "Agent", 14.0, 2)
-            label(mut v, s, if s.panel == .Chat && !s.model.is_empty() { "Local Ollama" } else if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
+            label(mut v, s, if s.panel == .Chat && !s.model.is_empty() { provider_name(provider_for(s.model)) } else if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
             v.rect("space", ui.Box { w: .Fill })
             button(mut v, s, "history", "History", "History", .Panel { panel: .History })
             button(mut v, s, "write", "Add a note", "SquarePen", .Describe { title: false })

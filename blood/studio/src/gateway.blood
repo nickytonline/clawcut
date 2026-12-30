@@ -12,7 +12,7 @@ priv enum Relay {
 }
 
 priv struct GatewayKeys { model: str, media: str }
-priv struct Gateway { child: std.sys.IoChild, keys: GatewayKeys, buffer: std.bytes.Bytes }
+priv struct Gateway { root: str, home: str, child: std.sys.IoChild, keys: GatewayKeys, buffer: std.bytes.Bytes }
 
 priv fn gateway_setup(keys: GatewayKeys) -> str {
     let template = r#"{"port":18291,"skills":[],"config":{
@@ -169,7 +169,7 @@ priv struct Planning { p: Project, ctx: AgentContext, model: str }
 priv const DISCOVERED: str = r#"{"answer":"ready","edits":[]}"#
 
 priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option<AgentStep>
-    needs { std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
     let turn = (std.Uuid.v4() ?? return .None).text()
     if !write_bridge(mut g, "{\"turn\":\"$turn\"}", end) { return .None }
     let phase = Relay.Discover
@@ -197,13 +197,18 @@ priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option
         } else {
             if !(phase is .AwaitModel) || !offered_tools(request) { return .None }
             let choice: Option<Decision> = if plan is .Some(job) {
-                let tags = ollama("", std.num.min(end, std.sys.Clock.now()+3_000_000_000)) ?? return .None
-                if !installed_model(job.model, tags) { return .None }
-                let output = ollama(model_body(job.ctx, job.model), end) ?? return .None
-                let .List { items } = prop(output, "choices") else { return .None }
-                if items.len() != 1 { return .None }
-                let first = items[0]
-                planner_decision(job.ctx, job.p, value(prop(first, "message"), "content"))
+                let text = if provider_for(job.model) == .Ollama {
+                    let tags = ollama("", std.num.min(end, std.sys.Clock.now()+3_000_000_000)) ?? return .None
+                    if !installed_model(job.model, tags) { return .None }
+                    let output = ollama(model_body(job.ctx, job.model), end) ?? return .None
+                    let .List { items } = prop(output, "choices") else { return .None }
+                    if items.len() != 1 { return .None }
+                    value(prop(items[0], "message"), "content")
+                } else {
+                    if !approved_subscription(g.root, g.home, job.model) { return .None }
+                    subscription_infer(g.root, job.model, job.ctx, end) ?? return .None
+                }
+                planner_decision(job.ctx, job.p, text)
             } else { .Some(Decision { name: "", args: .Null, step: .Finish { reply: DISCOVERED } }) }
             relay_decision(mut phase, id, move choice)
         }

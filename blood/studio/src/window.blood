@@ -419,6 +419,7 @@ pub fn application() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, st
     std.sys.Stdio, std.sys.Net, std.os.Libc, ui.WindowHost, PipeInput, AppIdentity, FrameDriver } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--agent-host" { return agent_worker() }
+    if args.len() == 2 && args[0] == "--subscription-models" { return list_subscription(args[1]) }
     if args.len() == 1 && args[0] == "--ollama-models" { return list_models() }
     if args.len() == 2 && args[0] == "--ollama-check" {
         let deadline = std.sys.Clock.now()+3_000_000_000
