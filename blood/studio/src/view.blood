@@ -91,8 +91,15 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if !glyph.is_empty() { icon(mut v, s, glyph, size, bg == TEXT) }
             if !caption.is_empty() { label(mut v, s, caption, 12.0) }
         }
-        if enabled { hit(mut v, title, msg.clone()) }
-        else {
+        if enabled {
+            hit(mut v, title, msg.clone())
+            // As on workspace buttons, the focused control owns these
+            // keys before the global Clip settings and playback shortcuts.
+            if msg is .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
+                v.on_key(.Enter, ui.Mods {}, msg.clone())
+                v.on_key(.Space, ui.Mods {}, msg.clone())
+            }
+        } else {
             let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if dark_appearance(s) { 0x1a1b1fu32 } else { WHITE }, 0.6)) })
             v.rect("disabled", ui.Box { w: .Fill, h: .Fill, style: veil })
         }
