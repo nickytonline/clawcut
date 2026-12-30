@@ -1,0 +1,127 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum ClipEdge { In, Out }
+
+@derive(Copy)
+pub struct ClipTrim {
+    index: u64, revision: i64, edge: ClipEdge
+    first: i64, end: i64
+    start: i64, span: i64, total: i64, width: f32
+    delta: i64 = 0
+}
+
+pub enum ClipTrimEvent {
+    Drag { index: u64, edge: ClipEdge, kind: ui.DragKind, dx: f32, width: f32 }
+    Step { index: u64, edge: ClipEdge, frames: i64 }
+    Cancel
+}
+
+// Include independent audio that extends beyond the final video frame.
+priv fn track_extent(s: Editor, plan: clawcut.Plan) -> i64 {
+    let end = plan.duration
+    for i in 0..plan.starts.len() {
+        end = std.num.max(end, plan.starts[i]+s.project.cut.clips[i].frames)
+    }
+    std.num.max(150, end)
+}
+
+priv fn still_clip(s: Editor, c: clawcut.Clip) -> bool {
+    if c.card.is_some() { return true }
+    for a in s.project.assets { if a.id == (c.asset ?? "") { return a.kind == "image" } }
+    false
+}
+
+priv fn trim_delta(s: Editor, drag: ClipTrim, delta: i64) -> i64 {
+    let c = s.project.cut.clips[drag.index]
+    let still = still_clip(s, c)
+    if drag.edge == .In {
+        let before = if still { drag.first } else { std.num.min(c.offset, drag.first) }
+        return std.num.clamp(delta, -before, c.frames-1)
+    }
+    let available = 0i64
+    if still {
+        available = std.num.max(0, drag.total-drag.end)
+    } else {
+        for a in s.project.assets {
+            if a.id == (c.asset ?? "") { available = a.frames-c.offset-c.frames; break }
+        }
+    }
+    std.num.clamp(delta, 1-c.frames, std.num.max(0, available))
+}
+
+priv fn finish_clip_trim(mut s: Editor, drag: ClipTrim) {
+    if drag.delta == 0 { return }
+    let next = s.project.cut.clips[drag.index].clone()
+    if drag.edge == .In {
+        next.frames -= drag.delta
+        if next.track != "video" && next.linkedTo.is_none() { next.start += drag.delta }
+        if !still_clip(s, next) { next.offset += drag.delta }
+        let hold = clawcut.shift_hold((next.openingHold ?? 0).to_i32(), drag.delta.to_i32())
+        next.openingHold = if hold > 0 { .Some(hold.to_i64()) } else { .None }
+    } else { next.frames += drag.delta }
+    let .Some(edit) = operation("update") else { return }
+    edit.next = .Some(move next)
+    let error = apply(mut s, move edit)
+    if !error.is_empty() { s.status = move error }
+}
+
+// Only the selected edge can move an active preview. Cancel, loss of
+// selection or a new revision discards it. Release commits one undo step.
+priv fn trim_clip(mut s: Editor, event: ClipTrimEvent) {
+    if s.workspace.resize is .Trimming { drag } {
+        if event is .Cancel || drag.revision != s.rev || drag.index != selected_index(s) {
+            s.workspace.resize = .Idle
+            return
+        }
+        let .Drag { index, edge, kind, dx, .. } = event else { return }
+        if index != drag.index || edge != drag.edge || kind == .Start { return }
+        s.workspace.resize = .Idle
+        if kind == .Cancel || !std.f32.is_finite(dx) { return }
+        let frame = if edge == .In { drag.first } else { drag.end }
+        let delta = std.f32.round(dx * drag.span.to_f32()/drag.width).to_i64()
+        let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+        let at = snapped(s, plan.starts, frame+delta, drag.span, drag.width)
+        // Keep the captured edge in the zoomed page until release.
+        let target = if edge == .In { std.num.clamp(at, drag.start, drag.start+drag.span-1) }
+            else { std.num.clamp(at, drag.start+1, drag.start+drag.span) }
+        let next = drag
+        next.delta = trim_delta(s, drag, if delta == 0 { 0 } else { target-frame })
+        if kind == .End { finish_clip_trim(mut s, next) } else { s.workspace.resize = .Trimming { drag: next } }
+        return
+    }
+    if !(s.workspace.resize is .Idle) || !(s.popup is .Closed) || s.storage != .Idle { return }
+    let (index, edge, width): (u64, ClipEdge, f32) = match event {
+        .Drag { index, edge, kind: .Start, width, .. } => (index, edge, width),
+        .Step { index, edge, .. } => (index, edge, 1.0),
+        _ => return,
+    }
+    if index >= s.project.cut.clips.len() || index != selected_index(s) || width <= 0.0 { return }
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let first = plan.starts[index]
+    let total = track_extent(s, plan)
+    let span = visible_span(total, s.zoom_quarters)
+    let drag = ClipTrim { index, edge, revision: s.rev, first, end: first+s.project.cut.clips[index].frames,
+        start: (s.frame/span)*span, span, total, width }
+    s.playback = .Paused
+    if event is .Step { frames, .. } {
+        drag.delta = trim_delta(s, drag, frames)
+        finish_clip_trim(mut s, drag)
+    } else { s.workspace.resize = .Trimming { drag } }
+}
+
+priv fn edge_handle(mut v: ui.View<Action>, s: Editor, index: u64, edge: ClipEdge, size: f32, height: f32, width: f32) {
+    let key = if edge == .In { "in" } else { "out" }
+    v.stack(key, ui.Box { w: fixed(size), h: .Fill, style: paint(mut v, s, ACTIVE) }) { mut v =>
+        v.row("grip", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.rect("line", ui.Box { w: fixed(std.num.min(2.0, size/2.0)), h: fixed(height*0.32), style: paint(mut v, s, WHITE) })
+        }
+        hit(mut v, "Trim $key point", .ClipTrim { event: .Cancel })
+        v.on_key(.Left, ui.Mods {}, .ClipTrim { event: .Step { index, edge, frames: -1 } })
+        v.on_key(.Right, ui.Mods {}, .ClipTrim { event: .Step { index, edge, frames: 1 } })
+        v.on_key(.Enter, ui.Mods {}, .Panel { panel: .Clip })
+        v.on_drag { e =>
+            .Some(.ClipTrim { event: .Drag { index, edge, kind: e.kind, width, dx: e.dx } })
+        }
+    }
+}

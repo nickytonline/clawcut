@@ -23,7 +23,7 @@ priv fn remember_dock(home: str, dock: Dock, mut previous: Dock) needs { std.sys
 pub enum Split { Media, Agent, Timeline }
 
 @derive(Copy)
-pub enum Resize { Idle, Dragging { split: Split, origin: f32 } }
+pub enum Resize { Idle, Dragging { split: Split, origin: f32 }, Trimming { drag: ClipTrim } }
 
 pub struct Workspace {
     dock: Dock = .Right

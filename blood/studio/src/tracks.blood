@@ -50,15 +50,20 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
     }
 }
 
-priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64) {
+priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64, width: f32, first: bool, last: bool, paired: bool) {
     let c = s.project.cut.clips[i]
-    let title = name(s.project, c)
+    let selected = s.selection.contains(c.id)
+    let primary = selected && selected_id(s) == .Some(c.id.clone())
+    let title = if primary && s.workspace.resize is .Trimming { drag } {
+        timecode(c.frames+if drag.edge == .In { -drag.delta } else { drag.delta })
+    } else { name(s.project, c) }
     let bg = if lane == 0 { 0xdce7ffu32 } else { 0xd7f2ffu32 }
-    let border = if s.selection.contains(c.id) { ACTIVE } else { 0x516ba7u32 }
+    let border = if selected || paired { ACTIVE } else { 0x516ba7u32 }
+    let stroke: f32 = if selected { 2.0 } else { 1.0 }
     let index = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.thumbs.len()
     let thumb = s.thumbs.get(index) ?? ui.ImageId.none()
-    v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, bg, 5.0, border) }) { mut v =>
-        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(1.0) }) { mut v =>
+    v.stack("clip-$i", ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { bg: ink(s, bg), border: ink(s, border), border_w: stroke, radius: 5.0, clip_children: true }) }) { mut v =>
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(stroke) }) { mut v =>
             v.row("name", ui.Box { h: fixed(20.0), pad: ui.Insets.xy(7.0, 0.0), align: .Center }) { mut v =>
                 label(mut v, s, title, 11.0, 1, ACTIVE)
             }
@@ -82,6 +87,14 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
         v.on_input(|move e| context_event(target, from, frames, move e))
         v.on_key(.Space, ui.Mods { shift: true }, .ToggleClip { index: i })
         v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 240.0, y: 690.0, frame: -1 })
+        if primary && (first || last) {
+            let size = std.num.min(8.0, w/2.0)
+            v.row("handles", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 1.0) }) { mut v =>
+                if first { edge_handle(mut v, s, i, .In, size, h, width) }
+                v.rect("space", ui.Box { w: .Fill })
+                if last { edge_handle(mut v, s, i, .Out, size, h, width) }
+            }
+        }
     }
 }
 
@@ -102,7 +115,8 @@ priv fn lane_sizes(s: Editor, height: f32) -> LaneSizes {
 
 pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-    let span = visible_span(plan.duration, s.zoom_quarters)
+    let span = visible_span(track_extent(s, plan), s.zoom_quarters)
+    let partner = if s.selection.is_empty() { "" } else { clawcut.linked(s.project.cut.clips, selected_id(s) ?? "") }
     let start = (s.frame/span)*span
     let scale = (width-GUTTER-END_PAD)/span.to_f32()
     let lanes: Vec<str> = ["video", "clipAudio", "voice", "music"]
@@ -141,14 +155,20 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
                         for i in 0..s.project.cut.clips.len() {
                             let c = s.project.cut.clips[i]
                             if c.track != lanes[lane] { continue }
-                            let from = std.num.max(start, plan.starts[i])
-                            let end = std.num.min(start+span, plan.starts[i]+c.frames)
+                            let left = plan.starts[i]
+                            let right = left+c.frames
+                            if s.workspace.resize is .Trimming { drag } && (i == drag.index || c.id == partner) {
+                                if drag.edge == .In { left += drag.delta } else { right += drag.delta }
+                            }
+                            let from = std.num.max(start, left)
+                            let end = std.num.min(start+span, right)
                             if end <= from { continue }
                             let x = GUTTER+(from-start).to_f32()*scale
                             let w = std.num.max(2.0, (end-from).to_f32()*scale)
                             v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
                                 gap(mut v, "offset", x)
-                                block(mut v, s, i, w, h-8.0, lane, from, end-from)
+                                block(mut v, s, i, w, h-8.0, lane, from, end-from,
+                                    width-GUTTER-END_PAD, left == from, right == end, c.id == partner)
                             }
                         }
                     }

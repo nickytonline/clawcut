@@ -67,6 +67,7 @@ pub enum Action {
     PauseReview { event: PauseAction }
     TrimReview { event: TrimAction }
     TrimFocus { control: TrimControl }
+    ClipTrim { event: ClipTrimEvent }
     JoinReview { revision: i64, key: str, event: JoinAction }
     JoinNumber { value: str }
     FindPauses
@@ -261,6 +262,7 @@ pub fn remember(mut s: Editor, turn: Option<u64> = .None) {
 }
 
 pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
+    if s.workspace.resize is .Trimming { .. } { s.workspace.resize = .Idle }
     s.popup = .Closed
     let remaining = Set.new<str>()
     for c in next.clips { remaining.insert(c.id.clone()) }
@@ -341,6 +343,11 @@ priv fn operate(mut s: Editor, op: str) -> str {
 
 pub fn act(mut s: Editor, move msg: Action) {
     if msg is .SelectText { request } { s.field_selection = .Some(request.clone()); return }
+    if s.workspace.resize is .Trimming { .. } && !(msg is .ClipTrim { .. }) {
+        if msg is .ClearSelection { .. } { s.workspace.resize = .Idle; return }
+        if !(msg is .WorkerStopped | .Leave { .. }) { return }
+        s.workspace.resize = .Idle
+    }
     if msg is .WorkerStopped {
         s.worker = .Stopped
         s.playback = .Paused
@@ -414,6 +421,7 @@ pub fn act(mut s: Editor, move msg: Action) {
     match move msg {
         .Preview | .Limit { .. } | .WorkerStopped | .SelectText { .. } => {}
         .Setup { event } => open_setup(mut s, move event)
+        .ClipTrim { event } => trim_clip(mut s, event)
         .Question { text } => { if s.chat is .Idle { s.question.set(text); s.dialogue.recall = .Draft } }
         .EditQuestion { change } => {
             if s.chat is .Idle && s.question.apply_change(change) == .Changed { s.dialogue.recall = .Draft }
