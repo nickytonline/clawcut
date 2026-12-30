@@ -16,6 +16,9 @@ priv fn domain(name: str) -> str {
     }
 }
 
+priv fn speech_tool(name: str) -> bool { name == "get_transcript" || name == "seek_to_speech" }
+priv fn host_tool(name: str) -> bool { !speech_tool(name) && !domain(name).is_empty() }
+
 priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     let op = domain(call.name)
     let args = call.arguments.clone() ?? json("{}")
@@ -40,8 +43,9 @@ priv struct Sync {
     last: str = ""
 }
 
-priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut host: Option<std.sys.PipeChild>)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
+priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync, mut host: Option<std.sys.PipeChild>)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
+    let dir = rt.session
     if s.version_rev != s.rev {
         let uid = std.Uuid.v4() ?? return
         s.version = uid.text()
@@ -49,34 +53,35 @@ priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut hos
     }
     let shared = share_speech(s)
     let updated = s.version != previous.version || previous.shared != shared
-    // Permission changes can enqueue several syncs at the same edit revision.
-    let id = if updated && host.is_some() { (std.Uuid.v4() ?? return).text() } else { "" }
     if updated {
-        previous.version = s.version.clone()
-        previous.shared = shared
         s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"unavailable\",\"shared\":$shared,\"local\":true,\"paused\":false,\"sources\":0,\"ready\":0}")
+        if write("$dir/speech-sync", std.json.encode(speech_cut(s))) {
+            previous.version = s.version.clone()
+            previous.shared = shared
+        }
     }
-    if move host is .Some(child) {
-        if updated {
-            let project = std.json.encode(snapshot_document(s, doc))
-            let job = "{\"op\":\"sync\",\"revision\":\"${s.version}\",\"shared\":$shared,\"project\":$project}"
-            if !write("$dir/domain-$id", job) || !signal(mut child, id) { s.services = false }
+    if move take("$dir/coverage") is .Some(raw) {
+        let status = json(raw)
+        if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == shared {
+            s.speech = move status
         }
-        if !s.signal_id.is_empty() {
-            if !signal(mut child, s.signal_id) {
-                s.services = false
-                let _ = write("$dir/done-${s.signal_id}", r#"{"error":"Service unavailable."}"#)
-            }
-            s.signal_id = ""
+    }
+    // Only start the compatibility host on demand. Ordinary edits, previews
+    // and speech lookups do not need the model or a JavaScript runtime.
+    if !s.signal_id.is_empty() {
+        let sent = false
+        let process: Option<std.sys.PipeChild> = if move host is .Some(child) { .Some(move child) }
+            else { node_host(rt, s.setup.root, "", "studio-services") }
+        if move process is .Some(child) {
+            sent = signal(mut child, s.signal_id)
+            host = .Some(move child)
+        } else { host = .None }
+        if !sent {
+            s.services = false
+            let _ = write("$dir/done-${s.signal_id}", r#"{"error":"Service unavailable."}"#)
         }
-        if move take("$dir/coverage") is .Some(raw) {
-            let status = json(raw)
-            if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == shared {
-                s.speech = move status
-            }
-        }
-        host = .Some(move child)
-    } else { host = .None }
+        s.signal_id = ""
+    }
     let status = s.speech.clone()
     put(mut status, "uri", string("clawcut://project/${s.scope}/transcript"))
     let body = status.encode()
@@ -84,11 +89,12 @@ priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut hos
 }
 
 priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
-    if call.name == "get_transcript" || call.name == "seek_to_speech" {
+    if speech_tool(call.name) {
         if !share_speech(s) {
             return result("To find spoken words, choose MCP → Access → This project → Allow. This shares speech from this project, including unused takes, with all local MCP clients.", true)
         }
         if value(s.speech, "revision") != s.version { return result("Transcript is not ready.", true) }
+        return queue_job(mut s, call)
     }
     if !s.services { return result("Project services unavailable. Build the local model files and restart.", true) }
     if call.name == "allow_domain" && !direct(s) {
@@ -100,6 +106,9 @@ priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply
 
 priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply {
     let raw = call.arguments.clone() ?? json("{}")
+    if speech_tool(call.name) && (!share_speech(s) || value(raw, "revision") != s.version || s.version_rev != s.rev) {
+        return result("Transcript access changed. Refresh the current project.", true)
+    }
     if !prop(data, "error").is_null() { return result(value(data, "error"), true) }
     if domain(call.name) == "skills" { return skills(mut s, call, data) }
     if call.name == "seek_to_speech" && prop(data, "frame").is_number() {

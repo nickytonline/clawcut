@@ -36,7 +36,7 @@ pub struct Picture {
     tail: i64
 }
 
-priv fn side(dimension: i64, inset: bool) -> i64 {
+pub fn side(dimension: i64, inset: bool) -> i64 {
     if inset { dimension / 20 * 18 } else { dimension }
 }
 

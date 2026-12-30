@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { parse } from "yaml";
+import { python } from "./python.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const out = path.join(root, "out");
@@ -60,5 +62,66 @@ execFileSync(
 
 for (const worker of ["preview", "transcripts"]) {
   const binary = `clawcut-${worker}${process.platform === "win32" ? ".exe" : ""}`;
-  execFileSync("blood", ["build", `${worker}.main`, "-o", path.join(out, binary)], options);
+  execFileSync(
+    "blood",
+    [
+      "--frozen",
+      "build",
+      `${worker}.main`,
+      "--release",
+      "--opt",
+      "s",
+      "-o",
+      path.join(out, binary),
+    ],
+    options,
+  );
+}
+
+// Expand the icon atlas once at build time, never on window startup.
+execFileSync(
+  python,
+  [
+    "-c",
+    `from html.entities import html5
+from backend.studio import icons, Path
+import json
+icons(Path("out"))
+Path("out/entities.json").write_text(json.dumps(list(html5.items())), encoding="utf8")`,
+  ],
+  { cwd: root },
+);
+// Only these trusted build inputs can confer built-in status. Project skills
+// still require a device-specific digest and explicit sharing.
+const items = ["assemble-video", "clean-opening", "extract-audio"].map((name) => {
+  const markdown = readFileSync(path.join(root, `desktop/sandbox/skills/${name}/SKILL.md`), "utf8");
+  const [, front, body] = markdown.replaceAll("\r\n", "\n").split(/^---\s*$/m);
+  const fields = parse(front);
+  if (fields.name !== name || !body.trim()) {
+    throw Error(`Invalid bundled skill: ${name}`);
+  }
+  const recipe = fields.metadata?.["clawcut-recipe"];
+  return {
+    name,
+    description: fields.description,
+    compatibility: fields.compatibility,
+    instructions: body.trim(),
+    manualOnly: !!recipe || fields["disable-model-invocation"] === true,
+    recipe: recipe && JSON.parse(recipe),
+    automatic: false,
+    approved: true,
+    builtIn: true,
+  };
+});
+writeFileSync(path.join(out, "skills.json"), JSON.stringify({ items }));
+if (process.platform === "darwin") {
+  execFileSync("clang", [
+    "-Os",
+    "-fobjc-arc",
+    "-framework",
+    "AppKit",
+    path.join(root, "desktop/blood-macos/panels.m"),
+    "-o",
+    path.join(out, "clawcut-panels"),
+  ]);
 }

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "vite-plus";
 import { python } from "./python.mjs";
-import { audit, bundleMedia, relocatePillow } from "./blood-macos/macho.mjs";
+import { audit, bundleMedia } from "./blood-macos/macho.mjs";
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   throw Error("Build the Blood development DMG on an Apple Silicon Mac.");
@@ -26,58 +26,9 @@ function copy(source, relative) {
   fs.copyFileSync(source, dest);
 }
 
-function bundlePython() {
-  const info = execFileSync(python, [
-    "-c",
-    `import sys, json, PIL, tkinter, importlib.metadata
-from pathlib import Path
-assert sys.version_info[:2] == (3, 15) and tkinter.TkVersion == tkinter.TclVersion == 9.0
-license = next(f for f in importlib.metadata.files("Pillow") if str(f).endswith("/licenses/LICENSE"))
-print(json.dumps([sys.executable, sys.base_prefix, str(Path(PIL.__file__).parent), str(license.locate())]))`,
-  ]);
-  const [interpreter, prefix, pillow, license] = JSON.parse(info);
-  copy(interpreter, "bin/python3");
-  copy(license, "Licenses/Pillow.txt");
-  copy(path.join(prefix, "lib/python3.15/LICENSE.txt"), "Licenses/Python.txt");
-  const stdlib = "lib/python3.15";
-  const exclude =
-    /^(?:__pycache__|site-packages|test|tests|idlelib|ensurepip|venv|turtledemo|config-.+|_xxtest.*|_sysconfigdata_.*)$/;
-  for (const [source, dest] of [
-    [path.join(prefix, stdlib), stdlib],
-    [pillow, `${stdlib}/site-packages/PIL`],
-  ]) {
-    fs.cpSync(source, path.join(resources, dest), {
-      recursive: true,
-      filter: (file) =>
-        !exclude.test(path.basename(file)) &&
-        (fs.lstatSync(file).isDirectory() || /\.(?:py|so|dylib)$/.test(file)),
-    });
-  }
-  relocatePillow(path.join(resources, stdlib, "site-packages/PIL"));
-  for (const lib of ["libtcl9.0.dylib", "libtcl9tk9.0.dylib"]) {
-    copy(path.join(prefix, "lib", lib), `lib/${lib}`);
-  }
-  for (const lib of ["tcl9.0", "tk9.0"]) {
-    fs.cpSync(path.join(prefix, "lib", lib), path.join(resources, "lib", lib), { recursive: true });
-  }
-  // Python also starts as a picker subprocess and as a script host for Node.
-  // Never search the caller's cwd, user site, checkout or a project for modules.
-  fs.writeFileSync(
-    path.join(resources, "bin/python3._pth"),
-    [
-      `../${stdlib}`,
-      `../${stdlib}/lib-dynload`,
-      `../${stdlib}/site-packages`,
-      "../app",
-      "../app/backend",
-      "",
-    ].join("\n"),
-  );
-}
-
 async function bundleEditor() {
-  // Bundle just the two hosts' import graphs. Keep import.meta.dirname relative
-  // to desktop/, and python.mjs's import.meta.main guard in its own module.
+  // The remaining optional OpenShell hosts run only on demand, with Node
+  // supplied by the developer. Keep import.meta.dirname relative to desktop/.
   await build({
     configFile: false,
     envDir: false,
@@ -87,6 +38,7 @@ async function bundleEditor() {
     build: {
       ssr: true,
       target: "node26",
+      minify: true,
       outDir: root,
       emptyOutDir: false,
       license: { fileName: "Licenses/npm.md" },
@@ -107,17 +59,17 @@ async function bundleEditor() {
     },
   });
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
-  copy(process.execPath, "bin/node");
-  copy(path.resolve(process.execPath, "../../LICENSE"), "Licenses/Node.txt");
   for (const file of [
     "LICENSE",
-    "blood/studio/icons.json",
-    "blood/studio/icons.png",
     "blood/studio/LUCIDE-LICENSE",
+    "out/icons.json",
+    "out/icons.rgba",
+    "out/skills.json",
+    "out/entities.json",
     "out/clawcut-native",
+    "out/clawcut-panels",
     "out/clawcut-preview",
     "out/clawcut-transcripts",
-    "out/clawcut.dylib",
     "desktop/python.mjs",
     "desktop/sandbox/web-request.cjs",
     "desktop/sandbox/policy.yaml",
@@ -125,26 +77,16 @@ async function bundleEditor() {
     ...["assemble-video", "clean-opening", "extract-audio"].map(
       (skill) => `desktop/sandbox/skills/${skill}/SKILL.md`,
     ),
-    ...[
-      "animation",
-      "blood_engine",
-      "captions",
-      "download_skill",
-      "encoding",
-      "media",
-      "studio",
-      "studio_audio",
-      "studio_files",
-      "transcription_control",
-      "vision",
-      "web_document",
-    ].map((module) => `backend/${module}.py`),
   ]) {
     copy(file, `app/${file}`);
   }
-  for (const license of ["Blood", "Tcl", "Tk"]) {
-    copy(`desktop/blood-macos/licenses/${license}.txt`, `Licenses/${license}.txt`);
-  }
+  copy("desktop/blood-macos/licenses/Blood.txt", "Licenses/Blood.txt");
+  // The generated HTML entity table comes from the Python standard library.
+  const license = execFileSync(python, [
+    "-c",
+    "import sysconfig; from pathlib import Path; print(Path(sysconfig.get_path('stdlib')) / 'LICENSE.txt')",
+  ]);
+  copy(license.toString().trim(), "Licenses/Python.txt");
 }
 
 function sign(file) {
@@ -209,13 +151,25 @@ icon.save(sys.argv[2])`,
 
 try {
   if (!process.argv.includes("--reuse-window")) {
-    execFileSync("blood", ["--frozen", "build", "studio.main", "-o", "../out/clawcut-native"], {
-      cwd: "blood",
-      stdio: "inherit",
-    });
+    execFileSync(
+      "blood",
+      [
+        "--frozen",
+        "build",
+        "studio.main",
+        "--release",
+        "--opt",
+        "s",
+        "-o",
+        "../out/clawcut-native",
+      ],
+      {
+        cwd: "blood",
+        stdio: "inherit",
+      },
+    );
   }
   await bundleEditor();
-  bundlePython();
   bundleMedia(resources);
   signBundle();
   fs.symlinkSync("/Applications", path.join(image, "Applications"));

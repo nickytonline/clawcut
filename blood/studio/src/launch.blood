@@ -28,7 +28,6 @@ priv struct Launch {
 priv struct Runtime {
     executable: str
     base: str
-    python: str
     home: str
     session: str
 }
@@ -98,11 +97,7 @@ priv fn private_dir(path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
-    let flavor = std.path.host_flavor()
-    let executable = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
-    let out = std.path.parent_in(flavor, executable) ?? return .None
-    let base = std.path.parent_in(flavor, out) ?? return .None
+priv fn python_path(base: str) -> str needs { std.sys.Env, std.sys.Fs } {
     // Preserve the venv symlink; resolving it would lose its site-packages.
     let win = std.os.target() == .Windows
     let python = std.sys.Env.var_non_empty("CLAWCUT_PYTHON") ?? ""
@@ -110,6 +105,14 @@ priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys
         python = if win { "$base\\.venv\\Scripts\\python.exe" } else { "$base/.venv/bin/python3" }
         if !(std.sys.Fs.exists(python) ?? false) { python = if win { "python" } else { "python3" } }
     }
+    move python
+}
+
+priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
+    let flavor = std.path.host_flavor()
+    let executable = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let out = std.path.parent_in(flavor, executable) ?? return .None
+    let base = std.path.parent_in(flavor, out) ?? return .None
     let home = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
     home = std.sys.Fs.resolve(home) ?? return .None
     if std.sys.Fs.exists(home) ?? false {
@@ -122,7 +125,7 @@ priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys
     let tmp = std.sys.Fs.resolve(std.sys.temp_dir()) ?? return .None
     let session = std.path.join_in(flavor, tmp, "clawcut-studio-${(std.Uuid.v4() ?? return .None).text()}")
     if !private_dir(session) { return .None }
-    .Some(Runtime { executable, base, python, home, session })
+    .Some(Runtime { executable, base, home, session })
 }
 
 // Keep outstanding stdio requests and the connection's liveness file through
@@ -187,13 +190,13 @@ priv fn prepare_worker(mut child: std.sys.IoChild, request: OpenProject, dir: st
 
 priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenProject) -> Session
     needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost } {
-    let cmd = std.sys.command(rt.python)
+    let cmd = std.sys.command(rt.executable)
     cmd.cwd = rt.base.clone()
     // Without an override the library follows the desktop settings directory.
     let env = host_env()
     if std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME").is_some() { env.push("CLAWCUT_STUDIO_HOME=${rt.home}") }
     cmd.env = .Some(move env)
-    for arg in ["-E", "-s", "-B", "-m", "backend.studio", "--worker"] { std.sys.arg(mut cmd, arg) }
+    std.sys.arg(mut cmd, "--media-worker")
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture,
         stderr: .Inherit, own_group: true, reset_sigpipe: true }) ?? return .Failed
     let reply = prepare_worker(mut child, request, rt.session)
@@ -228,7 +231,7 @@ priv fn launch(args: Vec<str>) -> u8
     }
     std.sys.Fs.remove_tree(rt.session) catch { std.sys.IoError { .. } => state = .Failed }
     if state is .Closed { return 0 }
-    std.sys.Stdio.eprintln("Could not run the editor. Check the project, Python worker and display.")
+    std.sys.Stdio.eprintln("Could not run the editor. Check the project, media tools and display.")
     1
 }
 

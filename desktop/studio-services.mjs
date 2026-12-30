@@ -14,16 +14,15 @@ import { createProjectAgent, resolveOpenShell } from "./openclaw.mjs";
 import { makeAnimation } from "./animation.mjs";
 import { renderComposition } from "./composition.mjs";
 import { renderLimitReply } from "./media-sandbox.mjs";
-import { startTranscription } from "./transcription.mjs";
-import { studioTranscriptStore } from "./studio-transcripts.mjs";
-import { whisperEngine } from "./transcript-engine.mjs";
-import { findTimelineSpeech } from "./transcript-access.mjs";
-import { transcriptQuery, speechTarget } from "./transcript-view.mjs";
-import { python } from "./python.mjs";
 
 const root = process.env.CLAWCUT_PROJECT;
 const session = process.env.CLAWCUT_SESSION;
 const home = process.env.CLAWCUT_STUDIO_HOME;
+const native = path.resolve(
+  import.meta.dirname,
+  "../out",
+  process.platform === "win32" ? "clawcut-native.exe" : "clawcut-native",
+);
 const local = (name) => path.join(session, name);
 const inside = async (name) => {
   const file = path.join(root, name);
@@ -41,10 +40,9 @@ function publish(name, item) {
 
 function media({ root }, job, signal) {
   return new Promise((resolve, reject) => {
-    const file = path.resolve(import.meta.dirname, "../backend/media.py");
     const child = execFile(
-      python,
-      ["-B", file, root],
+      native,
+      job.op === "web-document" ? ["--web-document"] : ["--scene", root],
       { signal, maxBuffer: 16 << 20 },
       (err, out) => {
         if (err) {
@@ -63,22 +61,7 @@ function media({ root }, job, signal) {
   });
 }
 
-const store = studioTranscriptStore(home);
 const sessionInfo = { root, network: await projectNetwork(root, home) };
-const speech = startTranscription(
-  {
-    store,
-    resolve: inside,
-    engine: { ...whisperEngine(sessionInfo, media), suspension: undefined },
-    access: { local: true, shared: false },
-  },
-  ({ revision }) => {
-    // SYNC supplies the first revision after the actor starts. Only publish public status.
-    if (revision) {
-      publish("coverage", speech.status());
-    }
-  },
-);
 
 async function changeNetwork(rule) {
   const current = await projectNetwork(root, home);
@@ -115,16 +98,10 @@ const operations = new Map([
   ["search", "web_search"],
 ]);
 async function perform(job, signal) {
-  const { op, input, revision } = job;
+  const { op, input } = job;
   if (op === "skills") {
     const items = await loadSkills(root, home);
     return { items: items.filter((item) => item.approved && (item.builtIn || item.shared)) };
-  }
-  if (op === "phrases") {
-    return speech.read(transcriptQuery.parse(input), "shared", revision);
-  }
-  if (op === "locate") {
-    return findTimelineSpeech(speech, revision, "shared", speechTarget.parse(input));
   }
   if (op === "grant") {
     return changeNetwork({ host: input.host, includeSubdomains: input.includeSubdomains ?? false });
@@ -153,7 +130,7 @@ async function perform(job, signal) {
         signal,
         undefined,
         media,
-        { resolveAsset: (asset) => inside(asset.path), limits },
+        { resolveAsset: (asset) => inside(asset.path), limits, native },
       );
       clips = result.assets.map((asset) => ({
         name: asset.name,
@@ -174,6 +151,7 @@ async function perform(job, signal) {
         undefined,
         { ...clip, audio },
         limits,
+        native,
       );
       clips = [{ name: "Clip edit.mp4", bytes: result.bytes }];
     }
@@ -199,12 +177,6 @@ try {
     try {
       const job = JSON.parse(fs.readFileSync(file, "utf8"));
       fs.unlinkSync(file);
-      if (job.op === "sync") {
-        const project = projectSchema.parse(job.project);
-        speech.send({ type: "ACCESS", shared: job.shared === true, local: true });
-        speech.send({ type: "SYNC", project, revision: job.revision, busy: false });
-        continue;
-      }
       publish("done-" + id, await perform(job, AbortSignal.timeout(300_000)));
     } catch (error) {
       let info = {
@@ -219,7 +191,5 @@ try {
     }
   }
 } finally {
-  speech.stop();
-  await store.close();
   await sessionInfo.agent?.close();
 }

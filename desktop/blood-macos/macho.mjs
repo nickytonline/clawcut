@@ -23,26 +23,6 @@ function inspect(file) {
 
 const system = (name) => name.startsWith("/usr/lib/") || name.startsWith("/System/Library/");
 
-export function relocatePillow(pillow) {
-  // Wheel libraries link to each other through @loader_path, but some carry
-  // the wheel builder's absolute search path and /DLC install names.
-  const dir = path.join(pillow, ".dylibs");
-  const files = [...fs.globSync("*.so", { cwd: pillow })].map((f) => path.join(pillow, f));
-  for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith(".dylib")) {
-      continue;
-    }
-    const file = path.join(dir, name);
-    files.push(file);
-    const remove = inspect(file).rpaths.flatMap((p) => ["-delete_rpath", p]);
-    execFileSync("install_name_tool", ["-id", `@loader_path/${name}`, ...remove, file], {
-      stdio: "pipe",
-    });
-  }
-  // Wheel debug symbols can embed the CI checkout and builder's home directory.
-  execFileSync("strip", ["-S", "-x", ...files], { stdio: "pipe" });
-}
-
 function notices(keg, destination) {
   const name = path.basename(path.dirname(keg));
   const dir = path.join(destination, `${name}-${path.basename(keg)}`);
@@ -69,6 +49,7 @@ export function bundleMedia(resources) {
     throw Error("Use the redistributable Homebrew ffmpeg formula with libx264.");
   }
   const media = path.join(resources, "lib/media");
+  fs.mkdirSync(path.join(resources, "bin"), { recursive: true });
   fs.mkdirSync(media, { recursive: true });
   const copied = new Map();
   const kegs = new Set();

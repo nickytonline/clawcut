@@ -1,5 +1,11 @@
 namespace studio
 
+priv fn builtin_skills(mut s: Editor, call: Call) -> Reply {
+    if !s.builtins.is_object() { return result("[]") }
+    let items = s.builtins.clone()
+    skills(mut s, call, items)
+}
+
 // The trusted skill loader resolves grants and manifests. Blood only
 // serializes reviewed fields, and never uses a resource URI as a path.
 priv fn skills(mut s: Editor, call: Call, response: std.json.Value) -> Reply {

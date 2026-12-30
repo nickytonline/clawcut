@@ -202,8 +202,8 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
 priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.worker == .Stopped {
         let client: Option<str> = match s.work {
-            .Queued { call } if domain(call.name).is_empty() => .Some(request.clone()),
-            .Waiting { call, file, .. } if domain(call.name).is_empty() => .Some(file.clone()),
+            .Queued { call } if !host_tool(call.name) => .Some(request.clone()),
+            .Waiting { call, file, .. } if !host_tool(call.name) => .Some(file.clone()),
             _ => .None,
         }
         if client is .Some(file) {
@@ -233,8 +233,8 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
         .Queued { call } => {
             let uid = std.Uuid.v4() ?? return
             let id = uid.text()
-            let service = !domain(call.name).is_empty()
-            let job = if service { service_job(s, doc, call) } else { worker_job(s, call) }
+            let service = host_tool(call.name)
+            let job = if !domain(call.name).is_empty() { service_job(s, doc, call) } else { worker_job(s, call) }
             let file = if service { "domain-$id" } else { "work-$id" }
             if !job.is_empty() && write("$dir/$file", job) {
                 if service { s.signal_id = id.clone() }

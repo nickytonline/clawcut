@@ -1,0 +1,139 @@
+namespace studio
+
+// Each job runs outside the media loop. Read a recording once, in bounded
+// blocks, then address the per-device SQLite cache by content. Never take a
+// cache key, media path, model or executable from a client.
+@derive(std.Json)
+priv struct SpeechTask { path: str, stamp: str, frames: i64, key: str, at: i64 }
+
+@derive(std.Json)
+priv struct SpeechResult { key: str, chunks: Vec<SpeechChunk> }
+
+priv fn content_key(task: SpeechTask) -> Option<str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(task.path, .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? return .None
+    if stat.kind != .File || stat != (std.sys.Fs.lstat(task.path) ?? return .None) { return .None }
+    let hash = std.crypto.Sha256.new()
+    let at = 0u64
+    let bytes = std.bytes.Bytes.with_capacity(1048576)
+    while at < stat.len {
+        bytes.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(1048576u64, stat.len-at), mut bytes) ?? return .None
+        if n == 0 { return .None }
+        hash.update(bytes.view_of())
+        at += n
+    }
+    if (std.sys.Fs.stat_fd(fd) ?? return .None) != stat { return .None }
+    .Some("whisper-base-a0-v1:3600:${task.frames}:${std.enc.hex_32(hash.finish())}")
+}
+
+priv fn cache_request(raw: str) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
+    let worker = if std.os.target() == .Windows { "out/clawcut-transcripts.exe" } else { "out/clawcut-transcripts" }
+    let cmd = std.sys.command(std.sys.Fs.resolve(worker) ?? return .None)
+    std.sys.arg(mut cmd, home)
+    cmd.timeout_ns = 15_000_000_000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(raw)
+    bytes.push_str("\n")
+    child.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+    let out = child.close() ?? return .None
+    if !(out.status is .Code { code: 0 }) || out.stdout.len() > 33554432 { return .None }
+    .Some(out.stdout.trim().clone())
+}
+
+priv fn whisper_model() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let _ = std.sys.which("whisper", .BinaryOnly) ?? return .None
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.home_dir() ?? return .None}/.cache"
+    let model = std.sys.Fs.resolve("$cache/whisper/base.pt") ?? return .None
+    if !regular(model) { return .None }
+    .Some(move model)
+}
+
+priv fn recognize(file: str, model: str, temp: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command("whisper")
+    cmd.timeout_ns = 7_200_000_000_000
+    add_args(mut cmd, [file.clone(), "--model", model.clone(), "--output_format", "json",
+        "--output_dir", temp.clone(), "--verbose", "False", "--fp16", "False", "--word_timestamps", "True"])
+    let _ = capture_bytes(cmd, 1048576) ?? return .None
+    let segments = prop(json(bounded_file("$temp/video.json", 33554432) ?? return .None), "segments")
+    if !(segments is .List { .. }) { return .None }
+    .Some(move segments)
+}
+
+priv fn timed_words(segments: std.json.Value, origin: i64, duration_ms: i64, first: i64, last: i64) -> Option<Vec<TimedWord>> {
+    let words = Vec.new<TimedWord>()
+    let .List { items } = segments else { return .None }
+    for i in 0..items.len() {
+        let seg = items[i]
+        let parts = std.json.decode<Vec<std.json.Value>>(prop(seg, "words").encode()) ?? []
+        let fallback = parts.is_empty()
+        if fallback { parts.push(seg.clone()) }
+        for word in parts {
+            let start = origin+speech_ms(word, "start")
+            let end = origin+std.num.min(duration_ms, speech_ms(word, "end"))
+            let text = value(word, if fallback { "text" } else { "word" })
+            let midpoint = (start+end)*15
+            if start >= end || midpoint < first*1000 || midpoint >= last*1000 || text.trim().is_empty() { continue }
+            if utf16_units(text) > 2000 || words.len() >= 10000 { return .None }
+            words.push(TimedWord { start, end, text })
+        }
+    }
+    .Some(move words)
+}
+
+priv fn transcribe_window(task: SpeechTask, temp: str) -> Option<Vec<TimedWord>> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let model = whisper_model() ?? return .None
+    let start = std.num.max(0, task.at-30)
+    let end = std.num.min(task.frames, task.at+CHUNK)
+    let cmd = ffmpeg()
+    safe_input(mut cmd, "", CONTAINERS)
+    add_args(mut cmd, ["-ss", "${start/30}", "-i", task.path.clone(), "-map", "0:a:0", "-vn",
+        "-t", "${(end+30-start).to_f64()/30.0}", "-af", "aresample=16000:first_pts=0", "-ac", "1",
+        "-ar", "16000", "-f", "s16le", "pipe:1"])
+    let pcm = capture_bytes(cmd, 4*1024*1024) ?? return .None
+    let silent = true
+    for sample in pcm { if sample != 0 { silent = false; break } }
+    if silent { return .Some([]) }
+    let audio = "$temp/video.wav"
+    let wav = std.bytes.Bytes.with_capacity(44+pcm.len())
+    wav.push_str("RIFF")
+    wav.push_u32_le(36+pcm.len().to_u32())
+    wav.push_str("WAVEfmt ")
+    for n in [16u32, 65537u32, 16000u32, 32000u32, 1048578u32] { wav.push_u32_le(n) }
+    wav.push_str("data")
+    wav.push_u32_le(pcm.len().to_u32())
+    wav.push_bytes(pcm.view_of())
+    if !exclusive(audio, wav.view_of()) { return .None }
+    let segments = recognize(audio, model, temp) ?? return .None
+    timed_words(segments, start*1000/30, pcm.len().to_i64()/32, task.at, end)
+}
+
+priv fn speech_task(dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let task = std.json.decode<SpeechTask>(bounded_file("$dir/task", 65536) ?? return 2) ?? return 2
+    if task.frames < 1 || task.frames > 648000 || task.stamp.is_empty() || recording_stamp(task.path) != task.stamp { return 2 }
+    let reply = if task.key.is_empty() {
+        let key = content_key(task) ?? return 1
+        let raw = cache_request("{\"op\":\"load\",\"key\":\"$key\"}") ?? return 1
+        let chunks = std.json.decode<Vec<SpeechChunk>>(raw) ?? return 1
+        SpeechResult { key, chunks }
+    } else {
+        if task.at < 0 || task.at >= task.frames || task.at%CHUNK != 0 { return 2 }
+        let words = transcribe_window(task, dir) ?? return 1
+        if recording_stamp(task.path) != task.stamp { return 1 }
+        let save = "{\"op\":\"put\",\"key\":${std.json.encode(task.key)},\"at\":${task.at},\"words\":${std.json.encode(words)}}"
+        if (cache_request(save) ?? "") != "true" { return 1 }
+        SpeechResult { key: task.key.clone(), chunks: [SpeechChunk { at: task.at, words }] }
+    }
+    if recording_stamp(task.path) != task.stamp || !write("$dir/result", std.json.encode(reply)) { return 1 }
+    0
+}
+
+test "speech overlapping recognition windows assign words once and clip to actual PCM" {
+    let segments = json(r#"[{"words":[{"start":0,"end":0.3,"word":" skip"},{"start":0.8,"end":1.2,"word":" include"}]},{"start":1.4,"end":2.5,"text":" fallback"}]"#)
+    let .Some(words) = timed_words(segments, 119000, 1800, 3600, 7200) else { assert false; return }
+    assert words.len() == 2 && words[0].start == 119800 && words[1].end == 120800
+}

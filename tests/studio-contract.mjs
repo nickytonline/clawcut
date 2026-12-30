@@ -16,6 +16,66 @@ const executable = path.resolve(
 );
 const byName = (a, b) => a.name.localeCompare(b.name);
 
+test("native media worker validates project scope and exits when the owner closes stdin", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood worker ")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const session = path.join(dir, "session");
+  const project = path.join(dir, "project");
+  const library = path.join(dir, "library");
+  await Promise.all([session, library, project].map((p) => fs.mkdir(p, { mode: 0o700 })));
+  const open = { project, library, create: true };
+  const run = (input) =>
+    spawnSync(executable, ["--media-worker"], {
+      cwd: dir,
+      timeout: 5000,
+      env: { HOME: dir, PATH: "", CLAWCUT_PYTHON: path.join(dir, "absent") },
+      encoding: "utf8",
+      input: `${JSON.stringify(input)}\n`,
+    });
+  assert.equal(run({}).status, 2);
+  const first = run({ session, open });
+  assert.equal(first.status, 0, first.error?.message ?? first.stderr);
+  const manifest = path.join(project, "project.json");
+  assert.deepEqual(JSON.parse(first.stdout), { manifest, library });
+  const doc = JSON.parse(await fs.readFile(manifest));
+  doc.assets.push({ id: "escape", path: "../outside.wav", kind: "audio", audio: true, frames: 30 });
+  await fs.writeFile(path.join(dir, "outside.wav"), "outside");
+  await fs.writeFile(manifest, JSON.stringify(doc));
+  open.create = false;
+  assert.equal(run({ session, open }).status, 1);
+  if (process.platform !== "win32") {
+    await fs.mkdir(path.join(project, "media"));
+    doc.assets[0].path = "media/escape.wav";
+    await fs.symlink(path.join(dir, "outside.wav"), path.join(project, doc.assets[0].path));
+    await fs.writeFile(manifest, JSON.stringify(doc));
+    assert.equal(run({ session, open }).status, 1);
+  }
+});
+
+test("native web extraction is offline, bounded and independent of the current directory", () => {
+  const run = (data) =>
+    spawnSync(executable, ["--web-document"], {
+      cwd: os.tmpdir(),
+      env: { PATH: "" },
+      encoding: "utf8",
+      timeout: 5000,
+      input: JSON.stringify({ op: "web-document", plain: false, data }),
+    });
+  const html =
+    '<title>Q&amp;A</title><script>secret</script><a class="result__a" href="/video">Watch &copy;</a>';
+  const parsed = run(Buffer.from(html).toString("base64"));
+  assert.equal(parsed.status, 0, parsed.error?.message ?? parsed.stderr);
+  assert.deepEqual(JSON.parse(parsed.stdout), {
+    title: "Q&A",
+    text: "Watch ©",
+    base: "",
+    assets: [],
+    links: [{ href: "/video", label: "Watch ©", result: true }],
+  });
+  assert.equal(run("invalid!").status, 2);
+  assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
+});
+
 test("native startup isolates its worker and removes a failed session before advertising MCP", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "Blood startup "));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

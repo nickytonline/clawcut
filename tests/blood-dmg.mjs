@@ -43,51 +43,55 @@ function checkContents() {
   for (const file of audit(app)) {
     execFileSync("codesign", ["--verify", "--strict", file]);
   }
+  let bytes = 0;
+  assert.deepEqual(fs.readdirSync(bin).sort(), ["ffmpeg", "ffplay", "ffprobe"]);
   for (const name of fs.readdirSync(resources, { recursive: true })) {
     assert.doesNotMatch(
       name,
-      /(^|\/)(?:\.venv|\.env.*|\.clawcut|__pycache__|node_modules|electron|clawcut-mcp|mcp-adapter\.mjs|project\.json|.*\.sqlite|.*\.pt)$/i,
+      /(^|\/)(?:\.venv|\.env.*|\.clawcut|__pycache__|node_modules|node|electron|python[\d.]*|libpython.*|libtcl.*|libtk.*|PIL|.*\.pyc?|clawcut-mcp|mcp-adapter\.mjs|project\.json|.*\.sqlite|.*\.pt)$/i,
     );
     const file = path.join(resources, name);
     if (!fs.statSync(file).isFile()) continue;
     const data = fs.readFileSync(file);
+    bytes += data.length;
     assert.ok(
       !data.includes(process.cwd()) && !data.includes(os.homedir()),
       `Build path in ${name}`,
     );
   }
+  console.log(`Resources: ${bytes} bytes. DMG: ${fs.statSync(dmg).size} bytes.`);
 }
 
 function checkRuntime() {
   const launcher = path.join(app, "Contents/MacOS/Clawcut Blood");
   assert.match(execFileSync(launcher, ["--help"], clean), /--connect/);
-  const interpreter = path.join(bin, "python3");
-  execFileSync(
-    interpreter,
-    [
-      "-B",
-      "-c",
-      `
-import sys, tkinter
-from pathlib import Path
-from backend import studio, blood_engine
-from PIL import ImageFont, _webp
-base = Path(sys.executable).parent.parent
-assert sys.flags.isolated and all(Path(p).is_relative_to(base) for p in sys.path)
-assert Path(tkinter.Tcl().eval("info library")).resolve().is_relative_to(base)
-blood_engine.runtime()
-studio.icons(Path.cwd())
-`,
-    ],
-    clean,
+  const out = path.join(resources, "app/out");
+  const icons = JSON.parse(fs.readFileSync(path.join(out, "icons.json")));
+  assert.ok(icons.length > 0);
+  assert.equal(fs.statSync(path.join(out, "icons.rgba")).size, icons.length * 64 * 64 * 4);
+  const panel = path.join(tmp, "panel.json");
+  const card = path.join(tmp, "title.png");
+  fs.writeFileSync(
+    panel,
+    JSON.stringify({
+      op: "card",
+      width: 1280,
+      height: 720,
+      clip: { card: "Flight analytics" },
+      path: card,
+    }),
   );
+  execFileSync(path.join(out, "clawcut-panels"), [panel], clean);
+  const png = fs.readFileSync(card);
+  assert.equal(png.readUInt32BE(16), 1280);
+  assert.equal(png.readUInt32BE(20), 720);
+  // Check the optional compatibility entry points with the harness's Node.
   for (const host of ["studio-agent", "studio-services"]) {
-    execFileSync(path.join(bin, "node"), [path.join(resources, `app/desktop/${host}.mjs`)], {
+    execFileSync(process.execPath, [path.join(resources, `app/desktop/${host}.mjs`)], {
       ...clean,
       input: "",
       env: {
         ...env,
-        CLAWCUT_PYTHON: interpreter,
         CLAWCUT_PROJECT: tmp,
         CLAWCUT_STUDIO_HOME: tmp,
         CLAWCUT_SESSION: tmp,
