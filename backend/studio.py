@@ -472,14 +472,19 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                 if not path.exists():
                     continue
                 path.replace(session/"job.json")
+                audition = 0
                 try:
                     job = json.loads((session/"job.json").read_bytes())
+                    audition = job.get("audition", 0)
                     result = service(root, session, original, job)
                     if result:
                         publish(session/"result", result.encode())
                 except Exception as exc:
                     print(exc, file=sys.stderr)
-                    publish(session/("error" if op == "frame" else "result"), (op+" failed").encode())
+                    if op == "frame":
+                        publish(session/"error", str(audition).encode())
+                    else:
+                        publish(session/"result", b"export failed")
             item = pending.popleft() if pending else None
             if item is not None:
                 try:

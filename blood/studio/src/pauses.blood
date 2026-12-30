@@ -24,6 +24,8 @@ pub enum PauseAction {
     Fit
     Restore
     Play { index: u64, mode: Comparison }
+    PlayAll
+    ToggleAuto
     Stop
     Close
     Resume
@@ -49,6 +51,7 @@ pub struct Batch {
     choices: Vec<Choice>
     previous: Option<Vec<Choice>> = .None
     phase: PausePhase = .Reviewing
+    auto: bool = false
 }
 
 @derive(Copy)
@@ -333,7 +336,7 @@ priv fn install_batch(mut s: Editor, batch: Batch) -> Reply {
 // Selection changes rebuild the detached draft and invalidate every outstanding
 // approval. Closing suspends review controls until the person resumes or leaves.
 priv fn pause_action(mut s: Editor, event: PauseAction) {
-    let .Pending { batch, revision, .. } = s.review else { return }
+    let .Pending { batch, revision, origin, cut, .. } = s.review else { return }
     let .Some(b) = batch else { return }
     if revision != s.rev { decide(mut s, false); return }
     if b.phase == .ConfirmingExit {
@@ -362,7 +365,16 @@ priv fn pause_action(mut s: Editor, event: PauseAction) {
             choices = previous.clone() ?? return
             previous = .None
         },
-        .Play { index, mode } => { play_pause(mut s, index, mode); return },
+        .Play { index, mode } => { play_pause(mut s, index, mode, b.auto); return },
+        .PlayAll => { play_pause(mut s, 0, .Proposed, true); return },
+        .ToggleAuto => {
+            // A playback preference doesn't invalidate an outstanding approval.
+            let next = b.clone()
+            next.auto = !b.auto
+            if s.audition is .Between { .. } { s.audition = .Idle }
+            s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
+            return
+        },
         .Stop => { s.audition = .Idle; s.playback = .Paused; return },
         .Close => phase = .ConfirmingExit,
         .Resume => { if b.phase != .ConfirmingExit { return } },
@@ -371,6 +383,7 @@ priv fn pause_action(mut s: Editor, event: PauseAction) {
     let next = pause_batch(s, b.ranges, b.scan_id, b.skipped, choices, event is .Fit)
     next.previous = move previous
     next.phase = phase
+    next.auto = b.auto
     next.status.current = current
     next.status.clipId = b.ranges[current-1].clipId.clone()
     s.sequence += 1
@@ -426,19 +439,55 @@ priv fn control(mut s: Editor, name: str, raw: std.json.Value) -> Reply {
             "Original" => Comparison.Original, "Removed only" => Comparison.Removed, _ => Comparison.Proposed,
         }
         if mode == .Proposed && !status.withinLimit { return result("Fit the cuts to 500 clips before previewing the proposal.", true) }
-        play_pause(mut s, n-1, mode)
+        // An MCP play request targets just the specified comparison.
+        play_pause(mut s, n-1, mode, false)
     }
     let state = if play { "playing" } else { "inspected" }
     let decision = match choice { .Keep => "Keep", .Shorten => "Shorten", .Cut => "Cut", .Undecided => "undecided" }
     result("{\"status\":\"$state\",\"cut\":$n,\"start\":$start,\"end\":$end,\"decision\":\"$decision\",\"included\":$included}")
 }
 
+// Only a natural end can enter Between. Stop, a replacement preview,
+// selection changes and exit all discard the deadline with the old state.
 @derive(Copy)
-pub enum Audition { Idle, Playing { mode: Comparison, serial: u64, frame: i64, stop: i64 } }
+pub enum Audition {
+    Idle
+    Playing { mode: Comparison, serial: u64, frame: i64, stop: i64 }
+    Between { mode: Comparison, serial: u64, frame: i64, until: u64, monitor: u64 }
+    Failed { audio: bool }
+}
+
+priv fn audition_id(s: Editor) -> u64 {
+    match s.audition {
+        .Playing { serial, .. } => serial,
+        .Between { serial, .. } => serial,
+        _ => 0,
+    }
+}
+
+priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
+    let .Playing { mode, serial, stop, .. } = s.audition else { return }
+    s.audition = .Idle
+    s.playback = .Paused
+    let .Pending { batch, revision, .. } = s.review else { return }
+    let .Some(b) = batch else { return }
+    if revision == s.rev && b.phase == .Reviewing && b.auto && mode != .Original && b.status.current < b.status.count {
+        s.audition = .Between { mode, serial, frame: stop-1, until: now+700, monitor }
+    }
+}
+
+priv fn advance_pause(mut s: Editor, now: u64) {
+    let .Between { mode, until, .. } = s.audition else { return }
+    if now < until { return }
+    s.audition = .Idle
+    let .Some(t) = current_batch(s) else { return }
+    // The one-based current number is the zero-based index of its successor.
+    pause_action(mut s, .Play { index: t.current, mode })
+}
 
 // Use the actual draft for picture and audio. Auditions have their own clock
 // and cache keys so the editor playhead and original frames stay untouched.
-priv fn play_pause(mut s: Editor, index: u64, mode: Comparison) {
+priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
     let .Pending { batch, origin, revision, cut, .. } = s.review else { return }
     let .Some(b) = batch else { return }
     if index >= b.ranges.len() || mode == .Proposed && !b.status.withinLimit { return }
@@ -458,6 +507,7 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison) {
     let total = if mode == .Proposed { clawcut.plan(cut.clips, s.project.assets).duration } else { duration(s) }
     let stop = std.num.min(end+context, total)
     let next = b.clone()
+    next.auto = auto
     next.status.current = index+1
     next.status.clipId = span.clipId.clone()
     s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, batch: .Some(move next) }
@@ -469,16 +519,19 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison) {
 
 priv fn preview_frame(s: Editor) -> i64 {
     if s.audition is .Playing { frame, .. } { return frame }
+    if s.audition is .Between { frame, .. } { return frame }
     s.frame
 }
 
 priv fn preview_revision(s: Editor) -> i64 {
-    if s.audition is .Playing { mode: .Proposed, serial, .. } { return 1000000000000+serial.to_i64() }
+    if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+        return 1000000000000+audition_id(s).to_i64()
+    }
     s.rev
 }
 
 priv fn preview_cut(s: Editor) -> clawcut.Cut {
-    if s.audition is .Playing { mode: .Proposed, .. } {
+    if s.audition is .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
         if s.review is .Pending { cut, .. } { return cut.clone() }
     }
     s.project.cut.clone()
@@ -841,6 +894,126 @@ test "pause preview uses adjacent edits and kept pauses without moving the origi
     act(mut s, .PauseReview { event: .Stop })
     assert preview_frame(s) == 0 && s.rev == 1 && duration(s) == 120 && s.past.is_empty()
     assert saved_time(24) == "0.8 seconds" && saved_time(1830) == "1 minute 1 second"
+}
+
+test "Play all starts at one, holds the draft for 700 ms and stops at the last proposal" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 11 })
+    let data = json(r#"{"results":[{"ranges":[{"start":15,"end":39},{"start":60,"end":80}]}]}"#)
+    assert !scanned(mut s, json("{}"), data, "batch").error
+    act(mut s, .PauseReview { event: .Play { index: 0, mode: .Proposed } })
+    finish_pause(mut s, 0, 0)
+    assert s.audition is .Idle
+    act(mut s, .PauseReview { event: .Play { index: 1, mode: .Original } })
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let row = ui.Id.root().child("workspace").child("review").child("paper").child("sequence")
+    let .Some(all) = scene.rect_of(row.child("Play all from start").child("hit")) else { assert false; return }
+    click(mut scene, mut s, all.x+5.0, all.y+5.0)
+    let key = preview_revision(s)
+    assert key != s.rev && audio_cues(s)[2].offset == 80
+    provide { std.sys.MemFs } {
+        let clock = Transport {}
+        transport(mut s, mut clock, ".", 0)
+        transport(mut s, mut clock, ".", 2500)
+        assert s.audition is .Between { .. } && s.playback == .Paused
+        assert preview_frame(s) == 74 && preview_revision(s) == key && preview_cut(s).clips.len() == 3
+        transport(mut s, mut clock, ".", 3199)
+        assert s.audition is .Between { .. } && audio_cues(s).is_empty()
+        transport(mut s, mut clock, ".", 3200)
+        assert s.audition is .Playing { mode: .Proposed, .. } && preview_revision(s) != key
+        transport(mut s, mut clock, ".", 3210)
+        transport(mut s, mut clock, ".", 6210)
+        assert s.audition is .Idle && s.playback == .Paused
+    }
+    let .Some(t) = current_batch(s) else { assert false; return }
+    assert t.current == 2 && t.batchId == "batch" && t.included == 2
+    assert s.rev == 1 && s.past.is_empty() && s.frame == 11 && selected_index(s) == 0
+    assert duration(s) == 120 && preview_frame(s) == 11
+}
+
+test "interrupting a pause sequence drops the pending advance and explicit comparisons stay put" {
+    let .Some(s) = example() else { assert false; return }
+    let data = json(r#"{"results":[{"ranges":[{"start":15,"end":39},{"start":60,"end":80}]}]}"#)
+    assert !scanned(mut s, json("{}"), data, "batch").error
+    act(mut s, .PauseReview { event: .PlayAll })
+    finish_pause(mut s, 0, 1)
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let row = ui.Id.root().child("workspace").child("review").child("paper").child("sequence")
+    let .Some(toggle) = scene.rect_of(row.child("auto").child("hit")) else { assert false; return }
+    click(mut scene, mut s, toggle.x+5.0, toggle.y+5.0)
+    advance_pause(mut s, 800)
+    assert s.audition is .Idle
+    act(mut s, .PauseReview { event: .Play { index: 0, mode: .Removed } })
+    act(mut s, .PauseReview { event: .ToggleAuto })
+    finish_pause(mut s, 900, 2)
+    advance_pause(mut s, 1600)
+    assert s.audition is .Playing { mode: .Removed, .. } && preview_frame(s) == 60
+    act(mut s, .PauseReview { event: .Play { index: 0, mode: .Original } })
+    finish_pause(mut s, 1700, 3)
+    assert s.audition is .Idle
+    act(mut s, .PauseReview { event: .PlayAll })
+    finish_pause(mut s, 1800, 4)
+    assert !control(mut s, "control_cut_review", json(r#"{"batchId":"batch","action":"play","cut":1}"#)).error
+    advance_pause(mut s, 2500)
+    finish_pause(mut s, 2600, 5)
+    assert s.audition is .Idle
+    for action in [PauseAction.Stop, PauseAction.Choose { index: 0, choice: .Keep }, PauseAction.Close] {
+        act(mut s, .PauseReview { event: .PlayAll })
+        finish_pause(mut s, 2700, 6)
+        assert s.audition is .Between { .. }
+        pause_action(mut s, action)
+        advance_pause(mut s, 3400)
+        assert s.audition is .Idle && s.playback == .Paused
+    }
+    act(mut s, .PauseReview { event: .PlayAll })
+    assert s.audition is .Idle && current_batch(s).is_none()
+    act(mut s, .PauseReview { event: .Resume })
+    act(mut s, .PauseReview { event: .PlayAll })
+    finish_pause(mut s, 3600, 7)
+    act(mut s, .Decide { approve: true })
+    advance_pause(mut s, 4300)
+    assert s.review is .Idle && s.audition is .Idle && duration(s) == 100
+}
+
+test "current decode and audio failures stop Play next, stale failures cannot stop a retry" {
+    let .Some(s) = example() else { assert false; return }
+    let data = json(r#"{"results":[{"ranges":[{"start":15,"end":39},{"start":60,"end":80}]}]}"#)
+    assert !scanned(mut s, json("{}"), data, "batch").error
+    act(mut s, .PauseReview { event: .PlayAll })
+    let first = audition_id(s)
+    finish_pause(mut s, 0, 1)
+    let requested = ""
+    frame_failed(mut s, first, mut requested)
+    advance_pause(mut s, 700)
+    assert s.audition is .Failed { audio: false } && s.playback == .Paused
+    act(mut s, .PauseReview { event: .PlayAll })
+    requested = "retry"
+    frame_failed(mut s, first, mut requested)
+    assert requested == "retry" && s.audition is .Playing { .. }
+    provide { std.sys.MemFs } {
+        let clock = Transport {}
+        transport(mut s, mut clock, ".", 800)
+        assert write("./monitor-result", "error-1")
+        transport(mut s, mut clock, ".", 900)
+        assert s.audition is .Failed { audio: true } && s.playback == .Paused
+        act(mut s, .PauseReview { event: .PlayAll })
+        assert write("./monitor-result", "error-1")
+        transport(mut s, mut clock, ".", 1000)
+        assert s.audition is .Playing { .. } && clock.serial == 2
+        transport(mut s, mut clock, ".", 3500)
+        transport(mut s, mut clock, ".", 3600)
+        assert s.audition is .Between { .. } && clock.serial == 3
+        assert write("./monitor-result", "error-2")
+        transport(mut s, mut clock, ".", 4200)
+        assert s.audition is .Failed { audio: true } && s.playback == .Paused
+    }
+    let .Some(t) = current_batch(s) else { assert false; return }
+    assert t.current == 1 && t.batchId == "batch" && s.past.is_empty()
 }
 
 test "the timeline, local Agent and MCP queue the same selection and keep it pending" {

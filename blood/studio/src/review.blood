@@ -88,7 +88,7 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
     let closing = b.phase == .ConfirmingExit
     v.key(.Escape, ui.Mods {}, .PauseReview { event: if closing { .Resume } else { .Close } })
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("paper", ui.Box { w: fixed(738.0), h: fixed(if closing { 158.0 } else { 554.0 }),
+        v.col("paper", ui.Box { w: fixed(738.0), h: fixed(if closing { 158.0 } else { 596.0 }),
             pad: ui.Insets.all(20.0), gap: 12.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             if closing {
                 label(mut v, s, "Leave pause review?", 18.0, 2)
@@ -128,9 +128,26 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
                         let before = if index > 0 { index-1 } else { 0u64 }
                         pause_button(mut v, s, "Previous", .Play { index: before, mode }, 90.0, index > 0)
                         pause_button(mut v, s, "Next", .Play { index: index+1, mode }, 90.0, t.current < t.count)
-                        pause_button(mut v, s, "Stop", .Stop, 90.0, !(s.audition is .Idle))
+                        pause_button(mut v, s, "Stop", .Stop, 90.0, s.audition is .Playing { .. } | .Between { .. })
                     }
                 }
+            }
+            v.row("sequence", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let caption = if b.auto { "Play next: On" } else { "Play next: Off" }
+                button(mut v, s, "auto", caption, if b.auto { "Check" } else { "" }, .PauseReview { event: .ToggleAuto },
+                    140.0, 30.0, caption, if b.auto { SELECTED } else { WHITE }, if b.auto { OUTLINE } else { LINE }, 14.0, t.count > 1)
+                pause_button(mut v, s, "Play all from start", .PlayAll, 146.0, t.withinLimit)
+                v.rect("space", ui.Box { w: .Fill })
+                let hint = match s.audition {
+                    .Between { .. } => "Next cut: ${t.current+1}…",
+                    .Failed { audio: true } => "Playback stopped. Check audio output and ffplay.",
+                    .Failed { audio: false } => "Playback stopped. Check the source video.",
+                    .Playing { mode: .Original, .. } => "Original • stops after this cut",
+                    .Playing { mode: .Removed, .. } => "Playing removal",
+                    .Playing { .. } => "Playing proposal",
+                    .Idle => "",
+                }
+                label(mut v, s, hint, 12.0, 1, DIM)
             }
             v.row("selection", ui.Box { gap: 6.0 }) { mut v =>
                 pause_button(mut v, s, "Select all", .All { include: true }, 92.0)

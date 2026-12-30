@@ -14,7 +14,9 @@ In the Blood window, choose **Review cuts → Find pauses**. Shift-click videos 
 
 The [native smoke test](../tests/studio_smoke.py) cancels a scan with eight eligible recordings. Check that a mismatched ID or a second connection cannot cancel it, `ping` stays responsive, the timeline and revision stay unchanged, and an immediate retry offers the requested take. The [Blood tests](../blood/studio/src/jobs.blood) also exercise a late result.
 
-**Play next** remains open. The native dialog supports manual navigation. Compare the [reference playback transitions](../src/cut-review.ts) and [tests](../src/cut-review.test.ts). Check that automatic advance is optional, stops on playback failure and can be cancelled between proposals.
+**Play next** is off when a review opens. **Play all from start** enables it and starts with the first proposal. The [transport](../blood/studio/src/monitor.blood) holds the last frame for 700 ms before playing the next proposal or removed passage. **Original** and explicit MCP play requests stop after one example. Compare the [reference transitions](../src/cut-review.ts) and [tests](../src/cut-review.test.ts).
+
+To check the [native dialog](../blood/studio/src/review.blood), switch **Play next** off while **Next cut** is visible. Check that the same cut stays selected. Try **Stop**, a changed decision, closing the review, and a missing source or audio device. Playback should stop without applying the draft. Verify device sync and playback recovery on Windows and Linux.
 
 ## Implementation map
 
