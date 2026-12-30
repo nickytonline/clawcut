@@ -36,6 +36,7 @@ pub enum TurnSource {
 }
 
 pub struct ChatTurn {
+    record: Option<EditRecord> = .None
     source: TurnSource
     id: u64
     question: str
@@ -253,7 +254,9 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     let n = s.dialogue.turns.len()
     let origin = if n > 0 && s.dialogue.turns[n-1].source is .Trim { "local trim" }
         else if local_turn(s) { "local skill" } else { "OpenClaw" }
-    propose(mut s, "openclaw", data, args, origin)
+    if n == 0 { return "No active request." }
+    let turn = s.dialogue.turns[n-1].id
+    propose(mut s, "openclaw", data, args, origin, .Some(turn))
 }
 
 priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.Process } {
@@ -479,6 +482,12 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
             },
             .Some(.Failed { reason }) => label(mut v, s, reason, 12.0, 1, DIM),
             .None => label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. }), 12.0, 1, DIM),
+        }
+        if turn.record is .Some(record) && record.outcome != .Pending {
+            label(mut v, s, review_label(record.outcome), 12.0, 2)
+            for i in 0..record.changes.len() {
+                v.text_box("change-$i", record.changes[i], .Fill, .Hug, body)
+            }
         }
         for notice in turn.notices { label(mut v, s, notice, 12.0, 1, DIM) }
         if latest { for notice in s.messages { label(mut v, s, notice, 12.0, 1, DIM) } }

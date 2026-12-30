@@ -1,0 +1,66 @@
+namespace studio
+
+// Chat owns the record, never the executable proposal. Only the transition
+// that created an undo entry can update its originating turn. An unrelated
+// edit, a switch of chats, and a late decision cannot claim that entry.
+@derive(Copy, Eq)
+pub enum Outcome { Pending, Applied, Dismissed, Undone, Stale }
+
+@derive(Copy)
+priv enum ReviewEvent { Apply, Decline, Invalidate, Undo, Redo }
+
+pub struct EditRecord {
+    outcome: Outcome = .Pending
+    changes: Vec<str>
+}
+
+priv fn transition_review(current: Outcome, event: ReviewEvent) -> Outcome {
+    match event {
+        .Apply => if current == .Pending { .Applied } else { current },
+        .Decline => if current == .Pending { .Dismissed } else { current },
+        .Invalidate => if current == .Pending { .Stale } else { current },
+        .Undo => if current == .Applied { .Undone } else { current },
+        .Redo => if current == .Undone { .Applied } else { current },
+    }
+}
+
+priv fn review_label(outcome: Outcome) -> str {
+    match outcome {
+        .Applied => "Applied",
+        .Undone => "Undone",
+        .Dismissed => "Dismissed",
+        .Pending | .Stale => "Not applied",
+    }
+}
+
+priv fn update_outcome(mut turns: Vec<ChatTurn>, id: u64, event: ReviewEvent) -> bool {
+    for i in 0..turns.len() {
+        if turns[i].id != id { continue }
+        if turns[i].record is .Some(record) {
+            let updated = record.clone()
+            updated.outcome = transition_review(updated.outcome, event)
+            turns[i].record = .Some(move updated)
+        }
+        return true
+    }
+    false
+}
+
+priv fn record_decision(mut chat: Dialogue, turn: Option<u64>, event: ReviewEvent) {
+    let .Some(id) = turn else { return }
+    if update_outcome(mut chat.turns, id, event) { return }
+    for turns in mut chat.previous {
+        if update_outcome(mut turns, id, event) { return }
+    }
+}
+
+priv fn proposed_record(p: Project, next: clawcut.Cut, trim: Option<TrimPreview>, steps: Vec<str>) -> EditRecord {
+    if trim is .Some(t) {
+        let before = p.cut.clips[t.index]
+        let after = next.clips[t.index]
+        let title = prefix_chars(name(p, before), 80)
+        let length = "${saved_time(before.frames)} → ${saved_time(after.frames)}"
+        return EditRecord { changes: ["$title · $length · source frames ${after.offset}–${after.offset+after.frames-1}"] }
+    }
+    EditRecord { changes: steps.clone() }
+}

@@ -328,7 +328,7 @@ priv fn install_batch(mut s: Editor, batch: Batch) -> Reply {
     s.playback = .Paused
     s.audition = .Idle
     s.activity = "Reviewing ${batch.status.count} suggested cuts"
-    s.review = .Pending { origin: "pause", revision: s.rev, cut: move cut, steps: [],
+    s.review = .Pending { turn: .None, origin: "pause", revision: s.rev, cut: move cut, steps: [],
         command: .None, trim: .None, batch: .Some(batch.clone()) }
     reply
 }
@@ -372,7 +372,7 @@ priv fn pause_action(mut s: Editor, event: PauseAction) {
             let next = b.clone()
             next.auto = !b.auto
             if s.audition is .Between { .. } { s.audition = .Idle }
-            s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, trim: .None, batch: .Some(move next) }
+            s.review = .Pending { turn: .None, origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, trim: .None, batch: .Some(move next) }
             return
         },
         .Stop => { s.audition = .Idle; s.playback = .Paused; return },
@@ -512,7 +512,7 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
     next.auto = auto
     next.status.current = index+1
     next.status.clipId = span.clipId.clone()
-    s.review = .Pending { origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, trim: .None, batch: .Some(move next) }
+    s.review = .Pending { turn: .None, origin: origin.clone(), revision, cut: cut.clone(), steps: [], command: .None, trim: .None, batch: .Some(move next) }
     s.sequence += 1
     s.audition = .Playing { mode, serial: s.sequence, frame, stop }
     s.playback = .Playing

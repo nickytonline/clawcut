@@ -227,6 +227,8 @@ pub fn seek(mut s: Editor, frame: i64) {
 }
 
 pub struct Version {
+    // Identifies the action crossed by this Undo or Redo step.
+    turn: Option<u64> = .None
     cut: clawcut.Cut
     names: Vec<Option<str>>
     removed: Vec<u64>
@@ -247,8 +249,9 @@ priv fn restore(mut s: Editor, move item: Version, title: str) {
     changed(mut s, item.cut.clone(), title)
 }
 
-pub fn remember(mut s: Editor) {
+pub fn remember(mut s: Editor, turn: Option<u64> = .None) {
     let current = version(s)
+    current.turn = turn
     s.past.push(move current)
     if s.past.len() > 100 { let _ = s.past.remove(0) ?? return }
     s.future.clear()
@@ -509,12 +512,16 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Undo => {
             let cut = s.past.pop() ?? return
             let current = version(s)
+            current.turn = cut.turn
+            record_decision(mut s.dialogue, cut.turn, .Undo)
             s.future.push(move current)
             restore(mut s, move cut, "Undid edit")
         }
         .Redo => {
             let cut = s.future.pop() ?? return
             let current = version(s)
+            current.turn = cut.turn
+            record_decision(mut s.dialogue, cut.turn, .Redo)
             s.past.push(move current)
             restore(mut s, move cut, "Redid edit")
         }

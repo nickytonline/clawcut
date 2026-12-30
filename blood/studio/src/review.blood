@@ -4,11 +4,11 @@ namespace studio
 // decision in this window, on the exact revision the person inspected.
 pub enum Review {
     Idle
-    Pending { origin: str, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, trim: Option<TrimPreview>, batch: Option<Batch> }
+    Pending { origin: str, turn: Option<u64>, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, trim: Option<TrimPreview>, batch: Option<Batch> }
 }
 
 pub fn decide(mut s: Editor, approve: bool) {
-    let .Pending { revision, cut, origin, command, batch, .. } = s.review else { return }
+    let .Pending { revision, cut, origin, command, batch, turn, .. } = s.review else { return }
     if approve && revision == s.rev {
         if batch is .Some(b) {
             if b.phase != .Reviewing || !b.status.withinLimit || b.status.included == 0 { return }
@@ -16,6 +16,7 @@ pub fn decide(mut s: Editor, approve: bool) {
     }
     if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
     if !approve || revision != s.rev {
+        record_decision(mut s.dialogue, turn, if revision == s.rev { .Decline } else { .Invalidate })
         if command is .Some(call) && call.name == "install_preview" { s.watch = "discard" }
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
@@ -34,13 +35,14 @@ pub fn decide(mut s: Editor, approve: bool) {
     let subject = "Applied $origin proposal"
     let next = cut.clone()
     s.review = .Idle
-    remember(mut s)
+    record_decision(mut s.dialogue, turn, .Apply)
+    remember(mut s, turn)
     changed(mut s, move next, subject)
     s.activity = "Approved   /   r${s.rev}"
 }
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
-    let .Pending { origin, revision, cut, steps, command, trim, batch } = s.review else { return }
+    let .Pending { origin, revision, cut, steps, command, trim, batch, .. } = s.review else { return }
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.button_box("shade", "Review in progress", .Fill, .Fill,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
@@ -397,7 +399,7 @@ priv fn sequence(mut draft: Editor, raw: std.json.Value, items: Vec<std.json.Val
     ""
 }
 
-pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, origin: str = "MCP") -> str {
+pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, origin: str = "MCP", turn: Option<u64> = .None) -> str {
     if s.storage != .Idle || !(s.popup is .Closed) || !(s.review is .Idle) { return "Finish the current editor action first." }
     let project = Project { name: s.project.name.clone(), defaults: s.project.defaults.clone(),
         assets: visible_assets(s), cut: s.project.cut.clone() }
@@ -423,7 +425,13 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
     if std.json.encode(cut) == std.json.encode(s.project.cut) { return "No changes to review." }
     s.playback = .Paused
     let trim = trim_preview(s, cut, args)
-    s.review = .Pending { origin: origin.clone(), revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, trim, batch: .None }
+    if turn is .Some(id) {
+        let n = s.dialogue.turns.len()
+        if n == 0 || s.dialogue.turns[n-1].id != id || s.dialogue.turns[n-1].record.is_some() { return "Request changed." }
+        let record = proposed_record(s.project, cut, trim, steps)
+        s.dialogue.turns[n-1].record = .Some(move record)
+    }
+    s.review = .Pending { origin: origin.clone(), turn, revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, trim, batch: .None }
     s.activity = "Awaiting review   /   r${s.rev}"
     s.status = "Review $origin changes"
     ""

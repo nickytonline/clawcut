@@ -1,0 +1,46 @@
+namespace studio
+
+priv fn outcome_sample() -> Option<Editor> {
+    let doc = trim_sample() ?? return .None
+    let p = project(doc) ?? return .None
+    let s = Editor { project: move p, composer: loaded_skills([]), panel: .Chat }
+    s.question.set("Cut Overview in half")
+    act(mut s, .Ask)
+    let q = queued_question(s, doc) ?? return .None
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), true) else { return .None }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, raw)
+    .Some(move s)
+}
+
+test "Agent outcome records applied, undone and redone proposals across chats without replaying the request" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Pending && record.changes[0].contains("source frames 30–89")
+    act(mut s, .Decide { approve: true })
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Applied
+    act(mut s, .NewChat)
+    act(mut s, .Edit { op: "portrait" })
+    act(mut s, .Undo)
+    assert s.dialogue.previous[0][0].record is .Some(record) && record.outcome == .Applied
+    act(mut s, .Undo)
+    assert s.dialogue.previous[0][0].record is .Some(record) && record.outcome == .Undone
+    act(mut s, .Redo)
+    assert s.dialogue.previous[0][0].record is .Some(record) && record.outcome == .Applied
+    assert s.dialogue.turns.is_empty() && !state(s).contains("Cut Overview in half")
+}
+
+test "Agent outcome cannot be claimed by a dismissed, stale or unrelated review" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: false })
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Dismissed
+    let response = submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"trim","id":"video-a","offset":30,"frames":60}]}"#)
+    assert !response.error
+    act(mut s, .Decide { approve: true })
+    act(mut s, .Undo)
+    assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Dismissed
+    let .Some(stale) = outcome_sample() else { assert false; return }
+    stale.rev += 1
+    act(mut stale, .Decide { approve: true })
+    assert stale.dialogue.turns[0].record is .Some(record) && record.outcome == .Stale
+    assert transition_review(.Undone, .Apply) == .Undone && transition_review(.Dismissed, .Redo) == .Dismissed
+}
