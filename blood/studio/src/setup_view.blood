@@ -10,7 +10,7 @@ priv fn setup_focus(previous: Popup, current: Popup, mut cmds: ui.Cmds<Action>) 
         cmds.focus(ui.Id.root().child("workspace").child("context").child("paper").child("heading").child("close").child("hit"))
     }
     if previous is .Context && current is .Closed {
-        cmds.focus(ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box").child("question"))
+        cmds.focus(question_id())
     }
     if current is .Settings { page: .Global } && previous is .Closed {
         cmds.focus(paper.child("heading").child("close").child("hit"))

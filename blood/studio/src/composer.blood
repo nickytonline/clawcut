@@ -63,7 +63,7 @@ priv enum DraftRoute {
 }
 
 priv fn draft_route(s: Editor) -> DraftRoute {
-    let text = s.question.trim().clone()
+    let text = s.question.value.trim().clone()
     // These requests are resolved before either the host or skill broker.
     if !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
     match s.composer {
@@ -94,7 +94,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
 }
 
 priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
-    let text = s.question.trim()
+    let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     match route {
         .Pauses => true,
@@ -113,7 +113,7 @@ priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
         _ => return .None,
     }
     let p = Project { name: "", cut: s.project.cut.clone(), assets: visible_assets(s), defaults: .Null }
-    agent_context(p, s.question.trim().clone(), s.frame, selected_id(s), s.selection, guidance)
+    agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance)
 }
 
 priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
@@ -135,7 +135,7 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
             let dim = v.style(ui.Style { font: face(13.0, 0), color: ink(s, DIM) })
             v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                 if !(route is .Plain) {
-                    v.text_box("match", route_label(route, s.question), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                    v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
                 }
                 if route is .Pauses {
                     label(mut v, s, "Clawcut checks for pauses on this device. No model request.", 13.0, 0, DIM)

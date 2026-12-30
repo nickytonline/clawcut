@@ -51,6 +51,7 @@ pub enum Action {
     Limit { file: bool }
     Setup { event: SetupAction }
     Question { text: str }
+    EditQuestion { change: ui.FieldChange }
     Ask
     CancelQuestion
     InspectContext
@@ -125,7 +126,7 @@ pub struct Editor {
     model: str = ""
     models: ModelList = .Unchecked
     provider_tab: Provider = .Ollama
-    question: str = ""
+    question: ui.TextField = ui.TextField {}
     composer: ComposerSkills = .New
     dialogue: Dialogue = Dialogue {}
     // Local follow-ups from the current Agent pause scan.
@@ -390,7 +391,10 @@ pub fn act(mut s: Editor, move msg: Action) {
     match move msg {
         .Preview | .Limit { .. } | .WorkerStopped => {}
         .Setup { event } => open_setup(mut s, move event)
-        .Question { text } => s.question = move text
+        .Question { text } => { if s.chat is .Idle { s.question.set(text) } }
+        .EditQuestion { change } => {
+            if s.chat is .Idle { let _ = s.question.apply_change(change) }
+        }
         .InspectContext => {
             if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {
                 s.playback = .Paused

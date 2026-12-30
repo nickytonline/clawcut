@@ -16,7 +16,7 @@ test "model refresh keeps a missing selection, blocks sending, ignores stale com
     let .Some(s) = example() else { assert false; return }
     s.composer = loaded_skills([])
     s.model = "current"
-    s.question = "How long is the cut?"
+    s.question.set("How long is the cut?")
     models_event(mut s, .Refresh)
     assert s.models is .Unchecked
     act(mut s, .Setup { event: .Agent })
@@ -43,7 +43,7 @@ test "model refresh keeps a missing selection, blocks sending, ignores stale com
     act(mut s, .Setup { event: .Agent })
     finish_models(mut s, s.sequence, r#"["other","current"]"#)
     act(mut s, .Dismiss)
-    assert can_submit(s, .Plain) && s.question == "How long is the cut?"
+    assert can_submit(s, .Plain) && s.question.value == "How long is the cut?"
     act(mut s, .Ask)
     assert s.chat is .Queued { .. }
     act(mut s, .Setup { event: .Agent })
@@ -60,7 +60,7 @@ test "device model choice survives project changes, a failed save and a temporar
         restore_model(mut s, ".", "")
         assert s.model == "first" && s.panel == .Chat
         finish_models(mut s, s.sequence, r#"["first","second"]"#)
-        s.question = "What is on the timeline?"
+        s.question.set("What is on the timeline?")
         act(mut s, .Setup { event: .Agent })
         finish_models(mut s, s.sequence, r#"["first","second"]"#)
         models_event(mut s, .Choose { name: "second" })
@@ -70,7 +70,7 @@ test "device model choice survives project changes, a failed save and a temporar
         assert s.models is .SaveFailed { .. } && s.model == "first" && model_ready(s)
         models_event(mut s, .Choose { name: "second" })
         save_model(mut s, ".")
-        assert s.popup is .Closed && s.model == "second" && s.question == "What is on the timeline?"
+        assert s.popup is .Closed && s.model == "second" && s.question.value == "What is on the timeline?"
         assert s.rev == 1 && s.past.is_empty()
         restore_model(mut next, ".", "temporary")
         assert next.model == "temporary"
@@ -82,7 +82,7 @@ test "device model choice survives project changes, a failed save and a temporar
 test "the model chooser opens from the keyboard and selects only on the Models tab" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
-    s.question = "How many clips are there?"
+    s.question.set("How many clips are there?")
     s.composer = loaded_skills([])
     let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
     scene.prefer(.Instant)

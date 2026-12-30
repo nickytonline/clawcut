@@ -6,7 +6,7 @@ pub enum Chat {
     Idle
     Queued { id: u64, revision: i64, stamp: str, frame: i64, selected: Option<str>, batch: Vec<str> }
     Waiting { id: u64, revision: i64, since: u64 }
-    Cancelling { id: u64 }
+    Cancelling { id: u64, local: bool }
 }
 
 priv enum AgentPhase { Starting, Ready, Retiring { since: u64 } }
@@ -23,7 +23,6 @@ priv const MAX_PREVIOUS_CHATS: u64 = 5
 
 pub enum TurnResult {
     Answer { text: str }
-    Cancelled
     Failed { reason: str }
 }
 
@@ -119,7 +118,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
     }
     s.dialogue.turns = move next
     s.dialogue.page = .Conversation
-    s.question = ""
+    s.question.set("")
     s.status = if id.is_some() { "Chat reopened" } else { "New chat" }
 }
 
@@ -132,6 +131,7 @@ priv fn turn_label(source: TurnSource) -> str {
 }
 
 priv fn local_turn(s: Editor) -> bool {
+    if s.chat is .Cancelling { local, .. } { return local }
     let n = s.dialogue.turns.len()
     n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. })
 }
@@ -146,7 +146,7 @@ priv fn pending_label(source: TurnSource, queued: bool) -> str {
 
 pub fn ask(mut s: Editor) {
     if !chat_ready(s) || s.dialogue.page != .Conversation { return }
-    let text = s.question.trim()
+    let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
     let route = draft_route(s)
     if !can_submit(s, route) {
@@ -165,13 +165,15 @@ pub fn ask(mut s: Editor) {
         else { TurnSource.Model { name: s.model.clone() } }
     s.status = pending_label(source, true)
     s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question, source: move source })
-    if s.dialogue.turns.len() > MAX_TURNS { let _ = s.dialogue.turns.remove(0) ?? return }
     s.chat = .Queued { id: s.sequence, stamp, revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
 }
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
     let n = s.dialogue.turns.len()
     if n > 0 { s.dialogue.turns[n-1].result = .Some(move result) }
+    // Only completed turns consume history. Stopping a new request must not
+    // evict the oldest answer in a full conversation.
+    if n > MAX_TURNS { let _ = s.dialogue.turns.remove(0) ?? return }
 }
 
 priv fn failed_turn(mut s: Editor, reason: str) {
@@ -183,10 +185,10 @@ pub fn cancel(mut s: Editor) {
     match s.chat {
         .Idle | .Cancelling { .. } => return,
         .Queued { .. } => s.chat = .Idle,
-        .Waiting { id, .. } => s.chat = .Cancelling { id },
+        .Waiting { id, .. } => s.chat = .Cancelling { id, local: local_turn(s) },
     }
-    finish_turn(mut s, .Cancelled)
-    s.status = "Question cancelled"
+    let _ = s.dialogue.turns.pop() ?? return
+    s.status = "Request stopped"
 }
 
 priv fn decode_answer(raw: str) -> Option<Answer> {
@@ -213,7 +215,7 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
     }
     let .Some(response) = decode_answer(raw) else { failed_turn(mut s, "Invalid OpenClaw reply"); return }
     let n = s.dialogue.turns.len()
-    if n > 0 && s.question.trim() == s.dialogue.turns[n-1].question { s.question = "" }
+    if n > 0 && s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
     finish_turn(mut s, .Answer { text: response.answer.clone() })
     s.status = if local_turn(s) { "Local request complete" } else { "OpenClaw replied" }
     if response.edits.is_empty() && response.pauseScan.is_none() { return }
@@ -363,7 +365,7 @@ priv fn finish_local_pause(mut s: Editor, request: Question, id: u64, revision: 
 priv fn expire_question(mut s: Editor, now: u64) {
     let .Waiting { id, revision, since } = s.chat else { return }
     if revision == s.rev && now-since < 185000 { return }
-    s.chat = .Cancelling { id }
+    s.chat = .Cancelling { id, local: local_turn(s) }
     let reason = if revision != s.rev { "Cut changed. Ask again." }
         else if local_turn(s) { "Local request timed out." } else { "OpenClaw timed out." }
     failed_turn(mut s, reason)
@@ -458,7 +460,6 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
                 }
                 v.text_box("answer", text, .Fill, .Hug, body)
             },
-            .Some(.Cancelled) => label(mut v, s, "Question cancelled", 12.0, 1, DIM),
             .Some(.Failed { reason }) => label(mut v, s, reason, 12.0, 1, DIM),
             .None => label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. }), 12.0, 1, DIM),
         }
@@ -514,9 +515,27 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
         v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
             let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
             let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
-            v.field("question", "Ask about this cut…", s.question, spec) { move value => Action.Question { text: move value } }
+            if idle {
+                v.text_field("question", "Ask about this cut…", s.question, spec) { move change => Action.EditQuestion { change: move change } }
+            } else {
+                let pending = ui.TextField { value: s.question.value.clone(), read_only: true, rev: s.question.rev }
+                v.text_field("question", "Request in progress", pending, spec) { move change => Action.EditQuestion { change: move change } }
+                v.on_key(.Escape, ui.Mods {}, .CancelQuestion)
+                // Read-only fields otherwise pass typing, delete and transport
+                // keys to the timeline. Keep Tab and application shortcuts.
+                v.on_input(|move e| match e.kind {
+                    .Key { key: .Tab, .. } => .Pass,
+                    .Key { key: .Char { ch: 122 }, .. } => .Take,
+                    .Key { .. } => if e.mods.cmd || e.mods.ctrl { .Pass } else { .Take },
+                    .Text { .. } => .Take,
+                    _ => .Pass,
+                })
+            }
+            if s.dialogue.page == .Conversation && s.question.marked_line.is_empty() {
+                v.on_key(.Enter, ui.Mods {}, .Ask)
+            }
             if s.dialogue.page == .Conversation && idle {
-                v.text_box("match", route_label(route, s.question), .Fill, .Hug,
+                v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
                     v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
             }
             v.rect("space", ui.Box { h: .Fill })
@@ -545,11 +564,21 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     }
                     button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0, can_submit(s, route))
                 } else {
-                    button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
+                    let stopping = s.chat is .Cancelling { .. }
+                    let title = if stopping { "Stopping request" } else { "Stop request" }
+                    button(mut v, s, "cancel", title, "", .CancelQuestion, 122.0, 32.0, title, WHITE, OUTLINE, 14.0, !stopping)
                 }
             }
         }
     }
+}
+
+priv fn completed_question(mut s: Editor, text: str) {
+    act(mut s, .Question { text: text.clone() })
+    act(mut s, .Ask)
+    let .Queued { id, revision, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision, since: 0 }
+    received(mut s, id, r#"{"answer":"Four seconds.","edits":[]}"#)
 }
 
 priv fn test_catalog(items: Vec<std.json.Value>) -> SkillCatalog {
@@ -560,7 +589,7 @@ priv fn loaded_skills(items: Vec<std.json.Value>) -> ComposerSkills {
     .Ready { catalog: test_catalog(items) }
 }
 
-test "OpenClaw keeps a previous answer and a cancelled follow-up in view" {
+test "OpenClaw keeps the previous answer and restores a stopped follow-up as a draft" {
     let .Some(s) = example() else { assert false; return }
     s.model = "local"
     s.composer = loaded_skills([])
@@ -574,23 +603,22 @@ test "OpenClaw keeps a previous answer and a cancelled follow-up in view" {
     act(mut s, .Ask)
     assert s.chat is .Queued { id: 2, .. }
     act(mut s, .CancelQuestion)
-    assert s.chat is .Idle && s.question == "Where is the first cut?"
-    assert s.dialogue.turns.len() == 2
+    assert s.chat is .Idle && s.question.value == "Where is the first cut?"
+    assert s.dialogue.turns.len() == 1
     assert s.dialogue.turns[0].question == "How long is this?"
     assert s.dialogue.turns[0].result is .Some(.Answer { text: "Four seconds." })
-    assert s.dialogue.turns[1].question == s.question && s.dialogue.turns[1].result is .Some(.Cancelled)
     act(mut s, .Ask)
     s.chat = .Waiting { id: 3, revision: 1, since: 0 }
     received(mut s, 3, "bad reply")
-    assert s.dialogue.turns[2].result is .Some(.Failed { reason: "Invalid OpenClaw reply" })
+    assert s.dialogue.turns[1].result is .Some(.Failed { reason: "Invalid OpenClaw reply" })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 4, revision: 1, since: 20 }
     expire_question(mut s, 185019)
     assert s.chat is .Waiting { id: 4, .. }
     expire_question(mut s, 185020)
     received(mut s, 4, r#"{"answer":"Too late","edits":[]}"#)
-    assert s.chat is .Cancelling { id: 4 } && s.dialogue.turns.len() == 4
-    assert s.dialogue.turns[3].result is .Some(.Failed { reason: "OpenClaw timed out." })
+    assert s.chat is .Cancelling { id: 4, local: false } && s.dialogue.turns.len() == 3
+    assert s.dialogue.turns[2].result is .Some(.Failed { reason: "OpenClaw timed out." })
 }
 
 test "OpenClaw freezes the submitted question and selection and never shares chat history" {
@@ -606,7 +634,7 @@ test "OpenClaw freezes the submitted question and selection and never shares cha
     act(mut s, .Question { text: "  Which clip is here? " })
     act(mut s, .Ask)
     act(mut s, .ClearSelection { frame: 7 })
-    act(mut s, .Question { text: "Private draft" })
+    s.question.set("Private draft")
     let .Some(request) = queued_question(s, doc) else { assert false; return }
     assert request.question == "Which clip is here?" && request.frame == 24
     assert request.selected is .Some("clip") && request.batch == ["clip"]
@@ -614,7 +642,7 @@ test "OpenClaw freezes the submitted question and selection and never shares cha
     assert !std.json.encode(snapshot_document(s, doc)).contains("Private")
     s.chat = .Waiting { id: 2, revision: 1, since: 0 }
     received(mut s, 2, r#"{"answer":"Overview","edits":[]}"#)
-    assert s.question == "Private draft"
+    assert s.question.value == "Private draft"
     act(mut s, .Ask)
     s.rev += 1
     assert queued_question(s, doc).is_none()
@@ -635,16 +663,16 @@ test "OpenClaw keeps scan notices on their turn and evicts only whole conversati
     act(mut s, .Ask)
     assert s.dialogue.turns[0].notices.contains("Pause scan cancelled") && s.messages.is_empty()
     act(mut s, .CancelQuestion)
-    for _ in 0..MAX_TURNS {
-        act(mut s, .Ask)
-        act(mut s, .CancelQuestion)
+    for i in 0..MAX_TURNS {
+        completed_question(mut s, "Duration $i")
     }
+    act(mut s, .Question { text: "A stopped question" })
+    act(mut s, .Ask)
+    act(mut s, .CancelQuestion)
     assert s.dialogue.turns.len() == MAX_TURNS && s.dialogue.turns[0].id == 3
     for i in 0..MAX_PREVIOUS_CHATS+1 {
         act(mut s, .NewChat)
-        act(mut s, .Question { text: "Question $i" })
-        act(mut s, .Ask)
-        act(mut s, .CancelQuestion)
+        completed_question(mut s, "Question $i")
     }
     assert s.dialogue.previous.len() == MAX_PREVIOUS_CHATS && s.dialogue.previous[0][0].question == "Question 0"
     assert s.rev == 1 && s.past.is_empty()
@@ -652,7 +680,7 @@ test "OpenClaw keeps scan notices on their turn and evicts only whole conversati
 
 test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a cancelled request" {
     let .Some(s) = example() else { assert false; return }
-    s.question = "Split at frame 45"
+    s.question.set("Split at frame 45")
     act(mut s, .Ask)
     assert s.chat is .Idle
     s.model = "local"
@@ -665,7 +693,7 @@ test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a can
     received(mut s, 1, raw)
     assert s.chat is .Cancelling { .. } && s.review is .Idle
     act(mut s, .NewChat)
-    assert s.dialogue.turns[0].result is .Some(.Cancelled)
+    assert s.dialogue.turns.is_empty()
     s.chat = .Idle
     act(mut s, .Ask)
     s.chat = .Waiting { id: 2, revision: 1, since: 0 }
@@ -674,24 +702,24 @@ test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a can
     s.rev += 1
     received(mut s, 2, raw)
     assert s.chat is .Idle && s.review is .Idle
-    assert s.dialogue.turns[1].result is .Some(.Failed { .. })
+    assert s.dialogue.turns[0].result is .Some(.Failed { .. })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 3, revision: 2, since: 0 }
     received(mut s, 3, raw)
     act(mut s, .NewChat)
-    assert s.dialogue.turns.len() == 3
+    assert s.dialogue.turns.len() == 2
     assert s.review is .Pending { origin: "OpenClaw", .. } && s.rev == 2 && s.project.cut.clips.len() == 1
     act(mut s, .Decide { approve: true })
     assert s.rev == 3 && s.project.cut.clips[0].frames == 45
     act(mut s, .NewChat)
     act(mut s, .ChatHistory)
-    act(mut s, .OpenChat { id: 1 })
-    assert s.dialogue.turns.len() == 3 && s.review is .Idle && s.rev == 3
+    act(mut s, .OpenChat { id: 2 })
+    assert s.dialogue.turns.len() == 2 && s.review is .Idle && s.rev == 3
     act(mut s, .Undo)
-    assert s.project.cut.clips.len() == 1 && s.dialogue.turns.len() == 3
+    assert s.project.cut.clips.len() == 1 && s.dialogue.turns.len() == 2
 }
 
-test "native composer sends only an explicit click and the cancel button stops the pending turn" {
+test "native composer sends on click and Stop request stops the pending turn" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
@@ -711,7 +739,7 @@ test "native composer sends only an explicit click and the cancel button stops t
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     click(mut scene, mut s, 1340.0, 861.0)
-    assert s.chat is .Cancelling { id: 1 } && s.rev == 1
+    assert s.chat is .Cancelling { id: 1, local: false } && s.rev == 1
 }
 
 test "the offline chat composer distinguishes local pause commands from model questions" {
@@ -765,7 +793,7 @@ test "native chat shows both turns and reopens them through New chat and History
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let .Some(create) = scene.rect_of(new) else { assert false; return }
     click(mut scene, mut s, create.x+5.0, create.y+5.0)
-    assert s.dialogue.turns.is_empty() && s.question.is_empty() && s.sequence == 2
+    assert s.dialogue.turns.is_empty() && s.question.value.is_empty() && s.sequence == 2
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     assert scene.rect_of(details.child("turn-1")).is_none()
     let .Some(history) = scene.rect_of(details.child("chats").child("history").child("hit")) else { assert false; return }
@@ -776,8 +804,8 @@ test "native chat shows both turns and reopens them through New chat and History
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let .Some(open) = scene.rect_of(details.child("chat-1").child("open").child("hit")) else { assert false; return }
     click(mut scene, mut s, open.x+5.0, open.y+5.0)
-    assert s.dialogue.page == .Conversation && s.dialogue.turns.len() == 2
-    assert s.dialogue.turns[1].result is .Some(.Cancelled) && s.chat is .Idle
+    assert s.dialogue.page == .Conversation && s.dialogue.turns.len() == 1
+    assert s.dialogue.turns[0].result is .Some(.Answer { .. }) && s.chat is .Idle
     act(mut s, .Question { text: "What comes first?" })
     act(mut s, .Ask)
     assert s.chat is .Queued { id: 3, .. }
@@ -798,7 +826,7 @@ test "native chat keeps the newest reply above older long answers after hiding t
     act(mut s, .Question { text: "What comes next?" })
     act(mut s, .Sidebar { left: false })
     act(mut s, .Sidebar { left: false })
-    assert s.question == "What comes next?" && s.dialogue.turns.len() == MAX_TURNS
+    assert s.question.value == "What comes next?" && s.dialogue.turns.len() == MAX_TURNS
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

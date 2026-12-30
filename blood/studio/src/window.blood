@@ -57,9 +57,18 @@ priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
     sh.on_quit(.Leave { target: .Close })
 }
 
+priv fn question_id() -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box").child("question")
+}
+
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let previous = s.popup
+    let sending = msg is .Ask && s.chat is .Idle
+    let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. }
     act(mut s, move msg)
+    if (sending && s.chat is .Queued { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
+        cmds.focus(question_id())
+    }
     setup_focus(previous, s.popup, mut cmds)
 }
 

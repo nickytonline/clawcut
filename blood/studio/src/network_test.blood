@@ -7,7 +7,7 @@ priv fn network_snapshot(approved: bool, rules: Vec<DomainRule>) -> str {
 test "Agent Network keeps drafts across MCP, saves scoped rules and discards unsaved changes" {
     let .Some(s) = example() else { assert false; return }
     s.connected = false
-    s.question = "Review this clip"
+    s.question.set("Review this clip")
     let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
     scene.prefer(.Instant)
     let root = ui.Id.root().child("workspace")
@@ -43,7 +43,7 @@ test "Agent Network keeps drafts across MCP, saves scoped rules and discards uns
     assert s.setup.network.rules == rules
     finish_network(mut s, network_snapshot(true, rules))
     act(mut s, network_event(.Save))
-    assert s.work is .Idle && s.rev == 1 && s.question == "Review this clip"
+    assert s.work is .Idle && s.rev == 1 && s.question.value == "Review this clip"
     setup_click(mut scene, mut s, row.child("remove").child("hit"))
     assert s.setup.network.rules.is_empty()
     scene.input_with(mut s, .Key { key: .Escape }, screen, handle)

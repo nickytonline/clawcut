@@ -282,7 +282,7 @@ test "workspace divider cancellation ends capture and ignores late movement" {
 
 test "workspace docking mirrors controls and keeps drops, drafts and timeline aligned" {
     let .Some(s) = example() else { assert false; return }
-    s.question = "Keep this draft"
+    s.question.set("Keep this draft")
     s.input = "Note"
     s.workspace.timeline = 400.0
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
@@ -319,7 +319,7 @@ test "workspace docking mirrors controls and keeps drops, drafts and timeline al
     let .Some(agent) = scene.rect_of(deck.child("agent")) else { assert false; return }
     let .Some(full) = scene.rect_of(desk.child("timeline")) else { assert false; return }
     assert agent.y+agent.h <= full.y && full.w == 1400.0
-    assert s.question == "Keep this draft" && s.input == "Note" && s.rev == 2
+    assert s.question.value == "Keep this draft" && s.input == "Note" && s.rev == 2
     scene.input_with(mut s, .Focus { id: deck.child("agent").child("head").child("dock").child("hit") }, screen, handle)
     scene.input_with(mut s, .Key { key: .Space }, screen, handle)
     assert s.workspace.dock == .Right && s.playback == .Paused

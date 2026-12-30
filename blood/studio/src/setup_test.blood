@@ -49,7 +49,7 @@ test "MCP setup preserves the originating agent tab, focus, guide and drafts" {
     s.panel = .Chat
     s.model = "local"
     s.input = "Timeline note"
-    s.question = "Where is the first cut?"
+    s.question.set("Where is the first cut?")
     s.setup.executable = if std.os.target() == .Windows { "C:\\Studio\\app.exe" } else { "/private/app" }
     s.setup.session = if std.os.target() == .Windows { "C:\\Temp\\secret" } else { "/private/secret" }
     let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
@@ -83,7 +83,7 @@ test "MCP setup preserves the originating agent tab, focus, guide and drafts" {
     assert s.popup is .Settings { page: .Agent { tab: .Files } }
     assert scene.focused() == paper.child("connect")
     scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
-    assert s.popup is .Closed && s.panel == .Chat && s.question == "Where is the first cut?"
+    assert s.popup is .Closed && s.panel == .Chat && s.question.value == "Where is the first cut?"
     setup_click(mut scene, mut s, agent.child("details").child("Connect an external agent via MCP").child("hit"))
     assert s.popup is .Settings { page: .Mcp { tab: .Connect, back: .None } }
     assert s.setup.query.is_empty() && s.input == "Timeline note" && !direct(s) && !share_speech(s)
@@ -200,7 +200,7 @@ test "MCP setup keeps the built-in Agent under review and disabled MCP cannot gr
     s.access = .Always
     s.model = "local"
     s.composer = loaded_skills([])
-    s.question = "Split at frame 45"
+    s.question.set("Split at frame 45")
     act(mut s, .Ask)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
     received(mut s, 1, r#"{"answer":"Review this split.","edits":[{"op":"split","id":"clip","at":45}]}"#)

@@ -150,11 +150,11 @@ test "offline skill replay stays pending until approved and undo restores the cl
     s.connected = false
     let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
     s.composer = loaded_skills([item.clone()])
-    s.question = "/clean-opening"
+    s.question.set("/clean-opening")
     act(mut s, .Ask)
     assert s.chat is .Queued { id: 1, .. } && s.model.is_empty()
     let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
-    assert route_label(draft_route(s), s.question) == "Local replay /clean-opening"
+    assert route_label(draft_route(s), s.question.value) == "Local replay /clean-opening"
     let .Some(q) = queued_question(s, doc) else { assert false; return }
     let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([item.clone()]))) else { assert false; return }
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
@@ -185,7 +185,7 @@ test "composer shows only the approved match and previews the exact local model 
     act(mut s, .Select { index: 0 })
     act(mut s, .Seek { frame: 17 })
     let route = draft_route(s)
-    assert route_label(route, s.question) == "Using /pacing"
+    assert route_label(route, s.question.value) == "Using /pacing"
     let .Some(ctx) = preview_context(s, route) else { assert false; return }
     assert ctx.question == "What about Overview?" && ctx.playhead == 17 && ctx.selected == .Some("clip")
     assert ctx.namedClipIds == ["clip"] && ctx.skill == .Some(value(item, "instructions"))
@@ -197,7 +197,7 @@ test "composer shows only the approved match and previews the exact local model 
     assert s.popup is .Context
     act(mut s, .Ask)
     act(mut s, .Question { text: "Replace draft" })
-    assert s.chat is .Idle && s.question.starts_with("/pacing")
+    assert s.chat is .Idle && s.question.value.starts_with("/pacing")
     assert !state(s).contains("Read each pause.") && !state(s).contains("/private/project")
     assert !state(s).contains("What about Overview?")
     setup_click(mut scene, mut s, content.child("heading").child("close").child("hit"))
@@ -214,7 +214,7 @@ test "composer shows only the approved match and previews the exact local model 
     assert !std.json.encode(q).contains("Read each pause.") && !std.json.encode(ctx).contains(q.skillStamp)
     assert !agent_edits(planned, [json(r#"{"op":"mute","id":"clip","muted":true}"#)])
     act(mut s, .CancelQuestion)
-    assert s.chat is .Idle && s.question.starts_with("/pacing")
+    assert s.chat is .Idle && s.question.value.starts_with("/pacing")
 }
 
 test "composer blocks stale approvals, changed projects and newly automatic instructions" {
@@ -236,13 +236,13 @@ test "composer blocks stale approvals, changed projects and newly automatic inst
     assert resolve_request(raw, .None) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
     received(mut s, 1, SKILLS_CHANGED)
-    assert s.composer is .New && s.chat is .Idle && s.review is .Idle && s.question == q.question
+    assert s.composer is .New && s.chat is .Idle && s.review is .Idle && s.question.value == q.question
     act(mut s, .Ask)
     assert s.chat is .Idle
     s.composer = loaded_skills([item.clone()])
-    assert route_label(draft_route(s), s.question) == "Auto-matched /pacing"
+    assert route_label(draft_route(s), s.question.value) == "Auto-matched /pacing"
     let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
-    assert ctx.question == s.question && ctx.skill.is_some()
+    assert ctx.question == s.question.value && ctx.skill.is_some()
     act(mut s, .Ask)
     let .Some(second) = queued_question(s, doc) else { assert false; return }
     let changed = std.json.encode(second)
@@ -304,9 +304,9 @@ test "composer replays through the broker even with an unavailable model and a n
     let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
     s.model = "fixture:local"
     s.composer = loaded_skills([item.clone()])
-    s.question = "/clean-opening"
+    s.question.set("/clean-opening")
     act(mut s, .Ask)
-    act(mut s, .Question { text: "How long is the cut?" })
+    s.question.set("How long is the cut?")
     let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
     let .Some(q) = queued_question(s, doc) else { assert false; return }
     let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([item.clone()]))) else { assert false; return }
@@ -318,7 +318,7 @@ test "composer replays through the broker even with an unavailable model and a n
         assert write("./reply-1", raw)
         let host = agent_tick(mut s, rt, ".", doc, move host, 2)
         assert s.review is .Pending { origin: "local skill", .. }
-        assert s.question == "How long is the cut?"
+        assert s.question.value == "How long is the cut?"
         act(mut s, .Decide { approve: false })
         assert s.project.cut.clips[0].openingHold.is_none()
 
@@ -329,7 +329,7 @@ test "composer replays through the broker even with an unavailable model and a n
         act(mut s, .CancelQuestion)
         assert write("./reply-2", raw)
         let host = agent_tick(mut s, rt, ".", doc, move host, 4)
-        assert s.chat is .Idle && s.review is .Idle && s.dialogue.turns[1].result is .Some(.Cancelled)
+        assert s.chat is .Idle && s.review is .Idle && s.dialogue.turns.len() == 1 && s.dialogue.turns[0].result is .Some(.Answer { .. })
         match move host {
             .Unavailable => {},
             .Disabled => { assert false },
@@ -340,7 +340,7 @@ test "composer replays through the broker even with an unavailable model and a n
     act(mut s, .Ask)
     assert !local_turn(s)
     s.model = "other:local"
-    assert turn_label(s.dialogue.turns[2].source) == "fixture:local"
+    assert turn_label(s.dialogue.turns[1].source) == "fixture:local"
     assert turn_label(s.dialogue.turns[0].source) == "Local skill"
 }
 
@@ -349,7 +349,7 @@ test "focused composer controls take Enter and Space before timeline shortcuts" 
     s.panel = .Chat
     s.model = "local"
     s.composer = loaded_skills([])
-    s.question = "How long is this cut?"
+    s.question.set("How long is this cut?")
     let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
@@ -366,7 +366,7 @@ test "focused composer controls take Enter and Space before timeline shortcuts" 
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
         assert s.popup is .Closed && scene.focused() == box.child("question")
     }
-    assert s.question == "How long is this cut?" && s.rev == 1 && s.past.is_empty()
+    assert s.question.value == "How long is this cut?" && s.rev == 1 && s.past.is_empty()
 
     s.composer = .Failed
     scene.invalidate()
@@ -386,5 +386,5 @@ test "focused composer controls take Enter and Space before timeline shortcuts" 
     for _ in 0..2 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
     assert scene.focused() == box.child("actions").child("cancel").child("hit")
     scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
-    assert s.panel == .Chat && s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Cancelled)
+    assert s.panel == .Chat && s.chat is .Idle && s.dialogue.turns.is_empty()
 }
