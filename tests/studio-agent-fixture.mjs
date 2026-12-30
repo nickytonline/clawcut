@@ -7,7 +7,10 @@ import { createInterface } from "node:readline";
 
 const dir = import.meta.dirname;
 const mode = fs.readFileSync(path.join(dir, "mode"), "utf8");
-const send = (message) => console.log(JSON.stringify(message));
+// stdout is the worker's private RPC pipe. Never log the per-run bearer
+// values to a terminal, even when invoked outside the test harness.
+assert.ok(fs.fstatSync(1).isFIFO() || fs.fstatSync(1).isSocket());
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const args = process.argv.slice(6);
 const record = (event) => fs.appendFileSync(path.join(dir, "calls"), `${event} `);
 assert.equal(process.env.CLAWCUT_PROJECT, undefined);
@@ -48,7 +51,7 @@ switch (args[1]) {
     assert.equal(port, 18291);
     const media = config.mcp.servers.media.headers.Authorization;
     const model = `Bearer ${config.models.providers.clawcut.apiKey}`;
-    assert.notEqual(media, model);
+    assert.ok(media !== model);
     send({ ready: true });
     for (;;) {
       const { turn } = await read();
