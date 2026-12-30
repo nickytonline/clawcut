@@ -52,6 +52,7 @@ pub enum Action {
     Setup { event: SetupAction }
     Question { text: str }
     EditQuestion { change: ui.FieldChange }
+    RecallQuestion { step: RecallStep }
     Ask
     CancelQuestion
     InspectContext
@@ -391,10 +392,11 @@ pub fn act(mut s: Editor, move msg: Action) {
     match move msg {
         .Preview | .Limit { .. } | .WorkerStopped => {}
         .Setup { event } => open_setup(mut s, move event)
-        .Question { text } => { if s.chat is .Idle { s.question.set(text) } }
+        .Question { text } => { if s.chat is .Idle { s.question.set(text); s.dialogue.recall = .Draft } }
         .EditQuestion { change } => {
-            if s.chat is .Idle { let _ = s.question.apply_change(change) }
+            if s.chat is .Idle && s.question.apply_change(change) == .Changed { s.dialogue.recall = .Draft }
         }
+        .RecallQuestion { step } => recall_question(mut s, step)
         .InspectContext => {
             if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {
                 s.playback = .Paused

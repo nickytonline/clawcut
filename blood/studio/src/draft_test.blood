@@ -20,7 +20,7 @@ test "composer Escape removes only the active request without clearing the selec
     assert selected_id(s).is_some() && s.panel == .Chat && s.rev == 1
 }
 
-test "composer Enter submits once and the answer clears the submitted draft" {
+test "composer Enter submits once and Up recalls a completed question into an empty draft" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
@@ -39,7 +39,52 @@ test "composer Enter submits once and the answer clears the submitted draft" {
     received(mut s, 1, r#"{"answer":"Four seconds.","edits":[]}"#)
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    assert s.question.value.is_empty() && s.chat is .Idle && s.rev == 1
+    scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+    assert s.question.value == "What is the duration?" && s.chat is .Idle
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.question.value.is_empty() && s.rev == 1
+}
+
+test "composer recalls by submission order across chats, skipping stopped and failed questions" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    completed_question(mut s, "How long is the cut?")
+    act(mut s, .NewChat)
+    completed_question(mut s, "What is the total runtime?")
+    act(mut s, .ChatHistory)
+    act(mut s, .OpenChat { id: 1 })
+    completed_question(mut s, "How long is this video?")
+    act(mut s, .Question { text: "Don't send this again" })
+    act(mut s, .Ask)
+    act(mut s, .CancelQuestion)
+    act(mut s, .Question { text: "Simulate failure" })
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 5, revision: 1, since: 0 }
+    received(mut s, 5, "bad reply")
+    act(mut s, .NewChat)
+    let older = Action.RecallQuestion { step: .Older }
+    let newer = Action.RecallQuestion { step: .Newer }
+    act(mut s, newer.clone())
+    assert s.question.value.is_empty()
+    act(mut s, older.clone())
+    assert s.question.value == "How long is this video?"
+    act(mut s, older.clone())
+    assert s.question.value == "What is the total runtime?"
+    act(mut s, older.clone())
+    act(mut s, older.clone())
+    assert s.question.value == "How long is the cut?"
+    act(mut s, newer.clone())
+    s.question.select_all()
+    act(mut s, newer.clone())
+    assert s.question.value == "What is the total runtime?"
+    act(mut s, .EditQuestion { change: ui.FieldChange { operation: .Type, selection: s.question.selection, text: "New draft" } })
+    act(mut s, older.clone())
+    act(mut s, newer)
+    assert s.question.value == "New draft" && s.dialogue.recall == .Draft
+    assert s.chat is .Idle && s.dialogue.turns.is_empty() && s.sequence == 5
+    assert !state(s).contains("runtime") && !state(s).contains("New draft")
 }
 
 test "composer draft stays read-only without invoking edit or playback shortcuts during a request" {

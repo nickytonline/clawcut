@@ -46,6 +46,7 @@ pub struct ChatTurn {
 pub enum ChatPage { Conversation, History }
 
 pub struct Dialogue {
+    recall: Recall = .Draft
     page: ChatPage = .Conversation
     turns: Vec<ChatTurn> = []
     previous: Vec<Vec<ChatTurn>> = []
@@ -118,6 +119,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
     }
     s.dialogue.turns = move next
     s.dialogue.page = .Conversation
+    s.dialogue.recall = .Draft
     s.question.set("")
     s.status = if id.is_some() { "Chat reopened" } else { "New chat" }
 }
@@ -158,6 +160,7 @@ pub fn ask(mut s: Editor) {
     }
     let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
     let question = text.clone()
+    s.dialogue.recall = .Draft
     keep_notices(mut s)
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
@@ -516,7 +519,15 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
             let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
             let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
             if idle {
-                v.text_field("question", "Ask about this cut…", s.question, spec) { move change => Action.EditQuestion { change: move change } }
+                let recall = recallable(s)
+                let hint = if recall && s.question.value.is_empty() && next_question(s.dialogue, .Older) != 0 {
+                    "Ask about this cut…  ↑ for history"
+                } else { "Ask about this cut…" }
+                v.text_field("question", hint, s.question, spec) { move change => Action.EditQuestion { change: move change } }
+                if recall {
+                    v.on_key(.Up, ui.Mods {}, .RecallQuestion { step: .Older })
+                    v.on_key(.Down, ui.Mods {}, .RecallQuestion { step: .Newer })
+                }
             } else {
                 let pending = ui.TextField { value: s.question.value.clone(), read_only: true, rev: s.question.rev }
                 v.text_field("question", "Request in progress", pending, spec) { move change => Action.EditQuestion { change: move change } }
