@@ -167,7 +167,7 @@ In the Agent panel, enter a question about the timeline and choose **Ask OpenCla
 
 Before launching that adapter, Blood performs a bounded loopback-only Ollama tags check and starts it only if the requested model is installed locally. This is discovery only: model prompts still go through the OpenClaw Gateway, never directly from Blood to Ollama.
 
-Exact **Find pauses** commands are resolved and queued by Blood before contacting that host. They work without `--openclaw`, Node, Ollama or OpenShell. Broader requests still use the model-backed OpenClaw host.
+For an offline review, choose **Find pauses in chat** in the Agent panel. Type `Find pauses in the selected clip` or `Find pauses across the whole timeline` and choose **Find pauses**. With no target, Blood uses the selection or, if nothing is selected, the whole timeline. These commands work without `--openclaw`, Node, Ollama or OpenShell. Review the proposed cuts before applying them. Undo restores the whole batch.
 
 A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. **History** reopens recent chats in this window. Choose **Timeline tools** to add notes and cards. The gear opens **Agent Settings** with the launch model and read-only folder paths. The separate `--connect` flag controls external MCP clients.
 

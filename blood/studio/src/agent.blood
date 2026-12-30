@@ -229,10 +229,8 @@ priv fn command_text(question: str) -> str {
         if text.starts_with(prefix) { text = text[prefix.len()..text.len()].clone(); break }
     }
     if text.starts_with("please ") { text = text[7..text.len()].clone() }
-    while !text.is_empty() {
-        let last = text[text.len()-1..text.len()].clone()
-        if last != "." && last != "!" && last != "?" { break }
-        text = text[0..text.len()-1].trim().clone()
+    if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") {
+        text = text[0..text.len()-1].clone()
     }
     move text
 }
@@ -272,7 +270,7 @@ priv fn pauses_intent(question: str) -> Option<PauseScope> {
         "the clip" | "the video clip" | "the clips" | "the video clips" |
         "my clip" | "my video clip" | "my clips" | "my video clips" => .Some(.Selection),
         "the video clip at the playhead" => .Some(.Playhead),
-        "this video" | "my video" | "the video" => .Some(.Default),
+        "video" | "this video" | "my video" | "the video" => .Some(.Default),
         "timeline" | "the timeline" | "my timeline" |
         "whole timeline" | "the whole timeline" | "my whole timeline" |
         "entire timeline" | "the entire timeline" | "my entire timeline" |
@@ -295,11 +293,10 @@ priv fn pause_targets(project: Project, selected: Option<str>, move batch: Vec<s
     }
     let chosen = Set.new<str>()
     if scope == .Selection || scope == .Default && selected.is_some() {
-        let ids = batch
-        if ids.is_empty() { if selected is .Some(id) { ids.push(id.clone()) } }
-        if selected is .Some(id) { if !ids.contains(id) { ids.push(id.clone()) } }
+        let .Some(id) = selected else { return [] }
+        if !batch.contains(id) { batch = [id.clone()] }
         for item in timeline.clips {
-            if ids.contains(item.clip.id) { chosen.insert((item.clip.linkedTo ?? item.clip.id).clone()) }
+            if batch.contains(item.clip.id) { chosen.insert((item.clip.linkedTo ?? item.clip.id).clone()) }
         }
         if scope == .Selection && chosen.is_empty() { return [] }
     }
@@ -449,8 +446,10 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 if s.dialogue.page == .History {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
-                    button(mut v, s, "ask", "Ask OpenClaw", "ArrowUp", .Ask, 112.0, 32.0, "Ask OpenClaw", SELECTED, OUTLINE, 14.0,
-                        !s.question.trim().is_empty() && chat_ready(s) && (!s.model.is_empty() || pauses_intent(s.question).is_some()))
+                    let local = pauses_intent(s.question).is_some()
+                    let caption = if local || s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" }
+                    button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0,
+                        !s.question.trim().is_empty() && chat_ready(s) && (!s.model.is_empty() || local))
                 } else {
                     button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
                 }
@@ -611,11 +610,14 @@ test "native composer sends only an explicit click and the cancel button stops t
 
 test "the chat composer enables only exact local pause commands when no model is configured" {
     let .Some(s) = example() else { assert false; return }
-    s.panel = .Chat
+    s.panel = .Agent
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(entry) = scene.rect_of(chat_details_id().child("Find pauses in chat").child("hit")) else { assert false; return }
+    click(mut scene, mut s, entry.x+5.0, entry.y+5.0)
+    assert s.panel == .Chat
     act(mut s, .Question { text: "Summarize the cut" })
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
@@ -709,6 +711,7 @@ test "explicit pause commands are local and keep the supported target grammar na
     assert pauses_intent("How long are the pauses?").is_none()
     assert pauses_intent("Find quiet gaps across the entire timeline").is_none()
     assert pauses_intent("Find pauses in Overview") == .None
+    assert pauses_intent("Find pauses in Café").is_none()
     assert pauses_intent("Find pauses in the clip at the playhead") == .None
     assert pauses_intent("Do not find pauses").is_none()
 }
@@ -720,6 +723,8 @@ test "native local pause routing uses the frozen playhead, selection and linked 
     assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 8, .Selection) == ["video-a"]
     assert pause_targets(p.clone(), .Some("video-a"), ["video-a", "video-b"], 8, .Selection) == ["video-a", "video-b"]
     assert pause_targets(p.clone(), .None, [], 8, .Selection).is_empty()
+    assert pause_targets(p, .None, ["video-b"], 8, .Selection).is_empty()
+    assert pause_targets(p, .Some("video-a"), ["video-b"], 8, .Selection) == ["video-a"]
     assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 160, .Playhead) == ["video-b"]
     assert pause_targets(p, .Some("audio-a"), ["audio-a"], 8, .Timeline) == ["video-a", "video-b"]
     let request = Question { revision: 1, question: "Find pauses", frame: 8, selected: .Some("audio-a"), batch: ["audio-a"], project: doc.clone() }
