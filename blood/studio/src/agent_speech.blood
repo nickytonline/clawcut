@@ -1,0 +1,97 @@
+namespace studio
+
+// A literal transcript command belongs to the local broker, even if its
+// argument is invalid, skills are loading or no model is available.
+priv fn spoken_phrase(text: str) -> Option<str> {
+    let trimmed = text.trim()
+    if !std.text.lower(trimmed).starts_with("transcript:") { return .None }
+    .Some(trimmed[11..trimmed.len()].trim().clone())
+}
+
+priv fn valid_phrase(phrase: str) -> bool {
+    // Match the renderer's 120 UTF-16 code unit limit, including emoji.
+    let units = 0u64
+    for c in phrase.chars() { units += if c > 65535 { 2 } else { 1 } }
+    units > 0 && units <= 120
+}
+
+priv fn recipient_name(recipient: Provider) -> str {
+    match recipient {
+        .Ollama => "Local Ollama agent",
+        .ChatGPT => "ChatGPT plan",
+        .Copilot => "GitHub Copilot",
+    }
+}
+
+priv fn speech_denied(recipient: Provider) -> str {
+    "To find spoken words, choose Project settings → Transcript access → ${recipient_name(recipient)} → Allow."
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AgentSearch { op: str, revision: str, recipient: str, search: str }
+
+priv fn search_request(s: Editor, recipient: Provider, version: str, question: str) -> Option<str> {
+    let search = spoken_phrase(question) ?? return .None
+    if !valid_phrase(search) || version.is_empty() || s.version != version || s.version_rev != s.rev ||
+        provider_for(s.model) != recipient || !agent_allowed(s, recipient) { return .None }
+    .Some(std.json.encode(AgentSearch { op: "agent-locate", revision: version.clone(),
+        recipient: recipient_name(recipient), search }))
+}
+
+priv fn broker_search(index: Speech, home: str, root: str, request: AgentSearch) -> str needs { std.sys.Fs } {
+    let blocked = r#"{"status":"blocked"}"#
+    if home.is_empty() || root.is_empty() || request.op != "agent-locate" || !valid_phrase(request.search) { return blocked }
+    for recipient in [Provider.Ollama, Provider.ChatGPT, Provider.Copilot] {
+        if request.recipient != recipient_name(recipient) { continue }
+        if !speech_allowed(read_agent_rule(home, root, recipient)) { return blocked }
+        if !speech_current(index, request.revision) { return r#"{"status":"stale"}"# }
+        let input = json("{}")
+        put(mut input, "search", string(request.search))
+        return locate_speech(index, input)
+    }
+    blocked
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SearchReply {
+    status: str
+    frame: Option<i64> = .None
+    approximate: Option<bool> = .None
+    answer: Option<str> = .None
+}
+
+// A reply can only move the playhead. Never decode it as model output or
+// feed the question or result back into a future conversation.
+priv fn finish_search(mut s: Editor, recipient: Provider, version: str, raw: str) {
+    let reply = std.json.decode<SearchReply>(raw) ?? SearchReply { status: "invalid" }
+    let status = reply.status
+    if status == "blocked" || !agent_allowed(s, recipient) {
+        failed_turn(mut s, speech_denied(recipient))
+        return
+    }
+    if s.version != version || s.version_rev != s.rev || provider_for(s.model) != recipient ||
+        status == "stale" || !chat_ready(s) {
+        failed_turn(mut s, "The timeline or settings changed. Search again.")
+        return
+    }
+    let answer = match status {
+        "matched" => {
+            let frame = reply.frame ?? -1
+            let approximate = reply.approximate
+            if frame < 0 || frame >= clawcut.plan(s.project.cut.clips, s.project.assets).duration || approximate.is_none() {
+                failed_turn(mut s, "Could not verify the spoken word timing.")
+                return
+            }
+            s.playback = .Paused
+            seek(mut s, frame)
+            if approximate ?? false { "Closest match at ${timecode(frame)}." } else { "Found at ${timecode(frame)}." }
+        }
+        "incomplete" | "no_dialogue" | "not_found" | "ambiguous" => reply.answer.clone() ?? "No match.",
+        _ => { failed_turn(mut s, "Could not search the transcript. Try again."); return }
+    }
+    if s.question.value.trim() == s.dialogue.turns[s.dialogue.turns.len()-1].question { s.question.set("") }
+    s.status = answer.clone()
+    finish_turn(mut s, .Answer { text: move answer, kind: .Operation })
+}

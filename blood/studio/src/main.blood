@@ -201,6 +201,7 @@ pub struct Editor {
     work: Work = .Idle
     connected: bool = false
     access: Access = .Review
+    agent_access: AgentSpeechAccess = AgentSpeechAccess {}
     transcript_access: TranscriptAccess = TranscriptAccess {}
     setup: Setup = Setup {}
     version: str = ""

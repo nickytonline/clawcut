@@ -45,7 +45,7 @@ priv struct Sync {
 
 priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync) needs { std.sys.Fs, std.sys.Random } {
     let dir = rt.session
-    if s.version_rev != s.rev {
+    if s.version.is_empty() || s.version_rev != s.rev {
         let uid = std.Uuid.v4() ?? return
         s.version = uid.text()
         s.version_rev = s.rev
@@ -65,6 +65,7 @@ priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync) needs { std.sys.Fs,
             s.speech = move status
         }
     }
+    if !s.connected { return }
     let status = s.speech.clone()
     put(mut status, "uri", string("clawcut://project/${s.scope}/transcript"))
     let body = status.encode()

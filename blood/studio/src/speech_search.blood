@@ -106,11 +106,16 @@ priv fn locate_speech(index: Speech, input: std.json.Value) -> str {
     "{\"status\":\"matched\",\"frame\":$frame,\"approximate\":${!exact}}"
 }
 
-priv fn speech_query(index: Speech, job: std.json.Value) -> Option<str> needs { std.sys.Fs } {
-    if !index.shared || index.revision.is_empty() || value(job, "revision") != index.revision { return .None }
+priv fn speech_current(index: Speech, revision: str) -> bool needs { std.sys.Fs } {
+    if index.revision.is_empty() || revision != index.revision { return false }
     for src in index.sources {
-        if !src.chunks.is_empty() && recording_stamp(src.path) != src.stamp { return .None }
+        if !src.chunks.is_empty() && recording_stamp(src.path) != src.stamp { return false }
     }
+    true
+}
+
+priv fn speech_query(index: Speech, job: std.json.Value) -> Option<str> needs { std.sys.Fs } {
+    if !index.shared || !speech_current(index, value(job, "revision")) { return .None }
     let input = prop(job, "input")
     if value(job, "op") == "locate" { return .Some(locate_speech(index, input)) }
     read_speech(index, input)

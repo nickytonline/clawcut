@@ -158,6 +158,11 @@ priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, 
     let file = "${b.session}/ask-$id"
     let raw = bounded_file(file, 33554432) ?? ""
     discard(file)
+    if raw.len() <= 4096 && (try std.json.decode<AgentSearch>(raw)) is .Ok(request) {
+        let answer = broker_search(b.speech, studio_home() ?? "", b.root, request)
+        let _ = write("${b.session}/reply-$id", answer)
+        return
+    }
     let catalog = agent_catalog(b.root, studio_home() ?? "")
     let answer = match move resolve_request(raw, catalog, .Broker) {
         .Some(.Reply { raw: reply }) => move reply,

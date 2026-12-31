@@ -271,13 +271,15 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                 button(mut v, s, theme, title, if active { "Check" } else { "" }, .Appearance { theme: theme.clone() },
                     220.0, 32.0, title, if active { SELECTED } else { WHITE }, LINE)
             }
-            suggestion(mut v, s, "Plug", "Transcript access and MCP permissions", .Setup { event: .Permissions })
+            suggestion(mut v, s, "ShieldCheck", "Transcript access", .Setup { event: .Transcripts })
+            suggestion(mut v, s, "Plug", "MCP permissions", .Setup { event: .Permissions })
         }
         .Speech => {
             label(mut v, s, "Status   •   ${value(s.speech, "status")}")
             label(mut v, s, "Sources ready   •   ${prop(s.speech, "ready").as_i64() ?? 0} / ${prop(s.speech, "sources").as_i64() ?? 0}")
             label(mut v, s, if share_speech(s) { "Local MCP clients   •   Allowed" } else { "Local MCP clients   •   Blocked" })
-            suggestion(mut v, s, "Plug", "Transcript access", .Setup { event: .Permissions })
+            suggestion(mut v, s, "ShieldCheck", "Transcript access", .Setup { event: .Transcripts })
+            suggestion(mut v, s, "Plug", "MCP permissions", .Setup { event: .Permissions })
         }
         .History => {
             if s.exports.is_empty() && s.history.is_empty() { label(mut v, s, "No edits yet.", 13.0, 0, DIM) }

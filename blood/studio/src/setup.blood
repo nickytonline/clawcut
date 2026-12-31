@@ -6,6 +6,7 @@ pub enum Access { Review, Session, Always }
 @derive(Copy, Eq)
 pub enum SpeechChoice { Inherit, Allow, Block }
 
+@derive(Copy, Eq)
 pub struct TranscriptAccess {
     device: bool = false
     project: SpeechChoice = .Inherit
@@ -14,13 +15,13 @@ pub struct TranscriptAccess {
 priv fn direct(s: Editor) -> bool { s.connected && s.access != .Review }
 
 priv fn share_speech(s: Editor) -> bool {
-    s.connected && match s.transcript_access.project {
-        .Inherit => s.transcript_access.device, .Allow => true, .Block => false,
-    }
+    s.connected && speech_allowed(s.transcript_access)
 }
 
 @derive(Copy, Eq)
 pub enum Permission {
+    AgentDefault { recipient: Provider, allow: bool }
+    AgentProject { recipient: Provider, choice: SpeechChoice }
     Control { mode: Access }
     DeviceSpeech { allow: bool }
     ProjectSpeech { choice: SpeechChoice }
@@ -33,6 +34,11 @@ priv fn speech_file(home: str, root: str) -> str {
 }
 
 priv fn read_access(mut s: Editor, home: str, root: str, launch_direct: bool) needs { std.sys.Fs } {
+    s.agent_access = AgentSpeechAccess {
+        local: read_agent_rule(home, root, .Ollama),
+        chatgpt: read_agent_rule(home, root, .ChatGPT),
+        copilot: read_agent_rule(home, root, .Copilot),
+    }
     if !s.connected { return }
     let saved = std.sys.Fs.read_text(std.path.join(home, "mcp-access")) ?? ""
     s.access = if saved == "always" { .Always } else if launch_direct { .Session } else { .Review }
@@ -50,6 +56,7 @@ pub enum McpTab { Connect, Tools, Access }
 
 @derive(Copy, Eq)
 pub enum SetupPage {
+    Transcripts
     Global
     Agent { tab: AgentTab }
     Mcp { tab: McpTab, back: Option<AgentTab> }
@@ -88,6 +95,7 @@ pub struct Setup {
 }
 
 pub enum SetupAction {
+    Transcripts
     Global
     ScrubAudio
     Resolution { value: str }
@@ -113,6 +121,7 @@ pub enum SetupAction {
 priv fn open_setup(mut s: Editor, move event: SetupAction) {
     if !(s.popup is .Closed) || s.storage != .Idle { return }
     let page: SetupPage = match event {
+        .Transcripts => .Transcripts,
         .Global => .Global,
         .Agent => .Agent { tab: .Models },
         .Toolbar => .Mcp { tab: if direct(s) { .Access } else { .Connect }, back: .None },
@@ -144,19 +153,26 @@ priv fn close_setup(mut s: Editor) {
 priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
-    if page == .Global {
+    if page == .Transcripts || page == .Global {
+        let requested: Option<Permission> = match event {
+            .Change { change } => .Some(change),
+            .Retry => if s.setup.effect is .SaveFailed { change } { .Some(change) } else { .None },
+            _ => .None,
+        }
+        if requested is .Some(change) {
+            if page == .Transcripts && change is .AgentProject { .. } ||
+                page == .Global && (change is .DeviceSpeech { .. } | .AgentDefault { .. }) {
+                s.setup.effect = .Saving { change }
+            }
+            return
+        }
+        if page == .Transcripts { return }
         if event is .ScrubAudio {
             s.scrub_audio = !s.scrub_audio
             s.scrub_notice = .Hidden
         }
         if event is .Resolution { value } {
             if value == "1080p" || value == "1440p" || value == "4K" { s.resolution = value.clone() }
-        }
-        if event is .Change { change: .DeviceSpeech { allow } } {
-            s.setup.effect = .Saving { change: .DeviceSpeech { allow } }
-        }
-        if event is .Retry && s.setup.effect is .SaveFailed { change: .DeviceSpeech { allow } } {
-            s.setup.effect = .Saving { change: .DeviceSpeech { allow } }
         }
         return
     }
@@ -208,9 +224,11 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
             if move event is .Search { text } { s.setup.query = move text }
         }
         .Access => {
-            if event is .Change { change } { s.setup.effect = .Saving { change } }
-            if event is .Retry {
-                if s.setup.effect is .SaveFailed { change } { s.setup.effect = .Saving { change } }
+            if event is .Change { change } && !(change is .AgentDefault { .. } | .AgentProject { .. }) {
+                s.setup.effect = .Saving { change }
+            }
+            if event is .Retry && s.setup.effect is .SaveFailed { change } {
+                s.setup.effect = .Saving { change }
             }
         }
     }
@@ -221,6 +239,8 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
 priv fn save_access(mut s: Editor, home: str) needs { std.sys.Fs } {
     let .Saving { change } = s.setup.effect else { return }
     let ok = match change {
+        .AgentDefault { recipient, .. } => save_agent_rule(mut s, home, recipient, change),
+        .AgentProject { recipient, .. } => save_agent_rule(mut s, home, recipient, change),
         .Control { mode } => {
             let saved = write(std.path.join(home, "mcp-access"), if mode == .Always { "always" } else { "review" })
             if saved { s.access = mode }

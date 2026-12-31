@@ -50,7 +50,7 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
         return op == "split" || op == "trim" || op == "layout" || op == "fade" || op == "mute" || op == "remove"
     }
     if tool == .Preferences && msg is .ToggleAutosave | .Appearance { .. } { return true }
-    if (tool == .Preferences || tool == .Speech) && msg is .Setup { event: .Permissions } {
+    if (tool == .Preferences || tool == .Speech) && (msg is .Setup { event: .Permissions } | .Setup { event: .Transcripts }) {
         s.popup = .Closed
         return true
     }
@@ -87,7 +87,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     let width = std.num.min(if tool == .Cuts { 744.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
         .Note | .Beat | .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
-        .Preferences => 416.0, .Cuts => 578.0, _ => 472.0,
+        .Preferences => 474.0, .Cuts => 578.0, _ => 472.0,
     }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("tool", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>

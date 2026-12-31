@@ -1,0 +1,58 @@
+namespace studio
+
+pub struct AgentSpeechAccess {
+    local: TranscriptAccess = TranscriptAccess { device: true }
+    chatgpt: TranscriptAccess = TranscriptAccess {}
+    copilot: TranscriptAccess = TranscriptAccess {}
+}
+
+priv fn speech_allowed(rule: TranscriptAccess) -> bool {
+    match rule.project { .Inherit => rule.device, .Allow => true, .Block => false }
+}
+
+priv fn agent_rule(s: Editor, recipient: Provider) -> TranscriptAccess {
+    match recipient { .Ollama => s.agent_access.local, .ChatGPT => s.agent_access.chatgpt, .Copilot => s.agent_access.copilot }
+}
+
+priv fn agent_allowed(s: Editor, recipient: Provider) -> bool { speech_allowed(agent_rule(s, recipient)) }
+
+priv fn agent_speech_file(home: str, recipient: Provider, root: str) -> str {
+    let key = if recipient == .Ollama { "local" } else { subscription_key(recipient) }
+    let suffix = if root.is_empty() { "" } else { "-${std.enc.hex_32(std.crypto.sha256(root))}" }
+    std.path.join(home, "agent-speech-$key$suffix")
+}
+
+priv fn read_agent_rule(home: str, root: str, recipient: Provider) -> TranscriptAccess needs { std.sys.Fs } {
+    if home.is_empty() || root.is_empty() { return TranscriptAccess {} }
+    let device = agent_speech_file(home, recipient, "")
+    let file = agent_speech_file(home, recipient, root)
+    let allow = if std.sys.Fs.exists(device) ?? true { (std.sys.Fs.read_text(device) ?? "") == "allow" }
+        else { recipient == .Ollama }
+    let choice = if std.sys.Fs.exists(file) ?? true { std.sys.Fs.read_text(file) ?? "" } else { "inherit" }
+    TranscriptAccess { device: allow, project: match choice { "inherit" => .Inherit, "allow" => .Allow, _ => .Block } }
+}
+
+priv fn save_agent_rule(mut s: Editor, home: str, recipient: Provider, change: Permission) -> bool needs { std.sys.Fs } {
+    if home.is_empty() || s.setup.root.is_empty() { return false }
+    let rule = agent_rule(s, recipient)
+    let saved = match change {
+        .AgentDefault { allow, .. } => {
+            rule.device = allow
+            write(agent_speech_file(home, recipient, ""), if allow { "allow" } else { "block" })
+        }
+        .AgentProject { choice, .. } => {
+            rule.project = choice
+            let text = match choice { .Allow => "allow", .Block => "block", .Inherit => "inherit" }
+            write(agent_speech_file(home, recipient, s.setup.root), text)
+        }
+        _ => return false,
+    }
+    if saved || !speech_allowed(rule) {
+        match recipient { .Ollama => s.agent_access.local = rule, .ChatGPT => s.agent_access.chatgpt = rule, .Copilot => s.agent_access.copilot = rule }
+        let n = s.dialogue.turns.len()
+        if !speech_allowed(rule) && n > 0 && s.dialogue.turns[n-1].source is .Transcript { recipient: target, .. } && recipient == target {
+            cancel(mut s)
+        }
+    }
+    saved
+}

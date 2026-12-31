@@ -204,10 +204,13 @@ priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
         label(mut v, s, "Transcript access", 15.0, 2)
         label(mut v, s, "Local MCP clients can read speech and timings, including unused takes. A project can override this default.", 13.0, 1, DIM)
         device_speech(mut v, s)
-        if s.setup.effect is .SaveFailed { .. } {
+        if s.setup.effect is .SaveFailed { change: .DeviceSpeech { .. } } {
             label(mut v, s, "Could not save the transcript preference.")
             option_button(mut v, s, "Retry", .Retry)
         }
+        line(mut v, s, "agent-rule")
+        label(mut v, s, "Agent transcript access", 15.0, 2)
+        agent_transcripts(mut v, s, false)
     }
 }
 
@@ -257,7 +260,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 520.0, .Agent { .. } => 330.0, .Global => 524.0, .Mcp { .. } => 580.0 }
+    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 520.0, .Agent { .. } => 330.0, .Transcripts => 428.0, .Global => 620.0, .Mcp { .. } => 580.0 }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
@@ -265,7 +268,8 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
             style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
             v.row("heading", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
-                if page == .Global { label(mut v, s, "Global settings", 18.0, 2) }
+                if page == .Transcripts { label(mut v, s, "Transcript access", 18.0, 2) }
+                else if page == .Global { label(mut v, s, "Global settings", 18.0, 2) }
                 else if page is .Agent { .. } { label(mut v, s, "Agent Settings", 18.0, 2) }
                 else {
                     label(mut v, s, "Local MCP", 18.0, 2)
@@ -276,6 +280,13 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
                     button(mut v, s, "back", "Back to Agent Settings", "", .Setup { event: .Back }, 155.0, 31.0, "Back to Agent Settings", WHITE, LINE)
                 }
                 button(mut v, s, "close", "Close settings", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE)
+            }
+            if page == .Transcripts {
+                v.scroll("transcripts", ui.Box { h: .Fill, gap: 11.0 }) { mut v =>
+                    label(mut v, s, "This project   ·   ${s.project.name}", 15.0, 2)
+                    agent_transcripts(mut v, s, true)
+                }
+                return
             }
             if page == .Global { global_settings(mut v, s, width); return }
             if page is .Agent { tab } { agent_settings(mut v, s, tab); return }
@@ -296,5 +307,30 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
                 .Access => access_page(mut v, s),
             }
         }
+    }
+}
+
+priv fn agent_transcripts(mut v: ui.View<Action>, s: Editor, project: bool) {
+    label(mut v, s, "Type “Transcript: spoken phrase” in Agent to find the first match. Searches run on this device and use the selected provider’s access. No model request.", 13.0, 1, DIM)
+    for recipient in [Provider.Ollama, Provider.ChatGPT, Provider.Copilot] {
+        let rule = agent_rule(s, recipient)
+        let detail = if !project { "Device default" } else if speech_allowed(rule) { "Allowed" } else { "Blocked" }
+        label(mut v, s, "${recipient_name(recipient)}   ·   $detail", 14.0, 2)
+        v.row(provider_name(recipient), ui.Box { gap: 8.0 }) { mut v =>
+            if project {
+                for choice in [SpeechChoice.Inherit, SpeechChoice.Allow, SpeechChoice.Block] {
+                    let text = match choice { .Inherit => "Use device default", .Allow => "Allow", .Block => "Block" }
+                    option_button(mut v, s, text, .Change { change: .AgentProject { recipient, choice } }, choice == rule.project)
+                }
+            } else {
+                for allow in [false, true] {
+                    option_button(mut v, s, if allow { "Allow" } else { "Block" }, .Change { change: .AgentDefault { recipient, allow } }, allow == rule.device)
+                }
+            }
+        }
+    }
+    if s.setup.effect is .SaveFailed { change } && (change is .AgentProject { .. } | .AgentDefault { .. }) {
+        label(mut v, s, "Could not save the transcript preference.")
+        option_button(mut v, s, "Retry", .Retry)
     }
 }

@@ -362,6 +362,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             save_access(mut s, home)
             r.invalidate_all()
         }
+        sync(mut s, rt, mut previous)
         if mcp {
             if s.setup.effect is .Copying { part } {
                 let text = if part == .Config { active_guide(s).snippet } else { TEST_PROMPT }
@@ -374,7 +375,6 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                 let _ = write("$session/watch", s.watch)
                 s.watch = ""
             }
-            sync(mut s, rt, mut previous)
             poll(mut s, mut doc, session)
         } else {
             work_io(mut s, mut doc, session, "")
