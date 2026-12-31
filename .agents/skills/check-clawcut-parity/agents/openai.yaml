@@ -1,4 +1,0 @@
-interface:
-  display_name: "Check Clawcut parity"
-  short_description: "Compare Blood editor behavior with Electron"
-  default_prompt: "Use $check-clawcut-parity to reproduce a Clawcut editor regression and verify the fix against Electron."

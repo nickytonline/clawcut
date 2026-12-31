@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blood UI"
+  short_description: "Build and test native Blood UI in Clawcut"
+  default_prompt: "Use $blood-ui to implement and verify a native Clawcut editor interaction."
