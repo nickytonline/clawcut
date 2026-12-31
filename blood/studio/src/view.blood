@@ -98,6 +98,10 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } {
                 review_keys(mut v, s, key, msg)
             }
+            if msg is .Tool { .. } | .FindPauses {
+                v.on_key(.Enter, ui.Mods {}, msg.clone())
+                v.on_key(.Space, ui.Mods {}, msg.clone())
+            }
             if msg is .Setup { event: .Agent } | .Setup { event: .Models { .. } } | .Prompts { .. } | .Sharing { .. } | .Reference { .. } | .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
                 v.on_key(.Enter, ui.Mods {}, msg.clone())
                 v.on_key(.Space, ui.Mods {}, msg.clone())
@@ -113,16 +117,11 @@ pub fn tool_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyp
     button(mut v, s, key, title, glyph, move msg, 31.0, 31.0, "", TRANSPARENT, TRANSPARENT, 17.0, enabled)
 }
 
-pub fn field(mut v: ui.View<Action>, s: Editor, key: str, placeholder: str, input: str, width: f32, search: bool) {
+priv fn search_field(mut v: ui.View<Action>, s: Editor, placeholder: str, width: f32) {
     let st = v.style(ui.Style { color: ink(s, DIM), bg: color(TRANSPARENT), font: face(13.0, 0) })
     let spec = ui.FieldSpec { w: fixed(width), h: fixed(30.0), font: .Some(face(13.0, 0)), style: st }
-    if search {
-        v.field(key, placeholder, input, spec) { move value => Action.Search { value: move value } }
-        selectable_text(mut v)
-    } else {
-        v.field(key, placeholder, input, spec) { move value => Action.Input { value: move value } }
-        selectable_text(mut v)
-    }
+    v.field("search", placeholder, s.query, spec) { move value => Action.Search { value: move value } }
+    selectable_text(mut v)
 }
 
 pub fn name(p: Project, clip: clawcut.Clip) -> str {
@@ -169,8 +168,8 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
         tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
         divider(mut v, s, "sep2", 21.0)
-        button(mut v, s, "keys", "Keyboard shortcuts", "Keyboard", .Panel { panel: .Shortcuts })
-        button(mut v, s, "history", "Edit history", "History", .Panel { panel: .History })
+        button(mut v, s, "keys", "Keyboard shortcuts", "Keyboard", .Tool { tool: .Shortcuts })
+        button(mut v, s, "history", "Edit history", "History", .Tool { tool: .History })
         gap(mut v, "c", 5.0)
         export_button(mut v, s)
     }

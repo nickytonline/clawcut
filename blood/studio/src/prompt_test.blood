@@ -16,7 +16,8 @@ test "composer sends Review cuts to existing cuts locally without creating a tur
         act(mut s, .Panel { panel: .Chat })
         act(mut s, .Question { text: question.clone() })
         act(mut s, .Ask)
-        assert s.panel == .Cuts && s.question.value.is_empty()
+        assert s.popup is .Tool { tool: .Cuts } && s.panel == .Chat && s.question.value.is_empty()
+        act(mut s, .Dismiss)
         assert s.chat is .Idle && s.dialogue.turns.is_empty() && s.rev == revision
         s.model = "@chatgpt/gpt-5"
     }

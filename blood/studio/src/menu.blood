@@ -16,6 +16,7 @@ pub enum Task { Rename, Delete, Move, Retitle }
 @derive(Copy)
 pub enum Popup {
     Streams { draft: StreamDraft }
+    Tool { tool: EditorTool }
     Prompts
     AssetPicker
     Sharing
@@ -48,7 +49,7 @@ pub fn context_event(target: Target, start: i64, span: i64, move e: ui.InputEven
         if button == .Left {
             if target is .Lane { return .Send(.ClearSelection { frame }) }
             if target is .Clip { index } {
-                if clicks == 2 { return .Send(.Panel { panel: .Clip }) }
+                if clicks == 2 { return .Send(.Tool { tool: .Clip }) }
                 return .Send(.Position { index, frame })
             }
             if clicks == 2 {
@@ -111,8 +112,8 @@ priv fn commands(s: Editor, target: Target) -> Vec<Item> {
         items.push(Item { title: "Open project…", glyph: "FolderOpen", key: "${mod}O", action: .Leave { target: .Open }, enabled: idle })
         items.push(Item { title: "Save", glyph: "Save", key: "${mod}S", action: .Save, enabled: s.storage == .Idle, divider: true })
         items.push(Item { title: "Save a copy", glyph: "Save", action: .SaveCopy, enabled: s.storage == .Idle })
-        items.push(Item { title: "Project settings", glyph: "Settings", action: .Panel { panel: .Preferences }, divider: true })
-        items.push(Item { title: "Project summary", glyph: "ListChecks", action: .Panel { panel: .Summary } })
+        items.push(Item { title: "Project settings", glyph: "Settings", action: .Tool { tool: .Preferences }, divider: true })
+        items.push(Item { title: "Project summary", glyph: "ListChecks", action: .Tool { tool: .Summary } })
         return move items
     }
     if target == .MediaTypes {
@@ -148,8 +149,8 @@ priv fn commands(s: Editor, target: Target) -> Vec<Item> {
         items.push(Item { title: if shared { "Delete global asset…" } else { "Delete asset…" }, glyph: "Trash2", action: .Prompt { task: .Delete, target }, divider: true, enabled: idle })
         return move items
     }
-    items.push(Item { title: "Add note", glyph: "MessageSquarePlus", action: .Describe { title: false }, key: "N" })
-    items.push(Item { title: "Add story beat", glyph: "Flag", action: .Edit { op: "beat" }, key: "M" })
+    items.push(Item { title: "Add note", glyph: "MessageSquarePlus", action: .Tool { tool: .Note }, key: "N" })
+    items.push(Item { title: "Add story beat", glyph: "Flag", action: .Tool { tool: .Beat }, key: "M" })
     if target is .Clip { index } {
         let c = s.project.cut.clips[index]
         let first = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
@@ -169,7 +170,7 @@ priv fn commands(s: Editor, target: Target) -> Vec<Item> {
         if c.card.is_some() {
             items.push(Item { title: "Edit card…", glyph: "Type", action: .Prompt { task: .Retitle, target }, key: "Enter" })
         } else {
-            items.push(Item { title: "Clip settings", glyph: "SlidersHorizontal", action: .Panel { panel: .Clip }, key: "Enter" })
+            items.push(Item { title: "Clip settings", glyph: "SlidersHorizontal", action: .Tool { tool: .Clip }, key: "Enter" })
         }
         items.push(Item { title: if paired { "Delete linked pair" } else { "Delete clip" }, glyph: "Trash2", action: .Edit { op: "remove" }, key: "⌫" })
     }
@@ -210,10 +211,10 @@ pub fn shortcuts(mut v: ui.View<Action>, confirming: bool) {
     v.key(.Home, ui.Mods {}, .Seek { frame: 0 })
     v.key(.Backspace, ui.Mods {}, .Edit { op: "remove" })
     v.key(.Delete, ui.Mods {}, .Edit { op: "remove" })
-    v.key(.Enter, ui.Mods {}, .Panel { panel: .Clip })
+    v.key(.Enter, ui.Mods {}, .Tool { tool: .Clip })
     v.key(.Char { ch: 115 }, ui.Mods {}, .Edit { op: "split" })
-    v.key(.Char { ch: 110 }, ui.Mods {}, .Describe { title: false })
-    v.key(.Char { ch: 109 }, ui.Mods {}, .Edit { op: "beat" })
+    v.key(.Char { ch: 110 }, ui.Mods {}, .Tool { tool: .Note })
+    v.key(.Char { ch: 109 }, ui.Mods {}, .Tool { tool: .Beat })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
     v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Save)
@@ -223,6 +224,7 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
     if s.popup is .Streams { draft } { stream_dialog(mut v, s, draft); return }
     if s.popup is .AssetPicker { reference_dialog(mut v, s); return }
+    if s.popup is .Tool { tool } { tool_dialog(mut v, s, tool); return }
     if s.popup is .Prompts { prompt_dialog(mut v, s); return }
     if s.popup is .Sharing { sharing_dialog(mut v, s); return }
     if s.popup is .Context { context_dialog(mut v, s); return }

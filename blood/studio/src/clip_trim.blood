@@ -119,7 +119,7 @@ priv fn edge_handle(mut v: ui.View<Action>, s: Editor, index: u64, edge: ClipEdg
         hit(mut v, "Trim $key point", .ClipTrim { event: .Cancel })
         v.on_key(.Left, ui.Mods {}, .ClipTrim { event: .Step { index, edge, frames: -1 } })
         v.on_key(.Right, ui.Mods {}, .ClipTrim { event: .Step { index, edge, frames: 1 } })
-        v.on_key(.Enter, ui.Mods {}, .Panel { panel: .Clip })
+        v.on_key(.Enter, ui.Mods {}, .Tool { tool: .Clip })
         v.on_drag { e =>
             .Some(.ClipTrim { event: .Drag { index, edge, kind: e.kind, width, dx: e.dx } })
         }

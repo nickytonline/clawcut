@@ -32,6 +32,8 @@ pub fn decide(mut s: Editor, approve: bool) {
         }
         if accepted.name == "install_preview" { s.watch = "stop" }
         s.review = .Idle
+        // The command may supply a more specific result, such as an edit or error.
+        if accepted.name == "request_action" { s.status = "MCP request approved" }
         let reply = execute(mut s, accepted, audio)
         if reply.error { fail_audio(mut s, audio, reply.text); s.status = reply.text.clone() }
         else if audio.is_none() { s.activity = "Approved   /   ${accepted.name}" }

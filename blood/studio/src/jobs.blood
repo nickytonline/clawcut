@@ -391,6 +391,10 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             else if value(data, "status") == "cancelled" { fail_audio(mut s, source, "Audio extraction cancelled.") }
             if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, client); return }
             if original.name == "export_video" { export_status(mut s, reply) }
+            else if original.name == "review_cuts" && client.is_empty() {
+                s.status = if reply.error { reply.text.clone() } else if s.review is .Idle { "No interior pauses found." }
+                    else { "Review suggested pauses" }
+            }
             else if reply.error { s.status = reply.text.clone() }
             else if original.name != "extract_audio" { s.status = "${original.name}   /   ${value(json(reply.text), "status")}" }
             else if value(data, "status") == "cancelled" { s.status = "Audio extraction cancelled" }
@@ -432,7 +436,8 @@ test "cancel a pause scan from the window and ignore late results across a retry
         assert s.review is .Idle && scanning(s)
         assert write("./done-$retry", r#"{"results":[{"ranges":[]}]}"#)
         work_io(mut s, mut doc, ".", "")
-        assert s.work is .Idle && s.review is .Idle && s.status.contains("no_pauses")
+        assert s.work is .Idle && s.review is .Idle && s.status == "No interior pauses found."
+        assert s.messages.len() == 1 && s.messages[0].contains("cancelled")
     }
     let _ = queue_job(mut s, Call { name: "export_video", arguments: .None })
     act(mut s, .CancelScan)

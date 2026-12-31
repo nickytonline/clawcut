@@ -1,7 +1,7 @@
 namespace studio
 
 priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
-    let compact = width < 780.0
+    let compact = width < 870.0
     let rail: f32 = if compact { 72.0 } else { 107.0 }
     v.row("bar", ui.Box { h: fixed(48.0), gap: if compact { 2.0 } else { 4.0 }, align: .Center,
         pad: ui.Insets.xy(if compact { 6.0 } else { 14.0 }, 0.0) }) { mut v =>
@@ -11,20 +11,32 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         let active = !s.selection.is_empty()
         tool_button(mut v, s, "split", "Split at playhead", "Scissors", .Edit { op: "split" }, active)
         tool_button(mut v, s, "delete", "Remove clip", "Trash2", .Edit { op: "remove" }, active)
-        tool_button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Panel { panel: .Clip }, active)
+        tool_button(mut v, s, "clip", "Clip settings", "SlidersHorizontal", .Tool { tool: .Clip }, active)
         if !compact {
             gap(mut v, "c", 5.0)
             divider(mut v, s, "edge", 21.0)
             gap(mut v, "d", 5.0)
         }
         button(mut v, s, "snap", "Snap to cuts", "Magnet", .Snap, 31.0, 31.0, "", if s.snap { SELECTED } else { WHITE }, OUTLINE)
-        if width > 875.0 {
-            button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE)
-        } else { button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }) }
-        if compact { button(mut v, s, "review", "Review timeline cuts", "ListChecks", .Panel { panel: .Cuts }) }
-        else { button(mut v, s, "review", "Review timeline cuts", "ListChecks", .Panel { panel: .Cuts }, 108.0, 32.0, "Review cuts", TOOLBAR, LINE) }
-        button(mut v, s, "flag", "Add a story beat", "Flag", .Edit { op: "beat" })
-        button(mut v, s, "note", "Add a note", "MessageSquarePlus", .Describe { title: false })
+        let index = selected_index(s)
+        let can_trim = active && index < s.project.cut.clips.len() && s.project.cut.clips[index].frames > 1
+        if width > 950.0 {
+            button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, 106.0, 32.0, "Trim frame", TOOLBAR, LINE, 17.0, can_trim)
+        } else { tool_button(mut v, s, "trim", "Trim one frame", "StepBack", .Edit { op: "trim" }, can_trim) }
+        let count = cut_edges(s, picture_track(s)).len()
+        let review = if count == 0 { "Review cuts" } else { "Review cuts ($count)" }
+        let ready = chat_ready(s)
+        let scan = ready && !scan_plan(s, json("{}")).requests.is_empty()
+        if compact {
+            tool_button(mut v, s, "pauses", "Find pauses", "ScanSearch", .FindPauses, scan)
+            tool_button(mut v, s, "review", review, "ListChecks", .Tool { tool: .Cuts }, ready && count > 0)
+        } else {
+            button(mut v, s, "pauses", "Find pauses", "ScanSearch", .FindPauses, 112.0, 32.0, "Find pauses", TOOLBAR, LINE, 17.0, scan)
+            button(mut v, s, "review", review, "ListChecks", .Tool { tool: .Cuts },
+                if count == 0 { 108.0 } else { 144.0 }, 32.0, review, TOOLBAR, LINE, 17.0, ready && count > 0)
+        }
+        button(mut v, s, "flag", "Add a story beat", "Flag", .Tool { tool: .Beat })
+        button(mut v, s, "note", "Add a note", "MessageSquarePlus", .Tool { tool: .Note })
         v.rect("space", ui.Box { w: .Fill })
         button(mut v, s, "out", "Zoom out", "ZoomOut", .Zoom { delta: -2 })
         v.stack("scale", ui.Box { w: fixed(rail), h: fixed(31.0) }) { mut v =>
