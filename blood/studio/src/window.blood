@@ -577,6 +577,7 @@ pub fn application(development: bool = false) -> u8 needs { std.sys.Fs, std.sys.
         return play_scrub(args[1], std.num.parse_u64(args[2]) ?? return 2, std.num.parse_i64(args[3]) ?? return 2)
     }
     if args.len() == 2 && args[0] == "--play-audio" { return play_audio(args[1]) }
+    if args.len() == 2 && args[0] == "--inspection-task" { return inspection_task(args[1]) }
     if args.len() == 2 && args[0] == "--speech-task" { return speech_task(args[1]) }
     if args.len() == 1 && args[0] == "--web-document" { return web_document() }
     if args.len() == 2 && args[0] == "--web-task" { return web_task(args[1]) }

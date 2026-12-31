@@ -151,7 +151,8 @@ test "composer Prompts keyboard skips disabled rows and wraps to the last entry"
     assert scene.focused() == prompt_list_id().child("choice-1").child("hit")
     scene.input_with(mut s, .Key { key: .Up }, screen, handle)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    assert scene.focused() == prompt_list_id().child("choice-9").child("hit")
+    let last = prompt_rows(s).len()-1
+    assert scene.focused() == prompt_list_id().child("choice-$last").child("hit")
     scene.input_with(mut s, .Key { key: .Down }, screen, handle)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Key { key: .Enter }, screen, handle)

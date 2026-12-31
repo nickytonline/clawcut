@@ -1,0 +1,205 @@
+namespace studio
+
+// Inspection is a local operation. It never accepts edits or conversation
+// context, even when a model is configured and ready to receive questions.
+priv fn inspect_intent(question: str) -> bool {
+    let text = command_text(question)
+    if !text.starts_with("inspect ") && !text.starts_with("scan ") &&
+        !text.starts_with("analy") && !text.starts_with("where ") { return false }
+    intent(text, r#"^(?:(?:inspect|analy[sz]e|scan) (?:the |this |my |that |selected |first )*(?:clip|(?:first|selected) video|picture|image|frame)(?: for text)?|where (?:is|does) .{1,80} (?:appear |show up )?(?:in|on) (?:this |the |my |that |first |selected )*(?:clip|image|(?:first|selected) video|picture))[?.!]*$"#)
+}
+
+priv fn inspection_index(p: Project, question: str, selected: Option<str>, frame: i64, reference: Option<str>) -> Option<u64> {
+    let text = std.text.lower(question)
+    let names = named_clips(p, question)
+    let sources = clawcut.source_index(p.assets)
+    let candidates = Vec.new<u64>()
+    let explicit = reference.is_none() && intent(text, r#"\b(?:this (?:video )?clip|selected)\b"#)
+    for i in 0..p.cut.clips.len() {
+        let c = p.cut.clips[i]
+        let a = sources.get(c.asset ?? "") ?? continue
+        if c.track != "video" || !(p.assets[a].kind is "video" | "image") { continue }
+        if explicit {
+            if selected is .Some(key) && c.id == key { return .Some(i) }
+            continue
+        }
+        if reference.is_some() {
+            if c.asset != reference { continue }
+        } else if !names.is_empty() {
+            if !names.contains(c.id) { continue }
+        } else if text.contains("first video") {
+            if p.assets[a].kind == "video" { return .Some(i) }
+            continue
+        } else if text.contains("first clip") { return .Some(i) }
+        if selected is .Some(key) && c.id == key { return .Some(i) }
+        candidates.push(i)
+    }
+    if reference.is_none() && names.is_empty() {
+        if selected.is_some() { return .None }
+        if intent(text, r#"\bframe\b"#) { return trim_target(p, "clip at the playhead", frame, .None) }
+    }
+    if candidates.len() == 1 { .Some(candidates[0]) } else { .None }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Inspection {
+    id: u64
+    cut: clawcut.Cut
+    sources: Vec<clawcut.Source>
+    selected: Option<str> = .None
+    reference: Option<str> = .None
+    frame: i64
+    question: str
+}
+
+priv fn inspection_request(s: Editor) -> Option<Inspection> {
+    let .Queued { id, revision, frame, selected, reference, .. } = s.chat else { return .None }
+    let n = s.dialogue.turns.len()
+    if s.rev != revision || n == 0 || id != s.dialogue.turns[n-1].id { return .None }
+    let question = s.dialogue.turns[n-1].question
+    if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
+    let i = inspection_index(s.project, question, selected, frame, reference) ?? return .None
+    let c = s.project.cut.clips[i]
+    if c.frames < 1 || c.frames > 300 || c.asset.is_none() { return .None }
+    // The broker re-resolves the frozen selection on the unsaved cut.
+    // Source metadata contains neither filesystem paths nor media bytes.
+    .Some(Inspection { id, cut: s.project.cut.clone(), sources: s.project.assets.clone(),
+        selected: selected.clone(), reference: reference.clone(), frame, question: question.clone() })
+}
+
+// Raw recognized strings and frame data never cross the worker boundary.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TextBox {
+    left: u64, top: u64, right: u64, bottom: u64
+    request: bool, filename: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct InspectionReport {
+    count: u64
+    motion: Vec<u64>
+    ocr: bool
+    boxes: Vec<TextBox>
+}
+
+priv fn inspection_summary(report: InspectionReport, portrait: bool) -> Option<str> {
+    if report.count == 0 || report.count > 6 || report.motion.len() != 6 || report.boxes.len() > 5 ||
+        !report.ocr && !report.boxes.is_empty() { return .None }
+    let w = if portrait { 720u64 } else { 1280u64 }
+    let h = if portrait { 1280u64 } else { 720u64 }
+    let unit = if report.count == 1 { "frame" } else { "frames" }
+    let result = "Checked ${report.count} $unit locally at $w × $h."
+    let peak = 0u64
+    for i in 0..6 {
+        if report.motion[i] > 255 { return .None }
+        if report.motion[i] > report.motion[peak] { peak = i }
+    }
+    if report.count > 1 {
+        let position = ["upper left", "upper middle", "upper right", "lower left", "lower middle", "lower right"]
+        result.push(if report.motion[peak] < 4 { "\nLittle change between samples." }
+            else { "\nLargest brightness change in the ${position[peak]}." })
+    }
+    if !report.ocr { result.push("\nText detection unavailable. Check Tesseract and its English language data.") }
+    else if report.boxes.is_empty() { result.push("\nNo clear text detected in these samples.") }
+    else { result.push("\nText areas in pixels from the top left") }
+    for b in report.boxes {
+        if b.left >= b.right || b.top >= b.bottom || b.right > w || b.bottom > h { return .None }
+        let x = (b.left+b.right)*3/(w*2)
+        let y = (b.top+b.bottom)*3/(h*2)
+        let row = ["Upper", "Middle", "Lower"]
+        let col = ["left", "center", "right"]
+        result.push("\n• ${row[y]} ${col[x]} · (${b.left}, ${b.top}) to (${b.right}, ${b.bottom})")
+        if b.request { result.push(" · matches request") }
+        else if b.filename { result.push(" · matches filename") }
+    }
+    .Some(move result)
+}
+
+priv fn finish_inspection(mut s: Editor, raw: str) {
+    if raw.len() <= 4096 && move (try std.json.decode<InspectionReport>(raw)) is .Ok(report) {
+        if move inspection_summary(report, s.project.cut.portrait) is .Some(text) {
+            if s.question.value.trim() == s.dialogue.turns[s.dialogue.turns.len()-1].question { s.question.set("") }
+            s.status = "Inspected clip locally"
+            finish_turn(mut s, .Answer { text: move text, kind: .Operation })
+            return
+        }
+    }
+    failed_turn(mut s, "Could not inspect the picture. Choose an available image or video clip up to ten seconds.")
+}
+
+// Idle accepts one job from the editor's private channel. A running task
+// owns its process group until it finishes, loses its request or times out.
+// The broker still services playback and scrubbing during FFmpeg and OCR.
+priv enum Inspector {
+    Idle
+    Running { id: u64, since: u64, child: std.sys.IoChild }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct InspectionTask {
+    root: str
+    asset: std.json.Value
+    stamp: str
+    clip: clawcut.Clip
+    portrait: bool
+    question: str
+}
+
+priv fn start_inspection(b: Broker, id: u64, temp: str) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process } {
+    let raw = bounded_file("${b.session}/inspect-$id", 33554432) ?? return .None
+    let q = std.json.decode<Inspection>(raw) ?? return .None
+    if q.id != id || !inspect_intent(q.question) || q.question.len() > 2000 { return .None }
+    if q.sources.len() > 500 || q.cut.clips.len() > 500 || !clawcut.validate(q.cut, q.sources).is_empty() { return .None }
+    let p = Project { name: "", cut: q.cut.clone(), assets: q.sources.clone(), defaults: .Null }
+    let index = inspection_index(p, q.question, q.selected, q.frame, q.reference) ?? return .None
+    let c = p.cut.clips[index]
+    let key = c.asset ?? return .None
+    let a = clawcut.source_index(p.assets).get(key) ?? return .None
+    for item in b.doc.assets {
+        if value(item, "id") != key { continue }
+        let path = media_path(b.root, item) ?? return .None
+        if value(item, "kind") != p.assets[a].kind || c.frames < 1 || c.frames > 300 { return .None }
+        let asset = json("{}")
+        for field in ["id", "kind", "path"] { put(mut asset, field, prop(item, field)) }
+        put(mut asset, "name", string(p.assets[a].name ?? ""))
+        let task = InspectionTask { root: b.root.clone(), asset: move asset, stamp: recording_stamp(path),
+            clip: c.clone(), portrait: p.cut.portrait, question: q.question.clone() }
+        if task.stamp.is_empty() || !private_dir(temp) || !write("$temp/task", std.json.encode(task)) { return .None }
+        let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
+        add_args(mut cmd, ["--inspection-task", temp.clone()])
+        return .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+            own_group: true, reset_sigpipe: true }) ?? return .None)
+    }
+    .None
+}
+
+priv fn monitor_inspection(b: Broker, move state: Inspector) -> Inspector needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let temp = "${b.session}/inspection-task"
+    if move state is .Running { id, since, child } {
+        let pending = "${b.session}/inspect-$id"
+        let cancelled = !regular(pending)
+        let expired = std.sys.Clock.now()-since >= 30_000_000_000
+        let exit = child.try_wait() ?? .Some(.Unknown)
+        if !cancelled && !expired && exit.is_none() { return .Running { id, since, child: move child } }
+        child.abort()
+        if !cancelled {
+            let answer = if !expired && exit is .Some(.Code { code: 0 }) { bounded_file("$temp/result", 4096) ?? "{}" } else { "{}" }
+            let _ = write("${b.session}/reply-$id", answer)
+        }
+        discard(pending)
+        cleanup_tree(temp)
+    }
+    let id = std.num.parse_u64(take("${b.session}/inspection") ?? return .Idle) ?? return .Idle
+    if !regular("${b.session}/inspect-$id") { return .Idle }
+    if move start_inspection(b, id, temp) is .Some(child) {
+        return .Running { id, since: std.sys.Clock.now(), child: move child }
+    }
+    discard("${b.session}/inspect-$id")
+    cleanup_tree(temp)
+    let _ = write("${b.session}/reply-$id", "{}")
+    .Idle
+}

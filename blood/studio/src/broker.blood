@@ -423,6 +423,7 @@ priv fn media_worker() -> u8
     let monitor = Listening.Idle
     let scheduler = Scheduler.Resting
     let sandbox = SandboxProcess.Idle
+    let inspector = Inspector.Idle
     let preview: Option<std.sys.IoChild> = .None
     while owner_alive() {
         monitor = monitor_audio(b, move monitor)
@@ -433,6 +434,7 @@ priv fn media_worker() -> u8
             let result = pick_device_folder(mut b, kind, !req.open.library.is_empty()) ?? "failed"
             if !write("$dir/device-folder-result", result) { break }
         }
+        inspector = monitor_inspection(b, move inspector)
         sandbox = broker_jobs(mut b, move sandbox)
         decoder = decode_frames(b, move decoder, mut cache, mut bank)
         let busy = monitor is .Playing { .. } || decoder is .Running { .. }
@@ -452,6 +454,7 @@ priv fn media_worker() -> u8
     }
     if move scheduler is .Running { child, .. } { child.abort() }
     if move preview is .Some(child) { child.abort() }
+    if move inspector is .Running { child, .. } { child.abort(); cleanup_tree("$dir/inspection-task") }
     if move sandbox is .Running { child, .. } { stop_sandbox(move child) }
     0
 }

@@ -627,6 +627,87 @@ async function settingsBroker(t, timeout = 15000, source, media = false) {
   return { run, project, home, session };
 }
 
+test("local clip inspection samples the edited range without leaking text or touching the project", async (t) => {
+  const source = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood picture ")));
+  t.after(() => fs.rm(source, { recursive: true, force: true }));
+  await fs.mkdir(path.join(source, "media"));
+  const asset = {
+    id: "source",
+    name: "Private title",
+    path: "media/source.mov",
+    kind: "video",
+    frames: 30,
+    audio: false,
+  };
+  const clip = { id: "shot", asset: asset.id, offset: 15, frames: 15, fade: false };
+  const doc = JSON.stringify({
+    version: 1,
+    name: "Trial",
+    assets: [asset],
+    clips: [clip],
+    portrait: false,
+    notes: [],
+    markers: [],
+  });
+  await fs.writeFile(path.join(source, "project.json"), doc);
+  const make = spawnSync(
+    app ? path.join(app, "Contents/Resources/bin/ffmpeg") : "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=black:s=320x180:r=30:d=1",
+      "-vf",
+      "drawbox=x=220:y=100:w=100:h=80:color=white:t=fill:enable='gte(n,22)'",
+      "-c:v",
+      "mpeg4",
+      path.join(source, asset.path),
+    ],
+    { timeout: 10000 },
+  );
+  assert.equal(make.status, 0, make.error?.message ?? make.stderr.toString());
+  const { project, session } = await settingsBroker(t, 30000, { project: source }, true);
+  async function inspect(id, target, question = "Inspect this clip.") {
+    const request = {
+      id,
+      question,
+      frame: 0,
+      selected: clip.id,
+      sources: [
+        { id: asset.id, name: asset.name, kind: asset.kind, frames: asset.frames, audio: false },
+      ],
+      cut: { clips: [target], portrait: false, notes: [], markers: [] },
+    };
+    await fs.writeFile(path.join(session, "inspect-" + id), JSON.stringify(request));
+    await fs.writeFile(path.join(session, "new"), String(id));
+    await fs.rename(path.join(session, "new"), path.join(session, "inspection"));
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const reply = await fs.readFile(path.join(session, "reply-" + id), "utf8").catch((e) => {
+        if (e.code !== "ENOENT") throw e;
+      });
+      if (reply) return JSON.parse(reply);
+      await delay(20);
+    }
+    assert.fail("Missing local inspection reply");
+  }
+  const result = await inspect(1, clip);
+  assert.deepEqual(Object.keys(result).sort(), ["boxes", "count", "motion", "ocr"]);
+  assert.equal(result.count, 6);
+  assert.ok(result.motion[5] > 100);
+  assert.ok(result.motion.slice(0, 5).every((n) => n < 4));
+  assert.deepEqual(result.boxes, []);
+  assert.deepEqual(
+    await inspect(2, { ...clip, offset: 0 }, "Scan this clip for text.").then((r) => r.motion),
+    [0, 0, 0, 0, 0, 0],
+  );
+  assert.deepEqual(await inspect(3, { ...clip, asset: "other" }), {});
+  assert.deepEqual(await inspect(4, { ...clip, frames: 301 }), {});
+  assert.equal(await fs.readFile(path.join(project, "project.json"), "utf8"), doc);
+});
+
 test("stopping an active encode cleans the stage before acknowledgement and permits retry", async (t) => {
   const { project, session, run } = await settingsBroker(t, 30000, undefined, true);
   const exports = path.join(project, "exports");

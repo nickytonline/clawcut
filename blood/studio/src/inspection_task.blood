@@ -1,0 +1,211 @@
+namespace studio
+
+priv fn inspection_samples(n: i64, still: bool) -> Vec<i64> {
+    if n < 1 || n > 300 { return [] }
+    if still { return [0] }
+    let points = Vec.new<i64>()
+    for i in [0i64, std.num.min(8i64,n-1), n/4, n/2, 3*n/4, n-1] {
+        if !points.contains(i) { points.push(i) }
+    }
+    points.sort_by_key { i => i }
+    move points
+}
+
+// Use the export filter, including source offset, layout, holds and fades.
+// Only sampled luminance frames enter this process. Nothing goes to disk.
+priv fn sample_pictures(c: clawcut.Clip, path: str, size: Canvas, points: Vec<i64>) -> Option<Vec<u8>>
+    needs { std.sys.Fs, std.sys.Process } {
+    let cmd = ffmpeg()
+    cmd.timeout_ns = 25_000_000_000
+    let reader = reader_for(path) ?? return .None
+    safe_input(mut cmd, reader, CONTAINERS)
+    let seek = if reader.is_empty() { seek_seconds(path, c.offset) } else { 0 }
+    if !reader.is_empty() { add_args(mut cmd, ["-loop", "1", "-framerate", "30"]) }
+    if seek > 0 { add_args(mut cmd, ["-noaccurate_seek", "-ss", "$seek"]) }
+    let filter = picture_filter(c, size, seek)
+    filter.push(",select=")
+    for i in 0..points.len() {
+        if i > 0 { filter.push("+") }
+        filter.push("eq(n\\,${points[i]})")
+    }
+    add_args(mut cmd, ["-i", path.clone(), "-map", "0:V:0", "-filter_threads", "1", "-vf", filter,
+        "-fps_mode", "passthrough", "-frames:v", "${points.len()}", "-pix_fmt", "gray", "-threads:v", "1", "-f", "rawvideo", "pipe:1"])
+    let expected = points.len()*(size.w*size.h).to_u64()
+    let data = capture_bytes(cmd, expected+1) ?? return .None
+    if data.len() != expected { return .None }
+    .Some(move data)
+}
+
+// Downsample to 96 × 64, then retain the largest average difference per
+// 32 × 32 region across consecutive samples, in reading order.
+priv fn update_motion(pixels: [u8], w: u64, h: u64, mut previous: Vec<u64>, mut motion: Vec<u64>) {
+    let delta = [0u64,0,0,0,0,0]
+    let first = previous.is_empty()
+    for y in 0..64 {
+        let top = (y*h+32)/64
+        let bottom = ((y+1)*h+32)/64
+        for x in 0..96 {
+            let left = (x*w+48)/96
+            let right = ((x+1)*w+48)/96
+            let sum = 0u64
+            for row in top..bottom {
+                for col in left..right { sum += pixels[row*w+col].to_u64() }
+            }
+            let count = (right-left)*(bottom-top)
+            let gray = (sum+count/2)/count
+            let i = y*96+x
+            if first { previous.push(gray); continue }
+            let last = previous[i]
+            delta[y/32*3+x/32] += if last > gray { last-gray } else { gray-last }
+            previous[i] = gray
+        }
+    }
+    for i in 0..6 { motion[i] = std.num.max(motion[i], (delta[i]+512)/1024) }
+}
+
+priv fn text_detector(root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let name = std.sys.which("tesseract", .BinaryOnly) ?? return .None
+    let path = std.sys.Fs.resolve(name) ?? return .None
+    if !outside_project(root, path) { return .None }
+    .Some(move path)
+}
+
+// Threshold and invert dark backgrounds. Pipe a grayscale PGM frame to the
+// local executable. Never pass it the project path, filename or question.
+priv fn recognize_picture(exe: str, pixels: [u8], w: u64, h: u64) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    let sum = 0u64
+    for pixel in pixels { sum += pixel.to_u64() }
+    let dark = sum < 128*pixels.len()
+    let frame = Vec.new<u8>()
+    for p in pixels { frame.push(if (p < 128) == dark { 255u8 } else { 0u8 }) }
+    let cmd = std.sys.command(exe)
+    add_args(mut cmd, ["stdin", "stdout", "-l", "eng", "--psm", "11", "tsv"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None
+    defer child.abort()
+    child.write_all(std.bytes.of_str("P5\n$w $h\n255\n")) catch { std.sys.IoError { .. } => return .None }
+    child.write_all(frame.view_of()) catch { std.sys.IoError { .. } => return .None }
+    child.close_stdin()
+    let data = std.bytes.Bytes.new()
+    let timer = std.time.Timer.start()
+    while data.len() <= 262144 && timer.elapsed_ms() < 4000 {
+        let n = child.read_stdout_within(mut data, 100_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; return .None }
+        }
+        if n == 0 {
+            if !((child.wait_within(500_000_000) ?? return .None) is .Some(.Code { code: 0 })) { return .None }
+            return .Some(data.into_str() ?? return .None)
+        }
+    }
+    .None
+}
+
+priv struct Detection { word: str, bounds: TextBox, last: u64, seen: u64 = 1 }
+
+priv fn visual_terms(input: str) -> Vec<str> {
+    let words = Vec.new<str>()
+    let token = ""
+    for c in std.text.lower("$input ").chars() {
+        if std.text.is_alphanumeric(c) { std.text.push_char(mut token, c) }
+        else {
+            if std.text.char_count(token) >= 2 { words.push(move token) }
+            token = ""
+        }
+    }
+    move words
+}
+
+priv fn detect_boxes(mut items: Vec<Detection>, raw: str, w: u64, h: u64, n: u64, question: Vec<str>, filename: Vec<str>) {
+    let common = " the and with from this that my name in to on at of me for is clip frame video image remove hide mask text please "
+    for line in raw.lines() {
+        let a = line.split("\t")
+        if a.len() != 12 || a[0] != "5" { continue }
+        let confidence = std.num.parse_f64(a[10]) ?? continue
+        if !confidence.is_finite() || confidence < 50.0 || confidence > 100.0 { continue }
+        let x = std.num.parse_u64(a[6]) ?? continue
+        let y = std.num.parse_u64(a[7]) ?? continue
+        let width = std.num.parse_u64(a[8]) ?? continue
+        let height = std.num.parse_u64(a[9]) ?? continue
+        if x >= w || y >= h || height < 10 || width == 0 || width > w-x || height > h-y { continue }
+        let words = visual_terms(a[11])
+        if words.len() != 1 { continue }
+        let word = words[0]
+        let matched = false
+        for item in mut items {
+            if item.word != word || item.last == n { continue }
+            let b = item.bounds
+            if std.num.max(x,b.left)-std.num.min(x,b.left) > w*6/100 ||
+                std.num.max(y,b.top)-std.num.min(y,b.top) > h*12/100 { continue }
+            item.last = n
+            item.seen += 1
+            item.bounds.left = std.num.min(x,item.bounds.left)
+            item.bounds.top = std.num.min(y,item.bounds.top)
+            item.bounds.right = std.num.max(x+width,item.bounds.right)
+            item.bounds.bottom = std.num.max(y+height,item.bounds.bottom)
+            matched = true
+            break
+        }
+        if matched || items.len() >= 512 { continue }
+        let specific = !common.contains(" $word ")
+        items.push(Detection { word: word.clone(), last: n, bounds: TextBox { left: x, top: y, right: x+width, bottom: y+height,
+            request: specific && question.contains(word), filename: specific && filename.contains(word) } })
+    }
+}
+
+priv fn inspection_boxes(mut items: Vec<Detection>, count: u64, w: u64, h: u64) -> Vec<TextBox> {
+    items.sort_by_key { item =>
+        let b = item.bounds
+        let priority = (if b.request { 0u64 } else { 2u64 })+(if b.filename { 0u64 } else { 1u64 })
+        priority*10000+(1280-(b.bottom-b.top))*7+6-item.seen
+    }
+    let boxes = Vec.new<TextBox>()
+    for item in items {
+        let b = item.bounds.clone()
+        if !b.request && !b.filename && count > 1 && item.seen < 2 { continue }
+        let margin = std.num.clamp((b.bottom-b.top+12)/25,1u64,5u64)
+        b.left -= std.num.min(b.left,margin)
+        b.top -= std.num.min(b.top,margin)
+        b.right = std.num.min(w,b.right+margin)
+        b.bottom = std.num.min(h,b.bottom+margin)
+        boxes.push(move b)
+        if boxes.len() == 5 { break }
+    }
+    move boxes
+}
+
+priv fn inspection_task(dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let task = std.json.decode<InspectionTask>(bounded_file("$dir/task", 1048576) ?? return 2) ?? return 2
+    let c = task.clip
+    let kind = value(task.asset, "kind")
+    if !(kind is "image" | "video") || c.asset != .Some(value(task.asset, "id")) || c.card.is_some() ||
+        c.track != "video" || c.offset < 0 || c.offset > 648000 || c.frames < 1 || c.frames > 300 ||
+        (c.openingHold ?? 0) < 0 || (c.openingHold ?? 0) > 30 || (c.openingHold ?? 0) >= c.frames ||
+        c.cardTiming.is_some() || task.question.len() > 2000 { return 2 }
+    let path = media_path(task.root, task.asset) ?? return 2
+    if task.stamp.is_empty() || recording_stamp(path) != task.stamp { return 2 }
+    let points = inspection_samples(c.frames, kind == "image" && !(c.fade.as_bool() ?? c.fade.is_str()))
+    let w = if task.portrait { 720u64 } else { 1280u64 }
+    let h = if task.portrait { 1280u64 } else { 720u64 }
+    let size = Canvas { w: w.to_i64(), h: h.to_i64(), frames: c.frames, fps: 30 }
+    let data = sample_pictures(c, path, size, points) ?? return 1
+    let detector = text_detector(task.root)
+    let previous = Vec.new<u64>()
+    let motion: Vec<u64> = [0u64,0,0,0,0,0]
+    let items = Vec.new<Detection>()
+    let question = visual_terms(task.question)
+    let name = value(task.asset, "name")
+    let filename = visual_terms(name[0..(name.rfind(".") ?? name.len())].clone())
+    for n in 0..points.len() {
+        let pixels = data.view_of()[n*w*h..(n+1)*w*h]
+        update_motion(pixels, w, h, mut previous, mut motion)
+        if detector is .Some(exe) {
+            if recognize_picture(exe, pixels, w, h) is .Some(raw) {
+                detect_boxes(mut items, raw, w, h, n, question, filename)
+            } else { detector = .None }
+        }
+    }
+    let report = InspectionReport { count: points.len(), motion: move motion, ocr: detector.is_some(),
+        boxes: if detector.is_some() { inspection_boxes(mut items, points.len(), w, h) } else { [] } }
+    if recording_stamp(path) != task.stamp || !write("$dir/result", std.json.encode(report)) { return 1 }
+    0
+}

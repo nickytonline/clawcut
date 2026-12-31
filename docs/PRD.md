@@ -178,7 +178,7 @@ Clawcut targets Windows, Linux and macOS. Require native builds, full editor and
 #### Local visual inspection
 
 - Support a read-only **Inspect clip** prompt without a model and inspect the current target automatically before internal custom edits. Resolve the target in the broker using the live timeline. Sample up to six rendered frames from a single image or video clip up to 300 frames, including its in-point, layout, opening hold and fade.
-- Use local FFmpeg and Pillow for color and brightness changes. Use optional local Tesseract with English data for approximate text regions. Match words against the request and asset name locally. Distinguish prominent titles from incidental lettering. Report limitations when OCR is absent or inconclusive.
+- Use local FFmpeg with Blood in the native editor and Pillow in Electron to measure changes in the picture. Use optional local Tesseract with English data for approximate text regions. Match words against the request and asset name locally. Distinguish prominent titles from incidental lettering. Report limitations when OCR is absent or inconclusive.
 - Only pass validated numeric bounds, frame indices, estimated colors, changes in brightness and match indicators to the model. Never forward recognized strings, raw pixels or media paths as inspection context. Display the disclosure in the Agent composer. Read-only inspection must never call a provider, modify media or change the cut. Keep custom edits reviewable and undoable.
 
 #### One-off edits to existing clips
