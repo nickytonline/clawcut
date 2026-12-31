@@ -52,6 +52,14 @@ if (args[0] === "models") {
     audio: false,
     clipIds: ["referral"],
   });
+  assert.deepEqual(context.previousActions, [
+    { turn: 1, outcome: "undone", changes: [{ description: "Switch to portrait" }] },
+  ]);
+  assert.deepEqual(context.conversation, [
+    { turn: 2, user: "Which layout?", assistant: "Landscape." },
+  ]);
+  assert.equal(context.memory, undefined);
+  assert.equal(context.priorTrim, undefined);
   fs.appendFileSync("requests", provider + "\n");
   const text = JSON.stringify({
     answer: "Review portrait",

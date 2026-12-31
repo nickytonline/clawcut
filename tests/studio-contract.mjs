@@ -214,6 +214,13 @@ test(
               },
               referenceId: "traffic",
               question: "Switch this cut to portrait",
+              memory: {
+                previousActions: [
+                  { turn: 1, outcome: "undone", changes: [{ description: "Switch to portrait" }] },
+                ],
+                conversation: [{ turn: 2, user: "Which layout?", assistant: "Landscape." }],
+                earlierOutcomes: [],
+              },
               skillStamp,
               revision: 1,
               frame: 0,

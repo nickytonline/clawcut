@@ -346,7 +346,7 @@ priv fn description(e: clawcut.Edit) -> str {
     }
 }
 
-priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>, prior: Option<TrimMemory>, insertion: bool = false) -> str {
+priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>, mut summary: Vec<ChangeSummary>, prior: Option<TrimMemory>, insertion: bool = false) -> str {
     if items.is_empty() || items.len() > 10 { return "Provide 1 to 10 edits." }
     for item in items {
         let e = std.json.decode<clawcut.Edit>(std.json.encode(item)) ?? return "Invalid edit."
@@ -356,6 +356,7 @@ priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>
         // Resolve only against media still present in this revision.
         if e.text is .Some(text) { e.text = .Some(text.trim().clone()) }
         steps.push(description(e))
+        summary.push(summarize_edit(draft.project.cut, e))
         let bounds: Option<clawcut.Revision> = .None
         if prior is .Some(t) {
             if items.len() != 1 || e.op != "trim" || (e.id ?? "") != t.id ||
@@ -430,6 +431,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
         assets: visible_assets(s), cut: s.project.cut.clone() }
     let draft = Editor { project: move project, rev: s.rev }
     let steps = Vec.new<str>()
+    let summary = Vec.new<ChangeSummary>()
     if name == "clear_annotations" {
         if !shape(raw, ["revision"], []) { return "Unexpected arguments." }
         steps.push("Remove all ${draft.project.cut.notes.len()} notes and ${draft.project.cut.markers.len()} markers, including transcript markers.")
@@ -453,7 +455,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
             }
             insertion = true
         }
-        let error = batch(mut draft, args.edits ?? [], mut steps, previous, insertion)
+        let error = batch(mut draft, args.edits ?? [], mut steps, mut summary, previous, insertion)
         if !error.is_empty() { return error }
     }
     let cut = draft.project.cut
@@ -465,7 +467,7 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
     if turn is .Some(id) {
         let n = s.dialogue.turns.len()
         if n == 0 || s.dialogue.turns[n-1].id != id || s.dialogue.turns[n-1].record.is_some() { return "Request changed." }
-        let record = proposed_record(s.project, cut, preview, steps, previous)
+        let record = proposed_record(s.project, cut, preview, steps, move summary, previous)
         s.dialogue.turns[n-1].record = .Some(move record)
     }
     s.review = .Pending { origin: origin.clone(), turn, revision: s.rev, cut: cut.clone(), steps: move steps, command: .None, preview, batch: .None }

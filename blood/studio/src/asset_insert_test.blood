@@ -78,6 +78,9 @@ test "asset placement reviews insertion before applying, keeps independent track
     assert s.rev == 2 && s.past.len() == 1 && s.project.cut.clips.len() == 5
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
     assert plan.starts == [0,60,60,0,0]
+    let .Some(memory) = chat_context(s, .Plain) else { assert false; return }
+    assert valid_chat_context(memory) && memory.previousActions[0].changes[0].description == "Insert a 60-frame asset at the start"
+    assert !std.json.encode(memory).contains("Head-shot.jpg") && memory.conversation.is_empty()
     for i in 0..4 { assert std.json.encode(s.project.cut.clips[i+1]) == std.json.encode(doc.cut.clips[i]) }
     assert s.dialogue.turns[0].record is .Some(r) && r.trim.is_none() && r.outcome == .Applied && r.changes[0].contains("Head-shot.jpg")
     act(mut s, .Undo)
@@ -91,7 +94,7 @@ test "asset placement reviews insertion before applying, keeps independent track
     act(mut s, .Decide { approve: true })
     assert s.project.cut.clips[4].asset is .Some("source")
     assert !pending_insertion(mut s, doc, "source", "Please append this at the end")
-    assert s.dialogue.turns[3].result is .Some(.Answer { text }) && text.contains("already at the end")
+    assert s.dialogue.turns[3].result is .Some(.Answer { text, kind: .Operation }) && text.contains("already at the end")
 }
 
 test "asset placement respects active skills and rejects altered replies and external insert commands" {

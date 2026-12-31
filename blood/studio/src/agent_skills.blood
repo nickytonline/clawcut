@@ -92,9 +92,10 @@ priv enum ResolvedRequest {
 
 priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = false) -> Option<ResolvedRequest> {
     let input = json(raw)
-    let optional: Vec<str> = if local { ["selected", "priorTrim", "referenceId"] } else { ["selected", "referenceId"] }
+    let optional: Vec<str> = if local { ["selected", "priorTrim", "referenceId"] } else { ["selected", "referenceId", "memory"] }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
+    if q.memory is .Some(m) && !valid_chat_context(m) { return .None }
     if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
     // Bind even a plain request. A newly enabled match must never add
     // instructions the person didn't see, or turn a question into a replay.
@@ -112,7 +113,7 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
     if guidance.is_none() && q.question.starts_with("/") {
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
-    let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance, q.referenceId) ?? return .None
+    let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance, q.referenceId, q.memory) ?? return .None
     if q.priorTrim is .Some(prior) {
         if !local || guidance.is_some() || q.referenceId.is_some() { return .None }
         let reply = corrected_answer(p, q.question, prior) ?? return .None

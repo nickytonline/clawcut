@@ -73,15 +73,15 @@ priv fn received_audio(mut s: Editor, id: u64, raw: str, ids: Vec<str>) {
     if s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
     s.status = "Local request complete"
     if ids.is_empty() {
-        finish_turn(mut s, .Answer { text: "Select a video clip, specify clip IDs or use /extract-audio all." })
+        finish_turn(mut s, .Answer { text: "Select a video clip, specify clip IDs or use /extract-audio all.", kind: .Operation })
         return
     }
     let args = json("{\"revision\":${std.json.encode(s.version)},\"clipIds\":${std.json.encode(ids)}}")
     let .Some(plan) = extract_plan(s, args) else {
-        finish_turn(mut s, .Answer { text: "Choose fewer clips and check the project limits." })
+        finish_turn(mut s, .Answer { text: "Choose fewer clips and check the project limits.", kind: .Operation })
         return
     }
-    finish_turn(mut s, .Answer { text: plan.message.clone() })
+    finish_turn(mut s, .Answer { text: plan.message.clone(), kind: .Operation })
     if plan.eligible.is_empty() { return }
     let call = Call { name: "extract_audio", arguments: .Some(move args) }
     review_audio(mut s, call, plan, .Some(id))
@@ -103,7 +103,7 @@ priv fn review_audio(mut s: Editor, call: Call, plan: clawcut.Extraction, turn: 
     if turn.is_some() {
         let last = s.dialogue.turns.len()-1
         let linked = if plan.eligible.len() == 1 { "1 linked clip" } else { "${plan.eligible.len()} linked clips" }
-        s.dialogue.turns[last].record = .Some(EditRecord { changes: ["Stream ${stream+1} · $linked · $wav"] })
+        s.dialogue.turns[last].record = .Some(EditRecord { summary: [ChangeSummary { description: "Extract audio from stream ${stream+1} · $linked" }], changes: ["Stream ${stream+1} · $linked · $wav"] })
     }
     let _ = review_command(mut s, call, steps, turn)
     s.status = "Review audio extraction"

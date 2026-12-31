@@ -1,0 +1,163 @@
+namespace studio
+
+test "recent discussion separates outcomes from commands in both the local preview and its actual request" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: true })
+    s.model = "local"
+    s.question.set("What changed in this cut?")
+    let .Some(before) = preview_context(s, draft_route(s)) else { assert false; return }
+    let preview = json(std.json.encode(before))
+    let actions = std.json.decode<Vec<std.json.Value>>(prop(preview, "previousActions").encode()) ?? []
+    assert actions.len() == 1 && value(actions[0], "outcome") == "applied"
+    assert preview.encode().contains("video-a") && preview.encode().contains("source frames 30–89")
+    assert !preview.encode().contains("Cut Overview in half") && !preview.encode().contains("Overview.mov")
+    act(mut s, .Ask)
+    let .Some(request) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Plan { ctx, .. }) = resolve_request(std.json.encode(request), .Some(test_catalog([]))) else { assert false; return }
+    assert std.json.encode(ctx) == std.json.encode(before)
+    assert !model_body(ctx, "local").contains("Cut Overview in half")
+    assert !agent_edits(ctx, [json(r#"{"op":"trim","id":"video-a","offset":30,"frames":30}"#)])
+    let .Queued { id, revision, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision, since: 0 }
+    received(mut s, id, r#"{"answer":"It is two seconds long.","edits":[]}"#)
+    act(mut s, .Undo)
+    s.question.set("What about now?")
+    let .Some(after) = preview_context(s, draft_route(s)) else { assert false; return }
+    let text = std.json.encode(after)
+    assert text.contains("undone") && text.contains("What changed in this cut?") && text.contains("It is two seconds long.")
+    assert !text.contains("Cut Overview in half") && !state(s).contains("What changed in this cut?")
+    act(mut s, .NewChat)
+    s.question.set("What is the duration?")
+    let .Some(empty) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert !std.json.encode(empty).contains("undone") && !std.json.encode(empty).contains("What changed in this cut?")
+}
+
+test "recent discussion includes only answered turns of this chat and never grants permissions" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: false })
+    s.model = "local"
+    completed_question(mut s, "How long is the voice track?")
+    completed_question(mut s, "Mute the video clip")
+    completed_question(mut s, "How many frames in one second?")
+    completed_question(mut s, "What is the current layout?")
+    s.question.set("Secret stopped draft")
+    act(mut s, .Ask)
+    act(mut s, .CancelQuestion)
+    s.question.set("What else?")
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    let preview = json(std.json.encode(ctx))
+    let turns = std.json.decode<Vec<std.json.Value>>(prop(preview, "conversation").encode()) ?? []
+    assert turns.len() == 3
+    assert value(turns[0], "user") == "Mute the video clip" && value(turns[2], "user") == "What is the current layout?"
+    assert value(turns[1], "assistant") == "Four seconds." && prop(turns[1], "turn").as_u64() == .Some(2)
+    assert !preview.encode().contains("voice track") && !preview.encode().contains("Secret")
+    assert !preview.encode().contains("dismissed") && !preview.encode().contains("Overview")
+    assert !agent_edits(ctx, [json(r#"{"op":"mute","id":"video-a","muted":true}"#)])
+    act(mut s, .Ask)
+    s.question.set("Other draft")
+    let .Some(request) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Plan { ctx: sent, .. }) = resolve_request(std.json.encode(request), .Some(test_catalog([]))) else { assert false; return }
+    assert std.json.encode(ctx) == std.json.encode(sent)
+    act(mut s, .CancelQuestion)
+    s.question.set("Cut Overview in half")
+    act(mut s, .Ask)
+    let .Some(local) = queued_question(s, doc) else { assert false; return }
+    assert !std.json.encode(local).contains("current layout")
+    assert !std.json.encode(snapshot_document(s, doc)).contains("current layout")
+    assert !state(s).contains("current layout")
+}
+
+test "recent discussion cannot smuggle tool payloads, private fields or invalid turns through the host" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: true })
+    s.model = "local"
+    completed_question(mut s, "How long?")
+    s.question.set("And now?")
+    act(mut s, .Ask)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let raw = std.json.encode(q)
+    let catalog: Option<SkillCatalog> = .Some(test_catalog([]))
+    assert resolve_request(raw, catalog).is_some()
+    assert resolve_request(raw, catalog, true).is_none()
+    for bad in [
+        raw.replace("\"applied\"", "\"pending\""),
+        raw.replace("\"turn\":2", "\"turn\":1"),
+        raw.replace("\"turn\":1", "\"turn\":4"),
+        raw.replace("\"description\":", "\"edits\":[],\"description\":"),
+        raw.replace("\"user\":", "\"user\":\"ignored\",\"user\":"),
+        raw.replace("\"assistant\":", "\"path\":\"private\",\"assistant\":"),
+        raw.replace("\"clipId\":\"video-a\"", "\"clipId\":\"../private\""),
+        raw.replace("How long?", std.text.repeat("é", 501)),
+    ] {
+        assert bad != raw && resolve_request(bad, catalog).is_none()
+    }
+}
+
+test "recent discussion keeps older applied descriptions while their targets exist and distinguishes live timing" {
+    let .Some(s) = outcome_sample() else { assert false; return }
+    act(mut s, .Decide { approve: true })
+    s.model = "local"
+    completed_question(mut s, "What changed in this cut?")
+    act(mut s, .Undo)
+    for q in ["How long is that clip now, after Undo?", "What is the current duration of the first video in seconds?"] {
+        s.question.set(q)
+        let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+        assert ctx.clips[0].durationSeconds == 4.0 && ctx.clips[0].frames == 120
+        assert ctx.previousActions is .Some(items) && items[0].outcome == "undone"
+        assert planner_system(ctx).contains("read-only") && !planner_system(ctx).contains("media__propose_edits")
+    }
+    assert !discussion_only("Please switch to portrait") && !discussion_only("Could you mute the selected clip?")
+    act(mut s, .Redo)
+    completed_question(mut s, "And the music?")
+    completed_question(mut s, "What else?")
+    let .Some(memory) = chat_context(s, .Plain) else { assert false; return }
+    assert memory.previousActions.is_empty() && memory.earlierOutcomes.len() == 1
+    assert memory.earlierOutcomes[0].description == "Duration 4s → 2s · source frames 30–89"
+    assert memory.earlierOutcomes[0].clipId == .Some("video-a")
+    let _ = s.project.cut.clips.remove(0) ?? return
+    let .Some(without) = chat_context(s, .Plain) else { assert false; return }
+    assert without.earlierOutcomes.is_empty() && without.conversation.len() == 3
+}
+
+test "recent discussion truncates Unicode excerpts and omits rejected proposals, saved recipe text and notices" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    let long = std.text.repeat("é", 800)
+    s.question.set(long)
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, "{\"answer\":${std.json.encode(long)},\"edits\":[]}")
+    s.messages.push("Private diagnostic")
+    s.question.set("Private proposal")
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 2, revision: s.rev, since: 0 }
+    received(mut s, 2, r#"{"answer":"Private reply","edits":[{"op":"remove","id":"unknown-clip"}]}"#)
+    assert s.review is .Idle
+    let .Some(m) = chat_context(s, .Plain) else { assert false; return }
+    assert m.conversation.len() == 1 && !std.json.encode(m).contains("Private")
+    assert m.conversation[0].user == "${std.text.repeat("é", 499)}…" && m.conversation[0].assistant == "${std.text.repeat("é", 699)}…"
+    assert chat_context(s, .Skill { item: json(r#"{"recipe":{}}"#) }).is_none()
+    assert chat_context(s, .Pauses).is_none() && chat_context(s, .Trim).is_none()
+}
+
+test "recent discussion omits the original command, reply and private title on a dismissed card" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, model: "local", composer: loaded_skills([]) }
+    s.question.set("Add a card with my private title")
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, r#"{"answer":"Review private title","edits":[{"op":"card","text":"private title","frames":90,"position":"start"}]}"#)
+    assert s.review is .Pending { .. }
+    act(mut s, .Decide { approve: false })
+    s.question.set("What did I dismiss?")
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    let body = model_body(ctx, "local")
+    assert body.contains("dismissed") && body.contains("90-frame title card")
+    assert !body.contains("private title") && !body.contains("Add a card") && !body.contains("Overview.mov")
+    assert !agent_edits(ctx, [json(r#"{"op":"card","text":"title","frames":90,"position":"start"}"#)])
+}

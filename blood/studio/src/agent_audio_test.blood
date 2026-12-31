@@ -140,6 +140,9 @@ test "local audio checks the whole recording before linking both cuts as one rev
     audio_result(mut s, mut doc, AUDIO_BATCH)
     assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Applied
     assert s.rev == 2 && s.project.cut.clips.len() == 5 && doc.assets.len() == 3 && s.past.len() == 1
+    let .Some(memory) = chat_context(s, .Plain) else { assert false; return }
+    assert valid_chat_context(memory) && memory.previousActions[0].changes[0].description.starts_with("Extract audio from stream 1")
+    assert !std.json.encode(memory).contains("Overview.mp4") && memory.conversation.is_empty()
     let timeline = clawcut.compile(s.project.cut.clips, s.project.assets)
     for i in 0..2 {
         let video = timeline.clips[i*2].clip
@@ -148,7 +151,7 @@ test "local audio checks the whole recording before linking both cuts as one rev
         assert audio.track == "clipAudio" && audio.offset == video.offset && audio.start == video.start && audio.frames == video.frames
     }
     assert send_audio(mut s, doc, "/extract-audio all") && s.review is .Idle
-    assert s.dialogue.turns[1].result is .Some(.Answer { text }) && text.contains("2 already extracted")
+    assert s.dialogue.turns[1].result is .Some(.Answer { text, kind: .Operation }) && text.contains("2 already extracted")
     act(mut s, .Undo)
     assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Undone && s.project.cut.clips.len() == 3
     assert visible_assets(s).len() == 2 && snapshot_document(s, doc).assets.len() == 2
@@ -194,7 +197,7 @@ test "local audio keyboard review and MCP approval have independent authority an
     let .Some(doc) = audio_doc() else { assert false; return }
     let .Some(s) = audio_editor(doc) else { assert false; return }
     assert send_audio(mut s, doc, "Extract audio from this clip")
-    assert s.review is .Idle && s.dialogue.turns[0].result is .Some(.Answer { text }) && text.contains("Select a video")
+    assert s.review is .Idle && s.dialogue.turns[0].result is .Some(.Answer { text, kind: .Operation }) && text.contains("Select a video")
     assert send_audio(mut s, doc, "/extract-audio all")
     let .Pending { steps, .. } = s.review else { assert false; return }
     let expected = steps.clone()
@@ -238,7 +241,7 @@ test "local audio enforces project limits and rejects a model answer in place of
     }
     s.question.set("/extract-audio all")
     assert send_audio(mut s, doc, "/extract-audio all")
-    assert s.dialogue.turns[1].result is .Some(.Answer { text }) && text.contains("limits")
+    assert s.dialogue.turns[1].result is .Some(.Answer { text, kind: .Operation }) && text.contains("limits")
     assert s.rev == 1 && s.work is .Idle && s.review is .Idle && s.past.is_empty()
 }
 

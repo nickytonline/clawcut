@@ -4,7 +4,7 @@ namespace studio
 // submit a question, review edits or commit a proposed cut.
 pub enum Chat {
     Idle
-    Queued { id: u64, revision: i64, stamp: str, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
+    Queued { id: u64, revision: i64, stamp: str, memory: Option<ChatContext>, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
     Waiting { id: u64, revision: i64, since: u64 }
     Cancelling { id: u64, local: bool }
 }
@@ -17,12 +17,14 @@ priv enum AgentRuntime {
 }
 
 // Only the window owns this bounded transcript. Never serialize it into a
-// project, MCP snapshot or Question, or retain executable edits here.
+// project or MCP snapshot. Model requests get a bounded description only.
 priv const MAX_TURNS: u64 = 20
 priv const MAX_PREVIOUS_CHATS: u64 = 5
 
+pub enum AnswerKind { Discussion, Operation }
+
 pub enum TurnResult {
-    Answer { text: str }
+    Answer { text: str, kind: AnswerKind }
     Failed { reason: str }
 }
 
@@ -62,6 +64,8 @@ pub struct Dialogue {
 priv struct Question {
     @std.Json(omit_empty)
     referenceId: Option<str> = .None
+    @std.Json(omit_empty)
+    memory: Option<ChatContext> = .None
     @std.Json(omit_empty)
     priorTrim: Option<TrimMemory> = .None
     skillStamp: str = ""
@@ -195,9 +199,10 @@ pub fn ask(mut s: Editor) {
         else if route is .Correct { prior } { TurnSource.Correct { prior: prior.clone() } }
         else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
         else { TurnSource.Model { name: s.model.clone() } }
+    let memory = chat_context(s, route)
     s.status = pending_label(source, true)
     s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question, source: move source })
-    s.chat = .Queued { id: s.sequence, stamp, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
+    s.chat = .Queued { id: s.sequence, stamp, memory: move memory, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
 }
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
@@ -254,7 +259,12 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
     let .Some(response) = decode_answer(raw) else { failed_turn(mut s, "Invalid OpenClaw reply"); return }
     if n > 0 && s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
     s.dialogue.reference = .None
-    finish_turn(mut s, .Answer { text: response.answer.clone() })
+    // Even if proposal validation fails, its instructions must never return
+    // as ordinary discussion in the next prompt.
+    let kind = if !local_turn(s) && response.edits.is_empty() && response.pauseScan.is_none() {
+        AnswerKind.Discussion
+    } else { AnswerKind.Operation }
+    finish_turn(mut s, .Answer { text: response.answer.clone(), kind })
     s.status = if local_turn(s) { "Local request complete" } else { "OpenClaw replied" }
     if response.edits.is_empty() && response.pauseScan.is_none() { return }
     if response.pauseScan.is_some() && n > 0 && s.dialogue.turns[n-1].source is .Insert { .. } {
@@ -306,12 +316,12 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
 // Freeze the submitted text, playhead and selection on Ask. Read the cut
 // only after confirming its revision, and leave later draft edits alone.
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
-    let .Queued { id, revision, stamp, reference, frame, selected, batch } = s.chat else { return .None }
+    let .Queued { id, revision, stamp, memory, reference, frame, selected, batch } = s.chat else { return .None }
     let n = s.dialogue.turns.len()
     if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
     let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
     if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
-    .Some(Question { referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+    .Some(Question { memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -510,7 +520,7 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
         label(mut v, s, "You", 12.0, 2)
         v.text_box("question", turn.question, .Fill, .Hug, body)
         match turn.result {
-            .Some(.Answer { text }) => {
+            .Some(.Answer { text, .. }) => {
                 v.row("reply", ui.Box { gap: 8.0 }) { mut v =>
                     label(mut v, s, "Agent", 12.0, 2)
                     let style = v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM), text_align: .Some(.Right) })
@@ -560,7 +570,7 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
     }
     let provider = provider_name(provider_for(s.model))
     let help = if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Place media, extract audio, find pauses or run saved recipes locally. For other questions, choose a model in Agent Settings." }
-        else { "For model requests, $provider receives your question, timeline context and matching skill instructions. Placement, audio extraction, recipes and pause scans run locally." }
+        else { "For model requests, $provider receives your question, recent discussion, edit outcomes, timeline and matching skill instructions. Check Timeline context before sending." }
     label(mut v, s, help, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 {
@@ -747,7 +757,7 @@ test "OpenClaw keeps the previous answer and restores a stopped follow-up as a d
     assert s.chat is .Idle && s.question.value == "Where is the first cut?"
     assert s.dialogue.turns.len() == 1
     assert s.dialogue.turns[0].question == "How long is this?"
-    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Four seconds." })
+    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Four seconds.", kind: .Discussion })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 3, revision: 1, since: 0 }
     received(mut s, 3, "bad reply")
@@ -762,7 +772,7 @@ test "OpenClaw keeps the previous answer and restores a stopped follow-up as a d
     assert s.dialogue.turns[2].result is .Some(.Failed { reason: "OpenClaw timed out." })
 }
 
-test "OpenClaw freezes the submitted question and selection and never shares chat history" {
+test "OpenClaw freezes the submitted request and sends only previewed discussion from this chat" {
     let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
     let .Some(p) = project(doc) else { assert false; return }
     let s = Editor { project: move p, model: "local", composer: loaded_skills([]) }
@@ -779,7 +789,8 @@ test "OpenClaw freezes the submitted question and selection and never shares cha
     let .Some(request) = queued_question(s, doc) else { assert false; return }
     assert request.question == "Which clip is here?" && request.frame == 24
     assert request.selected is .Some("clip") && request.batch == ["clip"]
-    assert !std.json.encode(request).contains("Private") && !state(s).contains("Private")
+    assert request.memory is .Some(m) && m.conversation.len() == 1 && m.conversation[0].user == "Private prompt" && m.conversation[0].assistant == "Private answer"
+    assert !std.json.encode(request).contains("Private draft") && !state(s).contains("Private")
     assert !std.json.encode(snapshot_document(s, doc)).contains("Private")
     s.chat = .Waiting { id: 2, revision: 1, since: 0 }
     received(mut s, 2, r#"{"answer":"Overview","edits":[]}"#)
@@ -1023,7 +1034,7 @@ test "native local pause routing uses the frozen playhead, selection and linked 
     let .Some(queued) = queued_question(s, doc) else { assert false; return }
     assert finish_local_pause(mut s, queued, 1, s.rev, 0)
     assert s.chat is .Idle && s.work is .Queued { call: Call { name: "review_cuts", .. }, .. }
-    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Finding pauses locally." })
+    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Finding pauses locally.", kind: .Operation })
     assert turn_label(s.dialogue.turns[0].source) == "Local pause scan"
 
     let .Some(no_model) = example() else { assert false; return }
