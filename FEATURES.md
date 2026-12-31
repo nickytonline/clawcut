@@ -13,6 +13,8 @@
 
 Closing the window during export offers **Keep exporting** or **Cancel export and quit**. The latter discards unsaved edits and waits for cleanup before closing. A version already being published finishes first.
 
+Drag the middle of a video clip to move it between clips. The vertical line marks where it will go. Linked audio follows its video. Drag independent audio to a new time or audio track. Press **Escape** to cancel a drag. With the clip focused, **Option+←/→** on macOS or **Alt+←/→** on Windows and Linux moves video one place or audio one frame. Use the end handles to trim.
+
 Drag the playhead along the ruler. If the cut was playing, it resumes where you release unless you reach the last frame. Press **Escape** during the drag to stay paused.
 
 The sample is silent. Add a clip with sound and drag in either direction to hear short previews. **Play audio while scrubbing** starts on. Change it in **Global settings** or press **Shift+S** while editing. Clawcut remembers the choice on this device. Muting the preview also silences scrubbing.

@@ -1,0 +1,142 @@
+namespace studio
+
+priv fn move_example() -> Option<Editor> {
+    let s = example() ?? return .None
+    s.project.cut.clips[0].frames = 40
+    for id in ["middle", "end"] {
+        s.project.cut.clips.push(clawcut.Clip { id: id.clone(), frames: 40, asset: .Some("source"), fade: .Bool { value: false } })
+    }
+    .Some(move s)
+}
+
+priv fn move_block(lane: u64, index: u64) -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline").child("canvas").child("lanes").index(lane).index(index).child("clip-$index")
+}
+
+test "clip move drags the first video between two others, then undoes and redoes one edit" {
+    let .Some(s) = move_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(move_block(0, 0)) else { assert false; return }
+    let x = r.x+r.w/2.0
+    let y = r.y+r.h/2.0
+    let drop = r.x+2.0*r.w
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Move { x: drop, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.past.is_empty() && s.project.cut.clips[0].id == "clip"
+    scene.input_with(mut s, .Up { x: drop, y }, screen, handle)
+    assert s.project.cut.clips[1].id == "clip"
+    assert s.project.cut.clips[0].id == "middle" && s.project.cut.clips[2].id == "end"
+    assert s.past.len() == 1 && s.rev == 2 && selected_id(s) == .Some("clip")
+    act(mut s, .Undo)
+    assert s.project.cut.clips[0].id == "clip"
+    act(mut s, .Redo)
+    assert s.project.cut.clips[1].id == "clip"
+}
+
+test "clip move preserves click and trim, previews a drop and cancels on Escape, wrong lane or stale revision" {
+    let .Some(s) = move_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(move_block(0, 2)) else { assert false; return }
+    let x = r.x+r.w/2.0
+    let y = r.y+r.h/2.0
+    click(mut scene, mut s, x+15.0, y)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.workspace.resize is .Idle && selected_id(s) == .Some("end")
+    assert scene.rect_of(move_block(0, 2).child("handles").child("in")).is_some()
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    scene.input_with(mut s, .Move { x: x-r.w*1.5, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.workspace.resize is .Moving { target: .Some(drop), .. } && drop.order == 1 && drop.frame == 40
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    scene.input_with(mut s, .Up { x: x-r.w*1.5, y }, screen, handle)
+    assert s.rev == 1 && s.workspace.resize is .Idle && selected_id(s) == .Some("end")
+    for lane in [0u64, 1u64, 2u64, 4u64] {
+        move_clip(mut s, .Press { index: 2, x: 100.0, y, width: 150.0 })
+        move_clip(mut s, .Pointer { index: 2, x: if lane == 0 { 96.0 } else { 0.0 }, y, lane, release: true })
+        assert s.workspace.resize is .Idle && s.past.is_empty()
+    }
+    move_clip(mut s, .Press { index: 2, x: 100.0, y, width: 150.0 })
+    changed(mut s, s.project.cut.clone(), "New revision")
+    move_clip(mut s, .Pointer { index: 2, x: 0.0, y, lane: 0, release: true })
+    assert s.past.is_empty() && s.workspace.resize is .Idle && s.project.cut.clips[2].id == "end"
+}
+
+test "clip move uses the video midpoint, keeps notes and linked audio together from either lane and supports keyboard moves" {
+    let .Some(s) = move_example() else { assert false; return }
+    s.project.assets.push(clawcut.Source { id: "audio", kind: "audio", audio: true, frames: 120, audioStreams: .None,
+        width: .None, height: .None, name: .Some("Take"), extractedFrom: .Some(clawcut.Origin { asset: "source", stream: 0 }) })
+    s.project.cut.notes.push(clawcut.Note { id: "note", clip: .Some("clip"), text: "Intro", at: 0 })
+    s.project.cut.clips[0].muted = true
+    s.project.cut.clips.push(clawcut.Clip { id: "linked", asset: .Some("audio"), track: "clipAudio", frames: 40, linkedTo: .Some("clip"), fade: .Bool { value: false } })
+    s.snap = false
+    for x in [60.0f32, 61.0f32] {
+        move_clip(mut s, .Press { index: 3, x: 10.0, y: 100.0, width: 150.0 })
+        move_clip(mut s, .Pointer { index: 3, x, y: 100.0, lane: 1, release: true })
+        if x == 60.0 { assert s.past.is_empty() }
+    }
+    assert s.project.cut.clips[1].id == "clip" && s.past.len() == 1
+    assert clawcut.plan(s.project.cut.clips, s.project.assets).starts[3] == 40
+    assert selected_id(s) == .Some("linked") && s.project.cut.notes[0].clip == .Some("clip")
+    move_clip(mut s, .Step { index: 1, delta: 1 })
+    assert s.project.cut.clips[2].id == "clip" && clawcut.plan(s.project.cut.clips, s.project.assets).starts[3] == 80
+    move_clip(mut s, .Step { index: 2, delta: 1 })
+    assert s.past.len() == 2
+    move_clip(mut s, .Step { index: 3, delta: -1 })
+    assert s.project.cut.clips[1].id == "clip" && clawcut.plan(s.project.cut.clips, s.project.assets).starts[3] == 40
+}
+
+test "clip move places independent audio on a different audio lane, snaps on zoomed pages and rejects overlaps" {
+    let .Some(s) = move_example() else { assert false; return }
+    s.project.assets.push(clawcut.Source { id: "speech", kind: "audio", audio: true, frames: 120, audioStreams: .None,
+        width: .None, height: .None, name: .Some("Take"), extractedFrom: .None })
+    s.project.cut.clips.push(clawcut.Clip { id: "voice", asset: .Some("speech"), track: "voice", frames: 12, start: 12, fade: .Bool { value: false } })
+    s.project.cut.clips.push(clawcut.Clip { id: "music", asset: .Some("speech"), track: "music", frames: 16, start: 45, fade: .Bool { value: false } })
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(move_block(2, 3)) else { assert false; return }
+    let .Some(m) = scene.rect_of(move_block(3, 4)) else { assert false; return }
+    let x = r.x+r.w/2.0
+    let y = r.y+r.h/2.0
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    scene.input_with(mut s, .Move { x: x+r.w*6.0, y: m.y+10.0 }, screen, handle)
+    scene.input_with(mut s, .Up { x: x+r.w*6.0, y: m.y+10.0 }, screen, handle)
+    assert s.project.cut.clips[3].track == "music" && s.project.cut.clips[3].start == 90
+    s.frame = 95
+    s.zoom_quarters = 8
+    move_clip(mut s, .Press { index: 3, x: 40.0, y: 100.0, width: 150.0 })
+    move_clip(mut s, .Pointer { index: 3, x: 12.0, y: 90.0, lane: 2, release: true })
+    assert s.project.cut.clips[3].track == "voice" && s.project.cut.clips[3].start == 80
+    s.zoom_quarters = 4
+    move_clip(mut s, .Press { index: 3, x: 80.0, y: 90.0, width: 150.0 })
+    move_clip(mut s, .Pointer { index: 3, x: 46.0, y: 100.0, lane: 3, release: true })
+    assert s.status.contains("overlap") && s.past.len() == 2
+    act(mut s, .Undo)
+    assert s.project.cut.clips[3].start == 90 && s.project.cut.clips[3].track == "music"
+}
+
+test "clip move focused shortcut moves one slot and a short pointer wobble stays a click" {
+    let .Some(s) = move_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(move_block(0, 1)) else { assert false; return }
+    let x = r.x+r.w/2.0
+    let y = r.y+r.h/2.0
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    scene.input_with(mut s, .Up { x: x+2.0, y }, screen, handle)
+    assert s.past.is_empty() && s.frame == 60 && selected_id(s) == .Some("middle")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { opt: true } }, screen, handle)
+    assert s.past.len() == 1 && s.project.cut.clips[0].id == "middle"
+}

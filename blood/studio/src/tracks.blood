@@ -62,7 +62,7 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
     }
 }
 
-priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64, width: f32, first: bool, last: bool, paired: bool) {
+priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64, width: f32, first: bool, last: bool, paired: bool, offset: f32, sizes: LaneSizes) {
     let c = s.project.cut.clips[i]
     let selected = s.selection.contains(c.id)
     let primary = selected && selected_id(s) == .Some(c.id.clone())
@@ -96,7 +96,14 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
         }
         hit(mut v, "Select $title", .Select { index: i })
         let target = Target.Clip { index: i }
-        v.on_input(|move e| context_event(target, from, frames, move e))
+        let captured = match s.workspace.resize {
+            .Pressed { press } => press.index == i,
+            .Moving { press, .. } => press.index == i,
+            _ => false,
+        }
+        v.on_input(|move e| clip_pointer(i, from, frames, offset, width, lane, sizes, captured, move e))
+        v.on_key(.Left, ui.Mods { opt: true }, .ClipMove { event: .Step { index: i, delta: -1 } })
+        v.on_key(.Right, ui.Mods { opt: true }, .ClipMove { event: .Step { index: i, delta: 1 } })
         v.on_key(.Space, ui.Mods { shift: true }, .ToggleClip { index: i })
         v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 240.0, y: 690.0, frame: -1 })
         if primary && (first || last) {
@@ -180,7 +187,15 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
                             v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
                                 gap(mut v, "offset", x)
                                 block(mut v, s, i, w, h-8.0, lane, from, end-from,
-                                    width-GUTTER-END_PAD, left == from, right == end, c.id == partner)
+                                    width-GUTTER-END_PAD, left == from, right == end, c.id == partner, x-GUTTER, sizes)
+                            }
+                        }
+                        if s.workspace.resize is .Moving { target: .Some(drop), .. } && drop.lane == lane {
+                            let limit = width-GUTTER-END_PAD-3.0
+                            let x = std.num.clamp((drop.frame-start).to_f32()*scale, 0.0, limit)
+                            v.row("insertion", ui.Box { h: .Fill }) { mut v =>
+                                gap(mut v, "offset", GUTTER+x)
+                                v.rect("mark", ui.Box { w: fixed(3.0), h: .Fill, style: paint(mut v, s, ACTIVE) })
                             }
                         }
                     }

@@ -298,6 +298,7 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             label(mut v, s, "Panel dividers: arrows resize")
             label(mut v, s, "Home / End    Smallest / largest")
             label(mut v, s, "Enter / Space    Reset divider")
+            label(mut v, s, if std.os.target() == .MacOs { "Option + ← / →    Move clip" } else { "Alt + ← / →    Move clip" })
             label(mut v, s, "Shift F10    Show actions")
             label(mut v, s, "F2    Rename selected media")
             label(mut v, s, "S    Split at playhead")
