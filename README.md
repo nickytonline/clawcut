@@ -6,10 +6,14 @@ in the editor, or connect your own agent over MCP.
 
 [Try the Blood editor](FEATURES.md#try-the-blood-editor) · [Port handoff](docs/blood-handoff.md) · [Desktop setup](#desktop-setup) · [Built-in agent](#openshell-setup) · [Connect via MCP](#connect-an-agent-via-mcp)
 
-**Working on `feat/blood-port`?** Start with the [native Blood build and sample project](docs/desktop.md#blood-editor-preview). The preview runs the window and MCP server from the same executable. The walkthrough targets macOS arm64. Windows and Linux are also migration targets.
+**Choose an editor.** Electron is the default. The [Blood preview](docs/desktop.md#blood-editor-preview) runs the window and MCP server from one native executable. Both read version 1 projects and can autosave. Use separate copies when comparing the same project in both windows.
+
+After [desktop setup](#desktop-setup), run `mise run dev:electron` or `mise run dev:blood`. Each uses its own development profile. The [Blood watcher](docs/desktop.md#reload-the-blood-editor-on-save) also works without an Electron install.
+
+To try the integration branch from source, run
 
 ```sh
-git clone --branch feat/blood-port https://github.com/nickytonline/clawcut.git
+git clone --branch feat/blood-integration https://github.com/nickytonline/clawcut.git
 cd clawcut
 ```
 
@@ -93,7 +97,9 @@ After setup, run these commands from the repository root. The [native window bui
 | Command | What it does |
 | --- | --- |
 | `mise exec -- npm run build:model` | Build the Blood engine, preview worker and shared model for both editors. |
-| `mise exec -- npm run dev` | Launch Electron with hot reload. |
+| `mise run dev:electron` | Launch Electron with a separate development profile. |
+| `mise run dev:blood` | Launch Blood with reload on save. Also available as `mise run dev`. |
+| `mise exec -- npm run dev` | Launch Electron with the usual development settings. |
 | `mise exec -- npm run build` | Package Electron with the production Vite bundle and MCP adapter. |
 | `mise exec -- npm start` | Launch the existing Electron build without a Vite dev server or a rebuild. |
 | `mise exec -- npm test` | Run Blood, Vitest and Python tests. |

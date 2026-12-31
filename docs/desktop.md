@@ -22,7 +22,7 @@ export BLOOD_CC="$(brew --prefix llvm)/bin/clang"
 export BLOOD_WASM_LD="$(brew --prefix lld)/bin/wasm-ld"
 ```
 
-For a **fresh checkout of `feat/blood-port`**, review [mise.toml](../mise.toml) before trusting it. Run these steps from the repository root for Blood development or headless checks. They install the pinned runtimes, locked packages and [Python dependencies](../requirements.txt) without downloading the Electron binary or installing the commit hook. Skip this block if the checkout already has its dependencies. `npm ci` replaces `node_modules`.
+For a **fresh checkout of `feat/blood-integration`**, review [mise.toml](../mise.toml) before trusting it. Run these steps from the repository root for Blood development or headless checks. They install the pinned runtimes, locked packages and [Python dependencies](../requirements.txt) without downloading the Electron binary or installing the commit hook. Skip this block if the checkout already has its dependencies. `npm ci` replaces `node_modules`.
 
 ```sh
 mise trust
@@ -35,6 +35,14 @@ mise exec -- python -m venv .venv
 mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 ```
 
+### Choose a trial build
+
+**Desktop builds** produces independent Electron and Blood downloads from the same commit. Electron remains the default package. Choose **Clawcut-Blood-arm64** for the [Apple Silicon DMG](#apple-silicon-development-dmg). On x64 Windows and Ubuntu, choose **Clawcut-Blood-win32-x64** or **Clawcut-Blood-linux-x64**. These portable builds use the system media tools. Install FFmpeg with `ffmpeg`, `ffprobe` and `ffplay` on PATH. Windows uses .NET Framework, Direct3D 12 and DirectWrite. Ubuntu 24.04 needs GTK 3, json-c, a Vulkan driver and wgpu-native v29.0.1.1 in the system library path. See the pinned [Linux renderer setup](../.github/workflows/desktop.yml) for the exact archive and checksum.
+
+Extract the downloaded artifact. Check the inner archive against its adjacent SHA-256 file with `sha256sum -c` on Linux or compare `Get-FileHash` on Windows. Run `tar -xzf` with the archive filename. Keep the whole extracted directory together. Start `app/out/clawcut-native` on Linux or `app\out\clawcut-native.exe` on Windows. The [archive check](../tests/archive-blood.mjs) stages only the native runtime and notices. CI runs the stdio contract against a freshly extracted copy and exercises the Linux window under Xvfb. These are development builds. Test the real desktop, GPU, audio, input and accessibility on the intended machine.
+
+For source comparisons, use [desktop setup](../README.md#desktop-setup) once. `mise run dev:electron` uses `out/electron-dev` for Electron settings. `mise run dev:blood` uses the [native development watcher](#reload-the-blood-editor-on-save). Each editor autosaves. Close one before opening its working folder in the other, or use separate copies. On the same sample and display, compare typography, keyboard focus, selection, dragging and playback. Record whether a smaller Blood control reproduces a discrepancy.
+
 ### Apple Silicon development DMG
 
 On an Apple Silicon Mac, use the [toolchain](#toolchain) above, Xcode Command Line Tools and Homebrew’s `ffmpeg` formula (including `ffplay`). You can skip the Python environment and Pillow installation for this build. A [Blood build tool](../blood/artwork/src/main.blood) prepares the window and app icons. Node generates the HTML entity table from the locked `character-entities` package. The development app uses the build host’s macOS version as its minimum.
@@ -45,7 +53,7 @@ mise exec -- npm run build:blood-dmg
 
 This writes `release/Clawcut-Blood-arm64.dmg` and, after verification, `release/Clawcut-Blood-arm64.dmg.sha256`. Check a downloaded pair with `shasum -a 256 -c Clawcut-Blood-arm64.dmg.sha256` in the download folder. Open the DMG, drag **Clawcut Blood** to **Applications**, then eject the disk. The app has its own identifier, `com.clawcut.blood`. It is ad hoc signed for development. Developer ID signing and notarization remain release work. `npm run build` still packages Electron.
 
-Open **Clawcut Blood** to choose a project folder. For a disposable [Flight analytics sample](#run-a-disposable-sample), run this after creating `$sample` and `$demo` below:
+Open **Clawcut Blood** to resume the last project or choose a project folder. For a disposable [Flight analytics sample](#run-a-disposable-sample), run this after creating `$sample` and `$demo` below:
 
 ```sh
 open -n -a "/Applications/Clawcut Blood.app" --env "CLAWCUT_STUDIO_HOME=$sample/settings" \
@@ -127,7 +135,7 @@ The gear beside the project name opens **Global settings**. Use it to change app
 
 **Project logs** in the project menu shows up to 200 recent events for the current session. **Copy logs** copies JSON lines without prompts, replies, paths or raw sandbox output. **Clear view** leaves chat and archived events intact. Choose **Global settings → Log level** for new events. The default is `info`. A valid `CLAWCUT_LOG_LEVEL` overrides the saved level for this session. The editor starts a new metadata file in the device profile’s `logs/` folder on project open, at midnight UTC and after 64 KiB. Archive files stay on the device until removed. For raw OpenShell output and private detail exports, use the Electron reference.
 
-**Export** (⌘/Ctrl+E) opens MP4 settings. Pick 1080p, 1440p or 4K at 30 or 60 fps. The dimensions follow the project orientation. Choosing a different resolution reveals a checkbox to make it the default after a successful export. Add SRT, WebVTT or plain text alongside the video. If both audio and an imported transcript are available, selecting a file reveals **Caption source**. Clawcut reuses complete local speech timings for non-overlapping dialogue without music. Otherwise it transcribes the finished audio locally. Select **Choose location…** and confirm any replacements or upscaling. Cancel before encoding starts; you cannot interrupt an active encode here. **Edit history** lists this session’s exports.
+**Export** (⌘/Ctrl+E) opens MP4 settings. Pick 1080p, 1440p or 4K at 30 or 60 fps. The dimensions follow the project orientation. Choosing a different resolution reveals a checkbox to make it the default after a successful export. Add SRT, WebVTT or plain text alongside the video. If both audio and an imported transcript are available, selecting a file reveals **Caption source**. Clawcut reuses complete local speech timings for non-overlapping dialogue without music. Otherwise it transcribes the finished audio locally. Select **Choose location…** and confirm any replacements or upscaling. Close during encoding and confirm **Cancel export and quit** to stop the worker and clean up before exiting. **Edit history** lists this session’s exports.
 
 Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
 

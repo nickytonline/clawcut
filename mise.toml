@@ -24,6 +24,11 @@ description = "Build all MCP targets locally without publishing"
 tools = { goreleaser = "2.20.3" }
 run = "goreleaser build --snapshot --clean"
 
+[tasks."dev:electron"]
+description = "Start the Electron editor with a checkout-local comparison profile"
+env.CLAWCUT_DEV_PROFILE = "{{config_root}}/out/electron-dev"
+run = "npm run dev"
+
 [tasks.dev]
 alias = "dev:blood"
 description = "Start the Blood editor and reload on save"

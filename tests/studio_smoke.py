@@ -129,7 +129,7 @@ def launch_services(root, config, library):
 def editor(root, config, *options):
     binary = ("Clawcut" if sys.platform == "darwin" else
               "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
-    launcher = [Path("out", binary).resolve()]
+    launcher = [Path(os.environ.get("CLAWCUT_BLOOD_ROOT", "."), "out", binary).resolve()]
     env = dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))
     if APP:
         launcher = [Path(APP)/"Contents/MacOS/Clawcut Blood"]

@@ -112,9 +112,15 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os != 'Linux' || steps.renderer.outcome == 'success') }}
         working-directory: blood
         run: blood --frozen build studio.main --release --opt s -o ../out/${{ runner.os == 'macOS' && 'Clawcut' || runner.os == 'Windows' && 'clawcut-native.exe' || 'clawcut-native' }}
+      - name: Archive and relocate the Windows or Linux Blood editor
+        id: portable
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os != 'macOS' }}
+        run: node tests/archive-blood.mjs
       - name: Verify the Blood executable's isolated stdio contract
         id: studio-contract
-        if: ${{ !cancelled() && steps.studio.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && (runner.os == 'macOS' || steps.portable.outcome == 'success') }}
+        env:
+          CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
         run: node --test tests/studio-contract.mjs
       - name: Package and verify the installed Blood development app
         id: blood-dmg
@@ -134,11 +140,23 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Exercise the Blood window with live stdio clients
-        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os == 'Linux' }}
+        id: blood-window
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 5
         env:
+          CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
           SDL_AUDIODRIVER: dummy
         run: dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" node desktop/python.mjs -m tests.studio_smoke
+
+      - name: Upload the verified portable Blood editor
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && steps.studio-contract.outcome == 'success' && (runner.os == 'Windows' || steps.blood-window.outcome == 'success') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.portable.outputs.name }}
+          path: artifacts/${{ steps.portable.outputs.name }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
 
   rebuild:
     name: rebuild and MCP (windows-latest)

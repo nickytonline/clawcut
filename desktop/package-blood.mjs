@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import manifest from "../package.json" with { type: "json" };
+import { stageBlood } from "./package-blood-files.mjs";
 import { audit, bundleMedia } from "./blood-macos/macho.mjs";
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
@@ -17,36 +18,6 @@ const app = path.join(image, `${name}.app`);
 const contents = path.join(app, "Contents");
 const resources = path.join(contents, "Resources");
 const launcher = path.join(contents, "MacOS", name);
-
-function copy(source, relative) {
-  const dest = path.join(resources, relative);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.copyFileSync(source, dest);
-}
-
-function bundleEditor() {
-  for (const file of [
-    "LICENSE",
-    "public/claw.svg",
-    "blood/studio/LUCIDE-LICENSE",
-    "out/icons.json",
-    "out/icons.rgba",
-    "out/skills.json",
-    "out/entities.json",
-    "out/suffixes.txt",
-    "out/web.json",
-    "out/render.json",
-    "out/Clawcut",
-    "out/clawcut-panels",
-    "out/clawcut-preview",
-    "out/clawcut-transcripts",
-  ]) {
-    copy(file, `app/${file}`);
-  }
-  copy("desktop/blood-macos/licenses/Blood.txt", "Licenses/Blood.txt");
-  copy("node_modules/tldts/LICENSE", "Licenses/tldts.txt");
-  copy("node_modules/character-entities/license", "Licenses/character-entities.txt");
-}
 
 function sign(file) {
   execFileSync("codesign", ["--force", "--sign", "-", file], { stdio: "pipe" });
@@ -113,7 +84,7 @@ try {
       },
     );
   }
-  bundleEditor();
+  stageBlood(resources);
   bundleMedia(resources);
   signBundle();
   fs.symlinkSync("/Applications", path.join(image, "Applications"));

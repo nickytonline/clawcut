@@ -18,7 +18,9 @@ import { projectIdentity } from "../desktop/project-files.mjs";
 
 const app = process.env.CLAWCUT_BLOOD_APP;
 const executable = path.resolve(
-  app ? path.join(app, "Contents/Resources/app/out") : "out",
+  app
+    ? path.join(app, "Contents/Resources/app/out")
+    : path.join(process.env.CLAWCUT_BLOOD_ROOT ?? ".", "out"),
   process.platform === "darwin"
     ? "Clawcut"
     : process.platform === "win32"
