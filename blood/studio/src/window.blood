@@ -19,6 +19,7 @@ priv struct Job {
     op: str
     rev: i64
     frame: i64
+    continuous: bool = false
     audition: u64 = 0
     cut: clawcut.Cut
     plan: clawcut.Timeline
@@ -26,11 +27,13 @@ priv struct Job {
     assets: Option<Vec<clawcut.Source>> = .None
 }
 
-priv fn submit_frame(s: Editor, session: str, frame: i64) -> bool needs { std.sys.Fs } {
+priv fn submit_frame(s: Editor, session: str, frame: i64, ahead: bool = false) -> Option<i64> needs { std.sys.Fs } {
     let cut = preview_cut(s)
-    let job = Job { op: "frame", rev: preview_revision(s), frame, audition: audition_id(s), cut: cut.clone(),
+    let continuous = ahead || s.playback == .Playing || (frame == 0 && audition_id(s) == 0)
+    let job = Job { op: "frame", rev: preview_revision(s), frame, continuous, audition: audition_id(s), cut: cut.clone(),
         plan: clawcut.compile(cut.clips, s.project.assets) }
-    write("$session/frame.json", std.json.encode(job))
+    if !write("$session/frame.json", std.json.encode(job)) { return .None }
+    .Some(frame+preview_count(job)-1)
 }
 
 priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
@@ -205,14 +208,41 @@ priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str,
     }
 }
 
-priv fn next_cut(clips: Vec<clawcut.Clip>, frame: i64, stop: i64) -> i64 {
-    let at = 0i64
-    for clip in clips {
-        if clip.track != "video" { continue }
-        at += clip.frames
-        if at > frame { return at }
+// Leave space for the current frame and one incoming run in the cache.
+priv const LOOKAHEAD: i64 = FRAME_CACHE-PREVIEW_RUN-1
+
+@derive(Copy, Eq)
+priv enum ReadAhead {
+    Idle
+    Waiting { revision: i64, target: i64 }
+    Buffered { revision: i64, frame: i64 }
+}
+
+priv fn next_missing(session: str, revision: i64, frame: i64, stop: i64) -> Option<i64> needs { std.sys.Fs } {
+    let at = frame+1
+    let end = std.num.min(stop, frame+LOOKAHEAD+1)
+    while at < end {
+        if !(std.sys.Fs.exists("$session/$revision-$at.rgba") ?? true) { return .Some(at) }
+        at += 1
     }
-    stop
+    .None
+}
+
+priv fn read_ahead(s: Editor, session: str, state: ReadAhead, revision: i64, frame: i64) -> ReadAhead needs { std.sys.Fs } {
+    // Warm the start of a project while the user looks at the first frame.
+    // Scrubbing and paused auditions only request their own frame.
+    let beginning = s.playback == .Paused && frame == 0 && audition_id(s) == 0
+    if (!beginning && s.playback != .Playing) || s.image_key != "$revision-$frame" { return .Idle }
+    if state is .Buffered { revision: rev, frame: last } && rev == revision && frame == last { return state }
+    if state is .Waiting { revision: rev, target } && rev == revision &&
+        target > frame && target < frame+FRAME_CACHE && !(std.sys.Fs.exists("$session/$rev-$target.rgba") ?? false) {
+        return state
+    }
+    let stop = if s.audition is .Playing { stop: end, .. } { end } else { duration(s) }
+    if next_missing(session, revision, frame, stop) is .Some(at) && submit_frame(s, session, at, true) is .Some(target) {
+        return .Waiting { revision, target }
+    }
+    .Buffered { revision, frame }
 }
 
 priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, imported: bool, mut worker: std.sys.IoChild) -> Session
@@ -278,7 +308,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let tick = std.time.Timer.start()
     let clock = Transport {}
     let next_appearance: u64 = 0
-    let ahead = ""
+    let ahead = ReadAhead.Idle
     let next_request = 0u64
     let record = std.time.Timer.start()
     if mcp {
@@ -350,8 +380,9 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
         if move take("$session/error") is .Some(error) {
-            let serial = std.num.parse_u64(error) ?? 0
-            frame_failed(mut s, serial, mut requested)
+            if (try std.json.decode<DecodeError>(error)) is .Ok(failure) {
+                decode_error(mut s, failure, mut requested)
+            }
         }
         if s.worker == .Running { transport(mut s, mut clock, session, now) }
         else if s.playback != .Paused { act(mut s, .WorkerStopped) }
@@ -372,29 +403,14 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                     requested = ""
                 }
             } else if key != requested && (s.playback != .Playing || now >= next_request) {
-                if submit_frame(s, session, frame) {
+                if submit_frame(s, session, frame) is .Some(target) {
+                    ahead = .Waiting { revision, target }
                     requested = key.clone()
                     next_request = now+100
                 } else { frame_failed(mut s, audition_id(s), mut requested) }
             }
         }
-        // The worker decodes twelve frames at a time, stopping at each
-        // cut. Request the next run before this one runs dry. Real seeks
-        // always take priority over speculative work.
-        if key == s.image_key && s.playback == .Playing {
-            let start = (frame/12)*12
-            let stop = duration(s)
-            if s.audition is .Playing { stop: end, .. } { stop = end }
-            let boundary = if s.audition is .Playing { mode: .Proposed, .. } {
-                next_cut(preview_cut(s).clips, frame, stop)
-            } else { next_cut(s.project.cut.clips, frame, stop) }
-            let target = std.num.min(start+12, boundary)
-            let future = "$revision-$target"
-            if target < stop && frame+8 >= target && future != ahead &&
-                !(std.sys.Fs.exists("$session/$future.rgba") ?? true) {
-                if submit_frame(s, session, target) { ahead = move future }
-            }
-        } else if s.playback != .Playing { ahead = "" }
+        if key == s.image_key { ahead = read_ahead(s, session, ahead, revision, frame) }
         let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()

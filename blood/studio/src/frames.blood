@@ -78,48 +78,180 @@ priv fn seek_seconds(path: str, offset: i64) -> i64 needs { std.sys.Process } {
     if shown <= seconds.to_f64() { seconds } else { 0 }
 }
 
-priv fn preview_run(b: Broker, job: Job, mut cache: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+// The rolling cache is bounded independently of project length. Decode
+// longer runs for playback, short runs for individual seeks.
+priv const PREVIEW_RUN: i64 = 30
+priv const FRAME_CACHE: i64 = 72
+
+priv fn preview_count(job: Job) -> i64 {
+    for view in job.plan.clips {
+        let c = view.clip
+        if c.track == "video" && job.frame >= c.start && job.frame < c.start+c.frames {
+            return std.num.min(if job.continuous { PREVIEW_RUN } else { 12 }, c.start+c.frames-job.frame)
+        }
+    }
+    1
+}
+
+// One child owns a run. While it decodes, frame.json retains only the
+// latest demand and the broker keeps serving audio and editor commands.
+priv enum Decoder {
+    Idle
+    Running { child: std.sys.IoChild, since: u64, audition: u64, revision: i64, first: i64, count: i64 }
+}
+
+@derive(std.Json)
+priv struct DecodeError { revision: i64, audition: u64, first: i64, count: i64 }
+
+priv fn decode_error(mut s: Editor, error: DecodeError, mut requested: str) {
+    let frame = preview_frame(s)
+    if error.revision != preview_revision(s) || frame < error.first || frame >= error.first+error.count { return }
+    frame_failed(mut s, error.audition, mut requested)
+}
+
+priv fn preview_run(b: Broker, job: Job) -> Option<Decoder> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let portrait = job.cut.portrait
     let request = json("{\"revision\":${job.rev},\"frame\":${job.frame},\"portrait\":$portrait}")
-    let count = 1i64
+    let count = preview_count(job)
     for view in job.plan.clips {
         let c = view.clip
         if c.track != "video" || job.frame < c.start || job.frame >= c.start+c.frames { continue }
         let path = picture_file(b, c, "${b.session}/title.png", if portrait { 720 } else { 1280 },
-            if portrait { 1280 } else { 720 }) ?? return false
-        let reader = reader_for(path) ?? return false
+            if portrait { 1280 } else { 720 }) ?? return .None
+        let reader = reader_for(path) ?? return .None
         let input = json(std.json.encode(c))
         put(mut input, "path", string(path))
         put(mut input, "reader", string(reader))
         put(mut input, "seek", std.json.Value.from_i64(seek_seconds(path, c.offset)))
         put(mut request, "source", input)
-        count = std.num.min(12, c.start+c.frames-job.frame)
+        put(mut request, "count", std.json.Value.from_i64(count))
         break
     }
     let worker = if std.os.target() == .Windows { "out/clawcut-preview.exe" } else { "out/clawcut-preview" }
-    let cmd = std.sys.command(std.sys.Fs.resolve(worker) ?? return false)
+    let cmd = std.sys.command(std.sys.Fs.resolve(worker) ?? return .None)
     std.sys.arg(mut cmd, b.session)
-    cmd.timeout_ns = 130_000_000_000
-    cmd.stdout = .Null
-    cmd.stderr = .Null
-    let pipe = std.sys.spawn_stdin(cmd) ?? return false
-    let sent = signal(mut pipe, request.encode())
-    let exit = pipe.close_exit() ?? return false
-    if !sent || !(exit is .Code { code: 0 }) { return false }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .None
+    let input = std.bytes.Bytes.new()
+    input.push_str(request.encode())
+    input.push_str("\n")
+    child.write_all(input.view_of()) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+    child.close_stdin()
+    .Some(.Running { child: move child, since: std.sys.Clock.now(), audition: job.audition,
+        revision: job.rev, first: job.frame, count })
+}
+
+priv fn finish_run(dir: str, mut cache: Vec<str>, revision: i64, first: i64, count: i64, ok: bool) needs { std.sys.Fs } {
     for i in 0..count.to_u64() {
-        let key = "${job.rev}-${job.frame+i.to_i64()}.rgba"
+        let key = "$revision-${first+i.to_i64()}.rgba"
         cache.retain { old => old != key }
-        cache.push(move key)
+        if ok { cache.push(move key) }
+        else { discard("$dir/$key"); discard("$dir/$key.tmp") }
     }
-    while cache.len() > 36 {
-        let old = cache.remove(0) ?? return false
-        discard("${b.session}/$old")
+    while cache.len() > FRAME_CACHE.to_u64() {
+        let old = cache.remove(0) ?? break
+        discard("$dir/$old")
     }
-    true
+}
+
+priv fn decode_frames(b: Broker, move state: Decoder, mut cache: Vec<str>) -> Decoder
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let dir = b.session
+    if move state is .Running { child, since, audition, revision, first, count } {
+        let exit = child.try_wait() ?? .Some(.Unknown)
+        if exit.is_none() && std.sys.Clock.now()-since < 130_000_000_000 {
+            return .Running { child: move child, since, audition, revision, first, count }
+        }
+        child.abort()
+        let ok = exit is .Some(.Code { code: 0 })
+        finish_run(dir, mut cache, revision, first, count, ok)
+        if !ok { let _ = write("$dir/error", std.json.encode(DecodeError { revision, audition, first, count })) }
+    }
+    if (try std.sys.Fs.rename("$dir/frame.json", "$dir/job.json")).is_err() { return .Idle }
+    let job = std.json.decode<Job>(take("$dir/job.json") ?? "") ?? return .Idle
+    let file = "${job.rev}-${job.frame}.rgba"
+    if cache.contains(file) && (std.sys.Fs.exists("$dir/$file") ?? false) { return .Idle }
+    if job.op == "frame" && move preview_run(b, job) is .Some(next) { return move next }
+    let _ = write("$dir/error", std.json.encode(DecodeError { revision: job.rev, audition: job.audition,
+        first: job.frame, count: preview_count(job) }))
+    .Idle
 }
 
 test "media audio tiles have a bounded stereo-independent waveform" {
     let data = wave_pixels([0.0, 1.0])
     assert data.len() == 240*150*4 && data[0] == 0x18
     assert data[75*240*4] == 0x92 && data[4*(5*240+120)] == 0x92
+}
+
+test "preview runs stop at the cut and prioritise seeks over obsolete cache keys" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = example() else { assert false; return }
+        s.project.cut.clips[0].frames = 15
+        let next = s.project.cut.clips[0].clone()
+        next.id = "second"
+        next.frames = 60
+        s.project.cut.clips.push(move next)
+        assert submit_frame(s, ".", 0) == .Some(14)
+        assert submit_frame(s, ".", 15) == .Some(26)
+        assert submit_frame(s, ".", 15, true) == .Some(44)
+        assert submit_frame(s, ".", 72, true) == .Some(74)
+        let .Ok(job) = try std.json.decode<Job>(take("./frame.json") ?? "") else { assert false; return }
+        assert job.frame == 72 && preview_count(job) == 3
+        let cache = Vec.new<str>()
+        for i in 0..80 { assert write("./1-$i.rgba", "frame") }
+        for i in 0..8 { finish_run(".", mut cache, 1, i.to_i64()*10, 10, true) }
+        assert cache.len() == FRAME_CACHE.to_u64() && !cache.contains("1-7.rgba")
+        assert !(std.sys.Fs.exists("./1-7.rgba") ?? true)
+        finish_run(".", mut cache, 1, 70, 10, true)
+        assert cache.len() == FRAME_CACHE.to_u64()
+        assert write("./1-76.rgba.tmp", "incomplete")
+        finish_run(".", mut cache, 1, 75, 5, false)
+        assert !(std.sys.Fs.exists("./1-76.rgba.tmp") ?? true) && !(std.sys.Fs.exists("./1-76.rgba") ?? true)
+        assert cache.contains("1-74.rgba") && !cache.contains("1-75.rgba")
+    }
+}
+
+test "preview read ahead fills the first gap across unaligned cuts and respects revision, pause and stop" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = example() else { assert false; return }
+        for i in 30..42 { assert write("./1-$i.rgba", "frame") }
+        assert write("./1-48.rgba", "later")
+        assert next_missing(".", 1, 30, 42).is_none()
+        assert next_missing(".", 1, 30, 90) == .Some(42)
+        assert next_missing(".", 2, 30, 90) == .Some(31)
+        s.image_key = "1-30"
+        assert read_ahead(s, ".", .Idle, 1, 30) == .Idle
+        s.playback = .Playing
+        let ahead = read_ahead(s, ".", .Idle, 1, 30)
+        assert ahead == .Waiting { revision: 1, target: 71 }
+        let .Ok(job) = try std.json.decode<Job>(take("./frame.json") ?? "") else { assert false; return }
+        assert job.frame == 42
+        assert read_ahead(s, ".", ahead, 1, 30) == ahead
+        assert take("./frame.json").is_none()
+        assert read_ahead(s, ".", ahead, 2, 30) == .Idle
+        for i in 42..72 { assert write("./1-$i.rgba", "frame") }
+        assert read_ahead(s, ".", ahead, 1, 30) == .Buffered { revision: 1, frame: 30 }
+        s.playback = .Paused
+        s.image_key = "1-0"
+        assert read_ahead(s, ".", .Idle, 1, 0) is .Waiting { target: 30, .. }
+    }
+}
+
+test "preview errors ignore stale revisions and speculative failures until the affected frame" {
+    let .Some(s) = example() else { assert false; return }
+    s.playback = .Playing
+    let requested = ""
+    let failure = DecodeError { revision: s.rev, audition: 0, first: 30, count: 12 }
+    decode_error(mut s, failure, mut requested)
+    assert s.playback == .Playing && requested.is_empty()
+    s.frame = 42
+    decode_error(mut s, failure, mut requested)
+    assert s.playback == .Playing
+    s.frame = 30
+    failure.revision += 1
+    decode_error(mut s, failure, mut requested)
+    assert s.playback == .Playing
+    failure.revision = s.rev
+    decode_error(mut s, failure, mut requested)
+    assert s.playback == .Paused && requested == "1-30"
 }

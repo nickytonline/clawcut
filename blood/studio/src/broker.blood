@@ -382,6 +382,7 @@ priv fn media_worker() -> u8
     if name.is_empty() { let _ = emit("cancel"); return 0 }
     let b = prepare_project(req, name) ?? return 1
     let cache = Vec.new<str>()
+    let decoder = Decoder.Idle
     let monitor = Listening.Idle
     let scheduler = Scheduler.Resting
     let sandbox = SandboxProcess.Idle
@@ -391,13 +392,11 @@ priv fn media_worker() -> u8
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, monitor is .Playing { .. })
         sandbox = broker_jobs(mut b, move sandbox)
-        if (try std.sys.Fs.rename("$dir/frame.json", "$dir/job.json")).is_ok() {
-            let job = std.json.decode<Job>(take("$dir/job.json") ?? "") ?? continue
-            if job.op != "frame" || !preview_run(b, job, mut cache) { let _ = write("$dir/error", "${job.audition}") }
-        }
-        next_thumb(mut b)
+        decoder = decode_frames(b, move decoder, mut cache)
+        if decoder is .Idle && monitor is .Idle { next_thumb(mut b) }
         std.sys.Clock.sleep(std.time.millis(10))
     }
+    if move decoder is .Running { child, .. } { child.abort() }
     if move monitor is .Playing { child, .. } { child.abort() }
     if move scheduler is .Running { child, .. } { child.abort() }
     if move preview is .Some(child) { child.abort() }
