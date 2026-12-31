@@ -89,7 +89,7 @@ test "the model chooser opens from the keyboard and selects only on the Models t
     let workspace = ui.Id.root().child("workspace")
     let paper = workspace.child("setup").child("paper")
     let box = workspace.child("editor").child("workspace").child("agent").child("composer").child("box")
-    setup_click(mut scene, mut s, box.child("question"))
+    setup_click(mut scene, mut s, question_id())
     for _ in 0..3 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
     assert scene.focused() == box.child("inspect").child("asset").child("hit")
     scene.input_with(mut s, .Key { key: .Tab }, screen, handle)

@@ -60,14 +60,18 @@ priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
     sh.on_quit(.Leave { target: .Close })
 }
 
-priv fn composer_id(dock: Dock) -> ui.Id {
+priv fn agent_id(dock: Dock) -> ui.Id {
     let workspace = ui.Id.root().child("workspace").child("editor").child("workspace")
     let parent = if dock == .Above { workspace.child("desk").child("deck") } else { workspace }
-    parent.child("agent").child("composer").child("box")
+    parent.child("agent")
+}
+
+priv fn composer_id(dock: Dock) -> ui.Id {
+    agent_id(dock).child("composer").child("box")
 }
 
 priv fn question_id(dock: Dock = .Right) -> ui.Id {
-    composer_id(dock).child("question")
+    composer_id(dock).child("entry").child("question")
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
@@ -83,7 +87,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         cmds.focus(review_control(control))
         return
     }
-    let inserting = msg is .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
+    let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
     let storage = s.storage
     let previous = s.popup
     let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
@@ -481,10 +485,13 @@ pub service FrameDriver {
 
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
     let running = r.next(mut s, shell, draw, update)
-    if running && s.field_selection.is_some() {
+    let edit = s.field_selection.is_some() || s.dialogue.paste.is_some()
+    if running && edit {
         let index = r.find_slot(ui.app.MAIN) ?? return running
         let slot = r.take_slot(index) ?? return running
+        if s.dialogue.paste.is_some() { complete_paste(mut s, slot.session.scene.clipboard) }
         select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
+        slot.session.scene.invalidate()
         slot.session.dirty = true
         r.restore_slot(index, move slot)
     }

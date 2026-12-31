@@ -181,7 +181,7 @@ test "remote sharing keyboard controls win over timeline shortcuts in narrow and
         let sh = ui.FakeShell {}
         let box = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-        setup_click(mut scene, mut s, box.child("question"))
+        setup_click(mut scene, mut s, question_id())
         scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
         assert scene.focused() == box.child("sharing").child("hit")
         scene.input_with(mut s, .Key { key: .Space }, screen, handle)
@@ -189,7 +189,7 @@ test "remote sharing keyboard controls win over timeline shortcuts in narrow and
         assert s.popup is .Sharing && s.playback == .Paused
         scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-        assert scene.focused() == box.child("question")
+        assert scene.focused() == question_id()
         for enter in [true, false, true] {
             scene.input_with(mut s, .Key { key: if enter { .Enter } else { .Escape } }, screen, handle)
             let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

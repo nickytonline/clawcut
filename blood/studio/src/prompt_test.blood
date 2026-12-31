@@ -79,7 +79,7 @@ test "composer Prompts appends without sending, leaves text untouched on Escape 
     setup_click(mut scene, mut s, button)
     setup_click(mut scene, mut s, prompt_list_id().child("choice-4").child("hit"))
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    assert s.question.value == "Summarize this cut Review open notes" && scene.focused() == question_id()
+    assert s.question.value == "Summarize this cut\nReview open notes" && scene.focused() == question_id()
     assert s.rev == 1 && s.sequence == 0 && s.chat is .Idle && s.playback == .Paused
     completed_question(mut s, "How long is this?")
     scene.invalidate()

@@ -52,7 +52,7 @@ priv fn prompt_text(s: Editor, choice: PromptChoice) -> str {
         .DeadAir => "Remove dead air from the beginning and end of $target. Keep pauses in the middle.",
         .Skill { name } => return "/$name ${prompt_suffix(s)}",
     }
-    if s.question.value.trim().is_empty() { body.clone() } else { "${s.question.value} $body" }
+    if s.question.value.trim().is_empty() { body.clone() } else { "${s.question.value}\n$body" }
 }
 
 priv fn prompt_target(s: Editor) -> u64 {
@@ -76,7 +76,7 @@ priv fn prompt_rows(s: Editor) -> Vec<PromptRow> {
                 heading: if first { "Skills" } else { "" } })
         }
     }
-    let empty = s.question.value.trim().is_empty()
+    let empty = s.question.value.trim().is_empty() && s.dialogue.reference.is_none()
     rows.push(PromptRow { choice: .Cuts, title: "Review cuts", icon: "ListChecks", heading: "Timeline",
         enabled: empty && !boundaries(s).is_empty() })
     rows.push(PromptRow { choice: .Pauses, title: "Find pauses", icon: "ScanSearch", enabled: empty })
@@ -120,7 +120,7 @@ priv fn prompt_event(mut s: Editor, move event: PromptEvent) {
             for row in prompt_rows(s) {
                 if row.choice == choice && row.enabled {
                     let text = prompt_text(s, choice)
-                    s.question.set(text)
+                    set_question(mut s.question, text)
                     s.dialogue.recall = .Draft
                     s.popup = .Closed
                     return

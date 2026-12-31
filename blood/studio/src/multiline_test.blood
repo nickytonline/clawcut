@@ -1,0 +1,108 @@
+namespace studio
+
+test "composer Shift Enter inserts a line at the selection without sending and Enter submits both lines once" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, .Question { text: "Summarize this cut. Then review my notes." })
+    setup_click(mut scene, mut s, question_id())
+    s.question.select(19, 20)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } }, screen, handle)
+    assert s.question.value == "Summarize this cut.\nThen review my notes."
+    assert s.question.selection.caret == 20 && s.chat is .Idle && s.sequence == 0
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.chat is .Queued { .. } && s.sequence == 1 && s.rev == 1
+    assert s.dialogue.turns[0].question == "Summarize this cut.\nThen review my notes."
+}
+
+test "composer keeps attached media out of whole timeline prompts" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    act(mut s, .Reference { event: .Drop { id: "source" } })
+    assert s.dialogue.reference.is_some()
+    act(mut s, .Prompts { event: .Open })
+    act(mut s, .Prompts { event: .Insert { choice: .Pauses } })
+    assert s.popup is .Prompts && s.question.value.is_empty()
+}
+
+test "composer paste keeps line boundaries and Unicode through undo, redo and history recall" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, question_id())
+    let mods = if std.os.target() == .MacOs { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+    scene.clipboard = "Check Café.\r\n\r\nReview the 🎬 intro."
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
+    assert s.dialogue.paste.is_some()
+    act(mut s, .Ask)
+    assert s.sequence == 0
+    complete_paste(mut s, scene.clipboard)
+    let text = "Check Café.\n\nReview the 🎬 intro."
+    assert s.question.value == text && s.question.selection.caret == text.len()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 122 }, mods }, screen, handle)
+    assert s.question.value.is_empty() && s.rev == 1
+    act(mut s, .EditQuestion { change: ui.FieldChange { operation: .Redo, selection: s.question.selection } })
+    assert s.question.value == text
+    completed_question(mut s, text)
+    act(mut s, .RecallQuestion { step: .Older })
+    assert s.question.value == text && s.chat is .Idle
+}
+
+test "composer wraps long drafts and navigates lines without changing history or the playhead" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = "Line one\nLine two\nLine end"
+    act(mut s, .Question { text: text.clone() })
+    setup_click(mut scene, mut s, question_id())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == question_id()
+    let entry = composer_id(.Right).child("entry")
+    let .Some(line) = scene.rect_of(entry.child("lines").child("line-1")) else { assert false; return }
+    click(mut scene, mut s, line.x+1.0, line.y+8.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.question.selection.caret == 9
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.question.selection.caret == 18
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Up, mods: ui.Mods { shift: true } }, screen, handle)
+    assert s.question.selected() == "Line two\n"
+    assert s.question.value == text && s.frame == 0 && s.rev == 1
+    act(mut s, .Question { text: std.text.repeat("sample ", 36) })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(entry.child("lines")).is_some()
+}
+
+test "composer rejects stale clipboard events and edits while waiting for the model" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    act(mut s, .EditQuestion { change: ui.FieldChange { operation: .Paste, text: "Old text", selection: s.question.selection } })
+    act(mut s, .NewChat)
+    complete_paste(mut s, "Old\ntext")
+    assert s.question.value.is_empty()
+    act(mut s, .Question { text: "Show the sequence" })
+    act(mut s, .Ask)
+    act(mut s, .Compose { event: .Break })
+    assert s.question.value == "Show the sequence" && s.chat is .Queued { .. }
+}

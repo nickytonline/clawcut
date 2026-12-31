@@ -55,6 +55,7 @@ pub enum Action {
     Setup { event: SetupAction }
     Question { text: str }
     EditQuestion { change: ui.FieldChange }
+    Compose { event: DraftEvent }
     RecallQuestion { step: RecallStep }
     Prompts { event: PromptEvent }
     Reference { event: ReferenceEvent }
@@ -362,6 +363,10 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .Compose { event } && event is .Focus | .Blur | .Release | .Scroll { .. } {
+        draft_event(mut s, event)
+        return
+    }
     if msg is .SelectText { request } { s.field_selection = .Some(request.clone()); return }
     if s.workspace.resize is .Trimming { .. } && !(msg is .ClipTrim { .. }) {
         if msg is .ClearSelection { .. } { s.workspace.resize = .Idle; return }
@@ -454,10 +459,9 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Preview | .Limit { .. } | .WorkerStopped | .SelectText { .. } => {}
         .Setup { event } => open_setup(mut s, move event)
         .ClipTrim { event } => trim_clip(mut s, event)
-        .Question { text } => { if s.chat is .Idle { s.question.set(text); s.dialogue.recall = .Draft } }
-        .EditQuestion { change } => {
-            if s.chat is .Idle && s.question.apply_change(change) == .Changed { s.dialogue.recall = .Draft }
-        }
+        .Question { text } => { if s.chat is .Idle { set_question(mut s.question, text); s.dialogue.recall = .Draft } }
+        .EditQuestion { change } => edit_draft(mut s, move change)
+        .Compose { event } => { if s.chat is .Idle { draft_event(mut s, event) } }
         .RecallQuestion { step } => recall_question(mut s, step)
         .Reference { event } => reference_event(mut s, move event)
         .Prompts { event } => prompt_event(mut s, move event)

@@ -54,6 +54,9 @@ pub struct ChatTurn {
 pub enum ChatPage { Conversation, History }
 
 pub struct Dialogue {
+    focus: DraftFocus = .Away
+    viewport: DraftViewport = .Caret
+    paste: Option<ui.FieldChange> = .None
     reference: Option<str> = .None
     recall: Recall = .Draft
     page: ChatPage = .Conversation
@@ -174,6 +177,7 @@ priv fn pending_label(source: TurnSource, queued: bool) -> str {
 pub fn ask(mut s: Editor, confirmed: bool = false) {
     if !chat_ready(s) || s.dialogue.page != .Conversation { return }
     let text = s.question.value.trim()
+    if s.dialogue.paste.is_some() { return }
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
     let route = draft_route(s)
     if remote_request(s, route) && !(s.sharing is .Ready { .. }) {
@@ -668,7 +672,14 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     if included { extra += 19.0 }
     if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
-    let width = geometry(s, v.width(), v.height()).agent.size-54.0
+    let layout = geometry(s, v.width(), v.height())
+    let width = layout.agent.size-54.0
+    let rows = draft_rows(mut v, s.question.value, width-4.0)
+    let height = if s.workspace.dock == .Above { layout.viewer_height } else { v.height()-titlebar_height()-TOOLBAR_HEIGHT }
+    let visible = std.num.clamp(rows.len(), 4u64, if height < 600.0 { 4u64 } else { 7u64 })
+    extra += (visible-4).to_f32()*21.0
+    if !route_label(route, s.question.value).is_empty() && idle && !remote { extra += 19.0 }
+    if remote { extra += 30.0 }
     v.col("composer", ui.Box { h: fixed((if attached { 237.0 } else { 191.0 })+extra),
         pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 12.0 } }) { mut v =>
         v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(11.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
@@ -676,40 +687,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 reference_chip(mut v, s, id)
                 v.rect("after-chip", ui.Box { h: fixed(6.0) })
             }
-            let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(14.0, 0), pad: ui.Insets.all(0.0) })
-            let spec = ui.FieldSpec { w: .Fill, h: fixed(21.0), font: .Some(face(14.0, 0)), style }
-            if idle {
-                let recall = recallable(s)
-                let hint = if attached && s.dialogue.reference is .Some(id) && reference_index(s, id) is .Some(index) && s.project.assets[index].kind != "audio" {
-                    "Try “Add this at the start for 2 seconds”"
-                } else if recall && s.question.value.is_empty() && next_question(s.dialogue, .Older) != 0 {
-                    "Ask the agent…  ↑ for history"
-                } else { "Ask the agent…" }
-                v.text_field("question", hint, s.question, spec) { move change => Action.EditQuestion { change: move change } }
-                selectable_text(mut v)
-                if recall {
-                    v.on_key(.Up, ui.Mods {}, .RecallQuestion { step: .Older })
-                    v.on_key(.Down, ui.Mods {}, .RecallQuestion { step: .Newer })
-                }
-            } else {
-                let pending = ui.TextField { value: s.question.value.clone(), read_only: true, rev: s.question.rev }
-                v.text_field("question", "Request in progress", pending, spec) { move change => Action.EditQuestion { change: move change } }
-                v.on_key(.Escape, ui.Mods {}, .CancelQuestion)
-                // Read-only fields otherwise pass typing, delete and transport
-                // keys to the timeline. Keep Tab and application shortcuts.
-                v.on_input(|move e| match e.kind {
-                    .Key { key: .Tab, .. } => .Pass,
-                    .Key { key: .Char { ch: 122 }, .. } => .Take,
-                    .Key { .. } => if e.mods.cmd || e.mods.ctrl { .Pass } else { .Take },
-                    .Text { .. } => .Take,
-                    _ => .Pass,
-                })
-            }
-            if s.dialogue.page == .Conversation && s.question.marked_line.is_empty() {
-                v.on_key(.Enter, ui.Mods {}, .Ask)
-            }
+            question_field(mut v, s, rows, visible, attached)
             if s.dialogue.page == .Conversation && idle {
-                if !remote || route is .Skill { .. } {
+                if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }

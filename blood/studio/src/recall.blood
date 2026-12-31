@@ -42,11 +42,11 @@ priv fn recall_question(mut s: Editor, step: RecallStep) {
         return
     }
     for turn in s.dialogue.turns {
-        if turn.id == id { s.question.set(turn.question); s.dialogue.recall = .Recalled { id }; return }
+        if turn.id == id { set_question(mut s.question, turn.question); s.dialogue.recall = .Recalled { id }; return }
     }
     for chat in s.dialogue.previous {
         for turn in chat {
-            if turn.id == id { s.question.set(turn.question); s.dialogue.recall = .Recalled { id }; return }
+            if turn.id == id { set_question(mut s.question, turn.question); s.dialogue.recall = .Recalled { id }; return }
         }
     }
 }

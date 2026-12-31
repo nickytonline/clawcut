@@ -1,0 +1,300 @@
+namespace studio
+
+// Keep the complete UTF-8 draft and undo stack in the focused field. Rows
+// only project that buffer for display and navigation, never for sending.
+@derive(Copy, Eq)
+pub enum DraftFocus { Away, Editing, Selecting }
+// Wheel scrolling can explore the draft without moving the selection.
+// A new document revision or a caret movement resumes following the caret.
+pub enum DraftViewport { Caret, Reading { revision: u64, first: u64 } }
+pub enum DraftEvent {
+    Scroll { first: u64 }
+    Focus, Blur, Release
+    Break
+    Point { at: u64, clicks: u32, extend: bool }
+    Move { at: u64, extend: bool }
+}
+
+priv fn draft_text(text: str) -> str {
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+    let lines = clean.split("\n")
+    let result = ""
+    for i in 0..lines.len() {
+        if i != 0 { result.push("\n") }
+        result.push(ui.field_single_line(lines[i]))
+    }
+    move result
+}
+
+priv fn set_question(mut field: ui.TextField, text: str) {
+    field.set("")
+    field.value = draft_text(text)
+    let end = field.value.len()
+    field.select(end, end)
+}
+
+// Blood's desktop TextField normalizes line breaks to spaces. Record one
+// native undo step, then retain the original breaks at their byte offsets.
+priv fn insert_lines(mut field: ui.TextField, text: str) {
+    let start = field.selection.start()
+    let end = field.selection.end()
+    if text.is_empty() || field.read_only { return }
+    let value = field.value
+    if value[start..end] == text { field.select(end, end); return }
+    let next = value[0..start].clone()
+    next.push(text)
+    let caret = next.len()
+    next.push(value[end..value.len()])
+    if field.paste(text) != .Changed {
+        // Replacing the selected space with a break is a real edit too.
+        let _ = field.cut()
+    }
+    field.value = move next
+    field.select(caret, caret)
+}
+
+priv fn edit_draft(mut s: Editor, move change: ui.FieldChange) {
+    if !(s.chat is .Idle) || s.dialogue.paste.is_some() { return }
+    if change.basis is .Some(rev) && rev != s.question.rev { return }
+    s.dialogue.viewport = .Caret
+    if change.operation is .Paste {
+        // The desktop scene still has the original clipboard for this event.
+        change.basis = .Some(s.question.rev)
+        s.dialogue.paste = .Some(move change)
+        return
+    }
+    if change.operation is .Type | .Commit {
+        let removed = s.question.selected().len()
+        if s.question.value.len()-removed+change.text.len() > 2000 {
+            s.status = "Enter up to 2,000 bytes of text."
+            return
+        }
+    }
+    if change.operation is .Type | .Commit && change.text.contains("\n") {
+        s.question.select(change.selection.anchor, change.selection.caret)
+        insert_lines(mut s.question, draft_text(change.text))
+        s.dialogue.recall = .Draft
+    } else if s.question.apply_change(change) == .Changed { s.dialogue.recall = .Draft }
+}
+
+priv fn complete_paste(mut s: Editor, clipboard: str) {
+    let .Some(change) = std.mem.replace(mut s.dialogue.paste, .None) else { return }
+    if !chat_ready(s) || s.panel != .Chat || change.basis != .Some(s.question.rev) { return }
+    if change.text.len() > 2000 || clipboard.len() > 8192 { s.status = "Enter up to 2,000 bytes of text."; return }
+    if ui.field_single_line(clipboard) != change.text { return }
+    let text = draft_text(clipboard)
+    s.question.select(change.selection.anchor, change.selection.caret)
+    if s.question.value.len()-s.question.selected().len()+text.len() > 2000 {
+        s.status = "Enter up to 2,000 bytes of text."
+        return
+    }
+    insert_lines(mut s.question, text)
+    s.dialogue.recall = .Draft
+}
+
+priv fn draft_event(mut s: Editor, event: DraftEvent) {
+    if event is .Move { .. } | .Break { s.dialogue.viewport = .Caret }
+    match event {
+        .Scroll { first } => { s.dialogue.viewport = .Reading { revision: s.question.rev, first } },
+        .Focus => { if s.dialogue.focus == .Away { s.dialogue.focus = .Editing } },
+        .Blur => { s.dialogue.focus = .Away },
+        .Release => { if s.dialogue.focus == .Selecting { s.dialogue.focus = .Editing } },
+        .Break => {
+            if !chat_ready(s) || s.dialogue.page != .Conversation || !s.question.marked_line.is_empty() { return }
+            if s.question.value.len() >= 2000 && s.question.selection.is_empty() { return }
+            insert_lines(mut s.question, "\n")
+            s.dialogue.recall = .Draft
+        },
+        .Point { at, clicks, extend } => {
+            if clicks >= 3 { s.question.select_all() }
+            else if clicks == 2 {
+                let (lo, hi) = ui.edit_run(s.question.value, 0, s.question.value.len(), at)
+                s.question.select(lo, hi)
+            } else {
+                let anchor = if extend { s.question.selection.anchor } else { at }
+                s.question.select(anchor, at)
+            }
+            s.dialogue.focus = if clicks == 1 { .Selecting } else { .Editing }
+        },
+        .Move { at, extend } => {
+            let anchor = if extend { s.question.selection.anchor } else { at }
+            s.question.select(anchor, at)
+        },
+    }
+}
+
+@derive(Copy)
+priv struct DraftRow { lo: u64, hi: u64 }
+
+priv fn draft_rows(mut v: ui.View<Action>, text: str, width: f32) -> Vec<DraftRow> {
+    let rows = Vec.new<DraftRow>()
+    let lo = 0u64
+    let at = 0u64
+    let word = 0u64
+    let used = 0.0f32
+    while at < text.len() {
+        let end = text.next_grapheme(at)
+        if text.byte(at) == 10 {
+            rows.push(DraftRow { lo, hi: at })
+            lo = end
+        } else {
+            let advance = v.measure_text(text[at..end], face(14.0, 0))
+            if used+advance > width && at > lo {
+                let next = if word > lo { word } else { at }
+                rows.push(DraftRow { lo, hi: next })
+                lo = next
+            } else {
+                used += advance
+                if text.byte(at) == 32 { word = end }
+                at = end
+                continue
+            }
+        }
+        used = 0.0
+        at = lo
+    }
+    rows.push(DraftRow { lo, hi: text.len() })
+    move rows
+}
+
+priv fn draft_line(rows: Vec<DraftRow>, at: u64) -> u64 {
+    for i in 1..rows.len() { if rows[i].lo > at { return i-1 } }
+    rows.len()-1
+}
+
+priv fn draft_hit(mut v: ui.View<Action>, text: str, row: DraftRow, x: f32) -> u64 {
+    let at = row.lo
+    let left = 0.0f32
+    while at < row.hi {
+        let end = text.next_grapheme(at)
+        let right = v.measure_text(text[row.lo..end], face(14.0, 0))
+        if x < (left+right)/2.0 { break }
+        at = end
+        left = right
+    }
+    at
+}
+
+priv fn draft_cursor(mut v: ui.View<Action>, field: ui.TextField, rows: Vec<DraftRow>, active: u64) {
+    let text = field.value
+    let x = v.measure_text(text[rows[active].lo..field.selection.caret], face(14.0, 0))
+    for down in [false, true] {
+        let at = if !down && active == 0 { 0u64 }
+            else if down && active+1 == rows.len() { text.len() }
+            else { draft_hit(mut v, text, rows[if down { active+1 } else { active-1 }], x) }
+        for extend in [false, true] {
+            v.on_key(if down { .Down } else { .Up }, ui.Mods { shift: extend }, .Compose { event: .Move { at, extend } })
+        }
+    }
+}
+
+priv fn draft_pointer(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, first: u64, visible: u64) {
+    let at = 0u64
+    if v.input_request is .Some(request) {
+        let index = std.num.min(rows.len()-1, first+(std.num.max(0.0, request.event.y)/21.0).to_u64())
+        at = draft_hit(mut v, s.question.value, rows[index], request.event.x)
+    }
+    let last = rows.len()-std.num.min(visible, rows.len())
+    let dragging = s.dialogue.focus == .Selecting
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => {
+                if dy == 0.0 || last == 0 { return .Pass }
+                let step = std.num.max(1.0, dy.abs()/21.0).to_u64()
+                let next = if dy < 0.0 { first-std.num.min(step, first) } else { std.num.min(last, first+step) }
+                .Send(.Compose { event: .Scroll { first: next } })
+            },
+            .Down { button: .Left, clicks } => .Send(.Compose { event: .Point { at, clicks, extend: e.mods.shift } }),
+            .Move => if dragging { .Send(.Compose { event: .Move { at, extend: true } }) } else { .Pass },
+            .Up { .. } | .Cancel => .Send(.Compose { event: .Release }),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn draft_display(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, active: u64, visible: u64) {
+    let field = s.question
+    let first = if active < visible { 0u64 } else { active+1-visible }
+    if s.dialogue.viewport is .Reading { revision, first: top } && revision == field.rev {
+        first = std.num.min(top, rows.len()-std.num.min(visible, rows.len()))
+    }
+    let focused = s.dialogue.focus != .Away && s.chat is .Idle
+    let font = face(14.0, 0)
+    let style = v.style(ui.Style { color: ink(s, TEXT), font, clip_children: true })
+    v.col("lines", ui.Box { h: .Fill, style: paint(mut v, s, 0xf1f3f7) }) { mut v =>
+        for i in first..std.num.min(first+visible, rows.len()) {
+            let row = rows[i]
+            let start = std.num.clamp(field.selection.start(), row.lo, row.hi)
+            let end = std.num.clamp(field.selection.end(), row.lo, row.hi)
+            v.stack("line-$i", ui.Box { h: fixed(21.0) }) { mut v =>
+                if focused && (end > start || field.selection.is_empty() && i == active) {
+                    let left = v.measure_text(field.value[row.lo..start], font)
+                    let right = v.measure_text(field.value[row.lo..end], font)
+                    v.row("selection", ui.Box { h: .Fill, pad: ui.Insets { left } }) { mut v =>
+                        let fill = if end > start { SELECTED } else { TEXT }
+                        v.rect("fill", ui.Box { w: fixed(std.num.max(1.0, right-left)), h: .Fill, style: paint(mut v, s, fill) })
+                    }
+                }
+                v.text_box("text", field.value[row.lo..row.hi], .Fill, fixed(21.0), style)
+            }
+        }
+    }
+    if s.chat is .Idle { draft_pointer(mut v, s, rows, first, visible) }
+}
+
+priv fn question_field(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, visible: u64, attached: bool) {
+    let idle = s.chat is .Idle
+    let active = draft_line(rows, s.question.selection.caret)
+    v.stack("entry", ui.Box { h: fixed(visible.to_f32()*21.0) }) { mut v =>
+        let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(14.0, 0), pad: ui.Insets.all(0.0) })
+        let spec = ui.FieldSpec { w: .Fill, h: fixed(21.0), font: .Some(face(14.0, 0)), style }
+        if idle {
+            let recall = recallable(s)
+            let hint = if attached && s.dialogue.reference is .Some(id) && reference_index(s, id) is .Some(index) && s.project.assets[index].kind != "audio" {
+                "Try “Add this at the start for 2 seconds”"
+            } else if recall && s.question.value.is_empty() && next_question(s.dialogue, .Older) != 0 {
+                "Ask the agent…  ↑ for history"
+            } else { "Ask the agent…" }
+            v.text_field("question", hint, s.question, spec) { move change => Action.EditQuestion { change: move change } }
+            v.on_input_masked(ui.InputMask.focus_change().with(.Down)) { move e =>
+                match e.kind {
+                    .Focus => .Send(.Compose { event: .Focus }),
+                    .Blur => .Send(.Compose { event: .Blur }),
+                    .Down { button: .Left, clicks } => {
+                        if clicks < 2 || e.mods.shift || e.mods.cmd || e.mods.ctrl { return .Pass }
+                        let range = if clicks == 2 { TextRange.Word { x: e.rect.x+e.x } } else { TextRange.All }
+                        .Send(.SelectText { request: FieldSelection { id: question_id(s.workspace.dock), range } })
+                    },
+                    _ => .Pass,
+                }
+            }
+            if s.question.marked_line.is_empty() {
+                v.on_key(.Enter, ui.Mods { shift: true }, .Compose { event: .Break })
+            }
+            if !recall && rows.len() > 1 && s.question.marked_line.is_empty() {
+                draft_cursor(mut v, s.question, rows, active)
+            }
+            if recall {
+                v.on_key(.Up, ui.Mods {}, .RecallQuestion { step: .Older })
+                v.on_key(.Down, ui.Mods {}, .RecallQuestion { step: .Newer })
+            }
+        } else {
+            let pending = ui.TextField { value: s.question.value.clone(), read_only: true, rev: s.question.rev }
+            v.text_field("question", "Request in progress", pending, spec) { move change => Action.EditQuestion { change: move change } }
+            v.on_key(.Escape, ui.Mods {}, .CancelQuestion)
+            // Read-only fields otherwise pass typing, delete and transport
+            // keys to the timeline. Keep Tab and application shortcuts.
+            v.on_input(|move e| match e.kind {
+                .Key { key: .Tab, .. } => .Pass,
+                .Key { key: .Char { ch: 122 }, .. } => .Take,
+                .Key { .. } => if e.mods.cmd || e.mods.ctrl { .Pass } else { .Take },
+                .Text { .. } => .Take,
+                _ => .Pass,
+            })
+        }
+        if s.dialogue.page == .Conversation && s.question.marked_line.is_empty() {
+            v.on_key(.Enter, ui.Mods {}, .Ask)
+        }
+        if rows.len() > 1 && s.question.marked_line.is_empty() { draft_display(mut v, s, rows, active, visible) }
+    }
+}
