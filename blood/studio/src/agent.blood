@@ -312,6 +312,11 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         received_audio(mut s, id, raw, targets)
         return
     }
+    let envelope = json(raw)
+    if (try envelope.get("sequence")).is_ok() {
+        receive_sequence(mut s, id, envelope)
+        return
+    }
     let .Some(response) = decode_answer(raw) else { failed_turn(mut s, "Invalid OpenClaw reply"); return }
     if n > 0 && s.dialogue.turns[n-1].source is .Opening { expected } &&
         (response.pauseScan.is_some() || std.json.encode(response.edits) != expected) {

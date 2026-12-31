@@ -56,12 +56,13 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
     if batch is .Some(b) { pause_dialog(mut v, s, b); return }
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
+    let assembly = preview is .Some(ClipPreview { change: .Sequence, .. })
     let width = if preview.is_some() { 680.0 } else { 540.0 }
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("paper", ui.Box { w: fixed(width), h: fixed(420.0), pad: ui.Insets.all(22.0),
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(if assembly { std.num.min(v.height()-20.0, 540.0) } else { 420.0 }), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
-            let title = if audio { "Review audio extraction" } else if preview.is_none() { "Review $origin changes" }
+            let title = if assembly { "Review sequence   ·   $origin" } else if audio { "Review audio extraction" } else if preview.is_none() { "Review $origin changes" }
                 else if preview is .Some(ClipPreview { change: .Opening, .. }) { "Review opening hold" }
                 else if origin == "local asset" { "Review local asset" }
                 else if origin == "local trim" { "Review local trim" } else { "Review trim   ·   $origin" }
@@ -78,7 +79,8 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
                 v.key(.Tab, ui.Mods {}, .ReviewFocus { control: if s.worker == .Running { .Preview } else { .Decline } })
                 v.key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: .Apply })
                 clip_details(mut v, s, cut, detail)
-            } else {
+            }
+            if assembly || preview.is_none() {
                 v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                     let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
                     for i in 0..steps.len() {
@@ -372,8 +374,8 @@ priv fn batch(mut draft: Editor, items: Vec<std.json.Value>, mut steps: Vec<str>
     ""
 }
 
-pub fn shots_schema() -> str {
-    let frames = schema("shot", "frames")
+pub fn shots_schema(agent: bool = false) -> str {
+    let frames = if agent { r#"{"type":"integer","minimum":1,"maximum":300}"# } else { schema("shot", "frames") }
     let beat = schema("beat", "text")
     let id = schema("shot", "asset")
     let offset = schema("shot", "index")
@@ -442,7 +444,9 @@ pub fn propose(mut s: Editor, name: str, raw: std.json.Value, args: Params, orig
         draft.project.cut.markers.clear()
     } else if name == "propose_sequence" {
         if !shape(raw, ["revision", "shots"], ["voiceId", "musicId"]) { return "Invalid sequence arguments." }
-        let error = sequence(mut draft, raw, args.shots ?? [], mut steps)
+        let shots = args.shots ?? []
+        let error = sequence(mut draft, raw, shots, mut steps)
+        summary.push(ChangeSummary { description: "Append a sequence of ${shots.len()} shots" })
         if !error.is_empty() { return error }
     } else {
         if !shape(raw, ["revision", "edits"], []) { return "Expected revision and edits." }

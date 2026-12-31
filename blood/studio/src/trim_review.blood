@@ -1,9 +1,9 @@
 namespace studio
 
-// A single validated trim or insertion can borrow the preview worker. The review owns
+// A validated trim, insertion or sequence can borrow the preview worker. The review owns
 // the proposed cut, while the original project and playhead stay untouched.
 @derive(Copy)
-pub enum ClipChange { Trim, Opening, Insert { start: bool } }
+pub enum ClipChange { Trim, Opening, Sequence, Insert { start: bool } }
 
 @derive(Copy)
 pub struct ClipPreview { index: u64, start: i64, stop: i64, change: ClipChange }
@@ -12,6 +12,13 @@ pub struct ClipPreview { index: u64, start: i64, stop: i64, change: ClipChange }
 pub enum TrimAction { Preview, Original, Play, Pause }
 
 priv fn clip_preview(s: Editor, cut: clawcut.Cut, args: Params) -> Option<ClipPreview> {
+    if args.shots is .Some(shots) && !shots.is_empty() {
+        let index = s.project.cut.clips.len()
+        let last = index+shots.len()-1
+        if last >= cut.clips.len() { return .None }
+        let plan = clawcut.plan(cut.clips, s.project.assets)
+        return .Some(ClipPreview { index, start: plan.starts[index], stop: plan.starts[last]+cut.clips[last].frames, change: .Sequence })
+    }
     let .Some(edits) = args.edits else { return .None }
     if edits.len() != 1 { return .None }
     if value(edits[0], "op") == "insert" {
@@ -88,22 +95,27 @@ priv fn review_trim(mut s: Editor, event: TrimAction) {
 priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: ClipPreview) {
     let after = cut.clips[t.index]
     let opening = t.change is .Opening
+    let assembly = t.change is .Sequence
     let inserting = t.change is .Insert { .. }
     let playing = s.audition is .Playing { .. }
     let preview = playing || s.audition is .TrimFrame { .. }
     let ready = s.worker == .Running
     let revision = preview_revision(s)
     let visible = if playing { s.image_key.starts_with("$revision-") } else { s.image_key == preview_key(revision, preview_frame(s)) }
-    v.col("trim", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+    v.col("trim", ui.Box { h: if assembly { fixed(208.0) } else { .Fill }, gap: 8.0 }) { mut v =>
         v.row("compare", ui.Box { h: fixed(180.0), gap: 18.0, align: .Center }) { mut v =>
             if s.image.is_none() || !visible {
-                v.rect("loading", ui.Box { w: fixed(320.0), h: .Fill, style: paint(mut v, s, ACTIVE, 6.0) })
+                v.rect("loading", ui.Box { w: fixed(320.0), h: .Fill, style: v.style(ui.Style { bg: color(ACTIVE), radius: 6.0, clip_children: true }) })
             } else {
-                v.image_styled("frame", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
+                v.image_styled("frame", ui.Size { w: 320.0, h: 180.0 }, s.image, v.style(ui.Style { bg: color(ACTIVE), radius: 6.0, clip_children: true }))
             }
             v.col("clip", ui.Box { w: .Fill, gap: 9.0, justify: .Center }) { mut v =>
                 label(mut v, s, prefix_chars(name(s.project, after), 28), 15.0, 2)
-                if opening {
+                if assembly {
+                    label(mut v, s, "Append ${saved_time(t.stop-t.start)}", 13.0, 1)
+                    label(mut v, s, "Existing clips are kept.", 13.0, 0, DIM)
+                    label(mut v, s, "Preview the new shots and audio.", 13.0, 0, DIM)
+                } else if opening {
                     let description = if after.openingHold is .Some(n) { "Hold frame $n at the start" } else { "Restore original opening" }
                     label(mut v, s, description, 13.0, 1)
                     label(mut v, s, "Preview the first second.", 13.0, 0, DIM)
@@ -129,10 +141,10 @@ priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Cli
                     if paired { label(mut v, s, "Includes linked audio and video", 13.0, 1) }
                 }
                 v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-                    let toggle = if preview { "Show original" } else if opening { "Preview start" } else if inserting { "Preview insertion" } else { "Preview trim" }
+                    let toggle = if preview { "Show original" } else if assembly { "Preview shots" } else if opening { "Preview start" } else if inserting { "Preview insertion" } else { "Preview trim" }
                     button(mut v, s, "toggle", toggle, "", .TrimReview { event: if preview { .Original } else { .Preview } },
                         130.0, 32.0, toggle, CONTROL, LINE, 14.0, ready)
-                    let play = if playing { "Pause" } else if preview && preview_frame(s) > t.start { "Resume" } else if opening { "Play start" } else if inserting { "Play insertion" } else { "Play trim" }
+                    let play = if playing { "Pause" } else if preview && preview_frame(s) > t.start { "Resume" } else if assembly { "Play shots" } else if opening { "Play start" } else if inserting { "Play insertion" } else { "Play trim" }
                     button(mut v, s, "play", play, if playing { "Pause" } else { "Play" },
                         .TrimReview { event: if playing { .Pause } else { .Play } }, 110.0, 32.0, play, CONTROL, LINE, 14.0, ready)
                 }
@@ -142,6 +154,7 @@ priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Cli
             else if s.audition is .Failed { .. } { "Preview failed. Check media and audio output, then retry." }
             else if opening && !preview { "Original opening   ·   ${timecode(preview_frame(s))}" }
             else if preview && opening { "Proposed opening   ·   ${timecode(preview_frame(s))}" }
+            else if preview && assembly { "Proposed sequence   ·   ${timecode(preview_frame(s))}" }
             else if preview && inserting { "Proposed   ·   ${timecode(preview_frame(s))}   ·   ${after.frames} frames inserted" }
             else if preview { "Proposed   ·   ${timecode(preview_frame(s))}   ·   ${after.frames} frames kept" }
             else { "Original   ·   ${timecode(s.frame)}   ·   Check audio sync before applying." }

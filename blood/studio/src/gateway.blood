@@ -28,8 +28,9 @@ priv fn gateway_tools() -> str {
     let items = r#"[{"name":"get_editor_state","description":"Check the current edit","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"list_media","description":"List media metadata","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0}},"additionalProperties":false}},
     {"name":"review_cuts","description":"Review quiet pauses locally","inputSchema":{"type":"object","properties":{"includeEdges":{"type":"boolean"}},"additionalProperties":false}},
+    {"name":"propose_sequence","description":"Append an editable sequence after review","inputSchema":{"type":"object","properties":{"shots":SHOT_SCHEMA,"voiceId":ASSET_SCHEMA,"musicId":ASSET_SCHEMA},"required":["shots"],"additionalProperties":false}},
     {"name":"propose_edits","description":"Propose timeline edits for review","inputSchema":{"type":"object","properties":{"edits":EDIT_SCHEMA},"required":["edits"],"additionalProperties":false}}]"#
-    items.replace("EDIT_SCHEMA", edits_schema(true))
+    items.replace("EDIT_SCHEMA", edits_schema(true)).replace("SHOT_SCHEMA", shots_schema(true)).replace("ASSET_SCHEMA", schema("shot", "asset"))
 }
 
 priv fn write_bridge(mut g: Gateway, line: str, end: u64) -> bool
