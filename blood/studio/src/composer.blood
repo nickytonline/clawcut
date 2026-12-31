@@ -63,6 +63,7 @@ priv enum DraftRoute {
     ReviewCuts
     Audio { ids: Vec<str> }
     Trim
+    Opening { command: Opening }
     Correct { prior: TrimMemory }
     Plain
     Skill { item: std.json.Value }
@@ -84,6 +85,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
             }
             if move guidance is .Some(item) { return .Skill { item: move item } }
             if text.starts_with("/") { return .Unknown }
+            if opening_command(text) is .Some(command) { return .Opening { command: move command } }
             if draft_insertion(s, text, s.dialogue.reference).is_some() { return .Insert }
             if s.dialogue.reference.is_some() { return .Plain }
             if intent(std.text.lower(text), r#"^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$"#) { return .ReviewCuts }
@@ -106,6 +108,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
         .Pauses => "Find pauses locally",
         .Audio { .. } => "Local audio",
         .ReviewCuts => "Review existing cuts locally",
+        .Opening { .. } => "Local opening hold",
         .Trim | .Correct { .. } => "Local trim",
         .Plain => "",
         .Skill { item } => {
@@ -121,7 +124,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     if remote_request(s, route) && !(s.sharing is .Ready { .. }) { return false }
     match route {
-        .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
+        .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),
         .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
         .Plain => model_ready(s),
@@ -168,6 +171,10 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                 }
                 if route is .Audio { .. } {
                     v.text_box("audio", "Review before extracting. Clawcut links the audio on this device. No model request.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .Opening { .. } {
+                    v.text_box("opening", "Clawcut proposes a still frame at the start of one video for review. Audio and timing stay unchanged. No model request.", .Fill, .Hug, body)
                     return
                 }
                 if route is .Trim {

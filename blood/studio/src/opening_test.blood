@@ -1,0 +1,81 @@
+namespace studio
+
+test "opening hold from Prompts stays local with a remote model and awaits review before changing the cut" {
+    let .Some(doc) = trim_sample() else { assert false; return }
+    let .Some(p) = project(doc.clone()) else { assert false; return }
+    let s = Editor { project: move p, panel: .Chat, model: "@chatgpt/gpt-5", composer: loaded_skills([]), selection: ["video-a"], frame: 52 }
+    act(mut s, .Prompts { event: .Open })
+    act(mut s, .Prompts { event: .Insert { choice: .Opening } })
+    assert s.question.value == "Fix the clipped opening of the selected clip. Hold frame 3 at the start."
+    let route = draft_route(s)
+    assert route is .Opening { .. } && can_submit(s, route) && !remote_request(s, route)
+    assert preview_context(s, route).is_none() && s.chat is .Idle
+    act(mut s, .Ask)
+    assert local_turn(s) && s.chat is .Queued { id: 1, .. }
+    s.selection = ["music"]
+    let .Some(request) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(request), .Some(test_catalog([])), .Broker) else { assert false; return }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, raw)
+    assert s.review is .Pending { origin: "local opening hold", preview: .Some(ClipPreview { start: 0, stop: 30, change: .Opening, .. }), .. }
+    assert s.project.cut.clips[0].openingHold.is_none()
+    act(mut s, .TrimReview { event: .Preview })
+    assert preview_frame(s) == 0 && preview_cut(s).clips[0].openingHold == .Some(3)
+    act(mut s, .TrimReview { event: .Original })
+    assert s.frame == 52 && preview_frame(s) == 0 && preview_cut(s).clips[0].openingHold.is_none()
+    let before = std.json.encode(s.project.cut.clips[1])
+    act(mut s, .Decide { approve: true })
+    assert preview_frame(s) == 52
+    assert s.project.cut.clips[0].openingHold == .Some(3) && s.project.cut.clips[0].frames == 120
+    assert std.json.encode(s.project.cut.clips[1]) == before
+    act(mut s, .Undo)
+    assert s.project.cut.clips[0].openingHold.is_none()
+}
+
+test "opening requests respect selected, named, referenced and playhead targets and limits" {
+    let .Some(s) = example() else { assert false; return }
+    for (question, frames) in [
+        ("The bottom of the word Nick is cut off in the initial frames of the clip", 3i64),
+        ("Fix the intro, the text is cut off", 3),
+        ("Please hold frame 5 at the start", 5),
+        ("Freeze frame 4 at the beginning of Overview", 4),
+        ("Remove the opening hold", 0),
+    ] {
+        let .Some(command) = opening_command(question) else { assert false; return }
+        let answer = opening_reply(s.project, question, .None, 0, .None, command)
+        assert answer.edits.len() == 1 && value(answer.edits[0], "op") == "holdOpening"
+        assert prop(answer.edits[0], "frames").as_i64() == .Some(frames)
+    }
+    for question in ["Do not fix the clipped intro", "Why is text cut off in the first frames?",
+        "Fix the intro audio", "What if I hold frame 3 at the start?", "Fix intro colors"] {
+        assert opening_command(question).is_none()
+    }
+    for question in ["Hold frame 31 at the start", "Hold frame -1 at the start", "Hold frame 1.2 at the start", "Freeze the first frame"] {
+        let .Some(command) = opening_command(question) else { assert false; return }
+        assert opening_reply(s.project, question, .Some("clip"), 0, .None, command).edits.is_empty()
+    }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 45 })
+    act(mut s, .Edit { op: "split" })
+    assert opening_target(s.project, "Fix the clipped opening", .None, 45, .None) == .Some(1)
+    assert opening_target(s.project, "Fix the clipped opening", .None, 45, .Some("source")).is_none()
+    assert opening_target(s.project, "Fix the clipped opening of Overview", .None, 45, .None).is_none()
+    assert opening_target(s.project, "Fix the clipped opening", .Some(s.project.cut.clips[0].id.clone()), 45, .Some("source")) == .Some(0)
+}
+
+test "opening replies cannot change the submitted frame or skip review through MCP" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.composer = loaded_skills([])
+    s.question.set("Hold frame 4 at the start")
+    act(mut s, .Ask)
+    assert s.chat is .Queued { id: 1, .. }
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, r#"{"answer":"Hold","edits":[{"op":"holdOpening","id":"clip","frames":9}]}"#)
+    assert s.review is .Idle && s.dialogue.turns[0].result is .Some(.Failed { .. })
+    let reply = submit_tool(mut s, "propose_edits", r#"{"revision":1,"edits":[{"op":"holdOpening","id":"clip","frames":4}]}"#)
+    assert !reply.error && reply.text.contains("pending_review")
+    assert s.review is .Pending { preview: .Some(ClipPreview { change: .Opening, .. }), .. }
+    act(mut s, .Decide { approve: false })
+    assert s.project.cut.clips[0].openingHold.is_none() && s.rev == 1
+}

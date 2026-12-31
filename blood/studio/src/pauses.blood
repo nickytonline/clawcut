@@ -523,6 +523,8 @@ priv fn preview_frame(s: Editor) -> i64 {
     if s.audition is .TrimFrame { frame, .. } { return frame }
     if s.audition is .Playing { frame, .. } { return frame }
     if s.audition is .Between { frame, .. } { return frame }
+    // Compare the same source position on either side of an opening hold.
+    if s.review is .Pending { preview: .Some(ClipPreview { start, change: .Opening, .. }), .. } { return start }
     s.frame
 }
 

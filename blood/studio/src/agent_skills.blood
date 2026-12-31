@@ -135,6 +135,10 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     if target == .Broker && q.referenceId.is_none() && audio_targets(p, q.question, q.selected, q.batch, guidance) is .Some(ids) {
         return .Some(.Reply { raw: audio_reply(ids) })
     }
+    if target == .Broker && guidance.is_none() && opening_command(q.question) is .Some(command) {
+        let answer = opening_reply(p, q.question, q.selected, q.frame, q.referenceId, command)
+        return .Some(.Reply { raw: std.json.encode(answer) })
+    }
     if target == .Broker && guidance.is_none() && asset_insert(p, q.question, q.referenceId, hidden) is .Some(answer) {
         return .Some(.Reply { raw: std.json.encode(answer) })
     }

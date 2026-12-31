@@ -27,7 +27,9 @@ To manage public HTTPS access for MCP web requests, open the Agent gear and choo
 
 To use a local model, [set up OpenShell and Ollama](docs/desktop.md#ask-openclaw-from-the-native-panel), then use the model selector beside the send arrow or **Agent Settings → Models**. Pick an installed Ollama model. Your draft stays in place and Clawcut remembers the choice across projects. If the model is unavailable, start Ollama or reinstall the model and choose **Refresh**. You can still run local recipes and find pauses.
 
-In an empty chat, choose **Summarize this cut** or **Suggest tighter trims**. Open **Prompts** for approved skills, timeline questions and clip prompts. Choosing a prompt puts it in the message field for you to edit. To inspect existing video splits and trims locally, start with a blank message, choose **Review cuts** and press Enter.
+In an empty chat, choose **Summarize this cut** or **Suggest tighter trims**. Open **Prompts** for approved skills, timeline questions and clip prompts. Choosing a prompt adds it to your draft on a new line. Use **Shift+Enter** for another line and **Enter** to submit. If you scroll back to an earlier reply, choose **Latest** to follow new replies again.
+
+To inspect existing video splits and trims locally, start with a blank message, choose **Review cuts** and press Enter. For a clipped opening, select a video and choose **Prompts → Fix clipped opening**. Clawcut proposes holding frame 3 over the first three frames. Compare the original with **Preview start** or **Play start** before applying. Audio and duration stay the same. You can undo the change or ask “Remove the opening hold.”
 
 Drag **Referrals** from Assets into Agent, or choose **Add asset** in chat. Pick a different item to replace it, or use **×** to remove it. **Timeline context** shows the reference details a model can receive, including which clips use the asset. Attaching an asset keeps its name, path and file private.
 

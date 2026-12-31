@@ -6,7 +6,7 @@ namespace studio
 pub enum PromptChoice {
     Skill { name: str }
     Cuts, Pauses, Summary, Trims, Notes, Address
-    FiveSeconds, Half, DeadAir
+    Opening, FiveSeconds, Half, DeadAir
 }
 
 pub enum PromptEvent {
@@ -47,6 +47,7 @@ priv fn prompt_text(s: Editor, choice: PromptChoice) -> str {
         .Address => "Read the open notes and propose the timeline edits they request. Explain anything you can't do. Leave note statuses unchanged.",
         .Pauses => "Find pauses",
         .Cuts => "Review cuts",
+        .Opening => "Fix the clipped opening of $target. Hold frame 3 at the start.",
         .FiveSeconds => "Keep only the first 5 seconds of $target.",
         .Half => "Keep only the first half of $target.",
         .DeadAir => "Remove dead air from the beginning and end of $target. Keep pauses in the middle.",
@@ -93,8 +94,12 @@ priv fn prompt_rows(s: Editor) -> Vec<PromptRow> {
         heading = "$location · ${prefix_chars(name(s.project, clip), 30)}"
         let a = clawcut.source_index(s.project.assets).get(clip.asset ?? "") ?? s.project.assets.len()
         trim = a < s.project.assets.len() && s.project.assets[a].kind is "video" | "audio"
+        if trim && s.project.assets[a].kind == "video" {
+            rows.push(PromptRow { choice: .Opening, title: "Fix clipped opening", icon: "Clock", heading: heading.clone() })
+            heading = ""
+        }
     }
-    rows.push(PromptRow { choice: .FiveSeconds, title: "Keep the first 5 seconds", icon: "Scissors", enabled: trim, heading })
+    rows.push(PromptRow { choice: .FiveSeconds, title: "Keep the first 5 seconds", icon: "Clock", enabled: trim, heading })
     rows.push(PromptRow { choice: .Half, title: "Keep the first half", icon: "Scissors", enabled: trim })
     if provider_for(s.model) == .Ollama {
         rows.push(PromptRow { choice: .DeadAir, title: "Remove dead air", icon: "AudioLines", enabled: trim })
