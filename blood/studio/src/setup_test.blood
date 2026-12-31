@@ -240,6 +240,9 @@ test "the toolbar gear opens device preferences without selection or MCP and the
     act(mut s, .Setup { event: .Resolution { value: "8K" } })
     assert s.resolution == "1080p"
     provide { std.sys.MemFs } {
+        let .Some(viewport) = scene.rect_of(settings) else { assert false; return }
+        scene.input_with(mut s, .Wheel { x: viewport.x+20.0, y: viewport.y+30.0, dy: 184.0 }, screen, handle)
+        assert scene.scroll_of(settings) > 0.0
         setup_click(mut scene, mut s, settings.child("device").child("Allow"))
         assert !s.transcript_access.device && s.setup.effect is .Saving { .. }
         act(mut s, .Dismiss)

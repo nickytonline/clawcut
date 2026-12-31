@@ -177,6 +177,9 @@ priv fn device_speech(mut v: ui.View<Action>, s: Editor) {
 priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
     v.scroll("global", ui.Box { h: .Fill, gap: 11.0 }) { mut v =>
         label(mut v, s, "These settings apply to every project on this device.", 13.0, 1, DIM)
+        folder_setting(mut v, s, .Projects, s.setup.projects)
+        folder_setting(mut v, s, .Library, s.setup.library)
+        line(mut v, s, "folders-rule")
         label(mut v, s, "Appearance", 15.0, 2)
         v.row("appearance", ui.Box { gap: 8.0 }) { mut v =>
             for theme in ["light", "dark", "system"] {

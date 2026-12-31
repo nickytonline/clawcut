@@ -441,6 +441,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     if s.popup is .Settings { page } {
+        if choosing_device_folder(s) { return }
         // Global settings reuses the device preferences from Project settings.
         if page != .Global || !(msg is .ToggleAutosave | .Appearance { .. }) {
             if msg is .Dismiss { close_setup(mut s) }

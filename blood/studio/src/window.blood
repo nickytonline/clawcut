@@ -297,7 +297,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     restore_library(mut s, doc)
     let prefs = preferences(mut s, home)
     s.scope = (std.Uuid.v4() ?? return .Failed).text()
-    s.setup = Setup { root: root.clone(), library: paths.library.clone(),
+    s.setup = Setup { root: root.clone(), projects: projects_folder(),
+        fixed_library: !options.first.library.is_empty(), library: paths.library.clone(),
         executable: rt.executable.clone(), session: session.clone() }
     s.setup.terminal = login_script(rt.base, root, .ChatGPT).is_some() && login_script(rt.base, root, .Copilot).is_some()
     s.library_enabled = !paths.library.is_empty()
@@ -366,6 +367,16 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         if !running { break }
         if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
         remember_dock(home, s.workspace.dock, mut previous_dock)
+        if choosing_device_folder(s) {
+            let before = s.setup.effect
+            if folder_io(mut s, session) {
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    for id in s.shared_thumbs { if !id.is_none() { w.release_image(id) } }
+                }
+                s.shared_thumbs.clear()
+            }
+            if before != s.setup.effect { r.invalidate_all() }
+        }
         if s.setup.effect is .Saving { .. } {
             save_access(mut s, home)
             r.invalidate_all()

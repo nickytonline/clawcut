@@ -1,0 +1,91 @@
+namespace studio
+
+test "global settings folder controls are available without changing projects" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    act(mut s, .Setup { event: .Global })
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let body = ui.Id.root().child("workspace").child("setup").child("paper").child("global")
+    assert scene.rect_of(body.child("projects").child("choose").child("hit")).is_some()
+    assert scene.rect_of(body.child("library").child("choose").child("hit")).is_some()
+}
+
+test "global settings folder picks survive cancellation, stop a global preview and preserve the open project" {
+    let .Some(s) = example() else { assert false; return }
+    s.setup.projects = "before"
+    s.setup.library = "old"
+    s.tab = .Global
+    s.shared.push(s.project.assets[0].clone())
+    s.picked = .Some(0)
+    s.retired = [0]
+    s.playback = .Held { index: 0, shared: true }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let body = ui.Id.root().child("workspace").child("setup").child("paper").child("global")
+    let button = body.child("library").child("choose").child("hit")
+    let path = if std.os.target() == .Windows { "C:\\New library" } else { "/New library" }
+    act(mut s, .Setup { event: .Global })
+    provide { std.sys.MemFs } {
+        setup_click(mut scene, mut s, button)
+        assert s.setup.effect is .RequestFolder { target: .Library } && s.playback == .Paused
+        assert !folder_io(mut s, ".") && take("./device-folder") == .Some("library")
+        act(mut s, .Dismiss)
+        act(mut s, .Setup { event: .Folder { target: .Projects } })
+        assert s.popup is .Settings { page: .Global } && s.setup.effect is .PickingFolder { target: .Library }
+        assert write("./device-folder-result", "cancel") && !folder_io(mut s, ".")
+        assert s.setup.library == "old" && s.shared.len() == 1 && s.picked == .Some(0)
+        setup_click(mut scene, mut s, button)
+        assert !folder_io(mut s, ".") && take("./device-folder") == .Some("library")
+        assert write("./device-folder-result", "failed") && !folder_io(mut s, ".")
+        assert s.setup.effect is .FolderFailed { target: .Library } && s.setup.library == "old"
+        setup_click(mut scene, mut s, button)
+        assert !folder_io(mut s, ".") && take("./device-folder") == .Some("library")
+        let reply = std.json.encode(FolderReply { path: path.clone() })
+        assert write("./device-folder-result", reply) && folder_io(mut s, ".")
+        assert s.setup.effect is .Idle && s.setup.library == path && s.shared.is_empty()
+        assert s.retired.is_empty() && s.picked.is_none() && s.library_enabled
+        setup_click(mut scene, mut s, body.child("projects").child("choose").child("hit"))
+        assert !folder_io(mut s, ".") && take("./device-folder") == .Some("projects")
+        assert write("./device-folder-result", reply) && !folder_io(mut s, ".")
+        assert s.setup.projects == path && s.setup.effect is .Idle
+    }
+    assert s.project.name == "Demo" && s.rev == 1 && s.past.is_empty() && s.storage == .Idle
+}
+
+test "global settings folder requests respect command line overrides and worker failure" {
+    let .Some(s) = example() else { assert false; return }
+    let pick = Action.Setup { event: .Folder { target: .Library } }
+    act(mut s, pick.clone())
+    assert s.setup.effect == .Idle && s.popup is .Closed
+    act(mut s, .Setup { event: .Global })
+    s.setup.fixed_library = true
+    act(mut s, pick.clone())
+    assert s.setup.effect == .Idle && can_choose_device_folder(s, .Projects)
+    s.setup.fixed_library = false
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    act(mut s, pick.clone())
+    assert s.setup.effect == .Idle
+    s.chat = .Idle
+    act(mut s, move pick)
+    provide { std.sys.MemFs } {
+        assert !folder_io(mut s, ".") && s.setup.effect is .PickingFolder { .. }
+        act(mut s, .WorkerStopped)
+        assert !folder_io(mut s, ".") && s.setup.effect is .FolderFailed { .. }
+        act(mut s, .Dismiss)
+        assert s.popup is .Closed
+    }
+}
+
+test "global settings folder validation rejects project and unrelated files but accepts retired library items" {
+    provide { std.sys.MemFs } {
+        assert valid_library(".")
+        assert write("./ad5d006f-d45a-4c9f-b6ab-28e941001831.json", "{}")
+        assert write("./ad5d006f-d45a-4c9f-b6ab-28e941001831.e6d81c87-e152-4f7a-a814-db32dbabc755.removed", "{}")
+        assert valid_library(".")
+        assert write("./project.json", "{}") && !valid_library(".")
+        discard("./project.json")
+        assert write("./media", "wrong type") && !valid_library(".")
+    }
+}

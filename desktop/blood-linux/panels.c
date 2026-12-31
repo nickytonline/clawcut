@@ -113,12 +113,16 @@ static int run(json_object *job) {
         gtk_widget_destroy(alert);
     } else {
         gboolean save = !strcmp(op, "save"), file = !strcmp(op, "file"), create = !strcmp(op, "new");
-        if (!save && !file && !create && strcmp(op, "folder")) return 2;
+        gboolean projects = !strcmp(op, "projects"), library = !strcmp(op, "library");
+        if (!save && !file && !create && !projects && !library && strcmp(op, "folder")) return 2;
         GtkFileChooserNative *panel = gtk_file_chooser_native_new(save ? "Export video" : file ? "Add media" :
-            create ? "Choose an empty project folder" : "Open project folder", NULL,
+            library ? "Choose an empty folder or a Clawcut global assets library" :
+            projects ? "Choose the Clawcut projects folder" : create ? "Choose an empty project folder" : "Open project folder", NULL,
             save ? GTK_FILE_CHOOSER_ACTION_SAVE : file ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
             save ? "Save" : "Open", "Cancel");
-        gtk_file_chooser_set_create_folders(GTK_FILE_CHOOSER(panel), create || save);
+        gtk_file_chooser_set_create_folders(GTK_FILE_CHOOSER(panel), create || save || projects || library);
+        if (!save && !file && *message)
+            gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(panel), message);
         if (save) gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(panel), message);
         if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(panel)) == GTK_RESPONSE_ACCEPT)
             answer = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(panel));

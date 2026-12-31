@@ -133,13 +133,17 @@ int main(int argc, char **argv) {
             panel.title = @"Export video";
             panel.nameFieldStringValue = data[@"message"];
             if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
-        } else if ([op isEqual:@"file"] || [op isEqual:@"new"] || [op isEqual:@"folder"]) {
+        } else if ([op isEqual:@"file"] || [op isEqual:@"new"] || [op isEqual:@"folder"] ||
+                   [op isEqual:@"projects"] || [op isEqual:@"library"]) {
             NSOpenPanel *panel = NSOpenPanel.openPanel;
             panel.canChooseFiles = [op isEqual:@"file"];
             panel.canChooseDirectories = !panel.canChooseFiles;
-            panel.canCreateDirectories = [op isEqual:@"new"];
-            panel.message = panel.canChooseFiles ? @"Add media" : panel.canCreateDirectories ?
-                @"Choose an empty project folder" : @"Open project folder";
+            panel.canCreateDirectories = !panel.canChooseFiles && ![op isEqual:@"folder"];
+            if (!panel.canChooseFiles && [data[@"message"] length])
+                panel.directoryURL = [NSURL fileURLWithPath:data[@"message"] isDirectory:YES];
+            panel.message = [op isEqual:@"library"] ? @"Choose an empty folder or a Clawcut global assets library" :
+                [op isEqual:@"projects"] ? @"Choose the Clawcut projects folder" : panel.canChooseFiles ?
+                @"Add media" : [op isEqual:@"new"] ? @"Choose an empty project folder" : @"Open project folder";
             if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
         } else return 2;
         NSData *reply = [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingFragmentsAllowed error:NULL];

@@ -71,6 +71,9 @@ pub enum Snippet { Config, Prompt }
 @derive(Copy, Eq)
 pub enum SetupEffect {
     Idle
+    RequestFolder { target: FolderKind }
+    PickingFolder { target: FolderKind }
+    FolderFailed { target: FolderKind }
     Saving { change: Permission }
     SaveFailed { change: Permission }
     Copying { part: Snippet }
@@ -86,6 +89,8 @@ pub struct Setup {
     executable: str = ""
     session: str = ""
     root: str = ""
+    projects: str = ""
+    fixed_library: bool = false
     library: str = ""
     guide: str = ""
     query: str = ""
@@ -97,6 +102,7 @@ pub struct Setup {
 pub enum SetupAction {
     Transcripts
     Global
+    Folder { target: FolderKind }
     ScrubAudio
     Resolution { value: str }
     Agent
@@ -143,7 +149,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
 
 priv fn close_setup(mut s: Editor) {
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
-    if s.setup.effect is .Saving { .. } { return }
+    if choosing_device_folder(s) || s.setup.effect is .Saving { .. } { return }
     s.setup.links = Connections {}
     leave_models(mut s)
     s.setup.guide = ""
@@ -160,7 +166,7 @@ priv fn close_setup(mut s: Editor) {
 // command. Global settings can change only the device transcript default.
 priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
-    if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
+    if choosing_device_folder(s) || s.setup.effect is .Saving { .. } | .Copying { .. } { return }
     if page == .Transcripts || page == .Global {
         let requested: Option<Permission> = match event {
             .Change { change } => .Some(change),
@@ -175,6 +181,10 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
             return
         }
         if page == .Transcripts { return }
+        if event is .Folder { target } && can_choose_device_folder(s, target) {
+            s.playback = .Paused
+            s.setup.effect = .RequestFolder { target }
+        }
         if event is .ScrubAudio {
             s.scrub_audio = !s.scrub_audio
             s.scrub_notice = .Hidden

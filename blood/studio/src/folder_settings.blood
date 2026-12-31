@@ -1,0 +1,126 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum FolderKind { Projects, Library }
+
+priv fn folder_file(target: FolderKind) -> str {
+    if target == .Projects { "projects-directory" } else { "global-assets-directory" }
+}
+
+priv fn choosing_device_folder(s: Editor) -> bool {
+    s.setup.effect is .RequestFolder { .. } | .PickingFolder { .. }
+}
+
+priv fn can_choose_device_folder(s: Editor, target: FolderKind) -> bool {
+    s.popup is .Settings { page: .Global } && s.storage == .Idle && s.worker == .Running &&
+        !choosing_device_folder(s) && !(s.setup.effect is .Saving { .. }) &&
+        (target == .Projects || (!s.setup.fixed_library && s.chat is .Idle && s.review is .Idle && s.work is .Idle))
+}
+
+priv fn folder_setting(mut v: ui.View<Action>, s: Editor, target: FolderKind, path: str) {
+    let library = target == .Library
+    let title = if library { "Global assets folder" } else { "Projects folder" }
+    v.row(if library { "library" } else { "projects" }, ui.Box { h: fixed(31.0), align: .Center }) { mut v =>
+        label(mut v, s, title, 14.0, 2)
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "choose", "Choose ${std.text.lower(title)}", "FolderOpen", .Setup { event: .Folder { target } },
+            143.0, 31.0, "Choose folder…", CONTROL, LINE, 15.0, can_choose_device_folder(s, target))
+    }
+    v.text_box(folder_file(target), if path.is_empty() { "Unavailable" } else { path.clone() }, .Fill, .Hug,
+        v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM) }))
+    if library {
+        label(mut v, s, if s.setup.fixed_library { "This session uses the folder supplied with --global-assets." }
+            else { "All projects share this library. Switching folders leaves existing files in place." }, 12.0, 0, DIM)
+    }
+    if s.setup.effect == (SetupEffect.FolderFailed { target }) {
+        label(mut v, s, if library { "Could not switch libraries. Choose an empty folder or a Clawcut library." }
+            else { "Could not save this folder. Choose an accessible folder and try again." }, 12.0, 1)
+    }
+}
+
+// The window requests a kind, never a path. The broker owns the system
+// picker, settings file and media roots. No project switch or edit is queued.
+@derive(std.Json)
+priv struct FolderReply { path: str, entries: Vec<clawcut.Source> = [] }
+
+// RequestFolder -> PickingFolder -> Idle on cancel or success. Failure
+// preserves the previous folder and allows another request or dismissal.
+// Return true only when the window must retire its old library images.
+priv fn folder_io(mut s: Editor, dir: str) -> bool needs { std.sys.Fs } {
+    if s.setup.effect is .RequestFolder { target } {
+        if s.worker == .Running && write("$dir/device-folder", if target == .Projects { "projects" } else { "library" }) {
+            s.setup.effect = .PickingFolder { target }
+        } else { s.setup.effect = .FolderFailed { target } }
+        return false
+    }
+    let .PickingFolder { target } = s.setup.effect else { return false }
+    if s.worker == .Stopped { s.setup.effect = .FolderFailed { target }; return false }
+    let raw = take("$dir/device-folder-result") ?? return false
+    if raw == "cancel" { s.setup.effect = .Idle; return false }
+    s.setup.effect = .FolderFailed { target }
+    let reply = std.json.decode<FolderReply>(raw) ?? return false
+    if !absolute(reply.path) || reply.entries.len() > 500 { return false }
+    s.setup.effect = .Idle
+    if target == .Projects { s.setup.projects = reply.path.clone(); return false }
+    s.setup.library = reply.path.clone()
+    s.shared = reply.entries.clone()
+    s.retired.clear()
+    s.library_enabled = true
+    if s.tab == .Global { s.picked = .None }
+    true
+}
+
+// Global libraries contain UUID manifests, managed directories and optional
+// tombstones from deleting entries. Refuse arbitrary folders and symlinks.
+priv fn valid_library(dir: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? return false
+    for entry in entries {
+        let name = entry.name
+        let kind = (std.sys.Fs.lstat(native_path(dir, name)) ?? return false).kind
+        if name == "media" || name == ".clawcut" || name == "exports" {
+            if kind != .Dir { return false }
+            continue
+        }
+        if kind != .File { return false }
+        if name == ".DS_Store" { continue }
+        let parts = name.split(".")
+        if parts.len() == 2 && parts[1] == "json" && (try std.Uuid.parse(parts[0])).is_ok() { continue }
+        if parts.len() == 3 && parts[2] == "removed" && (try std.Uuid.parse(parts[0])).is_ok() &&
+            (try std.Uuid.parse(parts[1])).is_ok() { continue }
+        return false
+    }
+    true
+}
+
+priv fn set_device_folder(mut b: Broker, target: FolderKind, home: str, chosen: str) -> Option<str> needs { std.sys.Fs } {
+    if chosen.is_empty() { return .Some("cancel") }
+    if !absolute(chosen) || (std.sys.Fs.lstat(chosen) ?? return .None).kind != .Dir { return .None }
+    let path = std.sys.Fs.resolve(chosen) ?? return .None
+    if path.len() > 32768 || !absolute(path) { return .None }
+    let file = native_path(home, folder_file(target))
+    if target == .Projects {
+        if !write(file, path) { return .None }
+        return .Some(std.json.encode(FolderReply { path }))
+    }
+    if path == b.root || !outside_project(b.root, path) || !valid_library(path) { return .None }
+    let entries = library_entries(path)
+    let sources = std.json.decode<Vec<clawcut.Source>>(std.json.encode(entries)) ?? return .None
+    if !write(file, path) { return .None }
+    for i in 0..b.globals { discard("${b.session}/thumb-g$i.rgba") }
+    b.globals = 0
+    b.shared = move entries
+    b.library = path.clone()
+    .Some(std.json.encode(FolderReply { path, entries: move sources }))
+}
+
+priv fn pick_device_folder(mut b: Broker, kind: str, fixed_library: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let target: FolderKind = match kind {
+        "projects" => .Projects,
+        "library" => if fixed_library { return .None } else { .Library },
+        _ => return .None,
+    }
+    let current = if target == .Projects { projects_folder() } else { b.library.clone() }
+    let chosen = ask_panel(b.session, kind, current) ?? return .None
+    set_device_folder(mut b, target, studio_home() ?? return .None, chosen)
+}

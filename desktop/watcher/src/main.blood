@@ -1,7 +1,7 @@
 namespace watcher
 
 priv struct Session {
-    root: str, dir: str, home: str, project: str, library: str
+    root: str, dir: str, home: str, project: str
     active: str = ""
     generation: u64 = 0
     modules: u64 = 0
@@ -20,7 +20,9 @@ priv fn profile(root: str, project: str) -> Option<Session> needs { std.sys.Fs, 
         std.sys.Fs.create_dir_mode(path, 0o700) ?? return .None
     }
     if project.is_empty() { std.sys.Fs.create_dir_mode("$dir/Untitled", 0o700) ?? return .None }
-    .Some(Session { root: root.clone(), dir: dir.clone(), project: project.clone(), home: "$dir/settings", library: "$dir/library" })
+    // Seed private defaults once. A choice in Global settings survives a reload.
+    if !text("$dir/settings/global-assets-directory", "$dir/library") { return .None }
+    .Some(Session { root: root.clone(), dir: dir.clone(), project: project.clone(), home: "$dir/settings" })
 }
 
 priv fn fail_build(mut s: Session) needs { std.sys.Stdio } {
@@ -90,8 +92,6 @@ priv fn launch(mut s: Session) -> Option<std.sys.IoChild> needs { std.sys.Env, s
         std.sys.arg(mut cmd, "${s.dir}/Untitled")
         std.sys.arg(mut cmd, "--new")
     } else { std.sys.arg(mut cmd, s.project) }
-    std.sys.arg(mut cmd, "--global-assets")
-    std.sys.arg(mut cmd, s.library)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit,
         own_group: true, reset_sigpipe: true }) ?? return .None
     s.active = bin.clone()

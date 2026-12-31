@@ -64,32 +64,48 @@ priv fn checked_doc(root: str, raw: str) -> Option<Document> needs { std.sys.Fs 
     .Some(move doc)
 }
 
-priv fn desktop_library(override: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn desktop_settings() -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
     let home = std.sys.home_dir() ?? ""
-    let dir = override.clone()
-    if dir.is_empty() {
-        let settings = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? match std.os.target() {
-            .MacOs => "$home/Library/Application Support/Clawcut",
-            .Windows => native_path(std.sys.Env.var_non_empty("APPDATA") ?? "$home/AppData/Roaming", "Clawcut"),
-            _ => native_path(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config", "Clawcut"),
-        }
-        let raw = bounded_file(native_path(settings, "settings.json"), 1048576) ?? "{}"
-        let choice = value(json(raw), "globalAssetsDirectory")
-        if std.path.OsPath.from_str(choice).is_absolute() { dir = move choice }
+    let settings = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? match std.os.target() {
+        .MacOs => "$home/Library/Application Support/Clawcut",
+        .Windows => native_path(std.sys.Env.var_non_empty("APPDATA") ?? "$home/AppData/Roaming", "Clawcut"),
+        _ => native_path(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config", "Clawcut"),
     }
-    if dir.is_empty() {
-        if home.is_empty() { return "" }
-        let docs = native_path(home, "Documents")
-        if std.os.target() == .Linux {
-            let cmd = std.sys.command("xdg-user-dir")
-            cmd.timeout_ns = 2_000_000_000
-            std.sys.arg(mut cmd, "DOCUMENTS")
-            let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-            if result is .Some(output) {
-                if output.stdout.starts_with("/") { docs = output.stdout.trim().clone() }
-            }
+    json(bounded_file(native_path(settings, "settings.json"), 1048576) ?? "{}")
+}
+
+priv fn default_projects() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let home = std.sys.home_dir() ?? return ""
+    let docs = native_path(home, "Documents")
+    if std.os.target() == .Linux {
+        let cmd = std.sys.command("xdg-user-dir")
+        cmd.timeout_ns = 2_000_000_000
+        std.sys.arg(mut cmd, "DOCUMENTS")
+        let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if result is .Some(output) {
+            if output.stdout.starts_with("/") { docs = output.stdout.trim().clone() }
         }
-        let parent = native_path(docs, "Clawcut")
+    }
+    native_path(docs, "Clawcut")
+}
+
+priv fn saved_folder(target: FolderKind) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = studio_home() ?? return ""
+    let path = bounded_file(native_path(home, folder_file(target)), 32768) ??
+        value(desktop_settings(), if target == .Projects { "projectsDirectory" } else { "globalAssetsDirectory" })
+    if std.path.OsPath.from_str(path).is_absolute() && absolute(path) { move path } else { "" }
+}
+
+priv fn projects_folder() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = saved_folder(.Projects)
+    if dir.is_empty() { default_projects() } else { move dir }
+}
+
+priv fn desktop_library(override: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = if override.is_empty() { saved_folder(.Library) } else { override.clone() }
+    if dir.is_empty() {
+        let parent = default_projects()
+        if parent.is_empty() { return "" }
         std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return "" }
         dir = native_path(parent, "global-assets")
         if !(std.sys.Fs.exists(dir) ?? true) { let _ = private_dir(dir) }
@@ -234,7 +250,7 @@ priv fn ask_panel(session: str, op: str, message: str = "") -> Option<str>
 }
 
 priv fn folder_choice(session: str, create: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    ask_panel(session, if create { "new" } else { "folder" })
+    ask_panel(session, if create { "new" } else { "folder" }, projects_folder())
 }
 
 priv fn choose_project(session: str, job: std.json.Value) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
@@ -410,6 +426,10 @@ priv fn media_worker() -> u8
         monitor = monitor_audio(b, move monitor)
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
+        if move take("$dir/device-folder") is .Some(kind) {
+            let result = pick_device_folder(mut b, kind, !req.open.library.is_empty()) ?? "failed"
+            if !write("$dir/device-folder-result", result) { break }
+        }
         sandbox = broker_jobs(mut b, move sandbox)
         decoder = decode_frames(b, move decoder, mut cache, mut bank)
         let busy = monitor is .Playing { .. } || decoder is .Running { .. }
