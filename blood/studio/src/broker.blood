@@ -400,6 +400,8 @@ priv fn media_worker() -> u8
     let b = prepare_project(req, name) ?? return 1
     let cache = Vec.new<str>()
     let decoder = Decoder.Idle
+    let bank = ScrubFrames {}
+    let scrub_decoder = ScrubDecoder.Idle
     let monitor = Listening.Idle
     let scheduler = Scheduler.Resting
     let sandbox = SandboxProcess.Idle
@@ -409,10 +411,13 @@ priv fn media_worker() -> u8
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
         sandbox = broker_jobs(mut b, move sandbox)
-        decoder = decode_frames(b, move decoder, mut cache)
+        decoder = decode_frames(b, move decoder, mut cache, mut bank)
+        let busy = monitor is .Playing { .. } || decoder is .Running { .. }
+        scrub_decoder = warm_scrub(b, mut bank, move scrub_decoder, busy)
         if decoder is .Idle && monitor is .Idle { next_thumb(mut b) }
         std.sys.Clock.sleep(std.time.millis(10))
     }
+    if move scrub_decoder is .Reading { child, .. } { child.abort() }
     if move decoder is .Running { child, .. } { child.abort() }
     match move monitor {
         .Idle => {},

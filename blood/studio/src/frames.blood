@@ -160,7 +160,7 @@ priv fn finish_run(dir: str, mut cache: Vec<str>, revision: i64, first: i64, cou
     }
 }
 
-priv fn decode_frames(b: Broker, move state: Decoder, mut cache: Vec<str>) -> Decoder
+priv fn decode_frames(b: Broker, move state: Decoder, mut cache: Vec<str>, mut bank: ScrubFrames) -> Decoder
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let dir = b.session
     if move state is .Running { child, since, audition, revision, first, count } {
@@ -175,6 +175,7 @@ priv fn decode_frames(b: Broker, move state: Decoder, mut cache: Vec<str>) -> De
     }
     if (try std.sys.Fs.rename("$dir/frame.json", "$dir/job.json")).is_err() { return .Idle }
     let job = std.json.decode<Job>(take("$dir/job.json") ?? "") ?? return .Idle
+    plan_scrub(mut bank, dir, job)
     let file = "${preview_key(job.rev, job.frame)}.rgba"
     if cache.contains(file) && (std.sys.Fs.exists("$dir/$file") ?? false) { return .Idle }
     if job.op == "frame" && move preview_run(b, job) is .Some(next) { return move next }

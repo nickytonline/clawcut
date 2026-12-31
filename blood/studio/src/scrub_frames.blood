@@ -1,0 +1,168 @@
+namespace studio
+
+// The playback worker supplies full 60 Hz pictures. During a drag a separate
+// rolling window of 30 Hz pictures can be read immediately in either direction.
+// Keep at most 32 seconds (211 MiB) of private, session-only RGBA files.
+priv const SCRUB_WIDTH: u64 = 320
+priv const SCRUB_HEIGHT: u64 = 180
+priv const SCRUB_SPAN: i64 = 960
+priv const SCRUB_BATCH: i64 = 90
+
+@derive(Copy, Eq)
+priv struct ScrubRange { index: u64, first: i64, end: i64 }
+
+priv struct ScrubFrames {
+    revision: i64 = 0
+    portrait: bool = false
+    clips: Vec<clawcut.Clip> = []
+    focus: i64 = 0
+    pending: Vec<ScrubRange> = []
+    cached: Vec<ScrubRange> = []
+}
+
+priv enum ScrubDecoder {
+    Idle
+    Reading { child: std.sys.IoChild, revision: i64, range: ScrubRange, since: u64 }
+}
+
+priv fn scrub_key(revision: i64, frame: i64) -> str { "scrub-$revision-$frame" }
+
+priv fn discard_scrub(dir: str, revision: i64, range: ScrubRange) needs { std.sys.Fs } {
+    for i in range.first.to_u64()..range.end.to_u64() {
+        let file = "$dir/scrub-$revision-$i.rgba"
+        discard(file)
+        discard("$file.tmp")
+    }
+}
+
+// Divide each clip at stable boundaries. A seek only reprioritizes missing
+// ranges, so rapidly changing the target cannot starve an in-flight read.
+priv fn scrub_ranges(clips: Vec<clawcut.Clip>, frame: i64) -> Vec<ScrubRange> {
+    let end = 0i64
+    for c in clips { end = std.num.max(end, c.start+c.frames) }
+    let start = std.num.clamp(frame-SCRUB_SPAN/2, 0, std.num.max(0, end-SCRUB_SPAN))
+    let ranges = Vec.new<ScrubRange>()
+    for i in 0..clips.len() {
+        let c = clips[i]
+        let first = c.start+std.num.max(0, start-c.start)/SCRUB_BATCH*SCRUB_BATCH
+        while first < c.start+c.frames && first < start+SCRUB_SPAN {
+            let stop = std.num.min(first+SCRUB_BATCH, c.start+c.frames)
+            if first >= start && stop <= start+SCRUB_SPAN {
+                ranges.push(ScrubRange { index: i, first, end: stop })
+            }
+            first = stop
+        }
+    }
+    move ranges
+}
+
+priv fn focus_scrub(mut bank: ScrubFrames, dir: str, frame: i64) needs { std.sys.Fs } {
+    let ranges = scrub_ranges(bank.clips, frame)
+    bank.focus = frame
+    for old in bank.cached {
+        if !ranges.contains(old) { discard_scrub(dir, bank.revision, old) }
+    }
+    bank.cached.retain { old => ranges.contains(old) }
+    bank.pending = ranges.filter { range => !bank.cached.contains(range) }
+    bank.pending.sort_by_key { range => std.num.max(range.first-frame, frame-range.end+1) }
+}
+
+priv fn plan_scrub(mut bank: ScrubFrames, dir: str, job: Job) needs { std.sys.Fs } {
+    if job.audition != 0 || job.rev == bank.revision { return }
+    for range in bank.cached { discard_scrub(dir, bank.revision, range) }
+    bank = ScrubFrames { revision: job.rev, portrait: job.cut.portrait }
+    for view in job.plan.clips {
+        if view.clip.track == "video" { bank.clips.push(view.clip.clone()) }
+    }
+    focus_scrub(mut bank, dir, job.frame)
+}
+
+priv fn scrub_graph(c: clawcut.Clip, portrait: bool, first: i64, skipped: i64) -> str {
+    let clip = c.clone()
+    clip.frames -= skipped
+    if skipped > 0 { clip.openingHold = .None }
+    let size = Canvas { w: if portrait { 180 } else { 320 }, h: if portrait { 320 } else { 180 },
+        fps: 60, frames: clip.frames }
+    let graph = picture_filter(clip, size, clip.offset/30)
+    // Use the same even 60 Hz sample as a paused frame, including holds.
+    graph.push(",trim=start_frame=${(first-c.start-skipped)*2},setpts=PTS-STARTPTS")
+    graph.push(r#",select=not(mod(n\,2)),fps=30"#)
+    if portrait { graph.push(",scale=100:180,pad=320:180:(ow-iw)/2:0:color=0x0d101a") }
+    graph
+}
+
+priv fn start_scrub_read(b: Broker, bank: ScrubFrames, range: ScrubRange) -> Option<std.sys.IoChild>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let clip = bank.clips[range.index]
+    let path = picture_file(b, clip, "${b.session}/scrub-title.png", if bank.portrait { 180 } else { 320 },
+        if bank.portrait { 320 } else { 180 }) ?? return .None
+    let reader = reader_for(path) ?? return .None
+    let cmd = std.sys.command("ffmpeg")
+    cmd.cwd = b.session.clone()
+    add_args(mut cmd, ["-nostdin", "-v", "error", "-y", "-filter_threads", "2"])
+    safe_input(mut cmd, reader, CONTAINERS)
+    let skipped = 0i64
+    if !reader.is_empty() {
+        add_args(mut cmd, ["-loop", "1", "-framerate", "30"])
+    } else {
+        skipped = std.num.max(0, (range.first-clip.start)/30-1)*30
+        let seconds = skipped/30+clip.offset/30
+        if seconds > 0 { add_args(mut cmd, ["-ss", "$seconds"]) }
+    }
+    add_args(mut cmd, ["-i", path, "-an", "-vf", scrub_graph(clip, bank.portrait, range.first, skipped),
+        "-frames:v", "${range.end-range.first}", "-pix_fmt", "rgba", "-c:v", "rawvideo", "-threads:v", "1",
+        "-f", "image2", "-atomic_writing", "1", "-start_number", "${range.first}", "scrub-${bank.revision}-%d.rgba"])
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .None)
+}
+
+// Idle -> Reading on a cache miss. Finish or discard the read before
+// starting another one. Playback preempts it, a revision invalidates it,
+// and a failed range stays cold until the window moves or the cut changes.
+priv fn warm_scrub(b: Broker, mut bank: ScrubFrames, move state: ScrubDecoder, playback: bool) -> ScrubDecoder
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let dir = b.session
+    if move take("$dir/scrub-focus") is .Some(raw) {
+        let frame = std.num.parse_i64(raw) ?? -1
+        if frame >= 0 && frame <= 648000 && frame != bank.focus { focus_scrub(mut bank, dir, frame) }
+    }
+    if move state is .Reading { child, revision, range, since } {
+        let exit = child.try_wait() ?? .Some(.Unknown)
+        let current = revision == bank.revision && bank.pending.contains(range)
+        if current && !playback && exit.is_none() && std.sys.Clock.now()-since < 8_000_000_000 {
+            return .Reading { child: move child, revision, range, since }
+        }
+        child.abort()
+        if !current || !(exit is .Some(.Code { code: 0 })) { discard_scrub(dir, revision, range) }
+        if current && (!playback || exit is .Some(.Code { code: 0 })) {
+            bank.pending.retain { item => item != range }
+            if exit is .Some(.Code { code: 0 }) { bank.cached.push(range) }
+        }
+    }
+    if playback || bank.pending.is_empty() { return .Idle }
+    let range = bank.pending[0]
+    if move start_scrub_read(b, bank, range) is .Some(child) {
+        return .Reading { child: move child, revision: bank.revision, range, since: std.sys.Clock.now() }
+    }
+    let _ = try bank.pending.remove(0)
+    .Idle
+}
+
+// During a cold seek never leave the previous shot on screen. A thumbnail
+// belongs to its source and is only a placeholder until the frame arrives.
+priv fn viewer_image(s: Editor) -> ui.ImageId {
+    if !scrubbing(s) || s.image_key == preview_key(s.rev, s.frame) || s.image_key == scrub_key(s.rev, s.frame) {
+        return s.image
+    }
+    let first = 0i64
+    for clip in s.project.cut.clips {
+        if clip.track != "video" { continue }
+        if s.frame < first+clip.frames {
+            let id = clip.asset ?? return ui.ImageId.none()
+            let index = clawcut.source_index(s.project.assets).get(id) ?? return ui.ImageId.none()
+            return s.thumbs.get(index) ?? ui.ImageId.none()
+        }
+        first += clip.frames
+    }
+    ui.ImageId.none()
+}

@@ -419,19 +419,27 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         let revision = preview_revision(s)
         let sample = preview_sample(s, clock, now)
         let key = "$revision-$sample"
-        if key != s.image_key && s.worker == .Running {
-            let file = "$session/$key.rgba"
+        let drag = scrubbing(s)
+        let small = scrub_key(revision, frame)
+        let proxy = drag && !(std.sys.Fs.exists("$session/$key.rgba") ?? false) && (std.sys.Fs.exists("$session/$small.rgba") ?? false)
+        let target_key = if proxy { small.clone() } else { key.clone() }
+        if target_key != s.image_key && s.worker == .Running {
+            let file = "$session/$target_key.rgba"
             if std.sys.Fs.exists(file) ?? false {
                 let pixels = std.sys.Fs.read(file) ?? []
-                if pixels.len() == 1280*720*4 {
+                let width = if proxy { SCRUB_WIDTH } else { 1280u64 }
+                let height = if proxy { SCRUB_HEIGHT } else { 720u64 }
+                if pixels.len() == width*height*4 {
                     let image = s.image
                     let _ = r.with_window(ui.app.MAIN) { mut w =>
-                        image = w.replace_image(image, pixels.view_of(), 1280, 720)
+                        image = w.replace_image(image, pixels.view_of(), width, height)
                     }
                     s.image = image
-                    s.image_key = key.clone()
+                    s.image_key = target_key.clone()
                     requested = ""
                 }
+            } else if drag {
+                if requested != small && write("$session/scrub-focus", "$frame") { requested = small.clone() }
             } else if key != requested && (s.playback != .Playing || now >= next_request) {
                 if submit_frame(s, session, frame) is .Some(target) {
                     ahead = .Waiting { revision, target }

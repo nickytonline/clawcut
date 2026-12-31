@@ -95,6 +95,7 @@ priv fn remember_block(mut cache: ScrubCache, move key: AudioWindow, move data: 
 
 priv fn request_block(mut cache: ScrubCache, move key: AudioWindow, now: u64) needs { std.sys.Process } {
     if cache.reads.len() >= 3 { return }
+    for block in cache.blocks { if key == block.key { return } }
     for read in cache.reads { if key == read.key { return } }
     let cmd = ffmpeg()
     safe_input(mut cmd, "", CONTAINERS)
@@ -147,6 +148,24 @@ priv fn finish_block(mut cache: ScrubCache, index: u64, result: BlockResult) nee
     }
 }
 
+// Prime the first window before motion and read one adjacent window in
+// the direction of travel. A current-position miss always gets first use
+// of the three reader slots. Never preview outside a clip's source range.
+priv fn scrub_window(sound: Sound, frame: i64, direction: i64) -> Option<AudioWindow> {
+    let local = frame-sound.start
+    if local < 0 || local >= sound.frames { return .None }
+    let block = (sound.offset+local)/300+direction
+    if block < sound.offset/300 || block > (sound.offset+sound.frames-1)/300 { return .None }
+    .Some(AudioWindow { path: sound.path.clone(), block })
+}
+
+priv fn prime_audio(mut cache: ScrubCache, sounds: Vec<Sound>, frame: i64, direction: i64, now: u64) needs { std.sys.Process } {
+    for sound in sounds {
+        if cache.reads.len() >= 3 { return }
+        if move scrub_window(sound, frame, direction) is .Some(key) { request_block(mut cache, move key, now) }
+    }
+}
+
 priv fn sample_motion(mut cache: ScrubCache, mut motion: Motion, sounds: Vec<Sound>, now: u64)
     -> Option<std.bytes.Bytes> needs { std.sys.Process } {
     let grain = next_grain(mut motion, now) ?? return .None
@@ -192,6 +211,7 @@ priv fn play_scrub(folder: str, serial: u64, first: i64) -> u8
     defer close_scrub(move cache)
     let motion = Motion { previous: first }
     let timer = std.time.Timer.start()
+    prime_audio(mut cache, sounds, first, 0, 0)
     let path = "$folder/scrub-$serial"
     let current = "$folder/scrub-current"
     while owner_alive() {
@@ -202,8 +222,10 @@ priv fn play_scrub(folder: str, serial: u64, first: i64) -> u8
             if frame < 0 || frame >= 648000 { return 1 }
             motion.pending = .Some(Movement { frame, moved: now })
         }
+        let prior = motion.previous
         if move sample_motion(mut cache, mut motion, sounds, now) is .Some(pcm) {
             sink.write_all(pcm.view_of()) catch { std.sys.IoError { .. } => return 1 }
+            prime_audio(mut cache, sounds, motion.previous, if motion.previous < prior { -1 } else { 1 }, now)
         }
         std.sys.Clock.sleep(std.time.millis(5))
     }
