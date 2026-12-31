@@ -307,7 +307,7 @@ priv fn model_body(ctx: AgentContext, model: str) -> str {
     request.encode()
 }
 
-priv fn media_page(p: Project, start: u64) -> std.json.Value {
+priv fn media_page(p: Project, start: u64, labels: bool = false) -> std.json.Value {
     let assets = Vec.new<std.json.Value>()
     let end = std.num.min(p.assets.len(), start+40)
     for i in start..end {
@@ -317,6 +317,7 @@ priv fn media_page(p: Project, start: u64) -> std.json.Value {
         let item = json("{\"frames\":${a.frames},\"audio\":${a.audio},\"usedBy\":${std.json.encode(used)}}")
         put(mut item, "id", string(a.id))
         put(mut item, "kind", string(a.kind))
+        if labels && a.name is .Some(name) { put(mut item, "name", string(name)) }
         if a.width is .Some(w) { put(mut item, "width", json("$w")) }
         if a.height is .Some(h) { put(mut item, "height", json("$h")) }
         assets.push(move item)
@@ -326,7 +327,7 @@ priv fn media_page(p: Project, start: u64) -> std.json.Value {
     move page
 }
 
-priv fn planner_decision(ctx: AgentContext, p: Project, raw: str) -> Option<Decision> {
+priv fn planner_decision(ctx: AgentContext, p: Project, raw: str, labels: bool = false) -> Option<Decision> {
     if raw.len() > 32768 { return .None }
     let data = json(raw)
     if !unique_keys(data) { return .None }
@@ -360,7 +361,7 @@ priv fn planner_decision(ctx: AgentContext, p: Project, raw: str) -> Option<Deci
             if !shape(args, [], ["offset"]) { return .None }
             let offset = if args.len() == 0 { 0u64 } else { prop(args, "offset").as_u64() ?? return .None }
             if offset > p.assets.len() { return .None }
-            AgentStep.Read { observation: media_page(p, offset) }
+            AgentStep.Read { observation: media_page(p, offset, labels) }
         },
         "media__get_editor_state" => {
             if !shape(args, [], []) { return .None }

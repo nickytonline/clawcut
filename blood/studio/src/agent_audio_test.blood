@@ -40,7 +40,7 @@ priv fn send_audio(mut s: Editor, doc: Document, text: str) -> bool {
     act(mut s, .Question { text: text.clone() })
     act(mut s, .Ask)
     let q = queued_question(s, doc) ?? return false
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog(audio_catalog())), true) else { return false }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog(audio_catalog())), .Broker) else { return false }
     let id = s.sequence
     s.chat = .Waiting { id, revision: s.rev, since: 0 }
     received(mut s, id, raw)
@@ -86,7 +86,7 @@ test "local audio uses the frozen selection and batch and keeps IDs case sensiti
     act(mut s, .Ask)
     act(mut s, .Select { index: 1 })
     let .Some(q) = queued_question(s, doc) else { assert false; return }
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog(audio_catalog())), true) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog(audio_catalog())), .Broker) else { assert false; return }
     assert raw == audio_reply(batch)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
     received(mut s, 1, raw)
@@ -107,7 +107,7 @@ test "local audio respects skill overrides, automatic matches, revoked approvals
     s.question.set("/extract-audio all")
     act(mut s, .Ask)
     let .Some(q) = queued_question(s, doc) else { assert false; return }
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), true) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { assert false; return }
     assert raw == SKILLS_CHANGED
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
     received(mut s, 1, raw)

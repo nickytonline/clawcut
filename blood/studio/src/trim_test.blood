@@ -133,8 +133,8 @@ test "local trim runs only in the broker with fresh approvals and a frozen targe
     assert q.selected == .Some("audio-a")
     assert resolve_request(input, .Some(test_catalog([]))) is .Some(.Plan { .. })
     let different = test_catalog([json(r#"{"name":"trim","approved":true,"automatic":true}"#)])
-    assert resolve_request(input, .Some(different), true) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
-    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([])), true) else { assert false; return }
+    assert resolve_request(input, .Some(different), .Broker) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
+    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([])), .Broker) else { assert false; return }
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
     received(mut s, 1, raw)
     assert turn_label(s.dialogue.turns[0].source) == "Local trim"
@@ -160,7 +160,7 @@ test "local trim keeps the same approval and undo rules as MCP and ignores stopp
     s.question.set("Cut Overview in half")
     act(mut s, .Ask)
     let .Some(q) = queued_question(s, doc) else { assert false; return }
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), true) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { assert false; return }
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
     act(mut s, .CancelQuestion)
     received(mut s, 1, raw)

@@ -18,6 +18,7 @@ pub enum Popup {
     Streams { draft: StreamDraft }
     Prompts
     AssetPicker
+    Sharing
     Context
     Closed
     Settings { page: SetupPage }
@@ -197,11 +198,12 @@ pub fn choose(mut s: Editor, row: u64) {
     act(mut s, items[row].action.clone())
 }
 
-pub fn shortcuts(mut v: ui.View<Action>) {
+pub fn shortcuts(mut v: ui.View<Action>, confirming: bool) {
     v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Leave { target: .New })
     v.key(.Char { ch: 111 }, ui.Mods { cmd: true }, .Leave { target: .Open })
     v.key(.Space, ui.Mods {}, .Toggle)
-    v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 })
+    if confirming { v.key(.Escape, ui.Mods {}, .Sharing { event: .Cancel }) }
+    else { v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 }) }
     v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import)
     v.key(.Left, ui.Mods {}, .Step { frames: -1 })
     v.key(.Right, ui.Mods {}, .Step { frames: 1 })
@@ -222,6 +224,7 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Streams { draft } { stream_dialog(mut v, s, draft); return }
     if s.popup is .AssetPicker { reference_dialog(mut v, s); return }
     if s.popup is .Prompts { prompt_dialog(mut v, s); return }
+    if s.popup is .Sharing { sharing_dialog(mut v, s); return }
     if s.popup is .Context { context_dialog(mut v, s); return }
     if s.popup is .Settings { page } {
         setup_dialog(mut v, s, page)

@@ -165,7 +165,7 @@ priv fn authenticated(packet: std.json.Value, keys: GatewayKeys, turn: str) -> b
     }
 }
 
-priv struct Planning { p: Project, ctx: AgentContext, model: str }
+priv struct Planning { p: Project, ctx: AgentContext, model: str, names: Option<NameApproval> }
 priv const DISCOVERED: str = r#"{"answer":"ready","edits":[]}"#
 
 priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option<AgentStep>
@@ -205,10 +205,10 @@ priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option
                     if items.len() != 1 { return .None }
                     value(prop(items[0], "message"), "content")
                 } else {
-                    if !approved_subscription(g.root, g.home, job.model) { return .None }
+                    if !approved_subscription(g.root, g.home, job.model) || !names_current(g.root, g.home, job.names) { return .None }
                     subscription_infer(g.root, job.model, job.ctx, end) ?? return .None
                 }
-                planner_decision(job.ctx, job.p, text)
+                planner_decision(job.ctx, job.p, text, job.names.is_some())
             } else { .Some(Decision { name: "", args: .Null, step: .Finish { reply: DISCOVERED } }) }
             relay_decision(mut phase, id, move choice)
         }

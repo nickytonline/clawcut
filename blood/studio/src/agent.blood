@@ -4,7 +4,7 @@ namespace studio
 // submit a question, review edits or commit a proposed cut.
 pub enum Chat {
     Idle
-    Queued { id: u64, revision: i64, stamp: str, memory: Option<ChatContext>, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
+    Queued { id: u64, revision: i64, stamp: str, names: Option<NameApproval>, memory: Option<ChatContext>, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
     Waiting { id: u64, revision: i64, since: u64 }
     Cancelling { id: u64, local: bool }
 }
@@ -41,6 +41,7 @@ pub enum TurnSource {
 }
 
 pub struct ChatTurn {
+    shared_names: bool = false
     record: Option<EditRecord> = .None
     source: TurnSource
     id: u64
@@ -66,6 +67,8 @@ priv struct Question {
     referenceId: Option<str> = .None
     @std.Json(omit_empty)
     memory: Option<ChatContext> = .None
+    @std.Json(omit_empty)
+    names: Option<NameApproval> = .None
     @std.Json(omit_empty)
     priorTrim: Option<TrimMemory> = .None
     skillStamp: str = ""
@@ -132,6 +135,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
         if s.dialogue.previous.len() > MAX_PREVIOUS_CHATS { let _ = s.dialogue.previous.remove(0) ?? return }
     }
     s.dialogue.reference = .None
+    reset_disclosure(mut s)
     s.dialogue.turns = move next
     s.dialogue.page = .Conversation
     s.dialogue.recall = .Draft
@@ -167,11 +171,15 @@ priv fn pending_label(source: TurnSource, queued: bool) -> str {
     }
 }
 
-pub fn ask(mut s: Editor) {
+pub fn ask(mut s: Editor, confirmed: bool = false) {
     if !chat_ready(s) || s.dialogue.page != .Conversation { return }
     let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
     let route = draft_route(s)
+    if remote_request(s, route) && !(s.sharing is .Ready { .. }) {
+        s.status = "Check Sharing & send options before sending."
+        return
+    }
     if !can_submit(s, route) {
         s.status = match route {
             .Removed | .Loading | .Failed | .Unknown => route_label(route, text.clone()),
@@ -180,6 +188,23 @@ pub fn ask(mut s: Editor) {
         }
         return
     }
+    let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
+    let names: Option<NameApproval> = .None
+    if remote_request(s, route) {
+        let .Ready { prefs } = s.sharing else { return }
+        if !prefs.direct {
+            let review = SendReview { names: name_approval(s), reference: s.dialogue.reference.clone(),
+                revision: s.rev, frame: s.frame, selected: selected_id(s),
+                batch: s.selection.clone(), model: s.model.clone(), question: text.clone(), stamp: stamp.clone() }
+            if !confirmed || s.disclosure != (Disclosure.Confirming { draft: review.clone() }) {
+                s.playback = .Paused
+                s.disclosure = .Confirming { draft: move review }
+                return
+            }
+        } else if confirmed { return }
+        names = name_approval(s)
+    } else if confirmed { return }
+    reset_disclosure(mut s)
     if route is .ReviewCuts {
         s.question.set("")
         s.dialogue.recall = .Draft
@@ -187,7 +212,6 @@ pub fn ask(mut s: Editor) {
         s.panel = .Cuts
         return
     }
-    let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
     let question = text.clone()
     s.dialogue.recall = .Draft
     keep_notices(mut s)
@@ -201,8 +225,8 @@ pub fn ask(mut s: Editor) {
         else { TurnSource.Model { name: s.model.clone() } }
     let memory = chat_context(s, route)
     s.status = pending_label(source, true)
-    s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question, source: move source })
-    s.chat = .Queued { id: s.sequence, stamp, memory: move memory, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
+    s.dialogue.turns.push(ChatTurn { id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
+    s.chat = .Queued { id: s.sequence, stamp, names, memory: move memory, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
 }
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
@@ -243,6 +267,11 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
     s.chat = .Idle
     if revision != s.rev {
         failed_turn(mut s, "The cut changed. Ask again with the current timeline.")
+        return
+    }
+    if raw == SHARING_CHANGED {
+        s.sharing = .Queued { change: .Load }
+        failed_turn(mut s, "Media sharing changed. Review Sharing & send options before trying again.")
         return
     }
     if raw == SKILLS_CHANGED {
@@ -316,12 +345,12 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
 // Freeze the submitted text, playhead and selection on Ask. Read the cut
 // only after confirming its revision, and leave later draft edits alone.
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
-    let .Queued { id, revision, stamp, memory, reference, frame, selected, batch } = s.chat else { return .None }
+    let .Queued { id, revision, stamp, names, memory, reference, frame, selected, batch } = s.chat else { return .None }
     let n = s.dialogue.turns.len()
     if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
     let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
     if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
-    .Some(Question { memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+    .Some(Question { names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -633,9 +662,15 @@ priv fn composer_send(mut v: ui.View<Action>, s: Editor, title: str, enabled: bo
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
     let route = draft_route(s)
+    let remote = idle && s.dialogue.page == .Conversation && remote_request(s, route)
+    let confirming = remote && s.disclosure is .Confirming { .. }
+    let included = remote && name_approval(s).is_some()
+    let extra: f32 = if remote && route is .Skill { .. } { 32.0 } else { 0.0 }
+    if included { extra += 19.0 }
+    if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
     let width = geometry(s, v.width(), v.height()).agent.size-54.0
-    v.col("composer", ui.Box { h: fixed(if attached { 237.0 } else { 191.0 }),
+    v.col("composer", ui.Box { h: fixed((if attached { 237.0 } else { 191.0 })+extra),
         pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 12.0 } }) { mut v =>
         v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(11.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
             if attached && s.dialogue.reference is .Some(id) {
@@ -675,8 +710,11 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 v.on_key(.Enter, ui.Mods {}, .Ask)
             }
             if s.dialogue.page == .Conversation && idle {
-                v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
-                    v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                if !remote || route is .Skill { .. } {
+                    v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
+                        v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                }
+                if remote { sharing_button(mut v, s, included) }
             }
             v.rect("space", ui.Box { h: .Fill })
             if s.dialogue.page == .Conversation && idle {
@@ -699,7 +737,17 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 }
                 v.rect("after-tools", ui.Box { h: fixed(6.5) })
             }
+            if confirming {
+                v.text_box("destination", "Send to ${model_destination(s.model)}?", .Fill, .Hug,
+                    v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+            }
             v.row("actions", ui.Box { h: fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                if confirming {
+                    button(mut v, s, "cancel", "Cancel", "", .Sharing { event: .Cancel }, 76.0, 32.0, "Cancel", WHITE, LINE)
+                    v.rect("space", ui.Box { w: .Fill })
+                    button(mut v, s, "send", "Send once", "ArrowUp", .Sharing { event: .Send }, 110.0, 32.0, "Send once", SELECTED, OUTLINE, 14.0, can_submit(s, route))
+                    return
+                }
                 if s.dialogue.page == .Conversation { composer_model(mut v, s) }
                 if s.dialogue.page == .History {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
@@ -712,6 +760,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                         .ReviewCuts => "Review cuts",
                         .Skill { .. } | .Unknown => "Use skill",
                         _ => "Ask OpenClaw",
+                    }
+                    if remote && s.sharing is .Ready { prefs } {
+                        caption = if prefs.direct { "Send request" } else { "Review request" }
                     }
                     composer_send(mut v, s, caption, can_submit(s, route))
                 } else {

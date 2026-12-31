@@ -87,12 +87,19 @@ priv fn skill_replay(ctx: AgentContext, item: std.json.Value) -> str {
 
 priv enum ResolvedRequest {
     Reply { raw: str }
-    Plan { p: Project, ctx: AgentContext }
+    Plan { p: Project, ctx: AgentContext, names: Option<NameApproval> }
 }
 
-priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = false) -> Option<ResolvedRequest> {
+@derive(Copy, Eq)
+priv enum RequestTarget { Broker, Ollama, Subscription }
+
+priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTarget = .Ollama) -> Option<ResolvedRequest> {
     let input = json(raw)
-    let optional: Vec<str> = if local { ["selected", "priorTrim", "referenceId"] } else { ["selected", "referenceId", "memory"] }
+    let optional: Vec<str> = match target {
+        .Broker => ["selected", "priorTrim", "referenceId"],
+        .Ollama => ["selected", "referenceId", "memory"],
+        .Subscription => ["selected", "names", "referenceId", "memory"],
+    }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
     if q.memory is .Some(m) && !valid_chat_context(m) { return .None }
@@ -109,29 +116,35 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
         if q.referenceId is .Some(id) && p.assets[i].id == id { return .None }
         hidden.push(i)
     }
+    if q.names is .Some(grant) {
+        if target != .Subscription || grant.names.is_empty() || grant.names != media_names(p.assets) ||
+            !shape(prop(input, "names"), ["key","remembered","names"], []) {
+            return .Some(.Reply { raw: SHARING_CHANGED })
+        }
+    }
     let guidance = match_skill(catalog.items, q.question)
     if guidance.is_none() && q.question.starts_with("/") {
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
     let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance, q.referenceId, q.memory) ?? return .None
     if q.priorTrim is .Some(prior) {
-        if !local || guidance.is_some() || q.referenceId.is_some() { return .None }
+        if target != .Broker || guidance.is_some() || q.referenceId.is_some() { return .None }
         let reply = corrected_answer(p, q.question, prior) ?? return .None
         return .Some(.Reply { raw: std.json.encode(reply) })
     }
-    if local && q.referenceId.is_none() && audio_targets(p, q.question, q.selected, q.batch, guidance) is .Some(ids) {
+    if target == .Broker && q.referenceId.is_none() && audio_targets(p, q.question, q.selected, q.batch, guidance) is .Some(ids) {
         return .Some(.Reply { raw: audio_reply(ids) })
     }
-    if local && guidance.is_none() && asset_insert(p, q.question, q.referenceId, hidden) is .Some(answer) {
+    if target == .Broker && guidance.is_none() && asset_insert(p, q.question, q.referenceId, hidden) is .Some(answer) {
         return .Some(.Reply { raw: std.json.encode(answer) })
     }
-    if local && guidance.is_none() && q.referenceId.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
+    if target == .Broker && guidance.is_none() && q.referenceId.is_none() && direct_trim(p, q.question, q.frame, q.selected) is .Some(trim) {
         return .Some(.Reply { raw: trim_reply(p, trim) })
     }
     if guidance is .Some(item) && prop(item, "recipe").is_object() {
         return .Some(.Reply { raw: skill_replay(ctx, item) })
     }
-    .Some(.Plan { p: move p, ctx: move ctx })
+    .Some(.Plan { p: move p, ctx: move ctx, names: q.names.clone() })
 }
 
 // Local requests use the private broker even with a model configured.
@@ -142,7 +155,7 @@ priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, 
     let raw = bounded_file(file, 33554432) ?? ""
     discard(file)
     let catalog = agent_catalog(b.root, studio_home() ?? "")
-    let answer = match move resolve_request(raw, catalog, true) {
+    let answer = match move resolve_request(raw, catalog, .Broker) {
         .Some(.Reply { raw: reply }) => move reply,
         .Some(.Plan { .. }) => r#"{"answer":"This skill needs a model. Launch with --openclaw MODEL.","edits":[]}"#,
         .None => r#"{"answer":"Could not review this skill. Check the current project.","edits":[]}"#,

@@ -20,11 +20,12 @@ priv fn transition(phase: HostPhase, event: HostEvent) -> HostPhase {
 
 priv fn run_planner(mut g: Gateway, raw: str, model: str, catalog: Option<SkillCatalog>, end: u64) -> Option<str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
-    let request = resolve_request(raw, catalog) ?? return .None
+    let request = resolve_request(raw, catalog, if provider_for(model) == .Ollama { .Ollama } else { .Subscription }) ?? return .None
     let plan = match move request {
         .Reply { raw: reply } => return .Some(move reply),
-        .Plan { p, ctx } => Planning { p: move p, ctx: move ctx, model: model.clone() },
+        .Plan { p, ctx, names } => Planning { p: move p, ctx: move ctx, model: model.clone(), names: move names },
     }
+    if !names_current(g.root, g.home, plan.names) { return .Some(SHARING_CHANGED) }
     let .Some(fresh) = catalog else { return .None }
     if !write_bridge(mut g, workspace_skills(fresh.items), end) { return .None }
     for _ in 0..8 {

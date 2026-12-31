@@ -7,7 +7,7 @@ priv fn outcome_sample() -> Option<Editor> {
     s.question.set("Cut Overview in half")
     act(mut s, .Ask)
     let q = queued_question(s, doc) ?? return .None
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), true) else { return .None }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { return .None }
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
     received(mut s, 1, raw)
     .Some(move s)
@@ -57,7 +57,7 @@ priv fn local_followup(mut s: Editor, question: str) -> bool {
         assert !input.contains("Cut Overview in half")
         assert resolve_request(input, .Some(test_catalog([]))).is_none()
     }
-    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([])), true) else { return false }
+    let .Some(.Reply { raw }) = resolve_request(input, .Some(test_catalog([])), .Broker) else { return false }
     s.chat = .Waiting { id, revision, since: 0 }
     received(mut s, id, raw)
     true

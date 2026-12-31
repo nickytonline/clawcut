@@ -105,6 +105,7 @@ priv fn save_model(mut s: Editor, home: str) needs { std.sys.Fs, std.sys.Random 
         s.models = .SaveFailed { names: names.clone() }
         return
     }
+    if s.model != name { reset_disclosure(mut s) }
     s.model = name.clone()
     s.models = .Ready { names: names.clone() }
     s.status = "Selected ${model_label(s)}"

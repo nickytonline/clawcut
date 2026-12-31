@@ -1,0 +1,82 @@
+namespace studio
+
+priv fn sharing_button(mut v: ui.View<Action>, s: Editor, included: bool) {
+    let provider = if provider_for(s.model) == .ChatGPT { "ChatGPT" } else { "Copilot" }
+    let summary = match s.sharing {
+        .Failed { .. } => "Check sharing settings",
+        .Ready { .. } => "Message & timeline",
+        _ => "Checking sharing…",
+    }
+    let caption = "$provider (plan) · $summary"
+    let width = geometry(s, v.width(), v.height()).agent.size-GRIP-44.0
+    let notice = if included { " · Media names included" } else { "" }
+    button(mut v, s, "sharing", "Sharing & send options · $caption$notice", "ChevronDown", .Sharing { event: .Open },
+        width, 30.0, caption, WHITE, LINE, 14.0, chat_ready(s))
+    if included {
+        label(mut v, s, "Media names included", 12.0, 2, if dark_appearance(s) { 0xffcc83 } else { 0x764500 })
+    }
+}
+
+priv fn sharing_dialog(mut v: ui.View<Action>, s: Editor) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    let width = std.num.min(578.0, v.width()-24.0)
+    let height = std.num.min(534.0, v.height()-24.0)
+    v.col("sharing", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(height), gap: 14.0, pad: ui.Insets.all(22.0),
+            style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, s, "Sharing & send options", 18.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                button(mut v, s, "done", "Done", "", .Dismiss, 70.0, 31.0, "Done", SELECTED, OUTLINE)
+            }
+            let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+            let dim = v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM) })
+            v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                v.text_box("provider", model_destination(s.model), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                let skill = if draft_route(s) is .Skill { .. } { " and the active skill’s instructions" } else { "" }
+                v.text_box("request", "The model receives your message, clip timings, settings, selection and notes$skill. Review the exact text in Timeline context.", .Fill, .Hug, body)
+                label(mut v, s, "What tools can share", 13.0, 2)
+                v.text_box("tools", "In up to eight steps the model can request Media IDs, types, timing, dimensions, audio flags and matching clip IDs. Files, paths, Global asset names and transcript text stay local.", .Fill, .Hug, body)
+                line(mut v, s, "divider")
+                if s.sharing is .Failed { change } {
+                    v.text_box("error", "Couldn’t confirm the saved preference. Remote sending is paused. Retry or reload the saved choices.", .Fill, .Hug, body)
+                    v.row("recover", ui.Box { gap: 8.0 }) { mut v =>
+                        button(mut v, s, "retry", "Retry", "", .Sharing { event: .Retry }, 80.0, 32.0, "Retry", SELECTED, OUTLINE)
+                        if change != .Load {
+                            button(mut v, s, "reload", "Reload saved choices", "", .Sharing { event: .Reload }, 153.0, 32.0, "Reload saved choices", WHITE, LINE)
+                        }
+                    }
+                    return
+                }
+                let .Ready { prefs } = s.sharing else {
+                    label(mut v, s, "Checking sharing preferences…", 13.0, 0, DIM)
+                    return
+                }
+                let state = if prefs.direct { "On" } else { "Off" }
+                let toggle = "Send without asking · $state"
+                button(mut v, s, "direct", toggle, "", .Sharing { event: .ToggleDirect }, 196.0, 32.0, toggle,
+                    if prefs.direct { SELECTED } else { WHITE }, OUTLINE)
+                v.text_box("device", "Applies across projects and remote providers on this device. Edits still need your approval.", .Fill, .Hug, dim)
+                label(mut v, s, "Share Media names", 13.0, 2)
+                let scope = sharing_scope(s)
+                v.row("choices", ui.Box { gap: 8.0 }) { mut v =>
+                    for choice in [NameScope.Off, NameScope.Once, NameScope.Project] {
+                        let title = match choice { .Off => "Off", .Once => "This request only", .Project => "Always for this project" }
+                        let w = match choice { .Off => 68.0, .Once => 154.0, .Project => 182.0 }
+                        let active = scope == choice
+                        button(mut v, s, title, title, "", .Sharing { event: .Choose { scope: choice } }, w, 32.0,
+                            if active { "✓  $title" } else { title.clone() }, if active { SELECTED } else { WHITE }, if active { OUTLINE } else { LINE })
+                    }
+                }
+                v.text_box("folder", "Tools can return names for all project assets. “Always” includes future additions and applies to all remote providers on this device.", .Fill, .Hug, dim)
+                if scope != .Off {
+                    label(mut v, s, "Media names to share", 13.0, 2)
+                    let names = retained_names(s)
+                    v.text_box("preview", if names.is_empty() { "No project assets" } else { std.text.join(names, ", ") }, .Fill, .Hug, body)
+                }
+            }
+        }
+    }
+}

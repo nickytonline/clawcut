@@ -12,6 +12,7 @@ priv struct Broker {
     globals: u64 = 0
     speech: Speech = Speech {}
     permissions: Option<Permissions> = .None
+    sharing_key: Option<str> = .None
 }
 
 priv fn bounded_file(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
@@ -277,8 +278,9 @@ priv fn prepare_project(req: WorkerRequest, name: str) -> Option<Broker>
     let shared = library_entries(library)
     if !write("$session/global.json", std.json.encode(shared)) || !write("$session/input.json", std.json.encode(doc)) { return .None }
     let permissions: Option<Permissions> = if studio_home() is .Some(home) { network_files(root, home) } else { .None }
+    let sharing_key = project_identity(root)
     if !emit(std.json.encode(Prepared { manifest: file, library: library.clone() })) { return .None }
-    .Some(Broker { session: session.clone(), root, library, doc, shared, permissions })
+    .Some(Broker { session: session.clone(), root, library, doc, shared, permissions, sharing_key })
 }
 
 priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> Option<str>
@@ -289,6 +291,11 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
         "scan" => scan_batch(b, job, stop),
         "network" => .Some(network_settings(mut b, job)),
         "grant" => .Some(grant_domain(mut b, prop(job, "input"))),
+        "sharing" => {
+            let key = b.sharing_key.clone() ?? return .None
+            let prefs = sharing_settings(b.root, studio_home() ?? return .None, key, job, stop) ?? return .None
+            .Some(std.json.encode(prefs))
+        },
         "skillSettings" => .Some(skill_settings(b, job, stop)),
         "skills" => {
             let bundled = json(resource("skills.json", 262144) ?? "{}")

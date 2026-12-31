@@ -1,0 +1,210 @@
+namespace studio
+
+// The broker owns both files. The device default is independent of the
+// folder grant. A one-request choice never goes into either file.
+@derive(std.Json)
+priv struct SharingPrefs { key: str, direct: bool, project: bool }
+
+@derive(Copy, Eq)
+pub enum NameScope { Off, Once, Project }
+
+@derive(Copy, Eq)
+pub enum ShareChange {
+    Load
+    Direct { enabled: bool }
+    Names { scope: NameScope }
+}
+
+pub enum Sharing {
+    Queued { change: ShareChange }
+    Waiting { change: ShareChange, id: str, since: u64 }
+    Ready { prefs: SharingPrefs }
+    Failed { change: ShareChange }
+}
+
+pub enum SharingAction {
+    Open
+    ToggleDirect
+    Choose { scope: NameScope }
+    Retry
+    Reload
+    Cancel
+    Send
+}
+
+// Confirming is still editing. Nothing is queued until the person approves
+// this exact draft, model, skill catalog and timeline selection.
+@derive(Eq)
+pub enum Disclosure { Editing, Confirming { draft: SendReview } }
+
+@derive(Eq)
+pub struct SendReview {
+    names: Option<NameApproval>, reference: Option<str>,
+    revision: i64, frame: i64, selected: Option<str>, batch: Vec<str>,
+    model: str, question: str, stamp: str
+}
+
+@derive(std.Json, Eq)
+pub struct NameApproval { key: str, remembered: bool, names: Vec<str> }
+
+priv fn remote_request(s: Editor, route: DraftRoute) -> bool {
+    if !model_ready(s) || provider_for(s.model) == .Ollama { return false }
+    match route {
+        .Plain => true,
+        .Skill { item } => !prop(item, "recipe").is_object(),
+        _ => false,
+    }
+}
+
+priv fn media_names(assets: Vec<clawcut.Source>) -> Vec<str> {
+    let names = Vec.new<str>()
+    for asset in assets { names.push((asset.name ?? "").clone()) }
+    move names
+}
+
+priv fn retained_names(s: Editor) -> Vec<str> {
+    let names = Vec.new<str>()
+    for i in 0..s.project.assets.len() {
+        if retained(s, i) { names.push((s.project.assets[i].name ?? "").clone()) }
+    }
+    move names
+}
+
+priv fn sharing_scope(s: Editor) -> NameScope {
+    let .Ready { prefs } = s.sharing else { return .Off }
+    if prefs.project { return .Project }
+    if s.once_names is .Some(names) && names == retained_names(s) { return .Once }
+    .Off
+}
+
+priv fn name_approval(s: Editor) -> Option<NameApproval> {
+    let .Ready { prefs } = s.sharing else { return .None }
+    if sharing_scope(s) == .Off { return .None }
+    let names = retained_names(s)
+    if names.is_empty() { return .None }
+    .Some(NameApproval { key: prefs.key.clone(), remembered: prefs.project, names: move names })
+}
+
+priv fn reset_disclosure(mut s: Editor) {
+    s.disclosure = .Editing
+    s.once_names = .None
+}
+
+priv fn sharing_action(mut s: Editor, event: SharingAction) {
+    if event is .Cancel { s.disclosure = .Editing; return }
+    if event is .Send {
+        if s.disclosure is .Confirming { .. } && s.popup is .Closed { ask(mut s, true) }
+        return
+    }
+    if event is .Open {
+        if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation && remote_request(s, draft_route(s)) {
+            s.playback = .Paused
+            s.popup = .Sharing
+        }
+        return
+    }
+    if !(s.popup is .Sharing) || !(s.chat is .Idle) { return }
+    if s.sharing is .Failed { change } {
+        if event is .Retry { s.sharing = .Queued { change } }
+        if event is .Reload { s.once_names = .None; s.sharing = .Queued { change: .Load } }
+        return
+    }
+    let .Ready { prefs } = s.sharing.clone() else { return }
+    if event is .ToggleDirect {
+        s.sharing = .Queued { change: .Direct { enabled: !prefs.direct } }
+    }
+    if event is .Choose { scope } {
+        s.once_names = if scope == .Once { .Some(retained_names(s)) } else { .None }
+        if prefs.project != (scope == .Project) {
+            s.sharing = .Queued { change: .Names { scope } }
+        }
+    }
+}
+
+priv fn sharing_job(change: ShareChange) -> str {
+    match change {
+        .Load => r#"{"op":"sharing"}"#,
+        .Direct { enabled } => "{\"op\":\"sharing\",\"direct\":$enabled}",
+        .Names { scope } => "{\"op\":\"sharing\",\"project\":${scope == .Project}}",
+    }
+}
+
+priv fn sharing_result(mut s: Editor, id: str, raw: str) {
+    let .Waiting { id: active, change, .. } = s.sharing else { return }
+    if active != id { return }
+    s.sharing = .Failed { change }
+    let data = json(raw)
+    if !unique_keys(data) || !shape(data, ["key","direct","project"], []) { return }
+    let prefs = std.json.decode<SharingPrefs>(raw) ?? return
+    if prefs.key.len() != 64 { return }
+    if change is .Direct { enabled } && enabled != prefs.direct { return }
+    if change is .Names { scope } && (scope == .Project) != prefs.project { return }
+    if prefs.project { s.once_names = .None }
+    s.sharing = .Ready { prefs: move prefs }
+}
+
+priv fn sharing_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.Fs, std.sys.Random } {
+    if s.sharing is .Queued { change } {
+        s.sharing = .Failed { change }
+        if s.worker == .Stopped { return true }
+        let id = (std.Uuid.v4() ?? return true).text()
+        if write("$dir/work-$id", sharing_job(change)) {
+            s.sharing = .Waiting { change, id: move id, since: now }
+        }
+        return true
+    }
+    if s.sharing is .Waiting { id, change, since } {
+        if take("$dir/done-$id") is .Some(raw) {
+            sharing_result(mut s, id.clone(), raw)
+            return true
+        }
+        if s.worker == .Stopped || now-since >= 10000 {
+            let _ = write("$dir/stop-$id", "")
+            discard("$dir/work-$id")
+            s.sharing = .Failed { change }
+            return true
+        }
+    }
+    false
+}
+
+priv fn sharing_flag(path: str, fallback: bool) -> Option<bool> needs { std.sys.Fs } {
+    let raw = permission_file(path) ?? return .None
+    if raw.is_empty() { return .Some(fallback) }
+    .Some(std.json.decode<bool>(raw) ?? return .None)
+}
+
+priv fn names_file(home: str, key: str) -> str {
+    native_path(native_path(home, "media-name-sharing"), "$key.json")
+}
+
+priv fn sharing_settings(root: str, home: str, key: str, job: std.json.Value, stop: str) -> Option<SharingPrefs>
+    needs { std.sys.Fs, std.sys.Random } {
+    let direct = native_path(home, "send-without-asking")
+    let names = names_file(home, key)
+    if !outside_project(root, direct) || project_identity(root) != .Some(key.clone()) || !unique_keys(job) { return .None }
+    let device = shape(job, ["op","direct"], [])
+    if device || shape(job, ["op","project"], []) {
+        let enabled = prop(job, if device { "direct" } else { "project" }).as_bool() ?? return .None
+        if !device && !subdir(native_path(home, "media-name-sharing")) { return .None }
+        let path = if device { direct.clone() } else { names.clone() }
+        if (std.sys.Fs.exists(stop) ?? true) || project_identity(root) != .Some(key.clone()) ||
+            !replace_permission(path, "$enabled\n") { return .None }
+    } else if !shape(job, ["op"], []) { return .None }
+    let prefs = SharingPrefs { key: key.clone(), direct: sharing_flag(direct, true) ?? return .None,
+        project: sharing_flag(names, false) ?? return .None }
+    if project_identity(root) != .Some(key.clone()) { return .None }
+    .Some(move prefs)
+}
+
+priv const SHARING_CHANGED: str = r#"{"error":"Media sharing changed."}"#
+
+// Check the original folder and any persistent grant again before every
+// provider step. Only the host sees this evidence, never the model.
+priv fn names_current(root: str, home: str, approval: Option<NameApproval>) -> bool needs { std.sys.Fs } {
+    let .Some(grant) = approval else { return true }
+    if project_identity(root) != .Some(grant.key.clone()) { return false }
+    if !grant.remembered { return true }
+    outside_project(root, native_path(home, "send-without-asking")) &&
+        sharing_flag(names_file(home, grant.key), false) == .Some(true)
+}

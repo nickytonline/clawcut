@@ -81,7 +81,7 @@ test "recent discussion cannot smuggle tool payloads, private fields or invalid 
     let raw = std.json.encode(q)
     let catalog: Option<SkillCatalog> = .Some(test_catalog([]))
     assert resolve_request(raw, catalog).is_some()
-    assert resolve_request(raw, catalog, true).is_none()
+    assert resolve_request(raw, catalog, .Broker).is_none()
     for bad in [
         raw.replace("\"applied\"", "\"pending\""),
         raw.replace("\"turn\":2", "\"turn\":1"),

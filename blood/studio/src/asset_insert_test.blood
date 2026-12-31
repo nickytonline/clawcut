@@ -55,7 +55,7 @@ priv fn pending_insertion(mut s: Editor, doc: Document, id: str, text: str) -> b
     act(mut s, .Ask)
     let .Queued { id: seq, revision, .. } = s.chat else { return false }
     let q = queued_question(s, doc) ?? return false
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), true) else { return false }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([])), .Broker) else { return false }
     s.chat = .Waiting { id: seq, revision, since: 0 }
     received(mut s, seq, raw)
     s.review is .Pending { origin: "local asset", preview: .Some(_), .. }
@@ -110,7 +110,7 @@ test "asset placement respects active skills and rejects altered replies and ext
     }
     act(mut s, .Ask)
     let .Some(q) = queued_question(s, doc) else { assert false; return }
-    assert resolve_request(std.json.encode(q), .Some(test_catalog([skill.clone()])), true) is .Some(.Reply { raw }) && raw == SKILLS_CHANGED
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([skill.clone()])), .Broker) is .Some(.Reply { raw }) && raw == SKILLS_CHANGED
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
     received(mut s, 1, r#"{"answer":"Place it","edits":[{"op":"insert","position":"start","frames":60,"asset":"old"}]}"#)
     assert s.review is .Idle && s.rev == 1 && s.status.contains("did not match")
