@@ -227,3 +227,32 @@ test "scrub audio stops for manual tools and a late release cannot restart it or
     assert s.frame == 24 && s.playback == .Paused && s.rev == 1
     assert s.panel == .Chat && s.question.value == "Keep editing this question"
 }
+
+test "scrub output clocks one grain in three slices and flushes the final packet with silence" {
+    let due = 0u64
+    assert pulse_due(mut due, 1) && due == 20 && !pulse_due(mut due, 19)
+    assert pulse_due(mut due, 22) && due == 40
+    assert pulse_due(mut due, 235) && due == 255 && !pulse_due(mut due, 236)
+    provide { std.sys.Host } {
+        let cache = ScrubCache {}
+        defer close_scrub(move cache)
+        let motion = Motion { previous: 0, pending: .Some(Movement { frame: 2, moved: 1 }) }
+        let sounds: Vec<Sound> = [Sound { path: "take", offset: 0, start: 0, frames: 150, music: false }]
+        let data = std.bytes.Bytes.new()
+        data.resize(WINDOW_BYTES, 9)
+        remember_block(mut cache, AudioWindow { path: "take", block: 0 }, std.bytes.Bytes.into_vec(move data))
+        let output = ScrubOutput.Quiet
+        for time in [0u64,20,40,60,80,100,120,140,160] {
+            let packet = scrub_pulse(mut output, mut cache, mut motion, sounds, time+1, time)
+            assert packet.len() == PULSE_BYTES
+            assert (scrub_sample(packet.view_of(), 450) > 0.0) == (time >= 60 && time < 120)
+            if time == 60 { assert output is .Playing { offset: 1920, .. } }
+            if time == 80 { assert output is .Playing { offset: 3840, .. } }
+            if time >= 100 { assert output is .Quiet }
+        }
+        assert motion.previous == 2 && motion.pending.is_none()
+        motion.pending = .Some(Movement { frame: 1, moved: 170 })
+        let reversed = scrub_pulse(mut output, mut cache, mut motion, sounds, 181, 180)
+        assert scrub_sample(reversed.view_of(), 450) > 0.0 && motion.previous == 1
+    }
+}

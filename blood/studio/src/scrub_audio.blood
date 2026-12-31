@@ -201,6 +201,44 @@ priv fn close_scrub(move cache: ScrubCache) needs { std.sys.Process } {
     }
 }
 
+// A raw ffplay pipe can hold the last partial packet indefinitely until
+// another position arrives. Keep the device clock running with 20 ms
+// slices. Each fresh grain plays once, followed by silence until motion.
+priv const PULSE_MS: u64 = 20
+priv const PULSE_BYTES: u64 = PULSE_MS*48*2
+
+priv enum ScrubOutput {
+    Quiet
+    Playing { bytes: std.bytes.Bytes, offset: u64 }
+}
+
+priv fn pulse_due(mut due: u64, now: u64) -> bool {
+    if now < due { return false }
+    // Skip missed slots after a stalled reader. Do not queue catch-up audio.
+    due = if now-due >= PULSE_MS { now+PULSE_MS } else { due+PULSE_MS }
+    true
+}
+
+priv fn scrub_pulse(mut output: ScrubOutput, mut cache: ScrubCache, mut motion: Motion,
+    sounds: Vec<Sound>, now: u64, scheduled: u64) -> std.bytes.Bytes needs { std.sys.Process } {
+    if output is .Quiet {
+        let prior = motion.previous
+        if move sample_motion(mut cache, mut motion, sounds, now) is .Some(pcm) {
+            motion.last = scheduled
+            prime_audio(mut cache, sounds, motion.previous, if motion.previous < prior { -1 } else { 1 }, now)
+            output = .Playing { bytes: move pcm, offset: 0 }
+        }
+    }
+    let data = std.bytes.Bytes.with_capacity(PULSE_BYTES)
+    if output is .Playing { bytes, offset } {
+        let end = offset+PULSE_BYTES
+        data.push_bytes(bytes.view_range(offset, end))
+        if end == bytes.len() { output = .Quiet }
+        else { output = .Playing { bytes: bytes.clone(), offset: end } }
+    } else { data.resize(PULSE_BYTES, 0) }
+    move data
+}
+
 priv fn play_scrub(folder: str, serial: u64, first: i64) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
     if first < 0 || first >= 648000 { return 1 }
@@ -212,6 +250,8 @@ priv fn play_scrub(folder: str, serial: u64, first: i64) -> u8
     let motion = Motion { previous: first }
     let timer = std.time.Timer.start()
     prime_audio(mut cache, sounds, first, 0, 0)
+    let output = ScrubOutput.Quiet
+    let due = 0u64
     let path = "$folder/scrub-$serial"
     let current = "$folder/scrub-current"
     while owner_alive() {
@@ -222,12 +262,11 @@ priv fn play_scrub(folder: str, serial: u64, first: i64) -> u8
             if frame < 0 || frame >= 648000 { return 1 }
             motion.pending = .Some(Movement { frame, moved: now })
         }
-        let prior = motion.previous
-        if move sample_motion(mut cache, mut motion, sounds, now) is .Some(pcm) {
-            sink.write_all(pcm.view_of()) catch { std.sys.IoError { .. } => return 1 }
-            prime_audio(mut cache, sounds, motion.previous, if motion.previous < prior { -1 } else { 1 }, now)
+        if pulse_due(mut due, now) {
+            let slice = scrub_pulse(mut output, mut cache, mut motion, sounds, now, due-PULSE_MS)
+            sink.write_all(slice.view_of()) catch { std.sys.IoError { .. } => return 1 }
         }
-        std.sys.Clock.sleep(std.time.millis(5))
+        std.sys.Clock.sleep(std.time.millis(3))
     }
     0
 }
