@@ -185,6 +185,10 @@ def check_access(root, config):
         after = read(client)
         assert after["pendingReview"] and after["revision"] == before["revision"]
         assert after["clips"] == before["clips"] and not (session/"sandbox").exists()
+        # Close as the next preview run starts. The session must be removed
+        # even when the decoder is still writing frames (checked by editor).
+        wait_frame(session, "1-30")
+        assert (session/"1-30.rgba").stat().st_size == 1280*720*4
 
     with editor(root, config) as (client, _, _):
         assert not read(client)["direct"]

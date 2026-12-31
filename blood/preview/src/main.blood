@@ -1,7 +1,7 @@
 namespace preview
 
 // The project broker resolves source paths, checks image formats and
-// prepares title art. Only this process receives decoded frame bytes.
+// prepares title art. This worker publishes frames in the private session.
 @derive(std.Json)
 priv struct Timing {
     fadeFrames: i64 = 9
@@ -72,7 +72,6 @@ priv fn decode(session: str, req: Request) -> bool needs { std.sys.Process, std.
     let count = std.num.min(req.count, input.frames-elapsed)
     let cmd = std.sys.command("ffmpeg")
     cmd.cwd = session.clone()
-    std.sys.timeout(mut cmd, 120_000_000_000)
     for arg in ["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", FORMATS] {
         std.sys.arg(mut cmd, arg)
     }
@@ -92,8 +91,12 @@ priv fn decode(session: str, req: Request) -> bool needs { std.sys.Process, std.
         "${req.frame}", "${req.revision}-%d.rgba"] {
         std.sys.arg(mut cmd, arg)
     }
-    let output = std.sys.run_bytes(cmd, 65536) ?? return false
-    if output.truncated || output.timed_out || !(output.status is std.sys.Exit.Code { code: 0 }) { return false }
+    // Stay in the broker-owned preview group. On close or project switch
+    // the broker must stop FFmpeg before it can reuse this session directory.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null,
+        stderr: .Null, own_group: false, reset_sigpipe: true }) ?? return false
+    defer child.abort()
+    if !((child.wait_within(120_000_000_000) ?? return false) is .Some(.Code { code: 0 })) { return false }
     for i in 0..count.to_u64() {
         let file = "${req.revision}-${req.frame+i.to_i64()}.rgba"
         if (std.sys.Fs.stat(std.path.join(session, file)) ?? return false).len != SIZE { return false }
