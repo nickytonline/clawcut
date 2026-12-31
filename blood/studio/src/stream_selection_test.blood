@@ -134,10 +134,10 @@ test "stream selection installs one WAV for two ranges atomically with undo, red
     s.work = .Idle
     let wav = r#"{"assets":[{"id":"wav","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}]}"#
     for wrong in [wav.replace("source","other"), wav.replace("stream\":0","stream\":1"), r#"{"assets":[]}"#] {
-        assert finish_job(mut s, mut doc, job, json(wrong)).error
+        assert finish_job(mut s, mut doc, job, json(wrong), .None).error
         assert s.rev == 1 && s.past.is_empty() && doc.assets.len() == 1 && s.project.assets.len() == 1
     }
-    assert !finish_job(mut s, mut doc, job, json(wav)).error
+    assert !finish_job(mut s, mut doc, job, json(wav), .None).error
     assert s.rev == 2 && s.past.len() == 1 && !extractable(s)
     assert s.project.cut.clips.len() == 4 && snapshot_document(s, doc).assets.len() == 2
     for i in 0..2 {
@@ -151,7 +151,7 @@ test "stream selection installs one WAV for two ranges atomically with undo, red
     act(mut s, .Redo)
     assert snapshot_document(s, doc).assets.len() == 2 && s.project.cut.clips.len() == 4
     act(mut s, .Undo)
-    assert finish_job(mut s, mut doc, job, json(wav)).error
+    assert finish_job(mut s, mut doc, job, json(wav), .None).error
     act(mut s, .Extract)
     act(mut s, .Stream { event: .Submit })
     let .Queued { call: reuse, .. } = s.work else { assert false; return }
@@ -188,7 +188,7 @@ test "stream selection promotes a reused timeline-only WAV on save and undo rest
     let .Queued { call, .. } = s.work else { assert false; return }
     let job = call.clone()
     s.work = .Idle
-    assert !finish_job(mut s, mut doc, job, json(r#"{"assets":[]}"#)).error
+    assert !finish_job(mut s, mut doc, job, json(r#"{"assets":[]}"#), .None).error
     assert s.project.cut.clips[1].track == "voice" && !s.project.cut.clips[1].muted
     assert prop(snapshot_document(s, doc).assets[1], "timelineOnly").is_null()
     act(mut s, .Undo)
@@ -203,7 +203,7 @@ test "stream selection shows the same stream number during MCP review without gr
     let reply = perform(mut s, request)
     assert !reply.error && value(json(reply.text), "status") == "pending_review"
     let .Pending { steps, .. } = s.review else { assert false; return }
-    assert steps[1] == "Stream 2" && s.work is .Idle && s.rev == 1
+    assert steps[1].starts_with("Stream 2 · ") && s.work is .Idle && s.rev == 1
     act(mut s, .Decide { approve: true })
     let .Queued { call, .. } = s.work else { assert false; return }
     assert (prop(json(worker_job(s, call)), "stream").as_i64() ?? -1) == 1

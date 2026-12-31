@@ -66,7 +66,7 @@ pub enum Action {
     Decide { approve: bool }
     PauseReview { event: PauseAction }
     TrimReview { event: TrimAction }
-    TrimFocus { control: TrimControl }
+    ReviewFocus { control: ReviewControl }
     ClipTrim { event: ClipTrimEvent }
     JoinReview { revision: i64, key: str, event: JoinAction }
     JoinNumber { value: str }
@@ -454,7 +454,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .TrimFocus { .. } | .CancelScan | .CancelRender => {}
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
         .FindPauses => find_pauses(mut s, .None)

@@ -1020,7 +1020,7 @@ test "the timeline, local Agent and MCP queue the same selection and keep it pen
             s.chat = .Waiting { id: 1, revision: 1, since: 0 }
             received(mut s, 1, r#"{"answer":"Finding pauses locally.","edits":[],"pauseScan":{"clipIds":["clip","last"],"includeEdges":true}}"#)
         } else { assert !submit_tool(mut s, "review_cuts", r#"{"revision":1}"#).error }
-        let .Queued { call } = s.work else { assert false; return }
+        let .Queued { call, .. } = s.work else { assert false; return }
         let args = call.arguments.clone() ?? json("{}")
         assert prop(args, "targets").encode() == r#"["clip","last"]"#
         assert (prop(args, "includeEdges").as_bool() ?? false) == (source == "agent")

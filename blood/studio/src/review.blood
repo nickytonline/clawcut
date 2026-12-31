@@ -18,18 +18,23 @@ pub fn decide(mut s: Editor, approve: bool) {
     if !approve || revision != s.rev {
         record_decision(mut s.dialogue, turn, if revision == s.rev { .Decline } else { .Invalidate })
         if command is .Some(call) && call.name == "install_preview" { s.watch = "discard" }
+        let external = turn.is_none()
         s.review = .Idle
         s.status = if revision != s.rev { "Project changed. Request a new proposal." } else { "Declined proposal" }
-        s.activity = s.status.clone()
+        if external { s.activity = s.status.clone() }
         return
     }
     if command is .Some(call) {
         let accepted = call.clone()
+        let audio: Option<AudioTurn> = .None
+        if accepted.name == "extract_audio" && turn is .Some(id) {
+            audio = .Some(AudioTurn { id, revision })
+        }
         if accepted.name == "install_preview" { s.watch = "stop" }
         s.review = .Idle
-        let reply = execute(mut s, accepted)
-        if reply.error { s.status = reply.text.clone() }
-        else { s.activity = "Approved   /   ${accepted.name}" }
+        let reply = execute(mut s, accepted, audio)
+        if reply.error { fail_audio(mut s, audio, reply.text); s.status = reply.text.clone() }
+        else if audio.is_none() { s.activity = "Approved   /   ${accepted.name}" }
         return
     }
     let subject = "Applied $origin proposal"
@@ -43,6 +48,7 @@ pub fn decide(mut s: Editor, approve: bool) {
 
 pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
     let .Pending { origin, revision, cut, steps, command, preview, batch, .. } = s.review else { return }
+    let audio = command is .Some(call) && call.name == "extract_audio"
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.button_box("shade", "Review in progress", .Fill, .Fill,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
@@ -53,36 +59,43 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
         v.col("paper", ui.Box { w: fixed(width), h: fixed(420.0), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
-            let title = if preview.is_none() { "Review $origin changes" }
+            let title = if audio { "Review audio extraction" } else if preview.is_none() { "Review $origin changes" }
                 else if origin == "local asset" { "Review local asset" }
                 else if origin == "local trim" { "Review local trim" } else { "Review trim   ·   $origin" }
             label(mut v, s, title, 18.0, 2)
-            if command is .Some(call) && call.name == "extract_audio" {
+            if audio {
                 label(mut v, s, "$origin    ·    Clip audio    ·    Undo restores the whole cut.", 13.0, 1, DIM)
+                v.key(.Tab, ui.Mods {}, .ReviewFocus { control: .Decline })
+                v.key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: .Apply })
             } else {
                 label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
             }
             line(mut v, s, "before")
             if preview is .Some(detail) {
-                v.key(.Tab, ui.Mods {}, .TrimFocus { control: if s.worker == .Running { .Preview } else { .Decline } })
-                v.key(.Tab, ui.Mods { shift: true }, .TrimFocus { control: .Apply })
+                v.key(.Tab, ui.Mods {}, .ReviewFocus { control: if s.worker == .Running { .Preview } else { .Decline } })
+                v.key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: .Apply })
                 clip_details(mut v, s, cut, detail)
             } else {
                 v.scroll("steps", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                     let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
-                    for i in 0..steps.len() { v.item_styled(i, "${i+1}.   ${steps[i]}", style) }
+                    for i in 0..steps.len() {
+                        if audio && i == 2 { label(mut v, s, "Video clips", 13.0, 2) }
+                        v.item_styled(i, if audio { steps[i].clone() } else { "${i+1}.   ${steps[i]}" }, style)
+                    }
                 }
             }
             review_buttons(mut v, s, command)
-            let caption = if command is .Some(call) {
+            let caption = if audio { "Extract audio" } else if command is .Some(call) {
                 if call.failure.is_some() { "Retry preview" } else if creative(call.name) { "Render preview" } else { "Apply changes" }
             } else { "Apply changes" }
             line(mut v, s, "after")
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                label(mut v, s, if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }, 12.0, 0, DIM)
+                let hint = if audio { "Original files stay unchanged." }
+                    else if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }
+                label(mut v, s, hint, 12.0, 0, DIM)
                 v.rect("space", ui.Box { w: .Fill })
-                button(mut v, s, "decline", "Decline proposal", "", .Decide { approve: false }, 88.0, 34.0, "Decline", WHITE, LINE)
-                button(mut v, s, "apply", "Apply proposal", "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+                button(mut v, s, "decline", if audio { "Dismiss" } else { "Decline proposal" }, "", .Decide { approve: false }, 88.0, 34.0, if audio { "Dismiss" } else { "Decline" }, WHITE, LINE)
+                button(mut v, s, "apply", if audio { caption.clone() } else { "Apply proposal" }, "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
             }
         }
     }

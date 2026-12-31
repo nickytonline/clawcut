@@ -291,7 +291,7 @@ test "native launch worker exit unblocks file operations, keeps edits and permit
         assert write(file.path, raw)
         act(mut s, .Edit { op: "portrait" })
         let revision = s.rev
-        s.work = .Waiting { id: "old", call: Call { name: "export_video", arguments: .None }, file: "client", since: 0 }
+        s.work = .Waiting { audio: .None, id: "old", call: Call { name: "export_video", arguments: .None }, file: "client", since: 0 }
         act(mut s, .WorkerStopped)
         work_io(mut s, mut doc, ".", "")
         assert s.worker == .Stopped && s.work is .Idle && s.rev == revision && s.saved != revision

@@ -27,6 +27,10 @@ Drag **Referrals** from Assets into Agent, or choose **Add asset** in chat. Pick
 
 Try “Add this at the beginning for 2 seconds.” **Local asset** means Clawcut checks the request on this device without a model. You can also name an image or video and ask to append it. Choose **Preview insertion**, **Play insertion** or **Show original** before deciding. **Apply changes** keeps the existing video in order and leaves voice and music at their original times. Undo removes the insertion.
 
+To separate the soundtrack, start with no asset attached and type “Extract audio from Overview” in Agent. Look for **Local audio** and press Enter or choose the send arrow. Check the clip names, start times, stream and number of new WAV files. Choose **Extract audio** to mute the embedded sound and link each recording on **Clip audio**. **Dismiss** or Escape leaves the project unchanged. Undo and Redo cover the whole batch.
+
+The built-in `/extract-audio` uses your selection. Add clip IDs separated by spaces or commas to choose specific cuts, or use `/extract-audio all` for the whole timeline. Clawcut skips silent clips and duplicates, and reuses a WAV for cuts from the same source and stream. These requests run locally without a model.
+
 With Ollama selected, try “Cut Overview in half” or “Trim 1 second from the beginning of the video clip at the playhead.” **Local trim** means Clawcut can prepare the change without a model. Choose **Preview trim** to inspect the proposed first frame, **Play trim** to watch it, or **Show original** to return to the original playhead. Choose **Apply changes** to keep it or **Decline** to leave the timeline alone. Undo restores the clip and its linked audio together.
 
 Chat shows which proposals you applied, dismissed or undid. After applying a trim, try “I mean 3 seconds” to revise the duration. If you trimmed the start, “Actually, make that one second” measures from the original start. Try “Take another 1 second off” to remove more from the current start. Check for **Local trim** before sending. You can preview and decline the correction without losing the first edit.

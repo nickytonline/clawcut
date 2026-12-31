@@ -137,7 +137,7 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
     result(r#"{"status":"dispatched"}"#)
 }
 
-priv fn execute(mut s: Editor, call: Call) -> Reply {
+priv fn execute(mut s: Editor, call: Call, audio: Option<AudioTurn> = .None) -> Reply {
     let .Some(raw) = call.arguments else { return result("Missing arguments", true) }
     let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
@@ -147,16 +147,16 @@ priv fn execute(mut s: Editor, call: Call) -> Reply {
     }
     if call.name == "install_preview" { return queue_job(mut s, call) }
     if !domain(call.name).is_empty() { return queue_job(mut s, call) }
-    if file_tool(call.name) { return queue_job(mut s, call) }
+    if file_tool(call.name) { return queue_job(mut s, call, audio) }
     if call.name == "request_action" { return command(mut s, raw, args) }
     result("Unknown editor command", true)
 }
 
-priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>) -> Reply {
+priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>, turn: Option<u64> = .None) -> Reply {
     s.playback = .Paused
-    s.review = .Pending { turn: .None, origin: "MCP", revision: s.rev, cut: s.project.cut.clone(),
+    s.review = .Pending { turn, origin: if turn.is_some() { "Local audio" } else { "MCP" }, revision: s.rev, cut: s.project.cut.clone(),
         steps: steps.clone(), command: .Some(call.clone()), preview: .None, batch: .None }
-    s.activity = "Awaiting review   /   r${s.rev}"
+    if turn.is_none() { s.activity = "Awaiting review   /   r${s.rev}" }
     result(r#"{"status":"pending_review"}"#)
 }
 

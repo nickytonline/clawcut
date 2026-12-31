@@ -75,8 +75,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         if step == 1 || step == -1 { prompt_focus(mut cmds, s, from, step) }
         return
     }
-    if s.review is .Pending { preview: .Some(_), .. } && msg is .TrimFocus { control } {
-        cmds.focus(trim_control(control))
+    if keyboard_review(s) && msg is .ReviewFocus { control } {
+        cmds.focus(review_control(control))
         return
     }
     let inserting = msg is .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }

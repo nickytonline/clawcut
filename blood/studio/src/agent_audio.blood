@@ -1,0 +1,110 @@
+namespace studio
+
+// None leaves an ordinary question with the planner. An empty list is a
+// recognized local request that needs clarification, never a wider scope.
+priv fn audio_targets(p: Project, question: str, selected: Option<str>, batch: Vec<str>,
+    guidance: Option<std.json.Value>) -> Option<Vec<str>> {
+    let slash = guidance is .Some(item) && skill_flag(item, "builtIn") && value(item, "name") == "extract-audio"
+    if guidance.is_some() && !slash { return .None }
+    let command = "/extract-audio"
+    let text = if slash && question.starts_with(command) { question[command.len()..question.len()].trim().clone() }
+        else { question.clone() }
+    let lower = std.text.lower(text)
+    if !slash && !lower.contains("audio") && !lower.contains("sound") { return .None }
+    let target = text.clone()
+    let pattern = r#"^(?:(?:can|could|would) you )?(?:please )?(?:extract|detach|separate) (?:the )?(?:audio|sound)(?: (?:from|for|on) (.+?))?[.!?]*$"#
+    let re = regex.Matcher.compile(pattern, regex.CompileOptions { unicode: false, budget: .Runtime }) ?? return .None
+    if re.captures(lower) is .Some(groups) {
+        // Only the ASCII command prefix is case insensitive. Keep clip IDs intact.
+        if groups.get(1) is .Some(tail) {
+            target = text[tail.lo..text.len()].clone()
+            while target.ends_with(".") || target.ends_with("!") || target.ends_with("?") {
+                target = target[0..target.len()-1].clone()
+            }
+            target = target.trim().clone()
+        } else { target = "" }
+    } else if !slash { return .None }
+    let scope = std.text.lower(target)
+    if scope.is_empty() || intent(scope, r#"^(?:this|the selected|selected|current)(?: video)?(?: clips?)?$"#) {
+        let .Some(id) = selected else { return .Some([]) }
+        if batch.contains(id) && !scope.starts_with("this") { return .Some(batch.clone()) }
+        return .Some([id.clone()])
+    }
+    let ids = Vec.new<str>()
+    if intent(scope, r#"^(?:all|every)(?: the)?(?: video)?(?: clips?| videos?)?$"#) {
+        for c in p.cut.clips {
+            if c.track == "video" && c.card.is_none() && c.asset.is_some() { ids.push(c.id.clone()) }
+        }
+        return .Some(move ids)
+    }
+    if slash {
+        let parts = std.text.split_whitespace(target.replace(",", " "))
+        let valid = !parts.is_empty()
+        for id in parts {
+            if clawcut.clip_index(p.cut.clips, id) == p.cut.clips.len() { valid = false; break }
+        }
+        if valid { return .Some(move parts) }
+    }
+    let named = named_clips(p, target)
+    for c in p.cut.clips {
+        if c.track == "video" && named.contains(c.id) { ids.push(c.id.clone()) }
+    }
+    if ids.len() == 1 { return .Some(move ids) }
+    if slash { return .Some([]) }
+    .None
+}
+
+// This private broker response is deliberately separate from model answers.
+// The window accepts only the exact targets it resolved at send time.
+priv fn audio_reply(ids: Vec<str>) -> str {
+    "{\"audioTargets\":${std.json.encode(ids)}}"
+}
+
+priv fn received_audio(mut s: Editor, id: u64, raw: str, ids: Vec<str>) {
+    if raw != audio_reply(ids) {
+        failed_turn(mut s, "Could not verify the requested audio. Check the selection and try again.")
+        return
+    }
+    if !chat_ready(s) {
+        failed_turn(mut s, "Finish the current action and ask for the audio again.")
+        return
+    }
+    let n = s.dialogue.turns.len()
+    if s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
+    s.status = "Local request complete"
+    if ids.is_empty() {
+        finish_turn(mut s, .Answer { text: "Select a video clip, specify clip IDs or use /extract-audio all." })
+        return
+    }
+    let args = json("{\"revision\":${std.json.encode(s.version)},\"clipIds\":${std.json.encode(ids)}}")
+    let .Some(plan) = extract_plan(s, args) else {
+        finish_turn(mut s, .Answer { text: "Choose fewer clips and check the project limits." })
+        return
+    }
+    finish_turn(mut s, .Answer { text: plan.message.clone() })
+    if plan.eligible.is_empty() { return }
+    let call = Call { name: "extract_audio", arguments: .Some(move args) }
+    review_audio(mut s, call, plan, .Some(id))
+}
+
+priv fn review_audio(mut s: Editor, call: Call, plan: clawcut.Extraction, turn: Option<u64>) {
+    let stream = prop(call.arguments ?? .Null, "stream").as_i64() ?? 0
+    let count = plan.sources.len()
+    let wav = if count == 0 { "Reuse existing WAV audio" }
+        else if count == 1 { "1 new WAV asset" } else { "$count new WAV assets" }
+    let steps: Vec<str> = [plan.message.clone(), "Stream ${stream+1} · $wav. Embedded sound will be muted."]
+    let timeline = clawcut.plan(s.project.cut.clips, s.project.assets)
+    for i in 0..s.project.cut.clips.len() {
+        let c = s.project.cut.clips[i]
+        if plan.eligible.contains(c.id) {
+            steps.push("${timecode(timeline.starts[i])} · ${name(s.project, c)}")
+        }
+    }
+    if turn.is_some() {
+        let last = s.dialogue.turns.len()-1
+        let linked = if plan.eligible.len() == 1 { "1 linked clip" } else { "${plan.eligible.len()} linked clips" }
+        s.dialogue.turns[last].record = .Some(EditRecord { changes: ["Stream ${stream+1} · $linked · $wav"] })
+    }
+    let _ = review_command(mut s, call, steps, turn)
+    s.status = "Review audio extraction"
+}
