@@ -652,7 +652,8 @@ test "review preserves linked audio and rejects stale batch ids" {
     let .Some(s) = example() else { assert false; return }
     let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}"#)?
     s.project.assets.push(move audio)
-    link_audio(mut s, 0, 1)
+    let link = clawcut.Recording { clipId: "clip", asset: "a", fresh: "linked" }
+    assert clawcut.place_audio(mut s.project.cut, [move link]).is_empty()
     assert boundaries(s).is_empty()
     let target = json(r#"{"clipId":"clip"}"#)
     let ranges = json(r#"{"results":[{"ranges":[{"start":25,"end":45},{"start":80,"end":99}]}]}"#)

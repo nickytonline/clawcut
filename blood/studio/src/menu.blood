@@ -11,10 +11,11 @@ pub enum Target {
 }
 
 @derive(Copy, Eq)
-pub enum Task { Rename, Delete, Move, Extract, Retitle }
+pub enum Task { Rename, Delete, Move, Retitle }
 
 @derive(Copy)
 pub enum Popup {
+    Streams { draft: StreamDraft }
     Prompts
     AssetPicker
     Context
@@ -60,13 +61,18 @@ pub fn context_event(target: Target, start: i64, span: i64, move e: ui.InputEven
     .Pass
 }
 
-pub fn position(mut s: Editor, index: u64, frame: i64) {
+pub fn position(mut s: Editor, index: u64, frame: i64, context: bool = false) {
     if index >= s.project.cut.clips.len() { return }
     let first = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
     let last = first + s.project.cut.clips[index].frames - 1
     s.frame = if frame >= 0 { std.num.clamp(frame, first, last) }
         else if first <= s.frame && s.frame <= last { s.frame } else { first }
-    s.selection = [s.project.cut.clips[index].id.clone()]
+    // The last ID owns split, settings and delete. A menu on a selected
+    // clip changes that primary target without losing the extraction batch.
+    let id = s.project.cut.clips[index].id.clone()
+    if context && s.selection.contains(id) { s.selection.retain { key => key != id } }
+    else { s.selection.clear() }
+    s.selection.push(move id)
     s.picked = .None
     s.playback = .Paused
 }
@@ -81,7 +87,7 @@ pub fn open_menu(mut s: Editor, target: Target, x: f32, y: f32, frame: i64) {
         }
         .Clip { index } => {
             if index >= s.project.cut.clips.len() { return }
-            position(mut s, index, frame)
+            position(mut s, index, frame, true)
         }
         .Lane => {
             if frame >= 0 { seek(mut s, frame) }
@@ -152,7 +158,10 @@ priv fn commands(s: Editor, target: Target) -> Vec<Item> {
         if c.track == "video" && c.card.is_none() {
             let a = clawcut.source_index(s.project.assets).get(c.asset ?? "") ?? s.project.assets.len()
             if a < s.project.assets.len() && s.project.assets[a].kind == "video" {
-                items.push(Item { title: "Extract audio", glyph: "AudioLines", action: .Extract, enabled: idle && extractable(s, index) })
+                let count = s.selection.len()
+                let title = if count > 1 { "Extract audio ($count clips)" } else { "Extract audio" }
+                items.push(Item { title, glyph: "AudioLines", action: .Extract,
+                    enabled: idle && s.worker == .Running && extractable(s) })
             }
         }
         if paired { items.push(Item { title: "Unlink", glyph: "ArrowRight", action: .Edit { op: "unlink" } }) }
@@ -210,6 +219,7 @@ pub fn shortcuts(mut v: ui.View<Action>) {
 
 pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
+    if s.popup is .Streams { draft } { stream_dialog(mut v, s, draft); return }
     if s.popup is .AssetPicker { reference_dialog(mut v, s); return }
     if s.popup is .Prompts { prompt_dialog(mut v, s); return }
     if s.popup is .Context { context_dialog(mut v, s); return }

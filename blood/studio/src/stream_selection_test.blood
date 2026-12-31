@@ -1,0 +1,210 @@
+namespace studio
+
+priv fn multi_stream_video() -> Option<Editor> {
+    let doc = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true,"audioStreams":2}],"clips":[{"id":"first","asset":"source","offset":5,"frames":55,"fade":false},{"id":"next","asset":"source","offset":60,"frames":60,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) ?? return .None
+    let p = project(doc) ?? return .None
+    .Some(Editor { project: move p })
+}
+
+test "stream selection preserves a video batch when opening its menu and counts both clips" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    act(mut s, .Position { index: 0, frame: 10 })
+    act(mut s, .ToggleClip { index: 1 })
+    assert s.selection.len() == 2
+    act(mut s, .Context { target: .Clip { index: 0 }, x: 100.0, y: 400.0, frame: 10 })
+    assert s.selection.len() == 2 && s.selection.contains("first") && s.selection.contains("next")
+    for item in commands(s, .Clip { index: 0 }) {
+        if item.title == "Extract audio (2 clips)" { assert item.enabled; return }
+    }
+    assert false
+}
+
+test "stream selection asks before starting a recording and can be dismissed without an edit" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Extract)
+    assert !(s.popup is .Closed)
+    assert s.storage == .Idle && s.work is .Idle
+    act(mut s, .Dismiss)
+    assert s.popup is .Closed && s.storage == .Idle && s.work is .Idle
+    assert s.rev == 1 && s.past.is_empty() && !s.project.cut.clips[0].muted
+}
+
+test "stream selection keyboard menu restores the batch on Escape and submits only the chosen stream" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let block = ui.Id.root().child("workspace").child("editor").child("workspace").child("desk")
+        .child("timeline").child("canvas").child("lanes").index(0).index(0).child("clip-0").child("hit")
+    setup_click(mut scene, mut s, block)
+    act(mut s, .ToggleClip { index: 1 })
+    for attempt in 0..2 {
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } }, screen, handle)
+        assert s.popup is .Menu { target: .Clip { index: 0 }, .. } && s.selection.len() == 2
+        assert selected_id(s) == .Some("first")
+        for _ in 0..3 {
+            if s.popup is .Menu { focus: 3, .. } { break }
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+        }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Streams { draft } = s.popup else { assert false; return }
+        assert draft.selected == 0 && draft.count == 2 && draft.menu.is_none()
+        if attempt == 0 {
+            scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert s.popup is .Closed && scene.focused() == block && s.work is .Idle
+        }
+    }
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Down, ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Enter] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    let .Queued { call, .. } = s.work else { assert false; return }
+    let job = json(worker_job(s, call))
+    assert value(job, "op") == "recordings" && (prop(job, "stream").as_i64() ?? -1) == 1
+    assert prop(job, "indices").encode() == "[0]" && s.rev == 1
+}
+
+test "stream selection keeps other menu commands on the clicked clip and resets outside the batch" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .ToggleClip { index: 1 })
+    act(mut s, .Context { target: .Clip { index: 0 }, x: 20.0, y: 22.0, frame: 15 })
+    act(mut s, .Choose { row: 2 })
+    assert s.project.cut.clips.len() == 3 && s.project.cut.clips[0].frames == 15
+    act(mut s, .Context { target: .Clip { index: 1 }, x: 0.0, y: 0.0, frame: 30 })
+    assert s.selection.len() == 1 && selected_id(s) == .Some(s.project.cut.clips[1].id.clone())
+    s.project.assets[0].audio = false
+    assert !extractable(s)
+    act(mut s, .Choose { row: 3 })
+    assert s.popup is .Menu { .. } && s.work is .Idle
+}
+
+test "stream selection binds a legacy probe to its revision, skips unavailable streams and retries" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"v","kind":"video","frames":120,"audio":true},{"id":"other","kind":"video","frames":120,"audio":true},{"id":"old","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"v","stream":0}}],"clips":[{"id":"one","asset":"v","frames":60,"fade":false},{"id":"two","asset":"other","frames":60,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, selection: ["one","two"] }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for reply in ["[1,0]", "[257,2]", "[1]", "null", "[1,2]"] {
+            act(mut s, .Extract)
+            work_io(mut s, mut doc, ".", "")
+            let .Waiting { id, .. } = s.work else { assert false; return }
+            let request = json(take("./work-$id") ?? "")
+            assert value(request, "op") == "streams" && prop(request, "indices").encode() == "[1,0]"
+            assert write("./done-$id", reply)
+            work_io(mut s, mut doc, ".", "")
+            assert s.work is .Idle && s.past.is_empty()
+            if reply != "[1,2]" { assert s.popup is .Closed && s.stream_counts.is_empty() }
+        }
+        let .Streams { draft } = s.popup else { assert false; return }
+        assert draft.count == 2 && s.project.assets[0].audioStreams.is_none()
+        act(mut s, .Stream { event: .Pick { index: 1 } })
+        act(mut s, .Stream { event: .Open })
+        act(mut s, .Stream { event: .Pick { index: 2 } })
+        act(mut s, .Stream { event: .Submit })
+        assert s.work is .Idle && s.popup is .Streams { draft: StreamDraft { menu: .Some(0), .. } }
+        act(mut s, .Stream { event: .Pick { index: 1 } })
+        act(mut s, .Stream { event: .Submit })
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let job = json(take("./work-$id") ?? "")
+        assert prop(job, "indices").encode() == "[0]" && prop(job, "reuse").encode() == "[]"
+        assert write("./done-$id", r#"{"assets":[{"id":"wav","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"v","stream":1}}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.rev == 2 && s.project.cut.clips.len() == 3 && s.status.contains("Skipped 1")
+        assert s.project.cut.clips[0].muted && !s.project.cut.clips[1].muted
+        assert s.project.cut.clips[2].linkedTo == .Some("one")
+    }
+}
+
+test "stream selection installs one WAV for two ranges atomically with undo, redo and reuse" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true,"audioStreams":2}],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    s.selection = ["first", "next"]
+    act(mut s, .Extract)
+    act(mut s, .Stream { event: .Submit })
+    let .Queued { call, .. } = s.work else { assert false; return }
+    let job = call.clone()
+    s.work = .Idle
+    let wav = r#"{"assets":[{"id":"wav","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}]}"#
+    for wrong in [wav.replace("source","other"), wav.replace("stream\":0","stream\":1"), r#"{"assets":[]}"#] {
+        assert finish_job(mut s, mut doc, job, json(wrong)).error
+        assert s.rev == 1 && s.past.is_empty() && doc.assets.len() == 1 && s.project.assets.len() == 1
+    }
+    assert !finish_job(mut s, mut doc, job, json(wav)).error
+    assert s.rev == 2 && s.past.len() == 1 && !extractable(s)
+    assert s.project.cut.clips.len() == 4 && snapshot_document(s, doc).assets.len() == 2
+    for i in 0..2 {
+        let c = s.project.cut.clips[i]
+        let a = s.project.cut.clips[i+2]
+        assert c.muted && !a.muted && a.linkedTo == .Some(c.id.clone())
+        assert a.asset == .Some("wav") && a.offset == c.offset && a.frames == c.frames
+    }
+    act(mut s, .Undo)
+    assert snapshot_document(s, doc).assets.len() == 1 && !s.project.cut.clips[0].muted
+    act(mut s, .Redo)
+    assert snapshot_document(s, doc).assets.len() == 2 && s.project.cut.clips.len() == 4
+    act(mut s, .Undo)
+    assert finish_job(mut s, mut doc, job, json(wav)).error
+    act(mut s, .Extract)
+    act(mut s, .Stream { event: .Submit })
+    let .Queued { call: reuse, .. } = s.work else { assert false; return }
+    assert prop(json(worker_job(s, reuse)), "reuse").encode() == "[1]"
+    assert prop(json(worker_job(s, reuse)), "indices").encode() == "[]"
+}
+
+test "stream selection rejects a stale chooser, a late probe and unrelated actions while choosing" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    s.selection = ["first"]
+    act(mut s, .Extract)
+    act(mut s, .Select { index: 1 })
+    act(mut s, .Edit { op: "remove" })
+    assert s.selection == ["first"] && s.rev == 1
+    s.rev += 1
+    act(mut s, .Stream { event: .Submit })
+    assert s.work is .Idle && s.popup is .Closed && s.past.is_empty()
+    s.project.assets[0].audioStreams = .None
+    act(mut s, .Extract)
+    let .Queued { call, .. } = s.work else { assert false; return }
+    let request = call.clone()
+    s.work = .Idle
+    s.rev += 1
+    streams_ready(mut s, request, json("[1]"))
+    assert s.stream_counts.is_empty() && s.work is .Idle && s.popup is .Closed
+}
+
+test "stream selection promotes a reused timeline-only WAV on save and undo restores its flag" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"v","kind":"video","frames":120,"audio":true,"audioStreams":1},{"id":"old","kind":"audio","frames":120,"audio":true,"timelineOnly":true,"extractedFrom":{"asset":"v","stream":0}}],"clips":[{"id":"one","asset":"v","frames":60,"fade":false},{"id":"voice","asset":"old","track":"voice","frames":45,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p, selection: ["one"] }
+    restore_library(mut s, doc)
+    act(mut s, .Extract)
+    let .Queued { call, .. } = s.work else { assert false; return }
+    let job = call.clone()
+    s.work = .Idle
+    assert !finish_job(mut s, mut doc, job, json(r#"{"assets":[]}"#)).error
+    assert s.project.cut.clips[1].track == "voice" && !s.project.cut.clips[1].muted
+    assert prop(snapshot_document(s, doc).assets[1], "timelineOnly").is_null()
+    act(mut s, .Undo)
+    assert prop(snapshot_document(s, doc).assets[1], "timelineOnly").as_bool() ?? false
+}
+
+test "stream selection shows the same stream number during MCP review without granting direct access" {
+    let .Some(s) = multi_stream_video() else { assert false; return }
+    s.connected = true
+    let raw = json(r#"{"clipIds":["first","next"],"stream":1,"revision":""}"#)
+    let request = Call { name: "extract_audio", arguments: .Some(raw.clone()) }
+    let reply = perform(mut s, request)
+    assert !reply.error && value(json(reply.text), "status") == "pending_review"
+    let .Pending { steps, .. } = s.review else { assert false; return }
+    assert steps[1] == "Stream 2" && s.work is .Idle && s.rev == 1
+    act(mut s, .Decide { approve: true })
+    let .Queued { call, .. } = s.work else { assert false; return }
+    assert (prop(json(worker_job(s, call)), "stream").as_i64() ?? -1) == 1
+}

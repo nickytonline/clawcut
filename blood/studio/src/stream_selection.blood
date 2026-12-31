@@ -1,0 +1,135 @@
+namespace studio
+
+// Idle → optional broker probe → optional chooser → recording job. Work
+// and Popup exclude other edits throughout. Only Submit can leave the form
+// for the recording job, and Escape in the list only closes the list.
+@derive(Copy)
+pub struct StreamDraft {
+    revision: i64
+    count: i64
+    selected: i64 = 0
+    menu: Option<i64> = .None
+}
+
+@derive(Copy)
+pub enum StreamEvent {
+    Open
+    Highlight { index: i64 }
+    Pick { index: i64 }
+    Close
+    Submit
+}
+
+priv fn timeline_audio(s: Editor, stream: i64) -> std.json.Value {
+    json("{\"revision\":${std.json.encode(s.version)},\"timelineRev\":${s.rev},\"clipIds\":${std.json.encode(s.selection)},\"stream\":$stream}")
+}
+
+priv fn extractable(s: Editor) -> bool {
+    let plan = audio_plan(s, s.selection, 0) ?? return false
+    !plan.eligible.is_empty()
+}
+
+priv fn record_stream(mut s: Editor, index: i64) {
+    let raw = timeline_audio(s, index)
+    let .Some(plan) = extract_plan(s, raw) else { s.status = "Check clip selection and project limits."; return }
+    if plan.eligible.is_empty() { s.status = plan.message.clone(); return }
+    let _ = queue_job(mut s, Call { name: "extract_audio", arguments: .Some(move raw) })
+    s.status = "Extracting audio…"
+}
+
+priv fn extract(mut s: Editor) {
+    if s.storage != .Idle || !(s.popup is .Closed) || !(s.work is .Idle) || !(s.review is .Idle) { return }
+    if s.worker == .Stopped { s.status = MEDIA_STOPPED; return }
+    let args = timeline_audio(s, 0)
+    let plan = extract_plan(s, args) ?? return
+    if plan.eligible.is_empty() { s.status = plan.message.clone(); return }
+    s.playback = .Paused
+    let lookup = clawcut.source_index(s.project.assets)
+    let indices = plan.sources.clone()
+    // A cached playback WAV says nothing about other streams on its video.
+    for i in plan.existing {
+        let origin = s.project.assets[i].extractedFrom ?? return
+        indices.push(lookup.get(origin.asset) ?? return)
+    }
+    let missing = Vec.new<u64>()
+    let count = 1i64
+    for i in indices {
+        let a = s.project.assets[i]
+        let n = a.audioStreams ?? (s.stream_counts.get(a.id) ?? 0)
+        if n == 0 && a.audioStreams.is_none() { missing.push(i); continue }
+        if n < 1 || n > 256 { s.status = "Invalid audio stream count."; return }
+        count = std.num.max(count, n)
+    }
+    if !missing.is_empty() {
+        put(mut args, "indices", json(std.json.encode(missing)))
+        let _ = queue_job(mut s, Call { name: "audio_streams", arguments: .Some(move args) })
+        s.status = "Checking audio streams…"
+    } else if count > 1 {
+        s.popup = .Streams { draft: StreamDraft { revision: s.rev, count } }
+    } else { record_stream(mut s, 0) }
+}
+
+priv fn stream_event(mut s: Editor, draft: StreamDraft, event: StreamEvent) {
+    if s.rev != draft.revision || s.worker == .Stopped {
+        s.popup = .Closed
+        s.status = if s.worker == .Stopped { MEDIA_STOPPED } else { "Project changed. Select the clips again." }
+        return
+    }
+    let next = draft
+    match event {
+        .Open => if draft.menu.is_none() { next.menu = .Some(draft.selected) },
+        .Highlight { index } => if draft.menu.is_some() { next.menu = .Some(std.num.clamp(index, 0, draft.count-1)) },
+        .Pick { index } => {
+            if draft.menu.is_none() || index < 0 || index >= draft.count { return }
+            next.selected = index
+            next.menu = .None
+        },
+        .Close => next.menu = .None,
+        .Submit => {
+            if draft.menu.is_some() || draft.selected < 0 || draft.selected >= draft.count { return }
+            s.popup = .Closed
+            record_stream(mut s, draft.selected)
+            return
+        },
+    }
+    s.popup = .Streams { draft: next }
+}
+
+priv fn probe_streams(b: Broker, job: std.json.Value) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let indices = std.json.decode<Vec<u64>>(prop(job, "indices").encode()) ?? return .None
+    if indices.is_empty() || indices.len() > 500 { return .None }
+    let counts = Vec.new<i64>()
+    for i in indices {
+        let item = b.doc.assets.get(i) ?? return .None
+        if value(item, "kind") != "video" || !(prop(item, "audio").as_bool() ?? false) { return .None }
+        let path = media_path(b.root, item) ?? return .None
+        let info = probe_info(probe_data(path, "", CONTAINERS), false) ?? return .None
+        counts.push(info.audioStreams ?? return .None)
+    }
+    .Some(std.json.encode(counts))
+}
+
+priv fn streams_ready(mut s: Editor, call: Call, data: std.json.Value) {
+    s.status = "Could not check audio streams."
+    let raw = call.arguments ?? return
+    if (prop(raw, "timelineRev").as_i64() ?? -1) != s.rev ||
+        prop(raw, "clipIds").encode() != std.json.encode(s.selection) { return }
+    let indices = std.json.decode<Vec<u64>>(prop(raw, "indices").encode()) ?? return
+    let counts = std.json.decode<Vec<i64>>(data.encode()) ?? return
+    if indices.is_empty() || counts.len() != indices.len() { return }
+    for i in 0..indices.len() {
+        if indices[i] >= s.project.assets.len() || counts[i] < 1 || counts[i] > 256 { return }
+    }
+    for i in 0..indices.len() { s.stream_counts.insert(s.project.assets[indices[i]].id.clone(), counts[i]) }
+    s.status = "Audio streams checked"
+    extract(mut s)
+}
+
+priv fn timeline_audio_applied(mut s: Editor, plan: clawcut.Extraction) {
+    let missing = plan.silent.len()
+    let duplicates = plan.duplicates.len()
+    if missing > 0 && duplicates > 0 { s.status = "Skipped $missing missing and $duplicates already placed" }
+    else if missing > 0 { s.status = "Skipped $missing without this stream" }
+    else if duplicates > 0 { s.status = "Skipped $duplicates already placed" }
+    if selected_id(s) is .Some(id) { s.selection = [id.clone()] }
+}

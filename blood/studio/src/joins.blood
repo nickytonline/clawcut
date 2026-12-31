@@ -370,7 +370,8 @@ test "timeline join preview and restore use the same linked update and one undo"
     let .Some(s) = example() else { assert false; return }
     let audio = std.json.decode<clawcut.Source>(r#"{"id":"a","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}}"#)?
     s.project.assets.push(move audio)
-    link_audio(mut s, 0, 1)
+    let link = clawcut.Recording { clipId: "clip", asset: "a", fresh: "linked" }
+    assert clawcut.place_audio(mut s.project.cut, [move link]).is_empty()
     let ranges = json(r#"{"results":[{"ranges":[{"start":25,"end":45}]}]}"#)
     assert !scanned(mut s, json("{}"), ranges, "batch").error
     act(mut s, .Decide { approve: true })

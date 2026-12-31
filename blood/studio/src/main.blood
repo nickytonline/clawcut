@@ -87,6 +87,7 @@ pub enum Action {
     Confirm
     Music { index: u64 }
     Extract
+    Stream { event: StreamEvent }
     Panel { panel: Panel }
     Library { tab: Library }
     Search { value: str }
@@ -128,6 +129,8 @@ pub struct Editor {
     project: Project
     worker: MediaWorker = .Running
     popup: Popup = .Closed
+    // Optional v1 metadata discovered locally. Never persist it on dismissal.
+    stream_counts: Map<str,i64> = Map.new<str,i64>()
     review: Review = .Idle
     joins: JoinReview = JoinReview {}
     model: str = ""
@@ -248,6 +251,11 @@ priv fn version(s: Editor) -> Version {
 priv fn restore(mut s: Editor, move item: Version, title: str) {
     for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
     s.removed = item.removed.clone()
+    // A new extraction belongs to the edit that linked it. Keep its stable
+    // worker index for Redo and reuse, but hide it from older project versions.
+    for i in item.names.len()..s.project.assets.len() {
+        if s.project.assets[i].extractedFrom.is_some() { s.removed.push(i) }
+    }
     s.timeline_only = item.timeline_only.clone()
     s.picked = .None
     changed(mut s, item.cut.clone(), title)
@@ -363,6 +371,11 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Streams { draft } {
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .Stream { event } { stream_event(mut s, draft, event) }
+        return
+    }
     if s.popup is .AssetPicker {
         if msg is .Dismiss { s.popup = .Closed }
         if move msg is .Reference { event } { reference_event(mut s, move event) }
@@ -469,6 +482,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if !error.is_empty() { s.status = move error }
         }
         .Extract => extract(mut s)
+        .Stream { .. } => {}
         .Panel { panel } => { s.right = true; s.panel = panel }
         .Library { tab } => {
             if s.playback != .Playing { s.playback = .Paused }
