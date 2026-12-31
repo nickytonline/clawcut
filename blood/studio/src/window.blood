@@ -39,7 +39,7 @@ priv fn submit_frame(s: Editor, session: str, frame: i64, ahead: bool = false) -
 priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
     if serial != audition_id(s) { return }
     // Don't keep retrying a failed frame on every redraw.
-    requested = "${preview_revision(s)}-${preview_frame(s)}"
+    requested = preview_key(preview_revision(s), preview_frame(s))
     if serial != 0 { s.audition = .Failed { audio: false } }
     s.status = "Preview frame unavailable"
     s.playback = .Paused
@@ -222,7 +222,7 @@ priv fn next_missing(session: str, revision: i64, frame: i64, stop: i64) -> Opti
     let at = frame+1
     let end = std.num.min(stop, frame+LOOKAHEAD+1)
     while at < end {
-        if !(std.sys.Fs.exists("$session/$revision-$at.rgba") ?? true) { return .Some(at) }
+        if !(std.sys.Fs.exists("$session/${preview_key(revision, at)}.rgba") ?? true) { return .Some(at) }
         at += 1
     }
     .None
@@ -232,10 +232,11 @@ priv fn read_ahead(s: Editor, session: str, state: ReadAhead, revision: i64, fra
     // Warm the start of a project while the user looks at the first frame.
     // Scrubbing and paused auditions only request their own frame.
     let beginning = s.playback == .Paused && frame == 0 && audition_id(s) == 0
-    if (!beginning && s.playback != .Playing) || s.image_key != "$revision-$frame" { return .Idle }
+    if !beginning && s.playback != .Playing { return .Idle }
+    if s.image_key != preview_key(revision, frame) && s.image_key != "$revision-${frame*PICTURES_PER_FRAME+1}" { return .Idle }
     if state is .Buffered { revision: rev, frame: last } && rev == revision && frame == last { return state }
     if state is .Waiting { revision: rev, target } && rev == revision &&
-        target > frame && target < frame+FRAME_CACHE && !(std.sys.Fs.exists("$session/$rev-$target.rgba") ?? false) {
+        target > frame && target < frame+FRAME_CACHE && !(std.sys.Fs.exists("$session/${preview_key(rev, target)}.rgba") ?? false) {
         return state
     }
     let stop = if s.audition is .Playing { stop: end, .. } { end } else { duration(s) }
@@ -388,7 +389,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         else if s.playback != .Paused { act(mut s, .WorkerStopped) }
         let frame = preview_frame(s)
         let revision = preview_revision(s)
-        let key = "$revision-$frame"
+        let sample = preview_sample(s, clock, now)
+        let key = "$revision-$sample"
         if key != s.image_key && s.worker == .Running {
             let file = "$session/$key.rgba"
             if std.sys.Fs.exists(file) ?? false {

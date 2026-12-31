@@ -80,6 +80,12 @@ priv fn seek_seconds(path: str, offset: i64) -> i64 needs { std.sys.Process } {
 
 // The rolling cache is bounded independently of project length. Decode
 // longer runs for playback, short runs for individual seeks.
+priv const PICTURES_PER_FRAME: i64 = 2
+
+priv fn preview_key(revision: i64, frame: i64) -> str {
+    "$revision-${frame*PICTURES_PER_FRAME}"
+}
+
 priv const PREVIEW_RUN: i64 = 30
 priv const FRAME_CACHE: i64 = 72
 
@@ -111,7 +117,7 @@ priv fn decode_error(mut s: Editor, error: DecodeError, mut requested: str) {
 
 priv fn preview_run(b: Broker, job: Job) -> Option<Decoder> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let portrait = job.cut.portrait
-    let request = json("{\"revision\":${job.rev},\"frame\":${job.frame},\"portrait\":$portrait}")
+    let request = json("{\"fps\":${30*PICTURES_PER_FRAME},\"revision\":${job.rev},\"frame\":${job.frame},\"portrait\":$portrait}")
     let count = preview_count(job)
     for view in job.plan.clips {
         let c = view.clip
@@ -142,13 +148,13 @@ priv fn preview_run(b: Broker, job: Job) -> Option<Decoder> needs { std.sys.Fs, 
 }
 
 priv fn finish_run(dir: str, mut cache: Vec<str>, revision: i64, first: i64, count: i64, ok: bool) needs { std.sys.Fs } {
-    for i in 0..count.to_u64() {
-        let key = "$revision-${first+i.to_i64()}.rgba"
+    for i in 0..(count*PICTURES_PER_FRAME).to_u64() {
+        let key = "$revision-${first*PICTURES_PER_FRAME+i.to_i64()}.rgba"
         cache.retain { old => old != key }
         if ok { cache.push(move key) }
         else { discard("$dir/$key"); discard("$dir/$key.tmp") }
     }
-    while cache.len() > FRAME_CACHE.to_u64() {
+    while cache.len() > (FRAME_CACHE*PICTURES_PER_FRAME).to_u64() {
         let old = cache.remove(0) ?? break
         discard("$dir/$old")
     }
@@ -169,7 +175,7 @@ priv fn decode_frames(b: Broker, move state: Decoder, mut cache: Vec<str>) -> De
     }
     if (try std.sys.Fs.rename("$dir/frame.json", "$dir/job.json")).is_err() { return .Idle }
     let job = std.json.decode<Job>(take("$dir/job.json") ?? "") ?? return .Idle
-    let file = "${job.rev}-${job.frame}.rgba"
+    let file = "${preview_key(job.rev, job.frame)}.rgba"
     if cache.contains(file) && (std.sys.Fs.exists("$dir/$file") ?? false) { return .Idle }
     if job.op == "frame" && move preview_run(b, job) is .Some(next) { return move next }
     let _ = write("$dir/error", std.json.encode(DecodeError { revision: job.rev, audition: job.audition,
@@ -198,28 +204,28 @@ test "preview runs stop at the cut and prioritise seeks over obsolete cache keys
         let .Ok(job) = try std.json.decode<Job>(take("./frame.json") ?? "") else { assert false; return }
         assert job.frame == 72 && preview_count(job) == 3
         let cache = Vec.new<str>()
-        for i in 0..80 { assert write("./1-$i.rgba", "frame") }
+        for i in 0..160 { assert write("./1-$i.rgba", "frame") }
         for i in 0..8 { finish_run(".", mut cache, 1, i.to_i64()*10, 10, true) }
-        assert cache.len() == FRAME_CACHE.to_u64() && !cache.contains("1-7.rgba")
-        assert !(std.sys.Fs.exists("./1-7.rgba") ?? true)
+        assert cache.len() == (FRAME_CACHE*PICTURES_PER_FRAME).to_u64() && !cache.contains("1-15.rgba")
+        assert !(std.sys.Fs.exists("./1-15.rgba") ?? true)
         finish_run(".", mut cache, 1, 70, 10, true)
-        assert cache.len() == FRAME_CACHE.to_u64()
-        assert write("./1-76.rgba.tmp", "incomplete")
+        assert cache.len() == (FRAME_CACHE*PICTURES_PER_FRAME).to_u64()
+        assert write("./1-153.rgba.tmp", "incomplete")
         finish_run(".", mut cache, 1, 75, 5, false)
-        assert !(std.sys.Fs.exists("./1-76.rgba.tmp") ?? true) && !(std.sys.Fs.exists("./1-76.rgba") ?? true)
-        assert cache.contains("1-74.rgba") && !cache.contains("1-75.rgba")
+        assert !(std.sys.Fs.exists("./1-153.rgba.tmp") ?? true) && !(std.sys.Fs.exists("./1-153.rgba") ?? true)
+        assert cache.contains("1-149.rgba") && !cache.contains("1-150.rgba")
     }
 }
 
 test "preview read ahead fills the first gap across unaligned cuts and respects revision, pause and stop" {
     provide { std.sys.MemFs } {
         let .Some(s) = example() else { assert false; return }
-        for i in 30..42 { assert write("./1-$i.rgba", "frame") }
-        assert write("./1-48.rgba", "later")
+        for i in 60..84 { assert write("./1-$i.rgba", "frame") }
+        assert write("./1-96.rgba", "later")
         assert next_missing(".", 1, 30, 42).is_none()
         assert next_missing(".", 1, 30, 90) == .Some(42)
         assert next_missing(".", 2, 30, 90) == .Some(31)
-        s.image_key = "1-30"
+        s.image_key = "1-60"
         assert read_ahead(s, ".", .Idle, 1, 30) == .Idle
         s.playback = .Playing
         let ahead = read_ahead(s, ".", .Idle, 1, 30)
@@ -229,7 +235,7 @@ test "preview read ahead fills the first gap across unaligned cuts and respects 
         assert read_ahead(s, ".", ahead, 1, 30) == ahead
         assert take("./frame.json").is_none()
         assert read_ahead(s, ".", ahead, 2, 30) == .Idle
-        for i in 42..72 { assert write("./1-$i.rgba", "frame") }
+        for i in 84..144 { assert write("./1-$i.rgba", "frame") }
         assert read_ahead(s, ".", ahead, 1, 30) == .Buffered { revision: 1, frame: 30 }
         s.playback = .Paused
         s.image_key = "1-0"
@@ -253,5 +259,5 @@ test "preview errors ignore stale revisions and speculative failures until the a
     assert s.playback == .Playing
     failure.revision = s.rev
     decode_error(mut s, failure, mut requested)
-    assert s.playback == .Paused && requested == "1-30"
+    assert s.playback == .Paused && requested == "1-60"
 }

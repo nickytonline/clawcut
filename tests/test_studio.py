@@ -160,6 +160,25 @@ class TestStudio(unittest.TestCase):
         studio.preview(self.project, self.base, plan, 8, 46)
         self.assertEqual((self.base/"8-46.rgba").read_bytes(), bytes(size))
 
+    def test_full_rate_preview_keeps_both_pictures_on_a_seek_and_stops_at_the_cut(self):
+        path = self.base/"motion.mp4"
+        studio.media.ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:duration=0.5",
+                        "-c:v", "libx264", path)
+        clip = dict(start=30, offset=2, frames=5, path=str(path), reader="", seek=0,
+                    layout="fit", openingHold=0, fade=False)
+        request = dict(revision=9, frame=33, fps=60, count=30, portrait=False, source=clip)
+        subprocess.run([studio.PREVIEW, self.base], input=json.dumps(request).encode()+b"\n",
+                       check=True, timeout=30)
+        expected = studio.media.ff(*studio.media.safe, "-i", path, "-an", "-vf",
+                                   studio.media.picture(clip, 1280, 720, fps=60)+",trim=start_frame=6",
+                                   "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1")
+        size = 1280*720*4
+        self.assertEqual(len(expected), 4*size)
+        self.assertNotEqual(expected[:size], expected[size:2*size])
+        self.assertEqual(sorted(f.name for f in self.base.glob("9-*")), [f"9-{i}.rgba" for i in range(66, 70)])
+        for i in range(4):
+            self.assertEqual((self.base/f"9-{66+i}.rgba").read_bytes(), expected[i*size:(i+1)*size])
+
     def test_blood_preview_rejects_invalid_timing_before_publication(self):
         import subprocess
         asset = studio.import_file(self.project, self.source, "Image")

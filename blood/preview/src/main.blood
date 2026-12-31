@@ -28,6 +28,7 @@ priv struct Request {
     revision: i64
     frame: i64
     count: i64 = 12
+    fps: i64 = 30
     portrait: bool
     source: Option<Input>
 }
@@ -36,6 +37,7 @@ priv const SIZE: u64 = 1280*720*4
 priv const FORMATS: str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,ogg,flac,aac,png_pipe,jpeg_pipe,webp_pipe"
 
 priv fn valid(req: Request) -> bool {
+    if req.fps != 30 && req.fps != 60 { return false }
     if req.count < 1 || req.count > 30 || req.revision < 1 || req.frame < 0 || req.frame > 500*648000 { return false }
     let .Some(input) = req.source else { return true }
     if input.frames < 1 || input.frames > 648000 || input.start < 0 || input.start > req.frame ||
@@ -49,27 +51,34 @@ priv fn valid(req: Request) -> bool {
     !input.path.is_empty() && (input.layout == "fit" || input.layout == "inset" || input.layout == "fill")
 }
 
-priv fn graph(input: Input, portrait: bool, elapsed: i64) -> str {
+priv fn graph(input: Input, portrait: bool, elapsed: i64, fps: i64 = 30) -> str {
     let timing = input.cardTiming ?? Timing {}
     let filter = clawcut.picture(clawcut.Picture {
         width: if portrait { 720 } else { 1280 }, height: if portrait { 1280 } else { 720 },
-        frames: input.frames, offset: input.offset, hold: input.openingHold, fps: 30, seek: input.seek,
+        frames: input.frames, offset: input.offset, hold: input.openingHold, fps, seek: input.seek,
         full: false, layout: input.layout.clone(), fade: input.fade.clone(),
         count: timing.fadeFrames, lead: timing.leadFrames, tail: timing.tailFrames
     })
-    filter.push(",trim=start_frame=$elapsed")
+    filter.push(",trim=start_frame=${elapsed*(fps/30)}")
     if portrait { filter.push(",scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a") }
     filter
 }
 
 priv fn decode(session: str, req: Request) -> bool needs { std.sys.Process, std.sys.Fs } {
+    // The protocol addresses 30 fps editing frames. Output files use the
+    // requested picture rate so a seek and the next run share a clock.
+    let step = req.fps/30
+    let first = req.frame*step
     let .Some(input) = req.source else {
         let blank = Vec.filled<u8>(SIZE, 0)
-        std.sys.Fs.write_atomic(std.path.join(session, "${req.revision}-${req.frame}.rgba"), blank.view_of()) catch { std.sys.IoError { .. } => return false }
+        for i in 0..step.to_u64() {
+            let file = "${req.revision}-${first+i.to_i64()}.rgba"
+            std.sys.Fs.write_atomic(std.path.join(session, file), blank.view_of()) catch { std.sys.IoError { .. } => return false }
+        }
         return true
     }
     let elapsed = req.frame-input.start
-    let count = std.num.min(req.count, input.frames-elapsed)
+    let count = std.num.min(req.count, input.frames-elapsed)*step
     let cmd = std.sys.command("ffmpeg")
     cmd.cwd = session.clone()
     for arg in ["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", FORMATS] {
@@ -82,13 +91,13 @@ priv fn decode(session: str, req: Request) -> bool needs { std.sys.Process, std.
         std.sys.arg(mut cmd, "-ss")
         std.sys.arg(mut cmd, "${input.seek}")
     }
-    let filter = graph(input, req.portrait, elapsed)
+    let filter = graph(input, req.portrait, elapsed, req.fps)
     // Numbered raw frames are atomically renamed by the image2 muxer.
     // A numeric pattern in the private session avoids treating characters
     // in a parent directory as part of the pattern.
     for arg in ["-i", input.path.clone(), "-an", "-vf", filter, "-frames:v", "$count", "-pix_fmt", "rgba",
         "-c:v", "rawvideo", "-threads:v", "1", "-f", "image2", "-atomic_writing", "1", "-start_number",
-        "${req.frame}", "${req.revision}-%d.rgba"] {
+        "$first", "${req.revision}-%d.rgba"] {
         std.sys.arg(mut cmd, arg)
     }
     // Stay in the broker-owned preview group. On close or project switch
@@ -98,7 +107,7 @@ priv fn decode(session: str, req: Request) -> bool needs { std.sys.Process, std.
     defer child.abort()
     if !((child.wait_within(120_000_000_000) ?? return false) is .Some(.Code { code: 0 })) { return false }
     for i in 0..count.to_u64() {
-        let file = "${req.revision}-${req.frame+i.to_i64()}.rgba"
+        let file = "${req.revision}-${first+i.to_i64()}.rgba"
         if (std.sys.Fs.stat(std.path.join(session, file)) ?? return false).len != SIZE { return false }
     }
     true
@@ -121,6 +130,10 @@ pub fn main() -> u8 {
 test "the preview worker bounds seeks, input readers and timing before launching FFmpeg" {
     let req: Request = std.json.decode(r#"{"revision":4,"frame":8,"portrait":true,"source":{"start":6,"frames":3,"offset":0,"fade":false,"seek":0,"layout":"fit","path":"title.png","reader":"png_pipe"}}"#)?
     assert valid(req)
+    req.fps = 48
+    assert !valid(req)
+    req.fps = 60
+    assert valid(req)
     req.count = 0
     assert !valid(req)
     req.count = 31
@@ -129,6 +142,8 @@ test "the preview worker bounds seeks, input readers and timing before launching
     assert valid(req)
     let .Some(input) = req.source.clone() else { assert false; return }
     assert graph(input, true, 2).ends_with("trim=start_frame=2,scale=404:720,pad=1280:720:(ow-iw)/2:0:color=0x0d101a")
+    let full = graph(input, true, 2, 60)
+    assert full.starts_with("fps=60,") && full.contains("trim=start_frame=4,scale=404:720")
     req.frame = 9
     assert !valid(req)
     req.frame = 6

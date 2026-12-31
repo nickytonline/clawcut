@@ -63,6 +63,20 @@ pub struct Transport {
     audition: u64 = 0
 }
 
+// Edits, pause reviews and audio cues stay on the 30 fps project grid.
+// Only the picture advances between two editing frames. Deriving both
+// indices from one starting time avoids drift or a half-frame past a cut.
+priv fn preview_sample(s: Editor, clock: Transport, now: u64) -> i64 {
+    let frame = preview_frame(s)
+    let base = frame*PICTURES_PER_FRAME
+    if s.playback != .Playing || clock.mode != .Playing || clock.audition != audition_id(s) || now < clock.since {
+        return base
+    }
+    let elapsed = ((now-clock.since)*30*PICTURES_PER_FRAME.to_u64()/1000).to_i64()
+    if frame != clock.first+elapsed/PICTURES_PER_FRAME { return base }
+    base+elapsed%PICTURES_PER_FRAME
+}
+
 pub fn transport(mut s: Editor, mut clock: Transport, session: str, now: u64) needs { std.sys.Fs } {
     let token = audition_id(s)
     if clock.mode != s.playback || clock.quiet != s.quiet || clock.audition != token {
@@ -135,4 +149,23 @@ test "preview volume is independent from the cut and audition can pause and resu
     assert audio_cues(s)[0].offset == 12 && audio_cues(s)[0].frames == 48
     act(mut s, .Library { tab: .Global })
     assert s.playback == .Paused && s.rev == 3
+}
+
+test "playback shows both pictures between editing frames and pauses on the exact playhead" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = example() else { assert false; return }
+        let clock = Transport {}
+        act(mut s, .Seek { frame: 7 })
+        act(mut s, .Toggle)
+        transport(mut s, mut clock, ".", 100)
+        assert s.frame == 7 && preview_sample(s, clock, 116) == 14
+        transport(mut s, mut clock, ".", 117)
+        assert s.frame == 7 && preview_sample(s, clock, 117) == 15
+        transport(mut s, mut clock, ".", 134)
+        assert s.frame == 8 && preview_sample(s, clock, 134) == 16
+        transport(mut s, mut clock, ".", 1150)
+        assert s.frame == 38 && preview_sample(s, clock, 1150) == 77
+        act(mut s, .Toggle)
+        assert preview_sample(s, clock, 1150) == 76
+    }
 }

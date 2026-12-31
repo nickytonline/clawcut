@@ -84,7 +84,7 @@ priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Cli
     let preview = playing || s.audition is .TrimFrame { .. }
     let ready = s.worker == .Running
     let revision = preview_revision(s)
-    let visible = if playing { s.image_key.starts_with("$revision-") } else { s.image_key == "$revision-${preview_frame(s)}" }
+    let visible = if playing { s.image_key.starts_with("$revision-") } else { s.image_key == preview_key(revision, preview_frame(s)) }
     v.col("trim", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         v.row("compare", ui.Box { h: fixed(180.0), gap: 18.0, align: .Center }) { mut v =>
             if s.image.is_none() || !visible {

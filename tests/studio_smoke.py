@@ -187,8 +187,8 @@ def check_access(root, config):
         assert after["clips"] == before["clips"] and not (session/"sandbox").exists()
         # Close as the next preview run starts. The session must be removed
         # even when the decoder is still writing frames (checked by editor).
-        wait_frame(session, "1-30")
-        assert (session/"1-30.rgba").stat().st_size == 1280*720*4
+        wait_frame(session, "1-60")
+        assert (session/"1-60.rgba").stat().st_size == 1280*720*4
 
     with editor(root, config) as (client, _, _):
         assert not read(client)["direct"]
@@ -463,7 +463,7 @@ def check(client, session, command, root, config):
     tool(client, "propose_edits", revision=read()["revision"], edits=[
         dict(op="split", at=90, id="clip-overview"), dict(op="comment", at=80, text="Keep this")])
     act("seek", frame=200)
-    wait_frame(session, "5-200")
+    wait_frame(session, "5-400")
     cut = read()
     assert cut["playhead"] == 200 and cut["notes"][0]["at"] == 80 and len(cut["clips"]) == 5
     assert cut["reviewScope"] == {"kind": "timeline"} and "selected" not in cut
