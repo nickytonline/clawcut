@@ -72,6 +72,39 @@ priv fn point(s: Editor, starts: Vec<i64>, start: i64, span: i64, width: f32, ra
     snapped(s, starts, frame, span, width)
 }
 
+pub enum ScrubNotice { Hidden, Show, Visible { until: u64 } }
+
+priv fn scrub_feedback(mut s: Editor, now: u64) {
+    match s.scrub_notice {
+        .Show => s.scrub_notice = .Visible { until: now+1600 },
+        .Visible { until } => { if now >= until { s.scrub_notice = .Hidden } },
+        .Hidden => {},
+    }
+}
+
+priv fn scrub_message(s: Editor) -> str {
+    if s.scrub_notice is .Hidden { return "" }
+    if s.scrub_audio { "Scrub audio on" } else { "Scrub audio off" }
+}
+
+priv fn scrubbing(s: Editor) -> bool {
+    s.playback is .ScrubbingPlaying | .ScrubbingPaused
+}
+
+priv fn scrub(mut s: Editor, kind: ui.DragKind, frame: i64) {
+    if kind == .Start {
+        if scrubbing(s) || duration(s) == 0 { return }
+        s.scrub_sequence += 1
+        s.playback = if s.playback == .Playing { .ScrubbingPlaying } else { .ScrubbingPaused }
+    }
+    if !scrubbing(s) { return }
+    if kind == .Cancel { s.playback = .Paused; return }
+    seek(mut s, frame)
+    if kind == .End {
+        s.playback = if s.playback == .ScrubbingPlaying && s.frame < duration(s)-1 { .Playing } else { .Paused }
+    }
+}
+
 pub fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f32, starts: Vec<i64>) {
     let step = std.num.max(1, (span+239)/240)*30
     let count = (span+step-1)/step
@@ -100,8 +133,7 @@ pub fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f3
             v.on_key(.End, ui.Mods {}, .Seek { frame: last })
             v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target: .Lane, x: GUTTER+(s.frame-start).to_f32()*width/span.to_f32(), y: v.height()-230.0, frame: -1 })
             v.on_drag { e =>
-                if e.kind == .Cancel { return .None }
-                .Some(.Seek { frame: point(s, starts, start, span, e.rect.w, e.ratio_x()) })
+                .Some(.Scrub { kind: e.kind, frame: point(s, starts, start, span, e.rect.w, e.ratio_x()) })
             }
             v.on_input { move e =>
                 if e.kind is .Down { button, .. } {

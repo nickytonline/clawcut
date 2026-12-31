@@ -407,14 +407,18 @@ priv fn media_worker() -> u8
     while owner_alive() {
         monitor = monitor_audio(b, move monitor)
         preview = watch_preview(dir, move preview)
-        scheduler = schedule_speech(mut b, move scheduler, monitor is .Playing { .. })
+        scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
         sandbox = broker_jobs(mut b, move sandbox)
         decoder = decode_frames(b, move decoder, mut cache)
         if decoder is .Idle && monitor is .Idle { next_thumb(mut b) }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     if move decoder is .Running { child, .. } { child.abort() }
-    if move monitor is .Playing { child, .. } { child.abort() }
+    match move monitor {
+        .Idle => {},
+        .Playing { child, .. } => child.abort(),
+        .Scrubbing { child, .. } => { if move child is .Some(process) { process.abort() } },
+    }
     if move scheduler is .Running { child, .. } { child.abort() }
     if move preview is .Some(child) { child.abort() }
     if move sandbox is .Running { child, .. } { stop_sandbox(move child) }

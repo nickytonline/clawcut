@@ -299,6 +299,7 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             label(mut v, s, "Shift F10    Show actions")
             label(mut v, s, "F2    Rename selected media")
             label(mut v, s, "S    Split at playhead")
+            label(mut v, s, "Shift+S    Toggle scrub audio")
             label(mut v, s, "N    Note       M    Story beat")
             label(mut v, s, "${export_key()}    Export video")
             label(mut v, s, "⌘ Z         Undo")

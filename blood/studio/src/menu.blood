@@ -213,6 +213,9 @@ pub fn shortcuts(mut v: ui.View<Action>, confirming: bool) {
     v.key(.Backspace, ui.Mods {}, .Edit { op: "remove" })
     v.key(.Delete, ui.Mods {}, .Edit { op: "remove" })
     v.key(.Enter, ui.Mods {}, .Tool { tool: .Clip })
+    // Shifted text can arrive as uppercase S or as a modified base key.
+    v.key(.Char { ch: 83 }, ui.Mods { shift: true }, .ToggleScrubAudio)
+    v.key(.Char { ch: 115 }, ui.Mods { shift: true }, .ToggleScrubAudio)
     v.key(.Char { ch: 115 }, ui.Mods {}, .Edit { op: "split" })
     v.key(.Char { ch: 110 }, ui.Mods {}, .Tool { tool: .Note })
     v.key(.Char { ch: 109 }, ui.Mods {}, .Tool { tool: .Beat })

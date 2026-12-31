@@ -192,6 +192,8 @@ priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
             button(mut v, s, "autosave", caption, "Save", .ToggleAutosave, 160.0, 35.0, caption, CONTROL, LINE)
             label(mut v, s, "Save two seconds after the last edit.", 13.0, 1, DIM)
         }
+        check_box(mut v, s, "scrub-audio", "Play audio while scrubbing", .Setup { event: .ScrubAudio }, s.scrub_audio, true)
+        label(mut v, s, "Press Shift+S while editing to turn scrub audio on or off.", 13.0, 1, DIM)
         label(mut v, s, "Default export resolution", 15.0, 2)
         v.row("resolution", ui.Box { gap: 8.0 }) { mut v =>
             for value in ["1080p", "1440p", "4K"] {
@@ -255,7 +257,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 520.0, .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
+    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 520.0, .Agent { .. } => 330.0, .Global => 524.0, .Mcp { .. } => 580.0 }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)

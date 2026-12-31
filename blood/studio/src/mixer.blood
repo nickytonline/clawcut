@@ -99,20 +99,30 @@ priv fn stream_to(cmd: std.sys.Command, mut sink: std.sys.IoChild, stop: str = "
     (source.wait_within(5_000_000_000) ?? return false) is .Some(.Code { code: 0 })
 }
 
-priv fn play_audio(folder: str) -> u8 needs { std.sys.Fs, std.sys.Process } {
-    let sounds = std.json.decode<Vec<Sound>>(bounded_file("$folder/sounds", 8388608) ?? return 1) ?? return 1
-    if sounds.is_empty() || sounds.len() > 500 { return 1 }
-    let end = 0i64
-    for s in sounds {
-        if s.start < 0 || s.start > 648000 || s.frames < 1 || s.frames > 648000 ||
-            s.offset < 0 || s.offset > 648000-s.frames || !regular(s.path) || (std.sys.Fs.resolve(s.path) ?? "") != s.path { return 1 }
-        end = std.num.max(end, s.start+s.frames)
-    }
+priv fn audio_sink(layout: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
     let player = std.sys.command("ffplay")
     add_args(mut player, ["-nodisp", "-autoexit", "-loglevel", "error", "-protocol_whitelist", "pipe",
-        "-probesize", "64", "-analyzeduration", "1", "-f", "s16le", "-sample_rate", "48000", "-ch_layout", "stereo", "-i", "pipe:0"])
+        "-probesize", "64", "-analyzeduration", "1", "-f", "s16le", "-sample_rate", "48000", "-ch_layout", layout.clone(), "-i", "pipe:0"])
     let sink = std.sys.spawn_io(player, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
-        own_group: false, reset_sigpipe: true }) ?? return 1
+        own_group: false, reset_sigpipe: true }) ?? return .None
+    .Some(move sink)
+}
+
+priv fn read_sounds(folder: str) -> Option<Vec<Sound>> needs { std.sys.Fs } {
+    let sounds = std.json.decode<Vec<Sound>>(bounded_file("$folder/sounds", 8388608) ?? return .None) ?? return .None
+    if sounds.is_empty() || sounds.len() > 500 { return .None }
+    for s in sounds {
+        if s.start < 0 || s.start > 648000 || s.frames < 1 || s.frames > 648000 ||
+            s.offset < 0 || s.offset > 648000-s.frames || !regular(s.path) || (std.sys.Fs.resolve(s.path) ?? "") != s.path { return .None }
+    }
+    .Some(move sounds)
+}
+
+priv fn play_audio(folder: str) -> u8 needs { std.sys.Fs, std.sys.Process } {
+    let sounds = read_sounds(folder) ?? return 1
+    let end = 0i64
+    for s in sounds { end = std.num.max(end, s.start+s.frames) }
+    let sink = audio_sink("stereo") ?? return 1
     defer sink.abort()
     let first = 0i64
     while first < end {
@@ -139,19 +149,28 @@ priv fn start_monitor(b: Broker, job: MonitorJob) -> Option<std.sys.IoChild> nee
         let frames = prop(item, "frames").as_i64() ?? return .None
         if !(prop(item, "audio").as_bool() ?? false) || cue.frames < 1 || cue.frames > 648000 || frames < cue.frames ||
             cue.offset < 0 || cue.offset > frames-cue.frames { return .None }
-        let path = media_path(if cue.shared { b.library } else { b.root }, item) ?? return .None
+        let path = media_path(if cue.shared { b.library } else { b.root }, item) ?? {
+            if job.scrub.is_some() { continue }
+            return .None
+        }
         sounds.push(Sound { path, start: cue.delay, offset: cue.offset, frames: cue.frames, music: cue.music })
     }
     if !write("${b.session}/sounds", std.json.encode(sounds)) { return .None }
     let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
-    add_args(mut cmd, ["--play-audio", b.session.clone()])
-    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
-        own_group: true, reset_sigpipe: true }) ?? return .None)
+    if job.scrub is .Some(first) {
+        add_args(mut cmd, ["--scrub-audio", b.session.clone(), "${job.serial}", "$first"])
+    } else { add_args(mut cmd, ["--play-audio", b.session.clone()]) }
+    // The scrub worker watches this pipe for a lost broker between moves.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }
+    if job.scrub.is_some() { options.stdin = .Pipe }
+    .Some(std.sys.spawn_io(cmd, options) ?? return .None)
 }
 
 priv enum Listening {
     Idle
     Playing { serial: u64, child: std.sys.IoChild }
+    Scrubbing { serial: u64, child: Option<std.sys.IoChild> }
 }
 
 priv fn monitor_audio(b: Broker, move state: Listening) -> Listening needs { std.sys.Fs, std.sys.Process } {
@@ -159,17 +178,33 @@ priv fn monitor_audio(b: Broker, move state: Listening) -> Listening needs { std
     let result = "${b.session}/monitor-result"
     let next = "${b.session}/monitor-current"
     let replace = (try std.sys.Fs.rename(request, next)).is_ok()
-    if move state is .Playing { serial, child } {
-        if !replace {
-            let exit = child.try_wait() ?? .Some(.Unknown)
-            if exit.is_none() { return .Playing { serial, child: move child } }
-            let status = if exit is .Some(.Code { code: 0 }) { "done" } else { "error" }
-            let _ = write(result, "$status-$serial")
-        }
-        child.abort()
+    match move state {
+        .Idle => {},
+        .Scrubbing { serial, child } => {
+            if move child is .Some(process) {
+                if !replace && (process.try_wait() ?? .Some(.Unknown)).is_none() {
+                    return .Scrubbing { serial, child: .Some(move process) }
+                }
+                process.abort()
+            }
+            if !replace { return .Scrubbing { serial, child: .None } }
+        },
+        .Playing { serial, child } => {
+            if !replace {
+                let exit = child.try_wait() ?? .Some(.Unknown)
+                if exit.is_none() { return .Playing { serial, child: move child } }
+                let status = if exit is .Some(.Code { code: 0 }) { "done" } else { "error" }
+                let _ = write(result, "$status-$serial")
+            }
+            child.abort()
+        },
     }
     if !replace { return .Idle }
     let job = std.json.decode<MonitorJob>(take(next) ?? "") ?? return .Idle
+    if job.scrub.is_some() {
+        let child: Option<std.sys.IoChild> = if job.cues.is_empty() { .None } else { start_monitor(b, job) }
+        return .Scrubbing { serial: job.serial, child: move child }
+    }
     if job.cues.is_empty() { return .Idle }
     if move start_monitor(b, job) is .Some(child) { return .Playing { serial: job.serial, child: move child } }
     let _ = write(result, "error-${job.serial}")

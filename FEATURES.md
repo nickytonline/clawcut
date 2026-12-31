@@ -13,7 +13,11 @@
 
 Closing the window during export offers **Keep exporting** or **Cancel export and quit**. The latter discards unsaved edits and waits for cleanup before closing. A version already being published finishes first.
 
-The sample is silent. To try **Extract audio**, add a video with sound to the timeline and split it. Select one cut and Shift-click the other. Right-click either selected clip or press **Shift+F10** to open its menu, then choose **Extract audio**. If the recording has several audio streams, pick one and confirm with **Extract audio**. The default is **Stream 1 (playback)**. Clawcut skips clips without that stream and links each new **Clip audio** segment to its video. Cuts from the same source and stream share one WAV. **Undo** restores the whole batch.
+Drag the playhead along the ruler. If the cut was playing, it resumes where you release unless you reach the last frame. Press **Escape** during the drag to stay paused.
+
+The sample is silent. Add a clip with sound and drag in either direction to hear short previews. **Play audio while scrubbing** starts on. Change it in **Global settings** or press **Shift+S** while editing. Clawcut remembers the choice on this device. Muting the preview also silences scrubbing.
+
+To try **Extract audio**, add a video with sound to the timeline and split it. Select one cut and Shift-click the other. Right-click either selected clip or press **Shift+F10** to open its menu, then choose **Extract audio**. If the recording has several audio streams, pick one and confirm with **Extract audio**. The default is **Stream 1 (playback)**. Clawcut skips clips without that stream and links each new **Clip audio** segment to its video. Cuts from the same source and stream share one WAV. **Undo** restores the whole batch.
 
 To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or launch with `--connect` and choose [MCP → Connect an agent](docs/desktop.md#verify-the-native-client). Copy your client’s instructions and keep the session path private. Leave **Access** on **Review**. Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
 

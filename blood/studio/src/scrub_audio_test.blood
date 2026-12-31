@@ -1,0 +1,229 @@
+namespace studio
+
+test "scrub audio Shift+S toggles the device setting without making a cut" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for ch in [83u32, 115u32] {
+        let notice = if s.scrub_audio { "Scrub audio off" } else { "Scrub audio on" }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Char { ch }, mods: ui.Mods { shift: true } }, screen, handle)
+        assert scrub_message(s) == notice
+        assert s.rev == 1 && s.past.is_empty() && s.project.cut.clips.len() == 1 && !s.quiet
+    }
+}
+
+test "scrub audio resumes a playing cut on release and leaves a paused cut paused" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for mode in [Playback.Paused, Playback.Playing] {
+        if mode == .Playing { act(mut s, .Toggle) }
+        assert s.playback == mode
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Down { x: 170.0, y: 660.0 }, screen, handle)
+        assert s.playback != .Playing
+        scene.input_with(mut s, .Move { x: 296.0, y: 665.0 }, screen, handle)
+        let forward = s.frame
+        scene.input_with(mut s, .Move { x: 228.0, y: 665.0 }, screen, handle)
+        assert s.frame > 0 && s.frame < forward
+        scene.input_with(mut s, .Up { x: 228.0, y: 665.0 }, screen, handle)
+        assert s.playback == mode
+        assert s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "scrub audio checkbox persists, keyboard feedback expires and fields and modals suppress the shortcut" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    provide { std.sys.MemFs } {
+        let prefs = preferences(mut s, ".")
+        assert s.scrub_audio
+        s.panel = .Chat
+        setup_click(mut scene, mut s, question_id())
+        assert scene.focused() == question_id()
+        scene.input_with(mut s, .Key { key: .Char { ch: 83 }, mods: ui.Mods { shift: true } }, screen, handle)
+        assert s.scrub_audio && s.scrub_notice is .Hidden
+        act(mut s, .Setup { event: .Global })
+        let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+        setup_click(mut scene, mut s, paper.child("global").child("scrub-audio").child("hit"))
+        assert !s.scrub_audio && s.scrub_notice is .Hidden
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Char { ch: 83 }, mods: ui.Mods { shift: true } }, screen, handle)
+        assert !s.scrub_audio
+        scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        assert s.scrub_audio && s.playback == .Paused
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        assert !s.scrub_audio
+        save_preferences(mut s, mut prefs, ".")
+        let .Some(again) = example() else { assert false; return }
+        let next = preferences(mut again, ".")
+        assert !again.scrub_audio
+        act(mut again, .ToggleScrubAudio)
+        save_preferences(mut again, mut next, ".")
+        assert (std.sys.Fs.read_text("./scrub-audio") ?? "") == "on"
+        scrub_feedback(mut again, 500)
+        scrub_feedback(mut again, 2099)
+        assert scrub_message(again) == "Scrub audio on"
+        scrub_feedback(mut again, 2100)
+        assert scrub_message(again).is_empty() && again.status == "Project opened"
+    }
+}
+
+test "scrub audio release, cancellation, interruption, stale events and the end of the timeline" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Toggle)
+    act(mut s, .Scrub { kind: .Start, frame: 15 })
+    act(mut s, .Scrub { kind: .Move, frame: 21 })
+    act(mut s, .Scrub { kind: .Cancel, frame: 0 })
+    act(mut s, .Scrub { kind: .End, frame: 44 })
+    assert s.playback == .Paused && s.frame == 21
+    act(mut s, .Toggle)
+    act(mut s, .Scrub { kind: .Start, frame: 11 })
+    act(mut s, .Seek { frame: 6 })
+    act(mut s, .Scrub { kind: .Move, frame: 22 })
+    act(mut s, .Scrub { kind: .End, frame: 44 })
+    assert s.playback == .Paused && s.frame == 6
+    act(mut s, .Toggle)
+    act(mut s, .Scrub { kind: .Start, frame: 30 })
+    act(mut s, .Scrub { kind: .End, frame: 200 })
+    assert s.playback == .Paused && s.frame == 119 && s.rev == 1
+}
+
+test "scrub audio sends one bounded plan, coalesces moves and restarts the clock at release" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = example() else { assert false; return }
+        let clock = Transport {}
+        act(mut s, .Toggle)
+        transport(mut s, mut clock, ".", 0)
+        act(mut s, .Scrub { kind: .Start, frame: 35 })
+        transport(mut s, mut clock, ".", 200)
+        let .Ok(job) = try std.json.decode<MonitorJob>(take("./monitor.json") ?? "") else { assert false; return }
+        assert job.scrub == .Some(35) && job.cues.len() == 1 && job.cues[0].offset == 0
+        act(mut s, .Scrub { kind: .Move, frame: 31 })
+        transport(mut s, mut clock, ".", 230)
+        act(mut s, .Scrub { kind: .Move, frame: 17 })
+        transport(mut s, mut clock, ".", 270)
+        assert take("./scrub-${job.serial}") == .Some("17") && take("./monitor.json").is_none()
+        assert preview_sample(s, clock, 290) == 34
+        act(mut s, .ToggleScrubAudio)
+        transport(mut s, mut clock, ".", 300)
+        assert clock.serial != job.serial && audio_cues(s).is_empty()
+        act(mut s, .ToggleScrubAudio)
+        act(mut s, .Monitor)
+        assert audio_cues(s).is_empty()
+        act(mut s, .Monitor)
+        s.project.cut.clips[0].muted = true
+        assert audio_cues(s).is_empty()
+        s.project.cut.clips[0].muted = false
+        act(mut s, .Scrub { kind: .End, frame: 55 })
+        transport(mut s, mut clock, ".", 600)
+        assert s.playback == .Playing && clock.first == 55 && audio_cues(s)[0].offset == 55
+        transport(mut s, mut clock, ".", 975)
+        assert s.frame == 66
+        act(mut s, .Scrub { kind: .Start, frame: 3 })
+        act(mut s, .Scrub { kind: .End, frame: 7 })
+        transport(mut s, mut clock, ".", 1000)
+        assert s.frame == 7 && clock.first == 7 && preview_sample(s, clock, 1017) == 15
+    }
+}
+
+test "scrub audio skips late reads and stationary pointers and caps the speed in both directions" {
+    let motion = Motion { previous: 1, pending: .Some(Movement { frame: 41, moved: 10 }) }
+    assert next_grain(mut motion, 59).is_none()
+    let .Some(fast) = next_grain(mut motion, 60) else { assert false; return }
+    assert !fast.reverse && fast.size == 2160
+    assert next_grain(mut motion, 161).is_none() && motion.pending.is_none()
+    motion.pending = .Some(Movement { frame: 1, moved: 170 })
+    assert next_grain(mut motion, 170).is_none()
+    motion = Motion { previous: 40, last: 200, pending: .Some(Movement { frame: 34, moved: 290 }) }
+    let .Some(back) = next_grain(mut motion, 300) else { assert false; return }
+    assert back.reverse && back.size == 1440
+    motion.pending = .Some(Movement { frame: 39, moved: 401 })
+    let .Some(slow) = next_grain(mut motion, 410) else { assert false; return }
+    assert slow.reverse && slow.size == 720
+}
+
+test "scrub audio follows clip offsets and fades at clip and window edges before saturating the mix" {
+    let pcm = std.bytes.Bytes.new()
+    let mix = Vec.new<f64>()
+    for i in 0..720 {
+        pcm.push_u16_le((i+1000).to_u16())
+        mix.push(0.0)
+    }
+    let sound = Sound { path: "clip", offset: 300, frames: 1, start: 42, music: true }
+    let grain = Grain { frame: 42, reverse: false, size: 720 }
+    assert add_grain(mut mix, grain, sound, pcm.view_of())
+    assert mix[0] == 0.0 && mix[100] == 1100.0*0.18 && mix[399] == 0.0 && mix[400] == 0.0
+    grain.reverse = true
+    sound.music = false
+    assert add_grain(mut mix, grain, sound, pcm.view_of())
+    assert mix[100] == 1299.0+1100.0*0.18 && mix[399] == 0.0
+    sound.offset = 301
+    assert !add_grain(mut mix, grain, sound, pcm.view_of())
+    grain.reverse = false
+    assert add_grain(mut mix, grain, sound, pcm.view_of())
+    assert mix[319] < 1400.0
+    grain.frame = 43
+    assert !add_grain(mut mix, grain, sound, pcm.view_of())
+    let bytes = scrub_pcm([-60000.0, 60000.0])
+    assert bytes.len() == 5760
+    assert scrub_sample(bytes.view_of(), 0) == -32768.0 && scrub_sample(bytes.view_of(), 2879) == 32767.0
+}
+
+test "scrub audio cancellation in the scene leaves the playhead at the last preview" {
+    let .Some(s) = example() else { assert false; return }
+    act(mut s, .Toggle)
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Down { x: 160.0, y: 660.0 }, screen, handle)
+    scene.input_with(mut s, .Move { x: 225.0, y: 664.0 }, screen, handle)
+    assert s.playback == .ScrubbingPlaying
+    let at = s.frame
+    scene.input_with(mut s, .Cancel, screen, handle)
+    scene.input_with(mut s, .Up { x: 350.0, y: 660.0 }, screen, handle)
+    assert s.playback == .Paused && s.frame == at && s.rev == 1
+}
+
+test "scrub audio only samples a fresh movement once, even when a window arrives late" {
+    provide { std.sys.Host } {
+        let cache = ScrubCache {}
+        defer close_scrub(move cache)
+        let motion = Motion { previous: 0, pending: .Some(Movement { frame: 3, moved: 30 }) }
+        let sounds: Vec<Sound> = [Sound { path: "take", offset: 295, start: 0, frames: 20, music: false }]
+        let bytes = std.bytes.Bytes.new()
+        bytes.resize(WINDOW_BYTES, 8)
+        remember_block(mut cache, AudioWindow { path: "take", block: 0 }, std.bytes.Bytes.into_vec(move bytes))
+        assert sample_motion(mut cache, mut motion, sounds, 181).is_none()
+        motion.pending = .Some(Movement { frame: 4, moved: 183 })
+        let .Some(grain) = sample_motion(mut cache, mut motion, sounds, 185) else { assert false; return }
+        assert grain.len() == 5760 && scrub_sample(grain.view_of(), 300) > 0.0
+        assert scrub_sample(grain.view_of(), 2700) == 0.0
+        assert sample_motion(mut cache, mut motion, sounds, 250).is_none()
+        assert cache.reads.len() == 0
+    }
+}
+
+test "scrub audio stops for manual tools and a late release cannot restart it or change a draft" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.question.set("Keep editing this question")
+    act(mut s, .Toggle)
+    act(mut s, .Scrub { kind: .Start, frame: 24 })
+    assert s.playback == .ScrubbingPlaying && !audio_cues(s).is_empty()
+    act(mut s, .Tool { tool: .Note })
+    assert s.popup is .Tool { tool: .Note } && s.playback == .Paused && audio_cues(s).is_empty()
+    act(mut s, .Input { value: "Review the intro" })
+    act(mut s, .ToggleScrubAudio)
+    act(mut s, .Scrub { kind: .Move, frame: 39 })
+    assert s.input == "Review the intro" && s.scrub_audio
+    act(mut s, .Dismiss)
+    act(mut s, .Scrub { kind: .End, frame: 43 })
+    assert s.frame == 24 && s.playback == .Paused && s.rev == 1
+    assert s.panel == .Chat && s.question.value == "Keep editing this question"
+}

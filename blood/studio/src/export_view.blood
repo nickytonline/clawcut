@@ -113,21 +113,7 @@ priv fn export_options_menu(mut v: ui.View<Action>, s: Editor, field: ExportFiel
 }
 
 priv fn export_check(mut v: ui.View<Action>, s: Editor, key: str, title: str, event: ExportAction, checked: bool, enabled: bool) {
-    v.stack(key, ui.Box { h: fixed(19.5) }) { mut v =>
-        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 6.5 }) { mut v =>
-            let fill = if checked { 0x005cc8u32 } else if dark_appearance(s) { 0x141518u32 } else { WHITE }
-            let edge = if checked { fill } else if enabled { OUTLINE } else { LINE }
-            v.row("square", ui.Box { w: fixed(13.0), h: fixed(13.0), justify: .Center, align: .Center,
-                style: v.style(ui.Style { bg: color(fill), radius: 2.5, border: ink(s, edge), border_w: 1.0 }) }) { mut v =>
-                if checked { icon(mut v, s, "Check-white", 12.0) }
-            }
-            label(mut v, s, title, 13.0, 0)
-        }
-        if enabled {
-            export_hit(mut v, title, event)
-            v.describe_switch(checked)
-        }
-    }
+    check_box(mut v, s, key, title, .ConfigureExport { event }, checked, enabled)
     export_gap(mut v, "$key-after", 15.0)
 }
 

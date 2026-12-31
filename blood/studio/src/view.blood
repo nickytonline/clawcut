@@ -181,7 +181,7 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
     v.col("preview", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, VIEWER) }) { mut v =>
         v.row("bar", ui.Box { h: fixed(48.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 7.0 }) { mut v =>
             restore_button(mut v, s, true)
-            label(mut v, s, "Preview", 14.0, 2)
+            label(mut v, s, if s.scrub_notice is .Hidden { "Preview" } else { scrub_message(s) }, 14.0, 2)
             v.rect("gap", ui.Box { w: .Fill })
             let ratio = if s.project.cut.portrait { "9:16" } else { "16:9" }
             button(mut v, s, "ratio", "Switch aspect ratio", "Monitor", .Edit { op: "portrait" }, 84.0, 25.0, "$ratio  ⌄", WHITE, TRANSPARENT, 16.0)
@@ -245,5 +245,25 @@ priv fn editor(s: Editor, mut v: ui.View<Action>) {
         if s.popup is .Closed && s.review is .Idle && !scanning(s) && !rendering(s) { shortcuts(mut v, s.disclosure is .Confirming { .. }) }
         toolbar(mut v, s)
         workspace(mut v, s)
+    }
+}
+
+priv fn check_box(mut v: ui.View<Action>, s: Editor, key: str, title: str, move action: Action, checked: bool, enabled: bool) {
+    v.stack(key, ui.Box { h: fixed(19.5) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 6.5 }) { mut v =>
+            let fill = if checked { 0x005cc8u32 } else if dark_appearance(s) { 0x141518u32 } else { WHITE }
+            let edge = if checked { fill } else if enabled { OUTLINE } else { LINE }
+            v.row("square", ui.Box { w: fixed(13.0), h: fixed(13.0), justify: .Center, align: .Center,
+                style: v.style(ui.Style { bg: color(fill), radius: 2.5, border: ink(s, edge), border_w: 1.0 }) }) { mut v =>
+                if checked { icon(mut v, s, "Check-white", 12.0) }
+            }
+            label(mut v, s, title, 13.0, 0)
+        }
+        if enabled {
+            hit(mut v, title, action.clone())
+            v.on_key(.Enter, ui.Mods {}, action.clone())
+            v.on_key(.Space, ui.Mods {}, action.clone())
+            v.describe_switch(checked)
+        }
     }
 }

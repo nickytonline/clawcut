@@ -89,6 +89,7 @@ pub struct Setup {
 
 pub enum SetupAction {
     Global
+    ScrubAudio
     Resolution { value: str }
     Agent
     Toolbar
@@ -144,6 +145,10 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if s.setup.effect is .Saving { .. } | .Copying { .. } { return }
     if page == .Global {
+        if event is .ScrubAudio {
+            s.scrub_audio = !s.scrub_audio
+            s.scrub_notice = .Hidden
+        }
         if event is .Resolution { value } {
             if value == "1080p" || value == "1440p" || value == "4K" { s.resolution = value.clone() }
         }

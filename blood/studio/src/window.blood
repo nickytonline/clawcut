@@ -379,6 +379,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
         let now = tick.elapsed_ms()
+        scrub_feedback(mut s, now)
         save_preferences(mut s, mut prefs, home)
         if std.os.target() == .MacOs && s.theme == "system" && now >= next_appearance {
             s.os_dark = AppIdentity.system_dark() != 0
@@ -436,7 +437,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             }
         }
         if key == s.image_key { ahead = read_ahead(s, session, ahead, revision, frame) }
-        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
+        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.status}/${scrub_message(s)}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()
             last = move view
@@ -513,6 +514,9 @@ pub fn application() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, st
     }
     if args.len() == 2 && args[0] == "--mcp" { return serve(args[1]) }
     if args.len() == 1 && args[0] == "--media-worker" { return media_worker() }
+    if args.len() == 4 && args[0] == "--scrub-audio" {
+        return play_scrub(args[1], std.num.parse_u64(args[2]) ?? return 2, std.num.parse_i64(args[3]) ?? return 2)
+    }
     if args.len() == 2 && args[0] == "--play-audio" { return play_audio(args[1]) }
     if args.len() == 2 && args[0] == "--speech-task" { return speech_task(args[1]) }
     if args.len() == 1 && args[0] == "--web-document" { return web_document() }

@@ -1,0 +1,211 @@
+namespace studio
+
+// A drag owns one monitor process group. The broker retires the group
+// (including pending reads and the output pipe) before resuming playback.
+// Only a new position can arm a grain. A slow read cannot replay old motion.
+priv const SCRUB_INTERVAL: u64 = 60
+priv const SCRUB_SAMPLES: u64 = 2880 // 60 ms at the monitor's 48 kHz
+priv const WINDOW_BYTES: u64 = 240000 // 10 s of signed 12 kHz mono
+
+@derive(Copy)
+priv struct Motion {
+    previous: i64
+    last: u64 = 0
+    pending: Option<Movement> = .None
+}
+
+@derive(Copy)
+priv struct Movement { frame: i64, moved: u64 }
+
+@derive(Copy)
+priv struct Grain { frame: i64, reverse: bool, size: u64 }
+
+priv fn next_grain(mut motion: Motion, now: u64) -> Option<Grain> {
+    let .Some(point) = motion.pending else { return .None }
+    if point.frame == motion.previous || now-point.moved > 150 {
+        motion.pending = .None
+        return .None
+    }
+    let elapsed = now-motion.last
+    if elapsed < SCRUB_INTERVAL { return .None }
+    let delta = point.frame-motion.previous
+    let speed = std.num.clamp(delta.to_f64().abs()*1000.0/(30.0*elapsed.to_f64()), 1.0, 3.0)
+    .Some(Grain { frame: point.frame, reverse: delta < 0, size: (720.0*speed).round().to_u64() })
+}
+
+priv fn scrub_sample(data: [u8], index: u64) -> f64 {
+    let bits = data[index*2].to_i64()+256*data[index*2+1].to_i64()
+    if bits >= 32768 { (bits-65536).to_f64() } else { bits.to_f64() }
+}
+
+// Mix in source order on the 12 kHz grid, keeping both sides inside
+// the selected clip and the decoded window, even at a reverse edit.
+priv fn add_grain(mut mix: Vec<f64>, grain: Grain, sound: Sound, data: [u8]) -> bool {
+    let local = grain.frame-sound.start
+    if local < 0 || local >= sound.frames || data.len() > WINDOW_BYTES || data.len()%2 != 0 { return false }
+    let index = ((sound.offset+local)%300).to_u64()*400
+    let start = if grain.reverse { index+399 } else { index }
+    if start >= data.len()/2 { return false }
+    let available = if grain.reverse { start+1 } else { data.len()/2-start }
+    let remaining = if grain.reverse { local+1 } else { sound.frames-local }
+    let count = std.num.min(grain.size, std.num.min(available, remaining.to_u64()*400))
+    let gain = if sound.music { 0.18 } else { 1.0 }
+    for i in 0..count {
+        let fade = std.num.min(48, std.num.min(i, count-1-i)).to_f64()/48.0
+        let pos = if grain.reverse { start-i } else { start+i }
+        mix[i] += scrub_sample(data, pos)*gain*fade
+    }
+    true
+}
+
+priv fn scrub_pcm(mix: Vec<f64>) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(SCRUB_SAMPLES*2)
+    // Stretch the speed-dependent number of input samples to one fixed
+    // output interval. Interpolate between samples and saturate after mixing.
+    for i in 0..SCRUB_SAMPLES {
+        let pos = i*(mix.len()-1)
+        let index = pos/(SCRUB_SAMPLES-1)
+        let fraction = (pos%(SCRUB_SAMPLES-1)).to_f64()/(SCRUB_SAMPLES-1).to_f64()
+        let sample = mix[index]*(1.0-fraction)+mix[std.num.min(index+1, mix.len()-1)]*fraction
+        let signed = std.num.clamp(sample.round().to_i64(), -32768, 32767)
+        bytes.push_u16_le(((signed+65536)%65536).to_u16())
+    }
+    move bytes
+}
+
+@derive(Eq)
+priv struct AudioWindow { path: str, block: i64 }
+
+priv struct ScrubRead {
+    key: AudioWindow
+    child: std.sys.IoChild
+    data: std.bytes.Bytes
+    since: u64
+}
+
+// Cache failed reads as well as successes for the gesture. Never build
+// a backlog of windows the pointer has already passed.
+priv struct ScrubBlock { key: AudioWindow, data: Vec<u8> }
+priv struct ScrubCache { reads: Vec<ScrubRead> = [], blocks: Vec<ScrubBlock> = [] }
+
+priv fn remember_block(mut cache: ScrubCache, move key: AudioWindow, move data: Vec<u8>) {
+    if cache.blocks.len() >= 12 { let _ = try cache.blocks.remove(0) }
+    cache.blocks.push(ScrubBlock { key: move key, data: move data })
+}
+
+priv fn request_block(mut cache: ScrubCache, move key: AudioWindow, now: u64) needs { std.sys.Process } {
+    if cache.reads.len() >= 3 { return }
+    for read in cache.reads { if key == read.key { return } }
+    let cmd = ffmpeg()
+    safe_input(mut cmd, "", CONTAINERS)
+    add_args(mut cmd, ["-ss", "${key.block*10}", "-i", key.path.clone(), "-map", "0:a:0", "-vn",
+        "-t", "10", "-ac", "1", "-af", "aresample=12000:first_pts=0", "-f", "s16le", "pipe:1"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? { remember_block(mut cache, move key, []); return }
+    cache.reads.push(ScrubRead { key: move key, child: move child, data: std.bytes.Bytes.new(), since: now })
+}
+
+priv enum BlockResult { Reading, Complete, Failed }
+
+priv fn poll_block(mut read: ScrubRead, now: u64) -> BlockResult needs { std.sys.Process } {
+    if now-read.since >= 3000 { return .Failed }
+    while read.data.len() <= WINDOW_BYTES {
+        let n = read.child.read_stdout_within(mut read.data, 1_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { return .Reading }; return .Failed }
+        }
+        if n == 0 {
+            let exit = read.child.try_wait() ?? return .Failed
+            if exit.is_none() { return .Reading }
+            if exit is .Some(.Code { code: 0 }) && read.data.len()%2 == 0 { return .Complete }
+            return .Failed
+        }
+    }
+    .Failed
+}
+
+priv fn poll_blocks(mut cache: ScrubCache, now: u64) needs { std.sys.Process } {
+    let i = cache.reads.len()
+    while i > 0 {
+        i -= 1
+        let result = poll_block(mut cache.reads[i], now)
+        if result is .Reading { continue }
+        finish_block(mut cache, i, result)
+    }
+}
+
+priv fn finish_block(mut cache: ScrubCache, index: u64, result: BlockResult) needs { std.sys.Process } {
+    let last = cache.reads.len()-1
+    cache.reads.swap(index, last)
+    match move (try cache.reads.pop_linear()) {
+        .Err(_) => {},
+        .Ok(read) => {
+            let ScrubRead { key, child, data, since: _ } = move read
+            child.abort()
+            let pcm = if result is .Complete { std.bytes.Bytes.into_vec(move data) } else { [] }
+            remember_block(mut cache, move key, move pcm)
+        },
+    }
+}
+
+priv fn sample_motion(mut cache: ScrubCache, mut motion: Motion, sounds: Vec<Sound>, now: u64)
+    -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    let grain = next_grain(mut motion, now) ?? return .None
+    let mix = Vec.new<f64>()
+    for _ in 0..grain.size { mix.push(0.0) }
+    let heard = false
+    for sound in sounds {
+        let local = grain.frame-sound.start
+        if local < 0 || local >= sound.frames { continue }
+        let key = AudioWindow { path: sound.path.clone(), block: (sound.offset+local)/300 }
+        let found = false
+        for block in cache.blocks {
+            if block.key == key {
+                found = true
+                if add_grain(mut mix, grain, sound, block.data.view_of()) { heard = true }
+                break
+            }
+        }
+        if !found { request_block(mut cache, move key, now) }
+    }
+    if !heard { return .None }
+    motion.previous = grain.frame
+    motion.last = now
+    motion.pending = .None
+    .Some(scrub_pcm(mix))
+}
+
+priv fn close_scrub(move cache: ScrubCache) needs { std.sys.Process } {
+    let ScrubCache { reads, blocks: _ } = move cache
+    reads.drain_with { move read =>
+        let ScrubRead { key: _, child, data: _, since: _ } = move read
+        child.abort()
+    }
+}
+
+priv fn play_scrub(folder: str, serial: u64, first: i64) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    if first < 0 || first >= 648000 { return 1 }
+    let sounds = read_sounds(folder) ?? return 1
+    let sink = audio_sink("mono") ?? return 1
+    defer sink.abort()
+    let cache = ScrubCache {}
+    defer close_scrub(move cache)
+    let motion = Motion { previous: first }
+    let timer = std.time.Timer.start()
+    let path = "$folder/scrub-$serial"
+    let current = "$folder/scrub-current"
+    while owner_alive() {
+        poll_blocks(mut cache, timer.elapsed_ms())
+        let now = timer.elapsed_ms()
+        if (try std.sys.Fs.rename(path, current)).is_ok() {
+            let frame = std.num.parse_i64(take(current) ?? "") ?? return 1
+            if frame < 0 || frame >= 648000 { return 1 }
+            motion.pending = .Some(Movement { frame, moved: now })
+        }
+        if move sample_motion(mut cache, mut motion, sounds, now) is .Some(pcm) {
+            sink.write_all(pcm.view_of()) catch { std.sys.IoError { .. } => return 1 }
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    0
+}
