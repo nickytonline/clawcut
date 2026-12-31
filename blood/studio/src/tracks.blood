@@ -62,7 +62,16 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
     }
 }
 
-priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64, from: i64, frames: i64, width: f32, first: bool, last: bool, paired: bool, offset: f32, sizes: LaneSizes) {
+// Only live timeline blocks have an input region. The drag image reuses
+// their contents without registering a button, trim handles or shortcuts.
+@derive(Copy)
+priv struct ClipRegion {
+    from: i64, frames: i64, width: f32, offset: f32
+    first: bool, last: bool, sizes: LaneSizes
+}
+
+priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u64,
+    paired: bool = false, input: Option<ClipRegion> = .None) {
     let c = s.project.cut.clips[i]
     let selected = s.selection.contains(c.id)
     let primary = selected && selected_id(s) == .Some(c.id.clone())
@@ -94,6 +103,8 @@ priv fn block(mut v: ui.View<Action>, s: Editor, i: u64, w: f32, h: f32, lane: u
                 }
             }
         }
+        let .Some(bounds) = input else { return }
+        let ClipRegion { from, frames, width, offset, first, last, sizes } = bounds
         hit(mut v, "Select $title", .Select { index: i })
         let target = Target.Clip { index: i }
         let captured = match s.workspace.resize {
@@ -130,6 +141,29 @@ priv fn lane_sizes(s: Editor, height: f32) -> LaneSizes {
     let available = height-LANE_TOP-13.0
     let audio = if linked { (available-16.0)/4.0 } else { (available-23.0)/3.0 }
     LaneSizes { linked, audio, video: available-audio*if linked { 3.0 } else { 2.0 } }
+}
+
+// Draw a non-interactive copy above the lanes, anchored where the pointer
+// grabbed the visible part of the clip. The original retains pointer capture.
+priv fn dragged_picture(mut v: ui.View<Action>, s: Editor, starts: Vec<i64>, start: i64, span: i64,
+    scale: f32, width: f32, sizes: LaneSizes) {
+    let .Moving { press, dx, dy, .. } = s.workspace.resize else { return }
+    if press.revision != s.rev || press.index >= starts.len() || press.start != start || press.span != span { return }
+    let c = s.project.cut.clips[press.index]
+    let lane = match c.track { "video" => 0u64, "clipAudio" => 1, "voice" => 2, "music" => 3, _ => return }
+    let left = starts[press.index]
+    let from = std.num.max(start, left)
+    let end = std.num.min(start+span, left+c.frames)
+    if end <= from { return }
+    let w = std.num.max(2.0, (end-from).to_f32()*scale)
+    let h = (if lane == 0 { sizes.video } else { sizes.audio })-9.0
+    let x = GUTTER+(from-start).to_f32()*scale+dx
+    let y = 35.0+lane_start(sizes, lane)+5.0+dy
+    if x+w <= 0.0 || x >= width || y+h <= 0.0 { return }
+    v.col("drag", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y },
+        style: v.style(ui.Style { opacity: 0.55, clip_children: true }) }) { mut v =>
+        block(mut v, s, press.index, w, h, lane)
+    }
 }
 
 pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
@@ -186,23 +220,16 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
                             let w = std.num.max(2.0, (end-from).to_f32()*scale)
                             v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
                                 gap(mut v, "offset", x)
-                                block(mut v, s, i, w, h-8.0, lane, from, end-from,
-                                    width-GUTTER-END_PAD, left == from, right == end, c.id == partner, x-GUTTER, sizes)
-                            }
-                        }
-                        if s.workspace.resize is .Moving { target: .Some(drop), .. } && drop.lane == lane {
-                            let limit = width-GUTTER-END_PAD-3.0
-                            let x = std.num.clamp((drop.frame-start).to_f32()*scale, 0.0, limit)
-                            v.row("insertion", ui.Box { h: .Fill }) { mut v =>
-                                gap(mut v, "offset", GUTTER+x)
-                                v.rect("mark", ui.Box { w: fixed(3.0), h: .Fill, style: paint(mut v, s, ACTIVE) })
+                                block(mut v, s, i, w, h-8.0, lane, c.id == partner, .Some(ClipRegion {
+                                    from, frames: end-from, width: width-GUTTER-END_PAD, offset: x-GUTTER,
+                                    first: left == from, last: right == end, sizes }))
                             }
                         }
                     }
                 }
             }
             playhead(mut v, width-GUTTER-END_PAD, (s.frame-start).to_f32()*scale, height-67.0)
-
+            dragged_picture(mut v, s, plan.starts, start, span, scale, width, sizes)
         }
     }
 }

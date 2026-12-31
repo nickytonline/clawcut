@@ -28,7 +28,7 @@ pub enum Resize {
     Dragging { split: Split, origin: f32 }
     Trimming { drag: ClipTrim }
     Pressed { press: ClipPress }
-    Moving { press: ClipPress, target: Option<ClipDrop> }
+    Moving { press: ClipPress, dx: f32, dy: f32, target: Option<ClipDrop> }
 }
 
 pub struct Workspace {

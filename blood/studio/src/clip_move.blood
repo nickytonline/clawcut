@@ -157,5 +157,5 @@ priv fn move_clip(mut s: Editor, event: ClipMoveEvent) {
     if release {
         s.workspace.resize = .Idle
         if target is .Some(drop) { commit_move(mut s, index, drop) }
-    } else { s.workspace.resize = .Moving { press, target } }
+    } else { s.workspace.resize = .Moving { press, dx: x-press.x, dy: y-press.y, target } }
 }

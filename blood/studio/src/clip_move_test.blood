@@ -140,3 +140,39 @@ test "clip move focused shortcut moves one slot and a short pointer wobble stays
     scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { opt: true } }, screen, handle)
     assert s.past.len() == 1 && s.project.cut.clips[0].id == "middle"
 }
+
+test "clip move shows the dragged picture under the grab point until release or cancellation" {
+    let .Some(s) = move_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let source = move_block(0, 0)
+    let copy = ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline").child("canvas").child("drag").child("clip-0")
+    let .Some(r) = scene.rect_of(source) else { assert false; return }
+    let x = r.x+r.w/4.0
+    let y = r.y+r.h/2.0
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    scene.input_with(mut s, .Move { x: x+2.0, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(copy).is_none()
+    for dx in [24.0f32, 180.0, 390.0] {
+        scene.input_with(mut s, .Move { x: x+dx, y: y+11.0 }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Some(pic) = scene.rect_of(copy) else { assert false; return }
+        assert (pic.x-r.x-dx).abs() < 1.0 && (pic.y-r.y-11.0).abs() < 1.0
+        assert pic.w == r.w && pic.h == r.h && scene.rect_of(copy.child("hit")).is_none()
+        assert s.past.is_empty() && s.rev == 1 && s.project.cut.clips[0].id == "clip"
+    }
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    scene.input_with(mut s, .Up { x: x+390.0, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(copy).is_none() && s.past.is_empty()
+    scene.input_with(mut s, .Down { x: x+25.0, y }, screen, handle)
+    scene.input_with(mut s, .Move { x: r.x+2.0*r.w, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(copy).is_some()
+    scene.input_with(mut s, .Up { x: r.x+2.0*r.w, y }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(copy).is_none() && s.past.len() == 1 && s.project.cut.clips[1].id == "clip"
+}
