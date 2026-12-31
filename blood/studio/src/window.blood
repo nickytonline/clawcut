@@ -77,10 +77,12 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         return
     }
     let inserting = msg is .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
+    let storage = s.storage
     let previous = s.popup
     let sending = msg is .Ask && s.chat is .Idle
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. }
     act(mut s, move msg)
+    if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
     if (sending && s.chat is .Queued { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
         cmds.focus(question_id(s.workspace.dock))
     }

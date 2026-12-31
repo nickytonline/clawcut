@@ -35,6 +35,60 @@ priv fn speech_ms(item: std.json.Value, key: str) -> i64 {
     (n*1000.0).round().to_i64()
 }
 
+priv fn group_captions(mut cues: Vec<clawcut.Cue>, words: Vec<TimedWord>) {
+    let cue = clawcut.Cue { start: 0, end: 0, text: "" }
+    for word in words {
+        if cue.end > cue.start && (word.end-cue.start > 6000 || word.start-cue.end > 1000 ||
+            std.text.char_count(cue.text)+std.text.char_count(word.text) > 80) {
+            cues.push(move cue)
+            cue = clawcut.Cue { start: 0, end: 0, text: "" }
+        }
+        if cue.text.is_empty() { cue.start = word.start }
+        cue.end = word.end
+        cue.text.push(word.text)
+    }
+    if !cue.text.is_empty() { cues.push(move cue) }
+}
+
+// Reproject source timestamps against this export's edit, including trims.
+// As in Electron, use the final mix if speech overlaps, music is audible,
+// or coverage is missing. A replaced recording invalidates its timings.
+priv fn export_speech(index: Speech, plan: clawcut.Timeline) -> Option<Vec<clawcut.Cue>> needs { std.sys.Fs } {
+    let clips = Vec.new<clawcut.Clip>()
+    for view in plan.clips {
+        if !(view.audio ?? false) || view.clip.start >= plan.duration { continue }
+        if view.clip.track == "music" { return .None }
+        let c = view.clip.clone()
+        c.frames = std.num.min(c.frames, plan.duration-c.start)
+        clips.push(move c)
+    }
+    let progress = coverage(index, clips)
+    let total = prop(progress, "total").as_i64() ?? 0
+    if total == 0 || prop(progress, "done").as_i64() != .Some(total) { return .None }
+    let groups = Vec.new<Vec<TimedWord>>()
+    for c in clips {
+        for src in index.sources {
+            if src.id != (c.asset ?? "") { continue }
+            if src.failed || src.stamp.is_empty() || recording_stamp(src.path) != src.stamp { return .None }
+            break
+        }
+        let words = Vec.new<TimedWord>()
+        for word in words_for(index, c) {
+            words.push(TimedWord { start: word.start, end: word.end, text: word.text.clone() })
+        }
+        if !words.is_empty() { groups.push(move words) }
+    }
+    groups.sort_by_key { group => group[0].start }
+    let cues = Vec.new<clawcut.Cue>()
+    let end = 0i64
+    for group in groups {
+        if group[0].start < end { return .None }
+        end = group[group.len()-1].end
+        group_captions(mut cues, group)
+    }
+    if cues.is_empty() { .None } else { .Some(move cues) }
+}
+
 priv fn spoken_cues(segments: std.json.Value) -> Vec<clawcut.Cue> {
     let cues = Vec.new<clawcut.Cue>()
     let .List { items } = segments else { return [] }
@@ -45,29 +99,21 @@ priv fn spoken_cues(segments: std.json.Value) -> Vec<clawcut.Cue> {
             cues.push(clawcut.Cue { start: speech_ms(seg, "start"), end: speech_ms(seg, "end"), text: value(seg, "text") })
             continue
         }
-        let cue = clawcut.Cue { start: 0, end: 0, text: "" }
+        let timed = Vec.new<TimedWord>()
         for word in words {
-            let left = speech_ms(word, "start")
-            let right = speech_ms(word, "end")
-            let text = value(word, "word")
-            if cue.end > cue.start && (right-cue.start > 6000 || left-cue.end > 1000 ||
-                std.text.char_count(cue.text)+std.text.char_count(text) > 80) {
-                cues.push(move cue)
-                cue = clawcut.Cue { start: 0, end: 0, text: "" }
-            }
-            if cue.text.is_empty() { cue.start = left }
-            cue.end = right
-            cue.text.push(text)
+            timed.push(TimedWord { start: speech_ms(word, "start"), end: speech_ms(word, "end"), text: value(word, "word") })
         }
-        cues.push(move cue)
+        group_captions(mut cues, timed)
     }
     move cues
 }
 
-priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str, model: str, temp: str) -> bool
+priv enum CaptionInput { Imported, Cached { cues: Vec<clawcut.Cue> }, Mix { model: str } }
+
+priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str, move input: CaptionInput, temp: str) -> bool
     needs { std.sys.Process, std.sys.Fs } {
     let raw = Vec.new<clawcut.Cue>()
-    if model.is_empty() {
+    if input is .Imported {
         let phrases = Vec.new<clawcut.Phrase>()
         for m in doc.cut.markers {
             phrases.push(clawcut.Phrase { kind: m.kind.clone(), at: m.at, text: m.text.clone() })
@@ -77,9 +123,9 @@ priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str,
             cue.start = (cue.start*1000+15)/30
             cue.end = (cue.end*1000+15)/30
         }
-    } else {
+    } else if input is .Mix { model } {
         raw = spoken_cues(recognize("$ready/video.mp4", model, temp) ?? return false)
-    }
+    } else if move input is .Cached { cues } { raw = move cues }
     let valid = Vec.new<clawcut.Cue>()
     let previous = 0i64
     for cue in mut raw {
@@ -192,9 +238,12 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
         (ask_panel(b.session, "confirm", "Some media is smaller than the output resolution. Export with upscaling?") ?? "") != "yes" {
         return .Some(cancel)
     }
-    let model = ""
+    let input = CaptionInput.Imported
     if !options.formats.is_empty() && options.source == "audio" {
-        model = whisper_model() ?? return .None
+        input = match move export_speech(b.speech, plan) {
+            .Some(cues) => .Cached { cues: move cues },
+            .None => .Mix { model: whisper_model() ?? return .None },
+        }
     }
     let exports = native_path(b.root, "exports")
     if !subdir(exports) { return .None }
@@ -221,7 +270,7 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
     put(mut report, "created", string(std.time.format_rfc3339(std.sys.Clock.wall())))
     let failed = false
     if !options.formats.is_empty() {
-        if caption_files(doc, plan.duration, options.formats, ready, model, temp) {
+        if caption_files(doc, plan.duration, options.formats, ready, move input, temp) {
             put(mut report, "sidecars", json("{\"formats\":${std.json.encode(options.formats)},\"source\":${std.json.encode(options.source)}}"))
         } else {
             failed = true

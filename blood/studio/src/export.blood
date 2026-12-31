@@ -9,6 +9,14 @@ pub enum ExportSize { Hd, Qhd, Uhd }
 pub enum ExportSource { Audio, Markers }
 
 @derive(Copy, Eq)
+pub enum ExportField { Resolution, Fps, Captions }
+
+// Opening a list highlights its current value. Moving the highlight never
+// mutates the draft. Accept commits that choice and Escape only closes the list.
+@derive(Copy, Eq)
+pub enum ExportMenu { Closed, Open { field: ExportField, index: i64 } }
+
+@derive(Copy, Eq)
 pub struct ExportDraft {
     revision: i64
     size: ExportSize
@@ -18,10 +26,15 @@ pub struct ExportDraft {
     vtt: bool = false
     txt: bool = false
     remember: bool = false
+    menu: ExportMenu = .Closed
 }
 
 @derive(Copy, Eq)
 pub enum ExportAction {
+    Open { field: ExportField }
+    Highlight { index: i64 }
+    Pick { index: i64 }
+    Dismiss
     Size { size: ExportSize }
     Rate { fps: i64 }
     Source { source: ExportSource }
@@ -73,6 +86,28 @@ priv fn open_export(mut s: Editor) {
     s.storage = .ExportDialog { draft: export_draft(s, caption_sources(s)) }
 }
 
+priv fn export_index(draft: ExportDraft, field: ExportField) -> i64 {
+    match field {
+        .Resolution => match draft.size { .Hd => 0, .Qhd => 1, .Uhd => 2 },
+        .Fps => if draft.fps == 60 { 0 } else { 1 },
+        .Captions => if draft.source == .Audio { 0 } else { 1 },
+    }
+}
+
+priv fn export_items(field: ExportField) -> i64 { if field == .Resolution { 3 } else { 2 } }
+
+priv fn caption_choice(sources: clawcut.Captions, draft: ExportDraft) -> bool {
+    sources.audio && sources.markers && (draft.srt || draft.vtt || draft.txt)
+}
+
+priv fn export_item(field: ExportField, index: i64) -> ExportAction {
+    match field {
+        .Resolution => .Size { size: match index { 0 => .Hd, 1 => .Qhd, _ => .Uhd } },
+        .Fps => .Rate { fps: if index == 0 { 60 } else { 30 } },
+        .Captions => .Source { source: if index == 0 { .Audio } else { .Markers } },
+    }
+}
+
 priv fn configure_export(mut s: Editor, draft: ExportDraft, event: ExportAction) {
     if event == .Cancel || draft.revision != s.rev {
         s.storage = .Idle
@@ -81,12 +116,36 @@ priv fn configure_export(mut s: Editor, draft: ExportDraft, event: ExportAction)
     }
     let sources = caption_sources(s)
     let next = draft
+    if draft.menu is .Open { field, .. } {
+        let count = export_items(field)
+        match event {
+            .Dismiss => next.menu = .Closed,
+            .Highlight { index: to } => next.menu = .Open { field, index: std.num.clamp(to, 0, count-1) },
+            .Pick { index: to } => {
+                if to < 0 || to >= count { return }
+                next.menu = .Closed
+                configure_export(mut s, next, export_item(field, to))
+                return
+            },
+            _ => return,
+        }
+        s.storage = .ExportDialog { draft: next }
+        return
+    }
     match event {
-        .Size { size } => next.size = size,
+        .Open { field } => {
+            if field == .Captions && !caption_choice(sources, draft) { return }
+            next.menu = .Open { field, index: export_index(draft, field) }
+        },
+        .Highlight { .. } | .Pick { .. } | .Dismiss => return,
+        .Size { size } => {
+            if draft.size != size { next.remember = false }
+            next.size = size
+        },
         .Rate { fps } => { if fps == 30 || fps == 60 { next.fps = fps } },
-        .Remember => next.remember = !draft.remember,
+        .Remember => next.remember = resolution(draft.size) != s.resolution && !draft.remember,
         .Source { source } => {
-            if source == .Audio && sources.audio || source == .Markers && sources.markers { next.source = source }
+            if caption_choice(sources, draft) { next.source = source }
         },
         .Srt => next.srt = !draft.srt,
         .Vtt => next.vtt = !draft.vtt,
