@@ -110,6 +110,17 @@ pub fn snapshot_document(s: Editor, original: Document) -> Document {
         let asset = original.assets[i].clone()
         if s.project.assets[i].name is .Some(title) { put(mut asset, "name", string(title)) }
         if s.timeline_only.contains(i) { put(mut asset, "timelineOnly", .Bool { value: true }) }
+        else if prop(asset, "timelineOnly").as_bool() ?? false {
+            // Reusing a recording restores it to Media. V1 allows true or
+            // absence, and Undo still needs the original manifest untouched.
+            if asset is .Object { keys, values } {
+                let visible = json("{}")
+                for j in 0..keys.len() {
+                    if keys[j] != "timelineOnly" { put(mut visible, keys[j], values[j]) }
+                }
+                asset = move visible
+            }
+        }
         current.assets.push(move asset)
     }
     move current
@@ -124,11 +135,6 @@ pub struct LibraryJob {
 }
 
 pub fn request(s: Editor, task: Task, target: Target) -> str {
-    if target is .Clip { index } {
-        let key = s.project.cut.clips[index].asset ?? ""
-        let source = clawcut.source_index(s.project.assets).get(key) ?? s.project.assets.len()
-        return std.json.encode(LibraryJob { op: "extract", shared: false, index: source, name: s.project.assets[source].name.clone() ?? "Clip" })
-    }
     if target is .Asset { index, shared } {
         // Moving into the project starts with a copy. Only a successful
         // save can enqueue a separate deletion of the global entry.
@@ -141,19 +147,6 @@ pub fn request(s: Editor, task: Task, target: Target) -> str {
 pub fn finish_request(mut s: Editor, mut doc: Document, task: Task, target: Target, rev: i64, raw: str) {
     s.status = "Could not update media"
     let source = std.json.decode<clawcut.Source>(raw) ?? return
-    if target is .Clip { index } {
-        let data = std.json.decode<std.json.Value>(raw) ?? return
-        let audio = s.project.assets.len()
-        doc.assets.push(move data)
-        s.project.assets.push(move source)
-        if s.rev == rev {
-            link_audio(mut s, index, audio)
-        } else {
-            s.rev += 1
-            s.status = "Clip changed • audio added to Assets"
-        }
-        return
-    }
     if target is .Asset { index, shared } {
         if task == .Move { finish_transfer(mut s, mut doc, !shared, raw) }
         if shared {

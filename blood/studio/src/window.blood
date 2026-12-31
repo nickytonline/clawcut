@@ -96,6 +96,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         cmds.focus(draft_id())
         s.field_selection = .Some(FieldSelection { id: draft_id(), range: .All })
     }
+    stream_focus(previous, s, mut cmds)
     setup_focus(previous, s.popup, s.workspace.dock, mut cmds)
 }
 
@@ -187,7 +188,7 @@ priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str,
         .Request { task, target, revision } => {
             if write("$session/transfer.json", request(s, task, target)) {
                 s.storage = .Pending { task, target, revision }
-                s.status = if task == .Extract { "Extracting audio…" } else { "Updating library…" }
+                s.status = "Updating library…"
             } else { s.status = "Worker unavailable"; s.storage = .Idle }
         }
         .Pending { task, target, revision } => {

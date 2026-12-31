@@ -57,7 +57,11 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
                 else if origin == "local asset" { "Review local asset" }
                 else if origin == "local trim" { "Review local trim" } else { "Review trim   ·   $origin" }
             label(mut v, s, title, 18.0, 2)
-            label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
+            if command is .Some(call) && call.name == "extract_audio" {
+                label(mut v, s, "$origin    ·    Clip audio    ·    Undo restores the whole cut.", 13.0, 1, DIM)
+            } else {
+                label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
+            }
             line(mut v, s, "before")
             if preview is .Some(detail) {
                 v.key(.Tab, ui.Mods {}, .TrimFocus { control: if s.worker == .Running { .Preview } else { .Decline } })

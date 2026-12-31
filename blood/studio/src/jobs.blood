@@ -80,8 +80,20 @@ priv fn absolute(path: str) -> bool {
 
 priv fn extract_plan(s: Editor, raw: std.json.Value) -> Option<clawcut.Extraction> {
     let ids = std.json.decode<Vec<str>>(prop(raw, "clipIds").encode()) ?? return .None
-    let stream = prop(raw, "stream").as_i64() ?? 0
-    let plan = clawcut.extraction(s.project.cut.clips, s.project.assets, ids, stream)
+    audio_plan(s, ids, prop(raw, "stream").as_i64() ?? 0)
+}
+
+priv fn audio_plan(s: Editor, ids: Vec<str>, stream: i64) -> Option<clawcut.Extraction> {
+    if ids.is_empty() || ids.len() > 500 || stream < 0 || stream >= 256 { return .None }
+    let plan = if stream == 0 || s.stream_counts.is_empty() {
+        clawcut.extraction(s.project.cut.clips, s.project.assets, ids, stream)
+    } else {
+        let assets = s.project.assets.clone()
+        for a in mut assets {
+            if a.audioStreams.is_none() { a.audioStreams = .Some(s.stream_counts.get(a.id) ?? continue) }
+        }
+        clawcut.extraction(s.project.cut.clips, assets, ids, stream)
+    }
     .Some(std.json.decode<clawcut.Extraction>(plan) ?? return .None)
 }
 
@@ -123,7 +135,7 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
         let .Some(plan) = extract_plan(s, raw) else { return result("Invalid clip selection or project limit reached.", true) }
         if plan.eligible.is_empty() { return extracted(plan, "unchanged") }
         if !direct(s) {
-            let _ = review_command(mut s, call, [plan.message.clone(), "Audio stream ${prop(raw, "stream").as_i64() ?? 0}"])
+            let _ = review_command(mut s, call, [plan.message.clone(), stream_label(prop(raw, "stream").as_i64() ?? 0)])
             return extracted(plan, "pending_review")
         }
     } else if name == "export_video" {
@@ -142,11 +154,12 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
 priv fn worker_job(s: Editor, call: Call) -> str {
     let raw = call.arguments ?? return ""
     let name = call.name
+    if name == "audio_streams" { return "{\"op\":\"streams\",\"indices\":${prop(raw, "indices").encode()}}" }
     if name == "review_cuts" { return "{\"op\":\"scan\",\"scans\":${prop(raw, "scans").encode()}}" }
     if name == "extract_audio" {
         let .Some(plan) = extract_plan(s, raw) else { return "" }
         let stream = prop(raw, "stream").as_i64() ?? 0
-        return "{\"op\":\"recordings\",\"indices\":${std.json.encode(plan.sources)},\"stream\":$stream}"
+        return "{\"op\":\"recordings\",\"indices\":${std.json.encode(plan.sources)},\"reuse\":${std.json.encode(plan.existing)},\"stream\":$stream}"
     }
     if name == "export_video" {
         let job = Job { op: "export", rev: s.rev, frame: s.frame, cut: s.project.cut.clone(),
@@ -168,15 +181,26 @@ priv fn worker_job(s: Editor, call: Call) -> str {
     "{\"op\":\"upload\",\"image\":$image,\"name\":${prop(raw, "name").encode()},\"data\":${prop(raw, "data").encode()}}"
 }
 
-priv fn install_audio(mut s: Editor, plan: clawcut.Extraction, stream: i64) -> Reply {
+priv fn install_audio(mut s: Editor, mut doc: Document, plan: clawcut.Extraction, stream: i64,
+    metadata: std.json.Value, items: Vec<clawcut.Source>) -> Reply {
+    // Validate the whole batch before publishing any Media entries or links.
+    let invalid = result("Recording unavailable.", true)
+    if plan.eligible.is_empty() || items.len() != plan.sources.len() { return invalid }
+    let assets = s.project.assets.clone()
+    for i in 0..items.len() {
+        let a = items[i]
+        let .Some(origin) = a.extractedFrom else { return invalid }
+        if a.kind != "audio" || !a.audio || a.frames < 1 || a.frames > 648000 || !identifier(a.id) ||
+            origin.asset != assets[plan.sources[i]].id || origin.stream != stream { return invalid }
+        assets.push(a.clone())
+    }
     let links = Vec.new<clawcut.Recording>()
-    let used = clawcut.ids(s.project.cut, s.project.assets)
+    let used = clawcut.ids(s.project.cut, assets)
     let salt = s.rev
     for id in plan.eligible {
         let index = clawcut.clip_index(s.project.cut.clips, id)
         let source = s.project.cut.clips[index].asset ?? ""
-        for i in 0..s.project.assets.len() {
-            let asset = s.project.assets[i]
+        for asset in assets {
             if asset.extractedFrom is .Some(origin) {
                 if origin.asset != source || origin.stream != stream { continue }
                 while used.contains("native-$salt-a") { salt += 1 }
@@ -189,9 +213,14 @@ priv fn install_audio(mut s: Editor, plan: clawcut.Extraction, stream: i64) -> R
     if links.len() != plan.eligible.len() { return result("Recording unavailable.", true) }
     let cut = s.project.cut.clone()
     let error = clawcut.place_audio(mut cut, links)
-    if !error.is_empty() || !clawcut.validate(cut, s.project.assets).is_empty() { return result("Cannot place extracted audio.", true) }
+    if !error.is_empty() || !clawcut.validate(cut, assets).is_empty() { return result("Cannot place extracted audio.", true) }
+    for i in 0..items.len() { doc.assets.push(metadata.at(i) ?? return invalid) }
     remember(mut s)
-    for index in plan.existing { s.removed.retain { i => i != index } }
+    s.project.assets = move assets
+    for index in plan.existing {
+        s.removed.retain { i => i != index }
+        s.timeline_only.retain { i => i != index }
+    }
     changed(mut s, move cut, "Linked clip audio")
     extracted(plan, "applied")
 }
@@ -206,18 +235,23 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
         if prop(response, "remembered").as_bool() ?? false { s.resolution = value(response, "resolution") }
         return result(response.encode())
     }
-    let plan: Option<clawcut.Extraction> = if call.name == "extract_audio" { extract_plan(s, raw) } else { .None }
     let assets = prop(response, "assets")
     let items = std.json.decode<Vec<clawcut.Source>>(assets.encode()) ?? return error
     if s.project.assets.len()+items.len() > 500 { return error }
-    if !(plan.is_some() || items.len() == 1 || call.name == "install_preview") { return error }
+    if call.name == "extract_audio" {
+        if (prop(raw, "timelineRev").as_i64() ?? s.rev) != s.rev { return result("The open project changed.", true) }
+        let plan = extract_plan(s, raw) ?? return error
+        let reply = install_audio(mut s, mut doc, plan, prop(raw, "stream").as_i64() ?? 0, assets, items)
+        if !reply.error && !prop(raw, "timelineRev").is_null() { timeline_audio_applied(mut s, plan) }
+        return reply
+    }
+    if items.len() != 1 && call.name != "install_preview" { return error }
     for i in 0..items.len() {
         let metadata = assets.at(i) ?? return error
         doc.assets.push(move metadata)
         s.project.assets.push(items[i].clone())
     }
     if call.name == "install_preview" { return install_preview(mut s, raw, items) }
-    if plan is .Some(batch) { return install_audio(mut s, batch, prop(raw, "stream").as_i64() ?? 0) }
     s.rev += 1
     s.picked = .Some(s.project.assets.len()-1)
     s.tab = .Assets
@@ -308,6 +342,10 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                 if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(result(s.status, true))) }
                 return
             }
+            if original.name == "audio_streams" {
+                streams_ready(mut s, original, data)
+                return
+            }
             let reply = if creative(original.name) {
                 render_ready(mut s, original, data, job_id)
             } else if original.name == "review_cuts" {
@@ -324,7 +362,9 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             } else { finish_job(mut s, mut doc, original, data) }
             if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, client); return }
             if original.name == "export_video" { export_status(mut s, reply) }
-            else { s.status = if reply.error { reply.text.clone() } else { "${original.name}   /   ${value(json(reply.text), "status")}" } }
+            else if reply.error { s.status = reply.text.clone() }
+            else if original.name != "extract_audio" { s.status = "${original.name}   /   ${value(json(reply.text), "status")}" }
+            else if value(data, "status") == "cancelled" { s.status = "Audio extraction cancelled" }
             if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(reply)) }
         },
         _ => {},
