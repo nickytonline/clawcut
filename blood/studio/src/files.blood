@@ -107,7 +107,7 @@ test "saving replaces only the opened manifest and refuses a concurrent change" 
 
 test "Close explains when a pending operation keeps the window open" {
     let .Some(s) = example() else { assert false; return }
-    s.work = .Waiting { id: "job", call: Call { name: "review_cuts", arguments: .None }, file: "", since: 0 }
+    s.work = .Waiting { audio: .None, id: "job", call: Call { name: "review_cuts", arguments: .None }, file: "", since: 0 }
     act(mut s, .Leave { target: .Close })
     assert s.storage == .Idle && s.status.contains("Finish the current action")
 }

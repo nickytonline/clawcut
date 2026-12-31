@@ -2,14 +2,19 @@ namespace studio
 
 // Slow media operations run outside the event loop. Only a completed job for
 // the original revision can install media, mutate history or answer its caller.
+// Only an approved local review can attach a turn to a job. The public
+// Call and the worker protocol cannot supply or override this identity.
+@derive(Copy)
+pub struct AudioTurn { id: u64, revision: i64 }
+
 pub enum Work {
     Idle
     SkillsQueued { job: str }
     SkillsPending { id: str, since: u64 }
     NetworkQueued { job: str }
     NetworkPending { id: str, since: u64 }
-    Queued { call: Call }
-    Waiting { call: Call, file: str, id: str, since: u64 }
+    Queued { call: Call, audio: Option<AudioTurn> }
+    Waiting { call: Call, audio: Option<AudioTurn>, file: str, id: str, since: u64 }
     CancellingScan { id: str, file: str }
     CancellingRender { id: str, since: u64 }
     Switching { project: str, client: str }
@@ -17,7 +22,7 @@ pub enum Work {
 
 priv fn rendering(s: Editor) -> bool {
     match s.work {
-        .Queued { call } => creative(call.name),
+        .Queued { call, .. } => creative(call.name),
         .Waiting { call, .. } => creative(call.name),
         .CancellingRender { .. } => true,
         _ => false,
@@ -39,7 +44,7 @@ priv fn cancel_render(mut s: Editor) {
 
 priv fn scanning(s: Editor) -> bool {
     match s.work {
-        .Queued { call } => call.name == "review_cuts",
+        .Queued { call, .. } => call.name == "review_cuts",
         .Waiting { call, .. } => call.name == "review_cuts",
         _ => false,
     }
@@ -50,7 +55,7 @@ priv fn scanning(s: Editor) -> bool {
 priv fn cancel_scan(mut s: Editor) {
     if !scanning(s) { return }
     let args = match s.work {
-        .Queued { call } => call.arguments ?? json("{}"),
+        .Queued { call, .. } => call.arguments ?? json("{}"),
         .Waiting { call, .. } => call.arguments ?? json("{}"),
         _ => return,
     }
@@ -80,6 +85,7 @@ priv fn absolute(path: str) -> bool {
 
 priv fn extract_plan(s: Editor, raw: std.json.Value) -> Option<clawcut.Extraction> {
     let ids = std.json.decode<Vec<str>>(prop(raw, "clipIds").encode()) ?? return .None
+    if ids.is_empty() || ids.len() > 500 { return .None }
     let stream = prop(raw, "stream").as_i64() ?? 0
     let plan = clawcut.extraction(s.project.cut.clips, s.project.assets, ids, stream)
     .Some(std.json.decode<clawcut.Extraction>(plan) ?? return .None)
@@ -91,10 +97,17 @@ priv fn extracted(plan: clawcut.Extraction, status: str) -> Reply {
     result("{\"status\":\"$status\",\"skipped\":{\"silent\":$silent,\"duplicates\":$duplicates}}")
 }
 
-priv fn queue_job(mut s: Editor, call: Call) -> Reply {
+priv fn fail_audio(mut s: Editor, audio: Option<AudioTurn>, reason: str) {
+    let .Some(turn) = audio else { return }
+    record_decision(mut s.dialogue, .Some(turn.id), .Invalidate)
+    s.messages.push(reason.clone())
+}
+
+priv fn queue_job(mut s: Editor, call: Call, audio: Option<AudioTurn> = .None) -> Reply {
     s.playback = .Paused
-    s.work = .Queued { call: call.clone() }
-    s.status = if call.name == "export_video" { "Exporting MP4…" } else { "Working   /   ${call.name}" }
+    s.work = .Queued { call: call.clone(), audio }
+    s.status = if call.name == "export_video" { "Exporting MP4…" }
+        else if call.name == "extract_audio" { "Extracting audio…" } else { "Working   /   ${call.name}" }
     result("")
 }
 
@@ -123,7 +136,7 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
         let .Some(plan) = extract_plan(s, raw) else { return result("Invalid clip selection or project limit reached.", true) }
         if plan.eligible.is_empty() { return extracted(plan, "unchanged") }
         if !direct(s) {
-            let _ = review_command(mut s, call, [plan.message.clone(), "Audio stream ${prop(raw, "stream").as_i64() ?? 0}"])
+            review_audio(mut s, call, plan, .None)
             return extracted(plan, "pending_review")
         }
     } else if name == "export_video" {
@@ -146,7 +159,7 @@ priv fn worker_job(s: Editor, call: Call) -> str {
     if name == "extract_audio" {
         let .Some(plan) = extract_plan(s, raw) else { return "" }
         let stream = prop(raw, "stream").as_i64() ?? 0
-        return "{\"op\":\"recordings\",\"indices\":${std.json.encode(plan.sources)},\"stream\":$stream}"
+        return "{\"op\":\"recordings\",\"indices\":${std.json.encode(plan.sources)},\"reuse\":${std.json.encode(plan.existing)},\"stream\":$stream}"
     }
     if name == "export_video" {
         let job = Job { op: "export", rev: s.rev, frame: s.frame, cut: s.project.cut.clone(),
@@ -168,15 +181,26 @@ priv fn worker_job(s: Editor, call: Call) -> str {
     "{\"op\":\"upload\",\"image\":$image,\"name\":${prop(raw, "name").encode()},\"data\":${prop(raw, "data").encode()}}"
 }
 
-priv fn install_audio(mut s: Editor, plan: clawcut.Extraction, stream: i64) -> Reply {
+priv fn install_audio(mut s: Editor, mut doc: Document, plan: clawcut.Extraction, stream: i64,
+    metadata: std.json.Value, items: Vec<clawcut.Source>, turn: Option<u64>) -> Reply {
+    // Validate the whole batch before publishing any Media entries or links.
+    let invalid = result("Recording unavailable.", true)
+    if plan.eligible.is_empty() || items.len() != plan.sources.len() { return invalid }
+    let assets = s.project.assets.clone()
+    for i in 0..items.len() {
+        let a = items[i]
+        let .Some(origin) = a.extractedFrom else { return invalid }
+        if a.kind != "audio" || !a.audio || a.frames < 1 || a.frames > 648000 || !identifier(a.id) ||
+            origin.asset != assets[plan.sources[i]].id || origin.stream != stream { return invalid }
+        assets.push(a.clone())
+    }
     let links = Vec.new<clawcut.Recording>()
-    let used = clawcut.ids(s.project.cut, s.project.assets)
+    let used = clawcut.ids(s.project.cut, assets)
     let salt = s.rev
     for id in plan.eligible {
         let index = clawcut.clip_index(s.project.cut.clips, id)
         let source = s.project.cut.clips[index].asset ?? ""
-        for i in 0..s.project.assets.len() {
-            let asset = s.project.assets[i]
+        for asset in assets {
             if asset.extractedFrom is .Some(origin) {
                 if origin.asset != source || origin.stream != stream { continue }
                 while used.contains("native-$salt-a") { salt += 1 }
@@ -189,14 +213,20 @@ priv fn install_audio(mut s: Editor, plan: clawcut.Extraction, stream: i64) -> R
     if links.len() != plan.eligible.len() { return result("Recording unavailable.", true) }
     let cut = s.project.cut.clone()
     let error = clawcut.place_audio(mut cut, links)
-    if !error.is_empty() || !clawcut.validate(cut, s.project.assets).is_empty() { return result("Cannot place extracted audio.", true) }
-    remember(mut s)
-    for index in plan.existing { s.removed.retain { i => i != index } }
+    if !error.is_empty() || !clawcut.validate(cut, assets).is_empty() { return result("Cannot place extracted audio.", true) }
+    for i in 0..items.len() { doc.assets.push(metadata.at(i) ?? return invalid) }
+    remember(mut s, turn)
+    s.project.assets = move assets
+    record_decision(mut s.dialogue, turn, .Apply)
+    for index in plan.existing {
+        s.removed.retain { i => i != index }
+        s.timeline_only.retain { i => i != index }
+    }
     changed(mut s, move cut, "Linked clip audio")
     extracted(plan, "applied")
 }
 
-priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.json.Value) -> Reply {
+priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.json.Value, audio: Option<AudioTurn>) -> Reply {
     let error = result("Media operation failed. Check the file, format and destination.", true)
     if !response.is_object() || !prop(response, "error").is_null() { return error }
     let raw = call.arguments ?? return error
@@ -206,18 +236,25 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
         if prop(response, "remembered").as_bool() ?? false { s.resolution = value(response, "resolution") }
         return result(response.encode())
     }
-    let plan: Option<clawcut.Extraction> = if call.name == "extract_audio" { extract_plan(s, raw) } else { .None }
     let assets = prop(response, "assets")
     let items = std.json.decode<Vec<clawcut.Source>>(assets.encode()) ?? return error
     if s.project.assets.len()+items.len() > 500 { return error }
-    if !(plan.is_some() || items.len() == 1 || call.name == "install_preview") { return error }
+    if call.name == "extract_audio" {
+        let turn: Option<u64> = .None
+        if audio is .Some(origin) {
+            if s.rev != origin.revision { return result("The open project changed.", true) }
+            turn = .Some(origin.id)
+        }
+        let plan = extract_plan(s, raw) ?? return error
+        return install_audio(mut s, mut doc, plan, prop(raw, "stream").as_i64() ?? 0, assets, items, turn)
+    }
+    if items.len() != 1 && call.name != "install_preview" { return error }
     for i in 0..items.len() {
         let metadata = assets.at(i) ?? return error
         doc.assets.push(move metadata)
         s.project.assets.push(items[i].clone())
     }
     if call.name == "install_preview" { return install_preview(mut s, raw, items) }
-    if plan is .Some(batch) { return install_audio(mut s, batch, prop(raw, "stream").as_i64() ?? 0) }
     s.rev += 1
     s.picked = .Some(s.project.assets.len()-1)
     s.tab = .Assets
@@ -236,7 +273,13 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             _ => .None,
         }
         if client is .Some(file) {
+            let audio: Option<AudioTurn> = match s.work {
+                .Queued { audio, .. } => audio,
+                .Waiting { audio, .. } => audio,
+                _ => .None,
+            }
             s.work = .Idle
+            fail_audio(mut s, audio, MEDIA_STOPPED)
             s.status = MEDIA_STOPPED
             if !file.is_empty() { let _ = write("$dir/answer-$file", std.json.encode(result(MEDIA_STOPPED, true))) }
             return
@@ -272,20 +315,23 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             }
             s.work = .Idle
         },
-        .Queued { call } => {
+        .Queued { call, audio } => {
             let uid = std.Uuid.v4() ?? return
             let id = uid.text()
             let job = if !domain(call.name).is_empty() { service_job(s, doc, call) } else { worker_job(s, call) }
             if !job.is_empty() && write("$dir/work-$id", job) {
-                s.work = .Waiting { call: call.clone(), file: request.clone(), id: move id, since: std.sys.Clock.now() }
+                s.work = .Waiting { call: call.clone(), audio, file: request.clone(), id: move id, since: std.sys.Clock.now() }
                 return
             }
             let failed = if call.name == "export_video" { "Export failed • worker unavailable" } else { "Worker unavailable" }
+            let source = audio
             s.work = .Idle
+            fail_audio(mut s, source, failed)
             s.status = move failed
             if !request.is_empty() { let _ = write("$dir/answer-$request", std.json.encode(result(s.status, true))) }
         },
-        .Waiting { id, call, file, since } => {
+        .Waiting { id, call, file, since, audio } => {
+            let source = audio
             let expired = !domain(call.name).is_empty() && std.sys.Clock.now() - since >= 310000000000
             let text = take("$dir/done-$id") ?? if expired { r#"{"error":"Project service timed out."}"# } else { return }
             let data = json(text)
@@ -321,10 +367,14 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                 reply
             } else if !domain(original.name).is_empty() {
                 finish_service(mut s, original, data)
-            } else { finish_job(mut s, mut doc, original, data) }
+            } else { finish_job(mut s, mut doc, original, data, source) }
+            if reply.error { fail_audio(mut s, source, reply.text) }
+            else if value(data, "status") == "cancelled" { fail_audio(mut s, source, "Audio extraction cancelled.") }
             if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, client); return }
             if original.name == "export_video" { export_status(mut s, reply) }
-            else { s.status = if reply.error { reply.text.clone() } else { "${original.name}   /   ${value(json(reply.text), "status")}" } }
+            else if original.name == "extract_audio" && !reply.error {
+                s.status = if value(data, "status") == "cancelled" { "Audio extraction cancelled" } else { "Linked clip audio" }
+            } else { s.status = if reply.error { reply.text.clone() } else { "${original.name}   /   ${value(json(reply.text), "status")}" } }
             if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(reply)) }
         },
         _ => {},
@@ -342,8 +392,8 @@ test "cancel a pause scan from the window and ignore late results across a retry
     scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
     assert s.work is .Idle && s.messages.len() == 1 && s.messages[0].contains("cancelled")
     act(mut s, .FindPauses)
-    let .Queued { call } = s.work else { assert false; return }
-    s.work = .Waiting { call: call.clone(), id: "first", file: "request-1", since: 0 }
+    let .Queued { call, .. } = s.work else { assert false; return }
+    s.work = .Waiting { audio: .None, call: call.clone(), id: "first", file: "request-1", since: 0 }
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let button = ui.Id.root().child("workspace").child("scan").child("progress").child("cancel").child("hit")

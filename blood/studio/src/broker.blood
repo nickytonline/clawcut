@@ -179,9 +179,21 @@ priv fn install_group(mut b: Broker, job: std.json.Value) -> Option<str> needs {
             let indices = std.json.decode<Vec<u64>>(prop(job, "indices").encode()) ?? return .None
             let stream = prop(job, "stream").as_i64() ?? return .None
             if indices.len() > room { return .None }
-            for i in indices {
+            let reuse = std.json.decode<Vec<u64>>(prop(job, "reuse").encode()) ?? return .None
+            for i in reuse {
                 let item = b.doc.assets.get(i) ?? return .None
-                items.push(extract_track(b, i, stream, value(item, "name")) ?? return .None)
+                if media_path(b.root, item).is_none() { return .None }
+            }
+            for i in indices {
+                let item = b.doc.assets.get(i) ?? break
+                let recording = extract_track(b, i, stream, value(item, "name")) ?? break
+                items.push(move recording)
+            }
+            if items.len() != indices.len() {
+                for item in items {
+                    if media_path(b.root, item) is .Some(path) { discard(path) }
+                }
+                return .None
             }
         },
         "rendered" => {

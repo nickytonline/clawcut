@@ -52,7 +52,7 @@ test "the export shortcut opens options before any file operation" {
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let .Some(choose) = scene.rect_of(paper.child("actions").child("choose").child("hit")) else { assert false; return }
     click(mut scene, mut s, choose.x+10.0, choose.y+10.0)
-    let .Queued { call } = s.work else { assert false; return }
+    let .Queued { call, .. } = s.work else { assert false; return }
     let options = prop(json(worker_job(s, call)), "options")
     assert value(options, "resolution") == "4K" && prop(options, "fps").as_i64() == .Some(60)
     assert prop(options, "formats").encode() == "[]" && prop(options, "path").is_null()
@@ -85,7 +85,7 @@ test "export settings use available sources, protect the draft and leave device 
     assert value(prop(prop(prop(format_form(json("{}"), format), "requestedSchema"), "properties"), "fps"), "default") == "30"
     assert submit_tool(mut s, "export_video", r#"{"revision":1}"#).error
     act(mut s, .ConfigureExport { event: .ChooseDestination })
-    let .Queued { call } = s.work else { assert false; return }
+    let .Queued { call, .. } = s.work else { assert false; return }
     let options = prop(json(worker_job(s, call)), "options")
     assert value(options, "source") == "markers" && prop(options, "formats").encode() == r#"["srt","txt"]"#
     assert prop(options, "rememberResolution").as_bool() ?? false

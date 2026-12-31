@@ -134,9 +134,9 @@ priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Cli
 }
 
 @derive(Copy)
-pub enum TrimControl { Preview, Play, Decline, Apply }
+pub enum ReviewControl { Preview, Play, Decline, Apply }
 
-priv fn trim_control(control: TrimControl) -> ui.Id {
+priv fn review_control(control: ReviewControl) -> ui.Id {
     let paper = ui.Id.root().child("workspace").child("review").child("paper")
     let buttons = paper.child("trim").child("compare").child("clip").child("buttons")
     let item = match control {
@@ -148,23 +148,28 @@ priv fn trim_control(control: TrimControl) -> ui.Id {
     item.child("hit")
 }
 
-priv fn trim_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
+priv fn keyboard_review(s: Editor) -> bool {
+    s.review is .Pending { preview: .Some(_), .. } | .Pending { command: .Some(Call { name: "extract_audio", .. }), .. }
+}
+
+priv fn review_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
+    let preview = s.worker == .Running && s.review is .Pending { preview: .Some(_), .. }
     let prev = match key {
-        "toggle" => TrimControl.Apply,
-        "play" => TrimControl.Preview,
-        "decline" => if s.worker == .Running { TrimControl.Play } else { TrimControl.Apply },
-        "apply" => TrimControl.Decline,
+        "toggle" => ReviewControl.Apply,
+        "play" => ReviewControl.Preview,
+        "decline" => if preview { ReviewControl.Play } else { ReviewControl.Apply },
+        "apply" => ReviewControl.Decline,
         _ => return,
     }
     let next = match key {
-        "toggle" => TrimControl.Play,
-        "play" => TrimControl.Decline,
-        "decline" => TrimControl.Apply,
-        "apply" => if s.worker == .Running { TrimControl.Preview } else { TrimControl.Decline },
+        "toggle" => ReviewControl.Play,
+        "play" => ReviewControl.Decline,
+        "decline" => ReviewControl.Apply,
+        "apply" => if preview { ReviewControl.Preview } else { ReviewControl.Decline },
         _ => return,
     }
-    v.on_key(.Tab, ui.Mods {}, .TrimFocus { control: next })
-    v.on_key(.Tab, ui.Mods { shift: true }, .TrimFocus { control: prev })
+    v.on_key(.Tab, ui.Mods {}, .ReviewFocus { control: next })
+    v.on_key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: prev })
     v.on_key(.Enter, ui.Mods {}, msg.clone())
     v.on_key(.Space, ui.Mods {}, msg.clone())
 }

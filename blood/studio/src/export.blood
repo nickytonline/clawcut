@@ -212,7 +212,7 @@ priv fn prepare_export(mut s: Editor, raw: std.json.Value, origin: ExportOrigin)
 
 priv fn exporting(s: Editor) -> bool {
     match s.work {
-        .Queued { call } => call.name == "export_video",
+        .Queued { call, .. } => call.name == "export_video",
         .Waiting { call, .. } => call.name == "export_video",
         _ => false,
     }

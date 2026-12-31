@@ -118,6 +118,9 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
         let reply = corrected_answer(p, q.question, prior) ?? return .None
         return .Some(.Reply { raw: std.json.encode(reply) })
     }
+    if local && q.referenceId.is_none() && audio_targets(p, q.question, q.selected, q.batch, guidance) is .Some(ids) {
+        return .Some(.Reply { raw: audio_reply(ids) })
+    }
     if local && guidance.is_none() && asset_insert(p, q.question, q.referenceId, hidden) is .Some(answer) {
         return .Some(.Reply { raw: std.json.encode(answer) })
     }
@@ -131,7 +134,7 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, local: bool = fal
 }
 
 // Local requests use the private broker even with a model configured.
-// It can propose a trim, placement or recipe but never run a model plan.
+// It can propose audio extraction, a trim, placement or recipe but never run a model plan.
 priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let id = prop(json(command), "id").as_u64() ?? return
     let file = "${b.session}/ask-$id"

@@ -200,9 +200,9 @@ test "offline preview cancellation ignores a racing completion and stale clips" 
     assert submit_tool(mut s, "propose_clip_edit", proposal).text.contains("pending_review")
     act(mut s, .CancelRender)
     act(mut s, .Decide { approve: true })
-    let .Queued { call } = s.work else { assert false; return }
+    let .Queued { call, .. } = s.work else { assert false; return }
     let original = call.clone()
-    s.work = .Waiting { id: "first", call: original.clone(), file: "", since: 0 }
+    s.work = .Waiting { audio: .None, id: "first", call: original.clone(), file: "", since: 0 }
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

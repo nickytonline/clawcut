@@ -61,6 +61,7 @@ priv enum DraftRoute {
     Unknown
     Pauses
     ReviewCuts
+    Audio { ids: Vec<str> }
     Trim
     Correct { prior: TrimMemory }
     Plain
@@ -77,7 +78,11 @@ priv fn draft_route(s: Editor) -> DraftRoute {
         .Failed => .Failed,
         .Ready { catalog } => {
             if text.is_empty() { return .Plain }
-            if move match_skill(catalog.items, text) is .Some(item) { return .Skill { item: move item } }
+            let guidance = match_skill(catalog.items, text)
+            if s.dialogue.reference.is_none() && move audio_targets(s.project, text, selected_id(s), s.selection, guidance) is .Some(ids) {
+                return .Audio { ids: move ids }
+            }
+            if move guidance is .Some(item) { return .Skill { item: move item } }
             if text.starts_with("/") { return .Unknown }
             if draft_insertion(s, text, s.dialogue.reference).is_some() { return .Insert }
             if s.dialogue.reference.is_some() { return .Plain }
@@ -99,6 +104,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
         .Failed => "Could not load skills.",
         .Unknown => "Unknown skill. Check Agent Settings.",
         .Pauses => "Find pauses locally",
+        .Audio { .. } => "Local audio",
         .ReviewCuts => "Review existing cuts locally",
         .Trim | .Correct { .. } => "Local trim",
         .Plain => "",
@@ -114,7 +120,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     let text = s.question.value.trim()
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     match route {
-        .Insert | .Pauses | .Trim | .Correct { .. } => true,
+        .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),
         .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
         .Plain => model_ready(s),
@@ -157,6 +163,10 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                 }
                 if route is .Correct { prior } {
                     v.text_box("trim", "Clawcut will revise the last applied trim on this device. It uses the current source range and the bounds of the earlier clip. No model request.", .Fill, .Hug, body)
+                    return
+                }
+                if route is .Audio { .. } {
+                    v.text_box("audio", "Review before extracting. Clawcut links the audio on this device. No model request.", .Fill, .Hug, body)
                     return
                 }
                 if route is .Trim {

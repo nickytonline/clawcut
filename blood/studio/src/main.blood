@@ -66,7 +66,7 @@ pub enum Action {
     Decide { approve: bool }
     PauseReview { event: PauseAction }
     TrimReview { event: TrimAction }
-    TrimFocus { control: TrimControl }
+    ReviewFocus { control: ReviewControl }
     ClipTrim { event: ClipTrimEvent }
     JoinReview { revision: i64, key: str, event: JoinAction }
     JoinNumber { value: str }
@@ -248,6 +248,11 @@ priv fn version(s: Editor) -> Version {
 priv fn restore(mut s: Editor, move item: Version, title: str) {
     for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
     s.removed = item.removed.clone()
+    // A new extraction belongs to the edit that linked it. Keep its stable
+    // worker index for Redo and reuse, but hide it from older project versions.
+    for i in item.names.len()..s.project.assets.len() {
+        if s.project.assets[i].extractedFrom.is_some() { s.removed.push(i) }
+    }
     s.timeline_only = item.timeline_only.clone()
     s.picked = .None
     changed(mut s, item.cut.clone(), title)
@@ -441,7 +446,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .TrimFocus { .. } | .CancelScan | .CancelRender => {}
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
         .FindPauses => find_pauses(mut s, .None)
