@@ -44,7 +44,7 @@ priv fn slice_sounds(sounds: Vec<Sound>, first: i64, end: i64) -> Vec<Sound> {
 
 // Overlapping runs stay in floating point until the last mix. A monitor
 // window with >24 simultaneous inputs is capped at two seconds.
-priv fn grouped(sounds: Vec<Sound>, folder: str) -> Option<Vec<Sound>> needs { std.sys.Process, std.sys.Fs } {
+priv fn grouped(sounds: Vec<Sound>, folder: str, stop: str = "") -> Option<Vec<Sound>> needs { std.sys.Process, std.sys.Fs } {
     if sounds.len() <= MAX_INPUTS { return .Some(sounds.clone()) }
     let ordered = sounds.clone()
     ordered.sort_by_key { s => s.start }
@@ -63,21 +63,37 @@ priv fn grouped(sounds: Vec<Sound>, folder: str) -> Option<Vec<Sound>> needs { s
         let cmd = ffmpeg()
         let graph = audio_mix(mut cmd, batch, frames, 0)
         add_args(mut cmd, ["-filter_complex", graph, "-map", "[sound]", "-c:a", "pcm_f32le", "-rf64", "auto", path.clone()])
-        if capture_bytes(cmd, 65536).is_none() { return .None }
+        if !run_encoder(cmd, stop) { return .None }
         result.push(Sound { path, start, frames, offset: 0, music: false })
         i += MAX_INPUTS
     }
     .Some(move result)
 }
 
-priv fn stream_to(cmd: std.sys.Command, mut sink: std.sys.IoChild) -> bool needs { std.sys.Process } {
+priv fn stream_to(cmd: std.sys.Command, mut sink: std.sys.IoChild, stop: str = "") -> bool needs { std.sys.Fs, std.sys.Process } {
     let source = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture,
         stderr: .Null, own_group: false, reset_sigpipe: true }) ?? return false
     defer source.abort()
     let bytes = std.bytes.Bytes.new()
+    // A raw video frame can span hundreds of pipe reads.
+    let streamed = 0u64
     loop {
         bytes.clear()
-        if (source.read_stdout_some(mut bytes) ?? return false) == 0 { break }
+        if stop.is_empty() {
+            if (source.read_stdout_some(mut bytes) ?? return false) == 0 { break }
+        } else {
+            if streamed == 0 && export_stopped(stop) { return false }
+            let n = source.read_stdout_within(mut bytes, 50_000_000) catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .TimedOut { return false }
+                    streamed = 0
+                    continue
+                }
+            }
+            if n == 0 { break }
+            streamed += n
+            if streamed >= 1048576 { streamed = 0 }
+        }
         sink.write_all(bytes.view_of()) catch { std.sys.IoError { .. } => return false }
     }
     (source.wait_within(5_000_000_000) ?? return false) is .Some(.Code { code: 0 })

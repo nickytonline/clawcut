@@ -107,12 +107,14 @@ priv fn whisper_model() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     .Some(move model)
 }
 
-priv fn recognize(file: str, model: str, temp: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Process } {
+priv fn recognize(file: str, model: str, temp: str, stop: str = "") -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Process } {
     let cmd = std.sys.command("whisper")
     cmd.timeout_ns = 7_200_000_000_000
     add_args(mut cmd, [file.clone(), "--model", model.clone(), "--output_format", "json",
         "--output_dir", temp.clone(), "--verbose", "False", "--fp16", "False", "--word_timestamps", "True"])
-    let _ = capture_bytes(cmd, 1048576) ?? return .None
+    if stop.is_empty() {
+        let _ = capture_bytes(cmd, 1048576) ?? return .None
+    } else if !run_encoder(cmd, stop) { return .None }
     let segments = prop(json(bounded_file("$temp/video.json", 33554432) ?? return .None), "segments")
     if !(segments is .List { .. }) { return .None }
     .Some(move segments)

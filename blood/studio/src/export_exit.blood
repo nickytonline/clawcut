@@ -1,0 +1,67 @@
+namespace studio
+
+// Closing during export opens Confirm. Keep exporting and Escape dismiss it.
+// Only an explicit confirmation requests a stop. The broker acknowledges
+// after cleanup, or reports an export that already crossed publication.
+// Timeout, failure and worker loss leave the project open.
+@derive(Copy, Eq)
+pub enum ExportExit { Confirm, RequestStop, Stopping { since: u64 } }
+
+priv fn export_exit_action(mut s: Editor, msg: Action) {
+    if s.popup is .QuitExport { phase } {
+        if phase != .Confirm { return }
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .StopExportAndQuit {
+            s.popup = .QuitExport { phase: .RequestStop }
+            s.status = "Stopping export…"
+        }
+    } else if msg is .Leave { target: .Close } && s.popup is .Closed {
+        s.popup = .QuitExport { phase: .Confirm }
+    } else if msg is .Leave { .. } {
+        s.status = "Finish the current action before leaving this project."
+    }
+}
+
+priv fn export_exit_io(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs } {
+    let .QuitExport { phase } = s.popup else { return }
+    let .Waiting { id, .. } = s.work else { return }
+    match phase {
+        .Confirm => {},
+        .RequestStop => {
+            if write("$dir/stop-$id", "") {
+                s.popup = .QuitExport { phase: .Stopping { since: now } }
+            } else {
+                s.popup = .Closed
+                s.status = "Could not stop the export. Try closing again."
+            }
+        },
+        .Stopping { since } => {
+            if now-since >= 10_000_000_000 {
+                s.popup = .Closed
+                s.status = "Still waiting for export cleanup. The project will stay open."
+            }
+        },
+    }
+}
+
+priv fn export_exit_dialog(mut v: ui.View<Action>, s: Editor, phase: ExportExit) {
+    v.col("quit-export", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("paper", ui.Box { w: fixed(446.0), pad: ui.Insets.all(20.0), gap: 16.0,
+            style: paint(mut v, s, WHITE, 10.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            if phase != .Confirm {
+                label(mut v, s, "Stopping export…", 17.0, 2)
+                label(mut v, s, "Waiting for cleanup before quitting.", 13.0, 1, DIM)
+                return
+            }
+            label(mut v, s, "Cancel the export and quit?", 17.0, 2)
+            let detail = if s.rev != s.saved { "The video is not finished. Your unsaved changes will be lost." }
+                else { "The video is not finished." }
+            label(mut v, s, detail, 13.0, 1, DIM)
+            v.row("choices", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                button(mut v, s, "stop", "Cancel export and quit", "", .StopExportAndQuit, 164.0, 32.0, "Cancel export and quit", WHITE, LINE)
+                button(mut v, s, "keep", "Keep exporting", "", .Dismiss, 126.0, 32.0, "Keep exporting", CONTROL, OUTLINE)
+            }
+        }
+    }
+}

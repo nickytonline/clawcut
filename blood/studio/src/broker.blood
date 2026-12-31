@@ -302,7 +302,7 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
             .Some(shared_skills(b.root, studio_home() ?? return .None, bundled))
         },
         "phrases" | "locate" => .Some(speech_query(b.speech, job) ?? r#"{"error":"Transcript unavailable. Refresh the current project."}"#),
-        "export" => export_media(b, raw, prop(job, "options")),
+        "export" => export_media(b, raw, prop(job, "options"), stop),
         _ => install_group(mut b, job),
     }
 }
@@ -344,7 +344,8 @@ priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProce
         let answer = broker_task(mut b, raw, job, stop) ?? r#"{"error":true}"#
         discard(path)
         let _ = write(done, answer)
-        if take(stop).is_some() { discard(done) }
+        // An export keeps its completion until the editor acknowledges cleanup.
+        if op != "export" && take(stop).is_some() { discard(done) }
     }
     if take("$dir/ask") is .Some(command) { offline_skill(b, command) }
     if take("$dir/import").is_some() { let _ = write("$dir/import-result", picked_file(mut b)) }

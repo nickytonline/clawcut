@@ -28,13 +28,14 @@ priv fn canvas(options: RenderOptions, portrait: bool, frames: i64) -> Option<Ca
     .Some(Canvas { w: if portrait { height } else { width }, h: if portrait { width } else { height }, fps: options.fps, frames })
 }
 
-priv fn preflight(b: Broker, plan: clawcut.Timeline, mut size: Canvas) -> Option<bool>
+priv fn preflight(b: Broker, plan: clawcut.Timeline, mut size: Canvas, stop: str) -> Option<bool>
     needs { std.sys.Fs, std.sys.Process } {
     let cache = Map.new<str,MediaInfo>()
     let small = false
     let count = 0u64
     let full = false
     for item in plan.clips {
+        if export_stopped(stop) { return .None }
         let clip = item.clip
         if clip.track != "video" { continue }
         count += 1
@@ -76,12 +77,13 @@ priv fn picture_filter(c: clawcut.Clip, size: Canvas, seek: i64) -> str {
     })
 }
 
-priv fn picture_passes(b: Broker, plan: clawcut.Timeline, folder: str, size: Canvas) -> Option<Vec<VideoPass>>
+priv fn picture_passes(b: Broker, plan: clawcut.Timeline, folder: str, size: Canvas, stop: str) -> Option<Vec<VideoPass>>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let passes = Vec.new<VideoPass>()
     let batch = VideoPass { cmd: ffmpeg() }
     let tail = size.frames
     for i in 0..plan.clips.len() {
+        if export_stopped(stop) { return .None }
         let c = plan.clips[i].clip
         if c.track != "video" { continue }
         if batch.count == 25 {
@@ -133,8 +135,35 @@ priv fn encoder_args(mut cmd: std.sys.Command, size: Canvas, hardware: bool) {
     }
 }
 
-priv fn encode_movie(passes: Vec<VideoPass>, sounds: Vec<Sound>, size: Canvas, path: str, hardware: bool) -> bool
-    needs { std.sys.Process } {
+priv fn export_stopped(stop: str) -> bool needs { std.sys.Fs } {
+    !stop.is_empty() && (std.sys.Fs.exists(stop) ?? true)
+}
+
+// Poll the encoder even when it emits no output. Retain the two-hour
+// ceiling and let the caller reap the child on every return path.
+priv fn await_encoder(mut child: std.sys.IoChild, stop: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if stop.is_empty() { return (child.wait_within(7_200_000_000_000) ?? return false) is .Some(.Code { code: 0 }) }
+    for _ in 0..144000 {
+        if export_stopped(stop) { return false }
+        if (child.wait_within(50_000_000) ?? return false) is .Some(exit) {
+            return exit is .Code { code: 0 }
+        }
+    }
+    false
+}
+
+priv fn run_encoder(cmd: std.sys.Command, stop: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if stop.is_empty() { return capture_bytes(cmd, 65536).is_some() }
+    if export_stopped(stop) { return false }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null,
+        stderr: .Null, own_group: true, reset_sigpipe: true }) ?? return false
+    defer child.abort()
+    await_encoder(mut child, stop)
+}
+
+priv fn encode_movie(passes: Vec<VideoPass>, sounds: Vec<Sound>, size: Canvas, path: str, hardware: bool, stop: str) -> bool
+    needs { std.sys.Fs, std.sys.Process } {
+    if export_stopped(stop) { return false }
     let split = passes.len() > 1
     let cmd = if split { ffmpeg() } else { passes[0].cmd.clone() }
     let graph = if split {
@@ -148,7 +177,7 @@ priv fn encode_movie(passes: Vec<VideoPass>, sounds: Vec<Sound>, size: Canvas, p
     encoder_args(mut cmd, size, hardware)
     add_args(mut cmd, ["-r", "${size.fps}", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", path.clone()])
-    if !split { return capture_bytes(cmd, 65536).is_some() }
+    if !split { return run_encoder(cmd, stop) }
     // Keep one encoder across joins and cap concurrently open decoders.
     let sink = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
         own_group: false, reset_sigpipe: true }) ?? return false
@@ -157,15 +186,15 @@ priv fn encode_movie(passes: Vec<VideoPass>, sounds: Vec<Sound>, size: Canvas, p
         let source = pass.cmd.clone()
         add_args(mut source, ["-filter_complex", pass.graph.clone(), "-map", "[out]", "-r", "${size.fps}",
             "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
-        if !stream_to(source, mut sink) { return false }
+        if !stream_to(source, mut sink, stop) { return false }
     }
     sink.close_stdin()
-    (sink.wait_within(7_200_000_000_000) ?? return false) is .Some(.Code { code: 0 })
+    await_encoder(mut sink, stop)
 }
 
-priv fn render_movie(b: Broker, plan: clawcut.Timeline, size: Canvas, folder: str, out: str) -> bool
+priv fn render_movie(b: Broker, plan: clawcut.Timeline, size: Canvas, folder: str, out: str, stop: str = "") -> bool
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let passes = picture_passes(b, plan, folder, size) ?? return false
+    let passes = picture_passes(b, plan, folder, size, stop) ?? return false
     let sounds = Vec.new<Sound>()
     for view in plan.clips {
         if !(view.audio ?? false) { continue }
@@ -173,9 +202,9 @@ priv fn render_movie(b: Broker, plan: clawcut.Timeline, size: Canvas, folder: st
         let path = asset_file(b, c.asset ?? "") ?? return false
         sounds.push(Sound { path, start: c.start, offset: c.offset, frames: c.frames, music: c.track == "music" })
     }
-    let mix = grouped(sounds, folder) ?? return false
-    if hardware_encoder() && encode_movie(passes, mix, size, "$folder/hardware.mp4", true) {
+    let mix = grouped(sounds, folder, stop) ?? return false
+    if !export_stopped(stop) && hardware_encoder() && encode_movie(passes, mix, size, "$folder/hardware.mp4", true, stop) {
         return (try std.sys.Fs.rename("$folder/hardware.mp4", out)).is_ok()
     }
-    encode_movie(passes, mix, size, out, false)
+    encode_movie(passes, mix, size, out, false, stop)
 }

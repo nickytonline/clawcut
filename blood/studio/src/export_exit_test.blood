@@ -1,0 +1,109 @@
+namespace studio
+
+priv fn quit_screen(s: Editor, mut v: ui.View<Action>) {
+    v.key(.Char { ch: 113 }, ui.Mods { cmd: true }, .Leave { target: .Close })
+    screen(s, mut v)
+}
+
+test "quit during export can withdraw a queued job before the destination picker" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = trim_sample() else { assert false; return }
+    act(mut s, .Export)
+    act(mut s, .ConfigureExport { event: .ChooseDestination })
+    act(mut s, .Leave { target: .Close })
+    act(mut s, .StopExportAndQuit)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "client")
+        assert s.work is .Idle && s.popup is .Closed && s.storage == .Closing
+        assert (take("./answer-client") ?? "").contains("cancelled")
+    }
+}
+
+test "quit during export asks before stopping and waits for cleanup" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let row = ui.Id.root().child("workspace").child("quit-export").child("paper").child("choices")
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        s.saved = 0
+        act(mut s, .Export)
+        act(mut s, .ConfigureExport { event: .ChooseDestination })
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let key = id.clone()
+        assert value(json(take("./work-$key") ?? ""), "op") == "export"
+        act(mut s, .StopExportAndQuit)
+        act(mut s, .Leave { target: .New })
+        assert s.popup is .Closed && s.storage == .Idle
+        for keep in [true, false] {
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, quit_screen)
+            scene.input_with(mut s, .Key { key: .Char { ch: 113 }, mods: ui.Mods { cmd: true } }, quit_screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, quit_screen)
+            assert s.popup is .QuitExport { phase: .Confirm } && s.storage == .Idle
+            assert scene.focused() == row.child("keep").child("hit")
+            if keep {
+                scene.input_with(mut s, .Key { key: .Enter }, quit_screen, handle)
+                work_io(mut s, mut doc, ".", "")
+                assert s.popup is .Closed && exporting(s) && take("./stop-$key").is_none()
+            } else {
+                scene.input_with(mut s, .Key { key: .Escape }, quit_screen, handle)
+                assert s.popup is .Closed && exporting(s)
+            }
+        }
+        act(mut s, .Leave { target: .Close })
+        setup_click(mut scene, mut s, row.child("stop").child("hit"))
+        assert s.popup is .QuitExport { phase: .RequestStop }
+        act(mut s, .Dismiss)
+        work_io(mut s, mut doc, ".", "")
+        assert s.popup is .QuitExport { phase: .Stopping { .. } }
+        assert (std.sys.Fs.exists("./stop-$key") ?? false) && s.storage == .Idle
+        assert write("./done-unrelated", r#"{"status":"cancelled"}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.storage == .Idle && exporting(s)
+        assert write("./done-$key", r#"{"status":"cancelled"}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.storage == .Closing && s.work is .Idle && s.popup is .Closed
+        assert s.exports.is_empty() && s.rev == 1 && s.saved == 0
+        assert take("./stop-$key").is_none()
+    }
+}
+
+test "quit during export preserves a real completion and stays open on cleanup failure or timeout" {
+    for outcome in ["published", "kept", "failed", "stopped", "timeout"] {
+        let .Some(s) = example() else { assert false; return }
+        let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+        provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+            s.access = .Session
+            assert !submit_tool(mut s, "export_video", r#"{"revision":1}"#).error
+            work_io(mut s, mut doc, ".", "client")
+            let .Waiting { id, .. } = s.work else { assert false; return }
+            let key = id.clone()
+            act(mut s, .Leave { target: .Close })
+            if outcome != "kept" { act(mut s, .StopExportAndQuit) }
+            work_io(mut s, mut doc, ".", "")
+            if outcome == "timeout" {
+                let .QuitExport { phase: .Stopping { since } } = s.popup else { assert false; return }
+                export_exit_io(mut s, ".", since+10_000_000_000)
+                assert s.storage == .Idle && exporting(s) && s.popup is .Closed
+                assert write("./done-$key", r#"{"status":"cancelled"}"#)
+            } else if outcome == "stopped" {
+                act(mut s, .WorkerStopped)
+            } else if outcome == "failed" {
+                assert write("./done-$key", r#"{"error":true}"#)
+            } else {
+                assert write("./done-$key", r#"{"status":"exported","version":"v001","fps":30,"resolution":"1080p","formats":[]}"#)
+            }
+            work_io(mut s, mut doc, ".", "")
+            assert s.work is .Idle && s.popup is .Closed
+            assert (s.storage == .Closing) == (outcome == "published")
+            let .Some(reply) = take("./answer-client") else { assert false; return }
+            if outcome == "kept" || outcome == "published" {
+                assert s.exports.len() == 1 && reply.contains("v001")
+            } else {
+                assert s.exports.is_empty() && !reply.contains("v001")
+            }
+        }
+    }
+}

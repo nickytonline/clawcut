@@ -91,6 +91,9 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. }
     act(mut s, move msg)
     if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
+    if previous is .Closed && s.popup is .QuitExport { phase: .Confirm } {
+        cmds.focus(ui.Id.root().child("workspace").child("quit-export").child("paper").child("choices").child("keep").child("hit"))
+    }
     if previous is .Closed && s.popup is .Sharing {
         cmds.focus(ui.Id.root().child("workspace").child("sharing").child("paper").child("heading").child("done").child("hit"))
     }

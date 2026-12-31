@@ -74,6 +74,7 @@ pub enum Action {
     FindPauses
     CancelScan
     CancelRender
+    StopExportAndQuit
     Import
     Drop { index: u64, frame: i64, lane: str }
     Position { index: u64, frame: i64 }
@@ -368,6 +369,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         s.status = MEDIA_STOPPED
         return
     }
+    if exporting(s) { export_exit_action(mut s, msg); return }
     if msg is .CancelScan { cancel_scan(mut s); return }
     if msg is .CancelRender { cancel_render(mut s); return }
     if msg is .Leave { .. } && (!(s.work is .Idle) || !(s.review is .Idle)) {
@@ -459,7 +461,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender => {}
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { .. } | .InsertText | .Input { .. } => {}
         .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }

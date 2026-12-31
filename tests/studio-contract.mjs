@@ -571,7 +571,7 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
 
-async function settingsBroker(t, timeout = 15000, source) {
+async function settingsBroker(t, timeout = 15000, source, media = false) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood policy ")));
   const [session, project, library, localHome] = ["session", "project", "library", "user"].map(
     (p) => path.join(dir, p),
@@ -582,8 +582,14 @@ async function settingsBroker(t, timeout = 15000, source) {
   const home = source?.home ?? localHome;
   if (source) await fs.cp(source.project, project, { recursive: true });
   const child = spawn(executable, ["--media-worker"], {
-    cwd: dir,
-    env: { ...process.env, HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home },
+    cwd: media ? path.dirname(path.dirname(executable)) : dir,
+    env: {
+      ...process.env,
+      HOME: dir,
+      PATH: media ? (app ? path.join(app, "Contents/Resources/bin") : process.env.PATH) : "",
+      CLAWCUT_STUDIO_HOME: home,
+      CLAWCUT_VIDEO_ENCODER: "software",
+    },
     stdio: ["pipe", "pipe", "inherit"],
     timeout,
   });
@@ -597,11 +603,12 @@ async function settingsBroker(t, timeout = 15000, source) {
     JSON.stringify({ session, open: { project, library, create: !source } }) + "\n",
   );
   await Promise.race([once(child.stdout, "data"), exit.then(() => assert.fail("Worker exited"))]);
-  async function run(job) {
+  async function run(job, onStart) {
     const id = randomUUID();
     const temp = path.join(session, "new");
     await fs.writeFile(temp, JSON.stringify(job));
     await fs.rename(temp, path.join(session, `work-${id}`));
+    await onStart?.(id);
     const file = path.join(session, `done-${id}`);
     while (child.exitCode === null && child.signalCode === null) {
       try {
@@ -613,8 +620,65 @@ async function settingsBroker(t, timeout = 15000, source) {
     }
     assert.fail("No settings response");
   }
-  return { run, project, home };
+  return { run, project, home, session };
 }
+
+test("stopping an active encode cleans the stage before acknowledgement and permits retry", async (t) => {
+  const { project, session, run } = await settingsBroker(t, 30000, undefined, true);
+  const exports = path.join(project, "exports");
+  const destination = path.join(path.dirname(project), "movie.mp4");
+  const render = (frames, onStart) =>
+    run(
+      {
+        op: "export",
+        rev: 1,
+        frame: 0,
+        assets: [],
+        cut: {
+          clips: [{ id: "intro", card: "Intro", frames, fade: false }],
+          portrait: false,
+          notes: [],
+          markers: [],
+        },
+        plan: { fps: 30, duration: frames, clips: [] },
+        options: {
+          resolution: "1080p",
+          fps: 30,
+          formats: [],
+          source: "markers",
+          path: destination,
+        },
+      },
+      onStart,
+    );
+  const cancelled = await render(3600, async (id) => {
+    // Wait for a real open output, not a timing assumption about FFmpeg startup.
+    const end = Date.now() + 15000;
+    while (Date.now() < end) {
+      const files = await fs.readdir(exports).catch(() => []);
+      const stage = files.find((file) => file.startsWith(".render-"));
+      if (
+        stage &&
+        (await fs.stat(path.join(exports, stage, "version", "video.mp4")).catch(() => null))
+      ) {
+        await fs.writeFile(path.join(session, "stop-" + id), "");
+        return;
+      }
+      const done = await fs.readFile(path.join(session, "done-" + id), "utf8").catch(() => null);
+      assert.equal(done, null, "export ended before encoding");
+      await delay(15);
+    }
+    assert.fail("No active encoder output");
+  });
+  assert.deepEqual(cancelled, { status: "cancelled" });
+  assert.deepEqual(await fs.readdir(exports), []);
+  await assert.rejects(fs.stat(destination), { code: "ENOENT" });
+  const retry = await render(12);
+  assert.equal(retry.status, "exported");
+  assert.equal(retry.version, "v001");
+  assert.ok((await fs.stat(destination)).size > 0);
+  assert.deepEqual(await fs.readdir(exports), ["v001"]);
+});
 
 test("Media name grants stay on this device and never follow copied or replaced projects", async (t) => {
   const first = await settingsBroker(t);

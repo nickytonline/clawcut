@@ -110,7 +110,7 @@ priv fn spoken_cues(segments: std.json.Value) -> Vec<clawcut.Cue> {
 
 priv enum CaptionInput { Imported, Cached { cues: Vec<clawcut.Cue> }, Mix { model: str } }
 
-priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str, move input: CaptionInput, temp: str) -> bool
+priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str, move input: CaptionInput, temp: str, stop: str) -> bool
     needs { std.sys.Process, std.sys.Fs } {
     let raw = Vec.new<clawcut.Cue>()
     if input is .Imported {
@@ -124,7 +124,7 @@ priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str,
             cue.end = (cue.end*1000+15)/30
         }
     } else if input is .Mix { model } {
-        raw = spoken_cues(recognize("$ready/video.mp4", model, temp) ?? return false)
+        raw = spoken_cues(recognize("$ready/video.mp4", model, temp, stop) ?? return false)
     } else if move input is .Cached { cues } { raw = move cues }
     let valid = Vec.new<clawcut.Cue>()
     let previous = 0i64
@@ -199,8 +199,15 @@ priv fn publish_version(root: str, ready: str, mut report: std.json.Value) -> Op
     }
 }
 
-priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<str>
+priv fn cancel_movie(temp: str) -> Option<str> needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(temp) catch { std.sys.IoError { .. } => return .None }
+    .Some(r#"{"status":"cancelled"}"#)
+}
+
+priv fn export_media(b: Broker, raw: str, settings: std.json.Value, stop: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let cancel = r#"{"status":"cancelled"}"#
+    if export_stopped(stop) { return .Some(cancel) }
     let options = std.json.decode<RenderOptions>(settings.encode()) ?? return .None
     let job = std.json.decode<Job>(raw) ?? return .None
     let doc = b.doc.clone()
@@ -220,8 +227,7 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
     let plan = clawcut.compile(doc.cut.clips, p.assets)
     let size = canvas(options, doc.cut.portrait, plan.duration) ?? return .None
     let dest = movie_target(b, options.path) ?? return .None
-    let cancel = r#"{"status":"cancelled"}"#
-    if dest.is_empty() { return .Some(cancel) }
+    if export_stopped(stop) || dest.is_empty() { return .Some(cancel) }
     let outputs: Vec<str> = [dest.clone()]
     for fmt in options.formats { outputs.push(std.path.with_extension_in(std.path.host_flavor(), dest, fmt) ?? return .None) }
     let existing = Map.new<str,std.sys.Stat>()
@@ -234,7 +240,9 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
     if existing.len() > 0 && (ask_panel(b.session, "confirm", "Replace these files?\n${std.text.join(outputs, "\n")}") ?? "") != "yes" {
         return .Some(cancel)
     }
-    if (preflight(b, plan, mut size) ?? return .None) &&
+    let upscale = preflight(b, plan, mut size, stop)
+    if export_stopped(stop) { return .Some(cancel) }
+    if (upscale ?? return .None) &&
         (ask_panel(b.session, "confirm", "Some media is smaller than the output resolution. Export with upscaling?") ?? "") != "yes" {
         return .Some(cancel)
     }
@@ -252,7 +260,10 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
     defer cleanup_tree(temp)
     let ready = native_path(temp, "version")
     let movie = native_path(ready, "video.mp4")
-    if !private_dir(ready) || !render_movie(b, plan, size, temp, movie) { return .None }
+    if !private_dir(ready) { return .None }
+    let rendered = render_movie(b, plan, size, temp, movie, stop)
+    if export_stopped(stop) { return cancel_movie(temp) }
+    if !rendered { return .None }
     let checks = verify_movie(movie, size) ?? return .None
     let beats = Vec.new<i64>()
     for marker in doc.cut.markers {
@@ -260,7 +271,10 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
         if marker.at >= plan.duration { checks.push("Beat beyond end of video"); continue }
         let cmd = ffmpeg()
         add_args(mut cmd, ["-ss", "${marker.at.to_f64()/30.0}", "-i", movie.clone(), "-frames:v", "1", "$ready/beat-${beats.len()}.jpg"])
-        if capture_bytes(cmd, 65536).is_none() { return .None }
+        if !run_encoder(cmd, stop) {
+            if export_stopped(stop) { return cancel_movie(temp) }
+            return .None
+        }
         beats.push(marker.at)
     }
     let report = json("{}")
@@ -270,7 +284,7 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
     put(mut report, "created", string(std.time.format_rfc3339(std.sys.Clock.wall())))
     let failed = false
     if !options.formats.is_empty() {
-        if caption_files(doc, plan.duration, options.formats, ready, move input, temp) {
+        if caption_files(doc, plan.duration, options.formats, ready, move input, temp, stop) {
             put(mut report, "sidecars", json("{\"formats\":${std.json.encode(options.formats)},\"source\":${std.json.encode(options.source)}}"))
         } else {
             failed = true
@@ -279,6 +293,9 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value) -> Option<st
             options.formats.clear()
         }
     }
+    // A stop before publication discards the entire stage. After this
+    // point finish publication and return its real outcome, even on quit.
+    if export_stopped(stop) { return cancel_movie(temp) }
     let version = publish_version(b.root, ready, mut report) ?? return .None
     for i in 0..options.formats.len()+1 {
         let file = outputs[i]

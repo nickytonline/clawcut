@@ -11,6 +11,8 @@
 3. Use <kbd>←</kbd> and <kbd>→</kbd> to step through the join. Press <kbd>N</kbd>, type a note and choose **Add**. Press <kbd>M</kbd> to name and add a story beat.
 4. Choose **Save** or wait two seconds for autosave. Reopen the folder from the menu beside the project name to resume the edit. **Save a copy** makes a separate snapshot. **Export** writes a numbered version under `exports/`.
 
+Closing the window during export offers **Keep exporting** or **Cancel export and quit**. The latter discards unsaved edits and waits for cleanup before closing. A version already being published finishes first.
+
 The sample is silent. To try **Extract audio**, add a video with sound to the timeline and split it. Select one cut and Shift-click the other. Right-click either selected clip or press **Shift+F10** to open its menu, then choose **Extract audio**. If the recording has several audio streams, pick one and confirm with **Extract audio**. The default is **Stream 1 (playback)**. Clawcut skips clips without that stream and links each new **Clip audio** segment to its video. Cuts from the same source and stream share one WAV. **Undo** restores the whole batch.
 
 To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or launch with `--connect` and choose [MCP → Connect an agent](docs/desktop.md#verify-the-native-client). Copy your client’s instructions and keep the session path private. Leave **Access** on **Review**. Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
