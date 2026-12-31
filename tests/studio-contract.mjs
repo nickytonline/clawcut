@@ -43,6 +43,8 @@ test("the native editor ships visible settings and prompt icons for both themes"
     "TextQuote",
     "ScanSearch",
     "MessageSquareText",
+    "Clock",
+    "ArrowDown",
   ]) {
     for (const name of [glyph, `${glyph}-white`]) {
       const index = names.indexOf(name);

@@ -54,6 +54,7 @@ pub struct ChatTurn {
 pub enum ChatPage { Conversation, History }
 
 pub struct Dialogue {
+    scroll: ChatScroll = .Jump
     focus: DraftFocus = .Away
     viewport: DraftViewport = .Caret
     paste: Option<ui.FieldChange> = .None
@@ -116,6 +117,7 @@ priv fn keep_notices(mut s: Editor) {
 
 priv fn chat_history(mut s: Editor) {
     if !chat_ready(s) || s.dialogue.previous.is_empty() { return }
+    s.dialogue.scroll = .Jump
     s.dialogue.page = if s.dialogue.page == .History { .Conversation } else { .History }
 }
 
@@ -139,6 +141,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
     }
     s.dialogue.reference = .None
     reset_disclosure(mut s)
+    s.dialogue.scroll = .Jump
     s.dialogue.turns = move next
     s.dialogue.page = .Conversation
     s.dialogue.recall = .Draft
@@ -228,6 +231,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         else { TurnSource.Model { name: s.model.clone() } }
     let memory = chat_context(s, route)
     s.status = pending_label(source, true)
+    s.dialogue.scroll = .Jump
     s.dialogue.turns.push(ChatTurn { id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
     s.chat = .Queued { id: s.sequence, stamp, names, memory: move memory, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
 }
@@ -574,18 +578,23 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
     }
 }
 
-pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
+priv fn chat_bar(mut v: ui.View<Action>, s: Editor) {
     let history = s.dialogue.page == .History
     let ready = chat_ready(s)
-    v.row("chats", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-        label(mut v, s, "OpenClaw", 15.0, 2)
+    v.row("chats", ui.Box { gap: 5.0, align: .Center, pad: ui.Insets { left: 15.0, right: 15.0, top: 10.0 } }) { mut v =>
+        if !history && s.dialogue.scroll is .Reading {
+            button(mut v, s, "latest", "Latest", "ArrowDown", .Latest, 74.0, 29.0, "Latest", CONTROL, LINE)
+        } else { label(mut v, s, "OpenClaw", 15.0, 2) }
         v.rect("space", ui.Box { w: .Fill })
         button(mut v, s, "tools", "Timeline tools", "SlidersHorizontal", .Panel { panel: .Agent }, 28.0, 29.0)
         button(mut v, s, "history", if history { "Back to chat" } else { "Chat history" }, "", .ChatHistory,
             57.0, 29.0, if history { "Back" } else { "History" }, WHITE, LINE, 14.0, ready && !s.dialogue.previous.is_empty())
         button(mut v, s, "new", "New chat", "", .NewChat, 68.0, 29.0, "New chat", CONTROL, LINE, 14.0, ready)
     }
-    if history {
+}
+
+pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
+    if s.dialogue.page == .History {
         label(mut v, s, "Recent chats in this window", 13.0, 2)
         label(mut v, s, "Up to $MAX_PREVIOUS_CHATS previous chats, $MAX_TURNS turns each.", 12.0, 0, DIM)
         label(mut v, s, "Opening a chat clears your draft.", 12.0, 0, DIM)
@@ -615,11 +624,10 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         }
         suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })
     }
-    if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
     for i in 0..count {
-        let turn = s.dialogue.turns[count-1-i]
+        let turn = s.dialogue.turns[i]
         line(mut v, s, "separator-${turn.id}")
-        show_turn(mut v, s, turn, i == 0)
+        show_turn(mut v, s, turn, i+1 == count)
     }
 }
 
@@ -953,10 +961,6 @@ test "the offline chat composer distinguishes local pause commands from model qu
     assert s.chat is .Queued { id: 1, .. }
 }
 
-priv fn chat_details_id() -> ui.Id {
-    ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("details")
-}
-
 test "native chat shows both turns and reopens them through New chat and History" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
@@ -972,7 +976,7 @@ test "native chat shows both turns and reopens them through New chat and History
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let details = chat_details_id()
-    let new = details.child("chats").child("new").child("hit")
+    let new = agent_id(.Right).child("chats").child("new").child("hit")
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     assert scene.rect_of(new).is_none()
     assert scene.rect_of(details.child("turn-1").child("answer")).is_some()
@@ -985,7 +989,7 @@ test "native chat shows both turns and reopens them through New chat and History
     assert s.dialogue.turns.is_empty() && s.question.value.is_empty() && s.sequence == 2
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     assert scene.rect_of(details.child("turn-1")).is_none()
-    let .Some(history) = scene.rect_of(details.child("chats").child("history").child("hit")) else { assert false; return }
+    let .Some(history) = scene.rect_of(agent_id(.Right).child("chats").child("history").child("hit")) else { assert false; return }
     click(mut scene, mut s, history.x+5.0, history.y+5.0)
     assert s.dialogue.page == .History
     act(mut s, .OpenChat { id: 404 })
@@ -1000,7 +1004,7 @@ test "native chat shows both turns and reopens them through New chat and History
     assert s.chat is .Queued { id: 3, .. }
 }
 
-test "native chat keeps the newest reply above older long answers after hiding the panel" {
+test "native chat returns to the end of long conversations after hiding the panel" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
@@ -1020,10 +1024,13 @@ test "native chat keeps the newest reply above older long answers after hiding t
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let details = chat_details_id()
+    assert follow_chat(mut scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let .Some(viewport) = scene.rect_of(details) else { assert false; return }
     let .Some(latest) = scene.rect_of(details.child("turn-$MAX_TURNS").child("answer")) else { assert false; return }
     let .Some(first) = scene.rect_of(details.child("turn-1").child("answer")) else { assert false; return }
-    assert latest.y < first.y && latest.y >= viewport.y && latest.y < viewport.y+viewport.h
+    assert first.y < latest.y && latest.y+latest.h > viewport.y && latest.y+latest.h <= viewport.y+viewport.h+1.0
 }
 
 test "explicit pause commands are local and keep the supported target grammar narrow" {

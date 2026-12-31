@@ -1,0 +1,32 @@
+namespace studio
+
+// Sending, switching conversations and Latest request a jump. Following
+// tracks the last measured bottom so a larger answer isn't mistaken for a
+// scroll up. Reading leaves the viewport alone until the reader returns.
+pub enum ChatScroll { Jump, Following { bottom: f32 }, Reading }
+
+priv fn chat_details_id(dock: Dock = .Right) -> ui.Id {
+    agent_id(dock).child("details")
+}
+
+priv fn follow_chat(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    if s.panel != .Chat || !s.right || s.full || s.dialogue.page != .Conversation || s.dialogue.turns.is_empty() { return false }
+    let id = chat_details_id(s.workspace.dock)
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    let top = scene.scroll_of(id)
+    let reading = s.dialogue.scroll is .Reading
+    let previous = match s.dialogue.scroll {
+        .Jump => 0.0,
+        .Following { bottom } => std.num.min(bottom, range.most),
+        .Reading => range.most,
+    }
+    if previous-top > 32.0 {
+        s.dialogue.scroll = .Reading
+        return !reading
+    }
+    s.dialogue.scroll = .Following { bottom: range.most }
+    if top < range.most && (range.most != previous || reading) {
+        if scene.eph.scroll_by(id, range.most, range.most, scene.now_ns) { return true }
+    }
+    reading
+}

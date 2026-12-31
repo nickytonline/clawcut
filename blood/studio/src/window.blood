@@ -486,13 +486,17 @@ pub service FrameDriver {
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
     let running = r.next(mut s, shell, draw, update)
     let edit = s.field_selection.is_some() || s.dialogue.paste.is_some()
-    if running && edit {
+    if running && (edit || s.panel == .Chat && s.right && !s.dialogue.turns.is_empty()) {
         let index = r.find_slot(ui.app.MAIN) ?? return running
         let slot = r.take_slot(index) ?? return running
-        if s.dialogue.paste.is_some() { complete_paste(mut s, slot.session.scene.clipboard) }
-        select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
-        slot.session.scene.invalidate()
-        slot.session.dirty = true
+        if edit {
+            if s.dialogue.paste.is_some() { complete_paste(mut s, slot.session.scene.clipboard) }
+            select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
+        }
+        if follow_chat(mut slot.session.scene, mut s) || edit {
+            slot.session.scene.invalidate()
+            slot.session.dirty = true
+        }
         r.restore_slot(index, move slot)
     }
     running

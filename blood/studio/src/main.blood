@@ -66,6 +66,7 @@ pub enum Action {
     RetrySkills
     NewChat
     ChatHistory
+    Latest
     OpenChat { id: u64 }
     Decide { approve: bool }
     PauseReview { event: PauseAction }
@@ -477,6 +478,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .CancelQuestion => cancel(mut s)
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
+        .Latest => { if s.panel == .Chat && s.dialogue.page == .Conversation { s.dialogue.scroll = .Jump } }
         .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)

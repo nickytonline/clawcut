@@ -321,7 +321,9 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
             button(mut v, s, "settings", "Agent Settings", "Settings", .Setup { event: .Agent })
         }
         line(mut v, s, "line")
-        v.scroll("details", ui.Box { h: .Fill, gap: 7.0, pad: ui.Insets.xy(18.0, 23.0) }) { mut v =>
+        if s.panel == .Chat { chat_bar(mut v, s) }
+        let padding = if s.panel == .Chat { 12.0 } else { 23.0 }
+        v.scroll("details", ui.Box { h: .Fill, gap: 7.0, pad: ui.Insets.xy(18.0, padding) }) { mut v =>
             details(mut v, s)
         }
         if s.panel == .Chat { chat_box(mut v, s) }

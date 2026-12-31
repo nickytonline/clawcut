@@ -68,5 +68,7 @@
   "BookOpen",
   "TextQuote",
   "ScanSearch",
-  "MessageSquareText"
+  "MessageSquareText",
+  "Clock",
+  "ArrowDown"
 ]
