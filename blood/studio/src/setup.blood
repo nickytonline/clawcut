@@ -56,6 +56,7 @@ pub enum McpTab { Connect, Tools, Access }
 
 @derive(Copy, Eq)
 pub enum SetupPage {
+    Logs
     Transcripts
     Global
     Agent { tab: AgentTab }
@@ -66,7 +67,7 @@ pub enum SetupPage {
 pub enum ToolFilter { All, Read, Write, External }
 
 @derive(Copy, Eq)
-pub enum Snippet { Config, Prompt }
+pub enum Snippet { Config, Prompt, Logs }
 
 @derive(Copy, Eq)
 pub enum SetupEffect {
@@ -100,6 +101,8 @@ pub struct Setup {
 }
 
 pub enum SetupAction {
+    Logs, ClearLogs
+    Level { value: str }
     Transcripts
     Global
     Folder { target: FolderKind }
@@ -137,6 +140,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
     let page: SetupPage = match event {
         .Transcripts => .Transcripts,
         .Global => .Global,
+        .Logs => .Logs,
         .Agent => .Agent { tab: .Models },
         .Toolbar => .Mcp { tab: if direct(s) { .Access } else { .Connect }, back: .None },
         .Connect => .Mcp { tab: .Connect, back: .None },
@@ -167,6 +171,11 @@ priv fn close_setup(mut s: Editor) {
 priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if choosing_device_folder(s) || s.setup.effect is .Saving { .. } | .Copying { .. } { return }
+    if page == .Logs {
+        if event is .ClearLogs { s.diagnostics.entries.clear(); s.setup.effect = .Idle }
+        if event is .Copy { part: .Logs } && !s.diagnostics.entries.is_empty() { s.setup.effect = .Copying { part: .Logs } }
+        return
+    }
     if page == .Transcripts || page == .Global {
         let requested: Option<Permission> = match event {
             .Change { change } => .Some(change),
@@ -181,6 +190,9 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
             return
         }
         if page == .Transcripts { return }
+        if event is .Level { value } && s.diagnostics.override_level.is_empty() && levels().contains(value) {
+            s.diagnostics.level = value.clone()
+        }
         if event is .Folder { target } && can_choose_device_folder(s, target) {
             s.playback = .Paused
             s.setup.effect = .RequestFolder { target }
@@ -229,7 +241,7 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
                 }
             }
             if event is .Copy { part } {
-                if !s.setup.guide.is_empty() && setup_available(s) { s.setup.effect = .Copying { part } }
+                if part != .Logs && !s.setup.guide.is_empty() && setup_available(s) { s.setup.effect = .Copying { part } }
             }
         }
         .Tools => {

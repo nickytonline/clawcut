@@ -347,6 +347,7 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             let id = uid.text()
             let job = if !domain(call.name).is_empty() { service_job(s, doc, call) } else { worker_job(s, call) }
             if !job.is_empty() && write("$dir/work-$id", job) {
+                record_event(mut s.diagnostics, .Submitted, if audio is .Some(turn) { .Some(turn.id) } else { .None })
                 s.work = .Waiting { call: call.clone(), audio, file: request.clone(), id: move id, since: std.sys.Clock.now() }
                 return
             }
@@ -400,6 +401,9 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             } else if !domain(original.name).is_empty() {
                 finish_service(mut s, original, data)
             } else { finish_job(mut s, mut doc, original, data, source) }
+            let event = if reply.error { Diagnostic.Unavailable } else if value(data, "status") == "cancelled" { Diagnostic.MediaCancelled } else { Diagnostic.Completed }
+            let elapsed = (std.num.max(std.sys.Clock.now(), since)-since)/1000000
+            record_event(mut s.diagnostics, event, if source is .Some(turn) { .Some(turn.id) } else { .None }, .Some(elapsed))
             if reply.error { fail_audio(mut s, source, reply.text) }
             else if value(data, "status") == "cancelled" { fail_audio(mut s, source, "Audio extraction cancelled.") }
             if s.work is .Queued { .. } { work_io(mut s, mut doc, dir, client); return }

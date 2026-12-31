@@ -43,6 +43,7 @@ pub enum TurnSource {
 }
 
 pub struct ChatTurn {
+    started_ms: u64 = 0
     shared_names: bool = false
     record: Option<EditRecord> = .None
     source: TurnSource
@@ -243,7 +244,8 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     let memory = chat_context(s, route)
     s.status = pending_label(source, true)
     s.dialogue.scroll = .Jump
-    s.dialogue.turns.push(ChatTurn { id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
+    record_event(mut s.diagnostics, .Requested, .Some(s.sequence))
+    s.dialogue.turns.push(ChatTurn { started_ms: s.diagnostics.now, id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
     if route is .Transcript { .. } && !agent_allowed(s, provider_for(s.model)) {
         failed_turn(mut s, speech_denied(provider_for(s.model)))
         return
@@ -253,7 +255,13 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
     let n = s.dialogue.turns.len()
-    if n > 0 { s.dialogue.turns[n-1].result = .Some(move result) }
+    if n > 0 {
+        let started = s.dialogue.turns[n-1].started_ms
+        let elapsed = std.num.max(s.diagnostics.now, started)-started
+        let event = if result is .Failed { .. } { Diagnostic.Failed } else { Diagnostic.Answered }
+        record_event(mut s.diagnostics, event, .Some(s.dialogue.turns[n-1].id), .Some(elapsed))
+        s.dialogue.turns[n-1].result = .Some(move result)
+    }
     // Only completed turns consume history. Stopping a new request must not
     // evict the oldest answer in a full conversation.
     if n > MAX_TURNS { let _ = s.dialogue.turns.remove(0) ?? return }
@@ -270,7 +278,8 @@ pub fn cancel(mut s: Editor) {
         .Queued { .. } => s.chat = .Idle,
         .Waiting { id, .. } => s.chat = .Cancelling { id, local: local_turn(s) },
     }
-    let _ = s.dialogue.turns.pop() ?? return
+    let stopped = s.dialogue.turns.pop() ?? return
+    record_event(mut s.diagnostics, .Cancelled, .Some(stopped.id))
     s.status = "Request stopped"
 }
 
@@ -546,6 +555,7 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         } else {
             if phase is .Starting && take("$dir/ready").is_some() {
                 phase = .Ready
+                record_event(mut s.diagnostics, .Ready)
                 if s.chat is .Idle { s.status = "OpenClaw ready" }
             }
             host = .Running { child: move child, phase, model: move model }

@@ -299,6 +299,11 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     if imported { s.saved = 0 }
     restore_library(mut s, doc)
     let prefs = preferences(mut s, home)
+    let level = std.sys.Env.var_non_empty("CLAWCUT_LOG_LEVEL") ?? ""
+    if levels().contains(level) { s.diagnostics.override_level = level.clone() }
+    let archive = LogArchive {}
+    s.diagnostics.now = std.sys.Clock.now()/1000000
+    record_event(mut s.diagnostics, .Opened)
     s.scope = (std.Uuid.v4() ?? return .Failed).text()
     s.setup = Setup { root: root.clone(), projects: projects_folder(),
         fixed_library: !options.first.library.is_empty(), library: paths.library.clone(),
@@ -364,6 +369,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
     }
     loop {
+        s.diagnostics.now = std.sys.Clock.now()/1000000
         let private_before = private_surface(s.popup)
         let (runner, editor, running) = FrameDriver.step(move r, move s, home, file.path)
         r = move runner
@@ -386,14 +392,18 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             r.invalidate_all()
         }
         sync(mut s, rt, mut previous)
-        if mcp {
-            if s.setup.effect is .Copying { part } {
-                let text = if part == .Config { active_guide(s).snippet } else { TEST_PROMPT }
-                let copied = false
-                let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
-                s.setup.effect = if copied { .Copied { part } } else { .CopyFailed }
-                r.invalidate_all()
+        if s.setup.effect is .Copying { part } && (mcp || part == .Logs) {
+            let text = match part {
+                .Config => active_guide(s).snippet,
+                .Prompt => TEST_PROMPT.clone(),
+                .Logs => copy_events(s.diagnostics),
             }
+            let copied = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
+            s.setup.effect = if copied { .Copied { part } } else { .CopyFailed }
+            r.invalidate_all()
+        }
+        if mcp {
             if !s.watch.is_empty() {
                 let _ = write("$session/watch", s.watch)
                 s.watch = ""
@@ -497,8 +507,13 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                 },
             }
         }
+        if !s.diagnostics.pending.is_empty() {
+            flush_log(mut s.diagnostics, mut archive, home)
+            if s.popup is .Settings { page: .Logs } { r.invalidate_all() }
+        }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }
+    flush_log(mut s.diagnostics, mut archive, home)
     if move probe is .Reading { child, .. } { child.abort() }
     match move agent {
         .Disabled | .Unavailable => {},

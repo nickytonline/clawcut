@@ -1,0 +1,89 @@
+namespace studio
+
+test "project diagnostics are reachable from the project menu and clear without touching chat or archives" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.diagnostics.now = 103
+    act(mut s, .Question { text: "PRIVATE prompt" })
+    act(mut s, .Ask)
+    let .Queued { id, revision, .. } = s.chat else { assert false; return }
+    s.chat = .Waiting { id, revision, since: 0 }
+    s.diagnostics.now = 202
+    received(mut s, id, r#"{"answer":"PRIVATE response","edits":[]}"#)
+    assert s.diagnostics.entries.len() == 2
+    assert s.diagnostics.entries[1].durationMs == .Some(99) && s.diagnostics.entries[1].request == .Some(id)
+    let log = copy_events(s.diagnostics)
+    assert log.contains("request.completed") && !log.contains("PRIVATE")
+    assert !state(s).contains("request.completed")
+    let items = commands(s, .Project)
+    s.popup = .Menu { target: .Project, x: 0.0, y: 0.0, focus: 0 }
+    for i in 0..items.len() { if items[i].title == "Project logs" { choose(mut s, i); break } }
+    assert s.popup is .Settings { page: .Logs }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let actions = ui.Id.root().child("workspace").child("setup").child("paper").child("actions")
+    setup_click(mut scene, mut s, actions.child("copy").child("hit"))
+    assert s.setup.effect is .Copying { part: .Logs }
+    s.setup.effect = .Copied { part: .Logs }
+    setup_click(mut scene, mut s, actions.child("clear").child("hit"))
+    assert s.diagnostics.entries.is_empty() && s.diagnostics.pending.len() == 2
+    assert s.dialogue.turns.len() == 1 && s.setup.effect == .Idle
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed
+}
+
+test "project diagnostics bound the newest 200 records and keep level changes local to future events" {
+    let .Some(s) = example() else { assert false; return }
+    record_event(mut s.diagnostics, .Submitted)
+    assert s.diagnostics.entries.is_empty()
+    for i in 0..208 { record_event(mut s.diagnostics, .Requested, .Some(i)) }
+    assert s.diagnostics.entries.len() == 200 && s.diagnostics.entries[0].request == .Some(8)
+    provide { std.sys.MemFs } {
+        let prefs = preferences(mut s, ".")
+        act(mut s, .Setup { event: .Global })
+        act(mut s, .Setup { event: .Level { value: "invalid" } })
+        assert s.diagnostics.level == "info"
+        act(mut s, .Setup { event: .Level { value: "warn" } })
+        save_preferences(mut s, mut prefs, ".")
+        record_event(mut s.diagnostics, .Opened)
+        assert s.diagnostics.entries[0].request == .Some(8)
+        record_event(mut s.diagnostics, .Stopped)
+        assert s.diagnostics.entries[199].event == "worker.stopped"
+        s.diagnostics.override_level = "silent"
+        act(mut s, .Setup { event: .Level { value: "debug" } })
+        record_event(mut s.diagnostics, .Failed)
+        save_preferences(mut s, mut prefs, ".")
+        assert s.diagnostics.entries[199].event == "worker.stopped"
+        let .Some(next) = example() else { assert false; return }
+        let _ = preferences(mut next, ".")
+        assert log_level(next.diagnostics) == "warn" && next.diagnostics.entries.is_empty()
+    }
+}
+
+test "project diagnostics rotate bounded JSON lines and fail visibly on an unavailable archive" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-events") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let log = Diagnostics {}
+        let archive = LogArchive {}
+        record_event(mut log, .Opened)
+        flush_log(mut log, mut archive, root)
+        assert !log.archive_failed && log.pending.is_empty()
+        let prior = archive.file.clone()
+        assert (std.sys.Fs.read_text(prior) ?? "") == copy_events(log)
+        log.now = 86400000
+        record_event(mut log, .Ready)
+        flush_log(mut log, mut archive, root)
+        assert archive.file != prior && !(std.sys.Fs.read_text(prior) ?? "").contains("agent.ready")
+        let second = archive.file.clone()
+        while archive.body.len() < 65536 { archive.body.push(" ") }
+        record_event(mut log, .Stopped)
+        flush_log(mut log, mut archive, root)
+        assert archive.file != second && archive.body.contains("worker.stopped")
+        record_event(mut log, .Opened)
+        flush_log(mut log, mut archive, prior)
+        assert log.archive_failed && log.entries.len() == 4
+    }
+}

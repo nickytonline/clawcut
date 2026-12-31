@@ -1,0 +1,124 @@
+namespace studio
+
+// Only closed event names and local counters can enter the public snapshot.
+// Chat text, provider payloads, worker output, paths and credentials never do.
+@derive(Copy, Eq)
+pub enum Diagnostic {
+    Opened, Ready, Stopped, Requested, Answered, Failed, Cancelled
+    Submitted, Completed, Unavailable, MediaCancelled, Approved, Declined, Invalidated
+}
+
+@derive(std.Json)
+pub struct LogEntry {
+    time: u64
+    level: str
+    event: str
+    @std.Json(omit_empty)
+    request: Option<u64>
+    @std.Json(omit_empty)
+    durationMs: Option<u64>
+}
+
+pub struct Diagnostics {
+    level: str = "info"
+    override_level: str = ""
+    now: u64 = 0
+    entries: Vec<LogEntry> = []
+    pending: Vec<LogEntry> = []
+    archive_failed: bool = false
+}
+
+priv fn levels() -> Vec<str> { ["trace", "debug", "info", "warn", "error", "fatal", "silent"] }
+
+priv fn log_level(log: Diagnostics) -> str {
+    if log.override_level.is_empty() { log.level.clone() } else { log.override_level.clone() }
+}
+
+priv fn log_rank(level: str) -> u64 {
+    match level { "trace" => 10, "debug" => 20, "info" => 30, "warn" => 40, "error" => 50, "fatal" => 60, _ => 100 }
+}
+
+priv fn record_event(mut log: Diagnostics, event: Diagnostic, request: Option<u64> = .None, duration: Option<u64> = .None) {
+    let level = match event {
+        .Stopped | .Failed | .Unavailable => "error",
+        .Invalidated => "warn",
+        .Submitted => "debug",
+        _ => "info",
+    }
+    if log_rank(level) < log_rank(log_level(log)) { return }
+    let name = match event {
+        .Opened => "project.opened", .Ready => "agent.ready", .Stopped => "worker.stopped",
+        .Requested => "request.started", .Answered => "request.completed", .Failed => "request.failed",
+        .Cancelled => "request.cancelled", .Submitted => "media.running", .Completed => "media.completed",
+        .Unavailable => "media.failed", .MediaCancelled => "media.cancelled", .Approved => "review.applied", .Declined => "review.declined",
+        .Invalidated => "review.stale",
+    }
+    let entry = LogEntry { time: log.now, level, event: name, request, durationMs: duration }
+    if log.entries.len() == 200 { let _ = log.entries.remove(0) ?? return }
+    log.entries.push(entry.clone())
+    log.pending.push(move entry)
+}
+
+// One writer per window, a random filename per segment. Only rewrite the
+// current bounded segment. Clearing the live view leaves pending events alone.
+priv struct LogArchive { file: str = "", day: u64 = 0, body: str = "" }
+
+priv fn store_log(mut archive: LogArchive, home: str, entry: LogEntry) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let folder = native_path(home, "logs")
+    if !(std.sys.Fs.exists(folder) ?? true) && !private_dir(folder) { return false }
+    if (std.sys.Fs.lstat(folder) ?? return false).kind != .Dir { return false }
+    let day = entry.time/86400000
+    let line = "${std.json.encode(entry)}\n"
+    if archive.file.is_empty() || archive.day != day || archive.body.len()+line.len() > 65536 {
+        let key = (std.Uuid.v4() ?? return false).text()
+        archive.file = native_path(folder, "blood-${entry.time}-$key.jsonl")
+        archive.day = day
+        archive.body = ""
+    }
+    archive.body.push(line)
+    write(archive.file, archive.body)
+}
+
+priv fn flush_log(mut log: Diagnostics, mut archive: LogArchive, home: str) needs { std.sys.Fs, std.sys.Random } {
+    if log.pending.is_empty() { return }
+    let entries = std.mem.take(mut log.pending)
+    for entry in entries {
+        if !store_log(mut archive, home, entry) { log.archive_failed = true }
+    }
+}
+
+priv fn copy_events(log: Diagnostics) -> str {
+    let text = ""
+    for entry in log.entries { text.push("${std.json.encode(entry)}\n") }
+    move text
+}
+
+priv fn diagnostic_page(mut v: ui.View<Action>, s: Editor) {
+    let log = s.diagnostics
+    let count = log.entries.len()
+    v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        label(mut v, s, "Latest 200 events  ·  ${log_level(log)}", 13.0, 1, DIM)
+        v.rect("space", ui.Box { w: .Fill })
+        button(mut v, s, "copy", "Copy project logs", "Copy", .Setup { event: .Copy { part: .Logs } },
+            110.0, 31.0, "Copy logs", CONTROL, LINE, 14.0, count > 0)
+        button(mut v, s, "clear", "Clear live project logs", "", .Setup { event: .ClearLogs },
+            96.0, 31.0, "Clear view", WHITE, LINE, 14.0, count > 0)
+    }
+    if s.setup.effect is .Copied { part: .Logs } { label(mut v, s, "Copied logs without private text.") }
+    if s.setup.effect is .CopyFailed { label(mut v, s, "Could not copy logs. Try again.") }
+    if log.archive_failed { label(mut v, s, "Some events could not be saved to disk.") }
+    line(mut v, s, "rule")
+    if count == 0 { label(mut v, s, "No events in this view.") }
+    v.scroll("events", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        for i in 0..count {
+            let entry = log.entries[count-1-i]
+            let request = if entry.request is .Some(id) { "   #$id" } else { "" }
+            let elapsed = if entry.durationMs is .Some(ms) { "   ${ms} ms" } else { "" }
+            let sec = (entry.time/1000).to_i64()
+            let time = "${two(sec/3600%24)}:${two(sec/60%60)}:${two(sec%60)}"
+            let row = "$time   ${entry.level}   ${entry.event}$request$elapsed"
+            v.item_styled(i, row, v.style(ui.Style { font: face(12.0, 4), color: ink(s, TEXT) }))
+        }
+    }
+    label(mut v, s, "UTC  ·  View and clipboard omit chat text, file paths and raw sandbox output.", 12.0, 1, DIM)
+}

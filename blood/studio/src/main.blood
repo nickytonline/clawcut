@@ -136,6 +136,7 @@ pub enum Action {
 }
 
 pub struct Editor {
+    diagnostics: Diagnostics = Diagnostics {}
     project: Project
     worker: MediaWorker = .Running
     popup: Popup = .Closed
@@ -388,6 +389,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         if msg is .ClearSelection { frame: -1 } { return }
     }
     if msg is .WorkerStopped {
+        record_event(mut s.diagnostics, .Stopped)
         s.worker = .Stopped
         s.playback = .Paused
         if audition_id(s) != 0 { s.audition = .Failed { audio: false } }

@@ -16,6 +16,7 @@ pub fn decide(mut s: Editor, approve: bool) {
     }
     if !(s.audition is .Idle) { s.playback = .Paused; s.audition = .Idle }
     if !approve || revision != s.rev {
+        record_event(mut s.diagnostics, if revision == s.rev { .Declined } else { .Invalidated }, turn)
         record_decision(mut s.dialogue, turn, if revision == s.rev { .Decline } else { .Invalidate })
         if command is .Some(call) && call.name == "install_preview" { s.watch = "discard" }
         let external = turn.is_none()
@@ -42,6 +43,7 @@ pub fn decide(mut s: Editor, approve: bool) {
     let subject = "Applied $origin proposal"
     let next = cut.clone()
     s.review = .Idle
+    record_event(mut s.diagnostics, .Approved, turn)
     record_decision(mut s.dialogue, turn, .Apply)
     remember(mut s, turn)
     changed(mut s, move next, subject)

@@ -27,7 +27,7 @@ priv fn schedule_save(mut s: Editor, now: u64) {
     s.autosave = .Waiting { revision: s.rev, due: now+2000 }
 }
 
-priv struct Preferences { theme: str, autosave: bool, resolution: str, scrub_audio: bool }
+priv struct Preferences { level: str, theme: str, autosave: bool, resolution: str, scrub_audio: bool }
 
 priv fn dark_appearance(s: Editor) -> bool {
     s.theme == "dark" || s.theme == "system" && s.os_dark
@@ -41,10 +41,16 @@ priv fn preferences(mut s: Editor, home: str) -> Preferences needs { std.sys.Fs 
     let enabled = (std.sys.Fs.read_text("$home/autosave") ?? "on") != "off"
     if !enabled { s.autosave = .Off }
     s.scrub_audio = (std.sys.Fs.read_text("$home/scrub-audio") ?? "on") != "off"
-    Preferences { theme: s.theme.clone(), autosave: enabled, resolution: s.resolution.clone(), scrub_audio: s.scrub_audio }
+    let level = bounded_file(native_path(home, "log-level"), 12) ?? "info"
+    if levels().contains(level) { s.diagnostics.level = level.clone() }
+    Preferences { level: s.diagnostics.level.clone(), theme: s.theme.clone(), autosave: enabled, resolution: s.resolution.clone(), scrub_audio: s.scrub_audio }
 }
 
 priv fn save_preferences(mut s: Editor, mut prefs: Preferences, home: str) needs { std.sys.Fs } {
+    if s.diagnostics.level != prefs.level {
+        if write(native_path(home, "log-level"), s.diagnostics.level) { prefs.level = s.diagnostics.level.clone() }
+        else { s.diagnostics.level = prefs.level.clone(); s.status = "Could not save log level" }
+    }
     let enabled = !(s.autosave is .Off)
     if s.scrub_audio != prefs.scrub_audio {
         if !write("$home/scrub-audio", if s.scrub_audio { "on" } else { "off" }) {

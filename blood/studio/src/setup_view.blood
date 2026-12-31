@@ -12,6 +12,12 @@ priv fn setup_focus(previous: Popup, current: Popup, dock: Dock, mut cmds: ui.Cm
     if previous is .Context && current is .Closed {
         cmds.focus(question_id(dock))
     }
+    if current is .Settings { page: .Logs } {
+        cmds.focus(paper.child("heading").child("close").child("hit"))
+    }
+    if previous is .Settings { page: .Logs } && current is .Closed {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("project").child("hit"))
+    }
     if current is .Settings { page: .Global } && previous is .Closed {
         cmds.focus(paper.child("heading").child("close").child("hit"))
     }
@@ -203,6 +209,18 @@ priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
                 option_button(mut v, s, value, .Resolution { value: value.clone() }, value == s.resolution)
             }
         }
+        line(mut v, s, "logging-rule")
+        label(mut v, s, "Log level", 15.0, 2)
+        if s.diagnostics.override_level.is_empty() {
+            v.row("level", ui.Box { gap: 4.0 }) { mut v =>
+                for level in levels() {
+                    option_button(mut v, s, level, .Level { value: level.clone() }, level == s.diagnostics.level)
+                }
+            }
+            label(mut v, s, "Info is the default. Changes apply to new events in Project logs.", 13.0, 1, DIM)
+        } else {
+            label(mut v, s, "CLAWCUT_LOG_LEVEL sets this session to ${log_level(s.diagnostics)}.", 13.0, 1, DIM)
+        }
         line(mut v, s, "speech-rule")
         label(mut v, s, "Transcript access", 15.0, 2)
         label(mut v, s, "Local MCP clients can read speech and timings, including unused takes. A project can override this default.", 13.0, 1, DIM)
@@ -263,7 +281,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 520.0, .Agent { .. } => 330.0, .Transcripts => 428.0, .Global => 620.0, .Mcp { .. } => 580.0 }
+    let preferred: f32 = match page { .Logs => 520.0, .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { tab: .Models } => 520.0, .Agent { .. } => 330.0, .Transcripts => 428.0, .Global => 620.0, .Mcp { .. } => 580.0 }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
@@ -271,7 +289,8 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
             style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
             v.row("heading", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
-                if page == .Transcripts { label(mut v, s, "Transcript access", 18.0, 2) }
+                if page == .Logs { label(mut v, s, "Project logs", 18.0, 2) }
+                else if page == .Transcripts { label(mut v, s, "Transcript access", 18.0, 2) }
                 else if page == .Global { label(mut v, s, "Global settings", 18.0, 2) }
                 else if page is .Agent { .. } { label(mut v, s, "Agent Settings", 18.0, 2) }
                 else {
@@ -291,6 +310,7 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
                 }
                 return
             }
+            if page == .Logs { diagnostic_page(mut v, s); return }
             if page == .Global { global_settings(mut v, s, width); return }
             if page is .Agent { tab } { agent_settings(mut v, s, tab); return }
             let .Mcp { tab, .. } = page else { return }
