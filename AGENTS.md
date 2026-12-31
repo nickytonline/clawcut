@@ -30,6 +30,8 @@ the [native sample](FEATURES.md#try-the-blood-editor) from the packaged feature 
 
 ## Verify the change
 
+For an editor regression, use the [Clawcut parity skill](.agents/skills/check-clawcut-parity/SKILL.md). Cover the reported interaction and what must stay unchanged. For pointer or keyboard bugs, exercise the rendered control so the test can catch misrouted input. For media bugs, verify the displayed frame during playback, dragging and release separately.
+
 - Run the smallest relevant test first. Use `blood --frozen test` inside `blood/`. For the broker, build the engine and preview worker, then run `mise exec -- node desktop/python.mjs -m unittest tests.test_studio`.
 - After rebuilding the native window and model, run `mise exec -- node --test tests/studio-contract.mjs` for MCP compatibility and [the graphical smoke test](docs/desktop.md#verify-the-native-client) for live behavior. A matching tool schema alone cannot establish parity.
 - Compare the same disposable project in both editors for changed behavior. Report which editor, OS and architecture you exercised. Distinguish cross-compilation, worker tests, MCP checks and full window runs.
