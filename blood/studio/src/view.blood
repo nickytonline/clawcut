@@ -137,6 +137,40 @@ pub fn name(p: Project, clip: clawcut.Clip) -> str {
 priv fn titlebar_height() -> f32 { if std.os.target() == .MacOs { 32.0 } else { 0.0 } }
 priv const TOOLBAR_HEIGHT: f32 = 64.0
 
+// Keep the chevron and neighboring controls reachable for long project names.
+// Measure in the same face as the label and leave the full name on the button.
+priv fn toolbar_name(mut v: ui.View<Action>, name: str) -> str {
+    let font = face(14.0, 1)
+    let limit = std.num.max(24.0, v.width()*0.32-52.0)
+    if v.measure_text(name, font) <= limit { return name.clone() }
+    let low = 1u64
+    let high = name.len()
+    while low < high {
+        let mid = (low+high+1)/2
+        if v.measure_text(excerpt(name, mid), font) <= limit { low = mid }
+        else { high = mid-1 }
+    }
+    excerpt(name, low)
+}
+
+priv fn project_button(mut v: ui.View<Action>, s: Editor, top: f32) {
+    let title = toolbar_name(mut v, s.project.name)
+    let x: f32 = if top > 0.0 { 15.0 } else { 158.0 }
+    let open = Action.Context { target: .Project, x, y: top+54.0, frame: -1 }
+    v.stack("project", ui.Box { w: .Hug, h: fixed(31.0) }) { mut v =>
+        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            icon(mut v, s, "FolderOpen")
+            label(mut v, s, title, 14.0)
+            icon(mut v, s, "ChevronDown", 13.0)
+        }
+        if s.popup is .Closed && s.review is .Idle && !scanning(s) && !rendering(s) && !(s.storage is .ExportDialog { .. }) {
+            hit(mut v, "Project menu, ${s.project.name}", open.clone())
+            v.on_key(.Enter, ui.Mods {}, open.clone())
+            v.on_key(.Space, ui.Mods {}, move open)
+        }
+    }
+}
+
 priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
     let top = titlebar_height()
     if top > 0.0 {
@@ -154,10 +188,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
             divider(mut v, s, "sep", 21.0)
             gap(mut v, "b", 12.0)
         }
-        icon(mut v, s, "FolderOpen")
-        label(mut v, s, s.project.name, 14.0)
-        let project_x: f32 = if top > 0.0 { 15.0 } else { 158.0 }
-        button(mut v, s, "project", "Project menu", "ChevronDown", .Context { target: .Project, x: project_x, y: top+54.0, frame: -1 }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
+        project_button(mut v, s, top)
         button(mut v, s, "settings", "Global settings", "Settings", .Setup { event: .Global })
         let status = if s.rev == s.saved { "Saved" } else { "Save" }
         button(mut v, s, "save", "Save project", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)

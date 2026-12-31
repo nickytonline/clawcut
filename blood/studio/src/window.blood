@@ -112,6 +112,9 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     if (sending && s.chat is .Queued { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
         cmds.focus(question_id(s.workspace.dock))
     }
+    if previous is .Menu { target: .Project, .. } && s.popup is .Closed {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("project").child("hit"))
+    }
     if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
     if previous is .Closed && s.popup is .ModelPicker { model_focus(mut cmds, s, .None) }
     if previous is .ModelPicker && (s.popup is .Closed || s.models is .Saving { .. }) {
@@ -582,7 +585,7 @@ test "the toolbar clears native window controls and keeps the project menu below
     let editor = ui.Id.root().child("workspace").child("editor")
     let toolbar = editor.child("toolbar")
     let .Some(row) = scene.rect_of(toolbar) else { assert false; return }
-    let .Some(folder) = scene.rect_of(toolbar.child("FolderOpen")) else { assert false; return }
+    let .Some(folder) = scene.rect_of(toolbar.child("project").child("face").child("FolderOpen")) else { assert false; return }
     let .Some(project) = scene.rect_of(toolbar.child("project")) else { assert false; return }
     let .Some(export) = scene.rect_of(toolbar.child("export")) else { assert false; return }
     let .Some(workspace) = scene.rect_of(editor.child("workspace")) else { assert false; return }
@@ -590,7 +593,7 @@ test "the toolbar clears native window controls and keeps the project menu below
     if std.os.target() == .MacOs {
         let .Some(title) = scene.rect_of(editor.child("titlebar")) else { assert false; return }
         assert title.y+title.h < row.y
-        assert scene.rect_of(toolbar.child("Claw")).is_none() && folder.x == 15.0
+        assert scene.rect_of(toolbar.child("Claw")).is_none() && project.x == 15.0 && folder.x == project.x+6.0
     } else {
         let .Some(logo) = scene.rect_of(toolbar.child("Claw")) else { assert false; return }
         assert logo.x == 15.0 && folder.x > logo.x+logo.w
@@ -599,7 +602,7 @@ test "the toolbar clears native window controls and keeps the project menu below
     assert workspace.y == row.y+64.0 && workspace.y+workspace.h == 900.0
     click(mut scene, mut s, project.x+10.0, project.y+10.0)
     let .Menu { target: .Project, x, y, .. } = s.popup else { assert false; return }
-    if std.os.target() == .MacOs { assert x == folder.x }
+    if std.os.target() == .MacOs { assert x == project.x }
     assert y >= project.y+project.h && y <= workspace.y
 }
 
@@ -842,4 +845,58 @@ test "copy and late moves leave the local project alone" {
     assert value(json(request(s, .Move, back)), "op") == "copy"
     finish_request(mut s, mut doc, .Move, back, 1, raw)
     assert s.retired.is_empty() && s.tab == .Assets
+}
+
+test "the toolbar opens the project menu from the folder, project name and chevron" {
+    for pos in 0..3 {
+        let .Some(s) = example() else { assert false; return }
+        s.project.name = "Untitled"
+        s.icons.insert("FolderOpen", ui.ImageId { raw: 2u32 })
+        s.icons.insert("ChevronDown", ui.ImageId { raw: 3u32 })
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let toolbar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+        let .Some(folder) = scene.rect_of(toolbar.child("project").child("face").child("FolderOpen")) else { assert false; return }
+        let .Some(arrow) = scene.rect_of(toolbar.child("project").child("face").child("ChevronDown")) else { assert false; return }
+        let x = if pos == 0 { folder.x+folder.w/2.0 } else if pos == 1 { (folder.x+folder.w+arrow.x)/2.0 } else { arrow.x+arrow.w/2.0 }
+        click(mut scene, mut s, x, folder.y+folder.h/2.0)
+        assert s.popup is .Menu { target: .Project, .. }
+    }
+}
+
+test "the toolbar keeps long project names clear of settings and returns keyboard focus on dismissal" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.name = "Résumé — 動画 — a project with a very long and descriptive name that exceeds the toolbar width"
+    s.theme = "dark"
+    for name in ["Claw", "FolderOpen", "ChevronDown", "Settings"] { s.icons.insert(name.clone(), ui.ImageId { raw: 2u32 }) }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let toolbar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+    let trigger = toolbar.child("project").child("hit")
+    let settings = toolbar.child("settings").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(trigger) else { assert false; return }
+    let .Some(gear) = scene.rect_of(settings) else { assert false; return }
+    let .Some(export) = scene.rect_of(toolbar.child("export")) else { assert false; return }
+    assert r.w <= 1120.0*0.32+1.0 && r.x+r.w <= gear.x && export.x+export.w <= 1120.0
+    click(mut scene, mut s, r.x+2.0, r.y+2.0)
+    for key in [ui.KeyIn.Space, ui.KeyIn.Enter] {
+        assert s.popup is .Menu { target: .Project, .. }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && scene.focused() == trigger
+        scene.input_with(mut s, .Key { key }, screen, handle)
+    }
+    assert s.popup is .Menu { target: .Project, .. } && s.playback == .Paused
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+    assert s.popup is .Menu { target: .Project, focus: 1, .. }
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, gear.x+gear.w/2.0, gear.y+gear.h/2.0)
+    assert s.popup is .Settings { page: .Global } && s.rev == 1 && s.past.is_empty()
 }
