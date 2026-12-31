@@ -42,7 +42,8 @@ test "composer paste keeps line boundaries and Unicode through undo, redo and hi
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     setup_click(mut scene, mut s, question_id())
-    let mods = if std.os.target() == .MacOs { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+    // Scene input receives the normalized primary shortcut on every platform.
+    let mods = ui.Mods { cmd: true }
     scene.clipboard = "Check Café.\r\n\r\nReview the 🎬 intro."
     scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods }, screen, handle)
     assert s.dialogue.paste.is_some()
