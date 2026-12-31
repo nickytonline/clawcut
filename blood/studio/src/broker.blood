@@ -306,6 +306,10 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
         "streams" => probe_streams(b, job),
         "scan" => scan_batch(b, job, stop),
         "network" => .Some(network_settings(mut b, job)),
+        "agent-grant" => {
+            if std.sys.Fs.exists(stop) ?? true { return .None }
+            .Some(agent_grant(mut b, job))
+        },
         "grant" => .Some(grant_domain(mut b, prop(job, "input"))),
         "sharing" => {
             let key = b.sharing_key.clone() ?? return .None

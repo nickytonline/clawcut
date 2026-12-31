@@ -117,13 +117,17 @@ priv fn finish_service(mut s: Editor, call: Call, data: std.json.Value) -> Reply
         if value(raw, "revision") != s.version || s.version_rev != s.rev {
             return result("The project changed. Refresh the timeline before importing.", true)
         }
-        let args = json("{}")
-        put(mut args, "revision", prop(raw, "revision"))
-        put(mut args, "name", prop(data, "name"))
-        put(mut args, "data", prop(data, "data"))
-        let name = if prop(data, "extension").is_null() { "import_image" } else { "import_media" }
-        if !conforms(args, json(specification(name))) { return result("Unsupported web asset.", true) }
-        return prepare_job(mut s, Call { name: name.clone(), arguments: .Some(args.clone()) }, args)
+        return review_download(mut s, data, .None)
     }
     result(data.encode())
+}
+
+priv fn review_download(mut s: Editor, data: std.json.Value, turn: Option<u64>) -> Reply {
+    let args = json("{}")
+    put(mut args, "revision", string(s.version))
+    put(mut args, "name", prop(data, "name"))
+    put(mut args, "data", prop(data, "data"))
+    let name = if prop(data, "extension").is_null() { "import_image" } else { "import_media" }
+    if !conforms(args, json(specification(name))) { return result("Unsupported web asset.", true) }
+    prepare_job(mut s, Call { name: name.clone(), arguments: .Some(args.clone()) }, args, turn)
 }

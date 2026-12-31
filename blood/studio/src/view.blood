@@ -102,7 +102,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
                 v.on_key(.Enter, ui.Mods {}, msg.clone())
                 v.on_key(.Space, ui.Mods {}, msg.clone())
             }
-            if msg is .Setup { event: .Agent } | .Setup { event: .Folder { .. } } | .Setup { event: .Models { .. } } | .Prompts { .. } | .Sharing { .. } | .Reference { .. } | .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
+            if msg is .Setup { event: .Agent } | .Setup { event: .Folder { .. } } | .Setup { event: .Models { .. } } | .Prompts { .. } | .Sharing { .. } | .Reference { .. } | .InspectContext | .RetrySkills | .Ask | .CancelQuestion | .Web { .. } | .Setup { event: .Network { .. } } | .ChatHistory | .NewChat | .Panel { panel: .Agent } {
                 v.on_key(.Enter, ui.Mods {}, msg.clone())
                 v.on_key(.Space, ui.Mods {}, msg.clone())
             }

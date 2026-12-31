@@ -3,6 +3,7 @@ namespace studio
 // The host owns OpenShell and model access. Only the Blood window can
 // submit a question, review edits or commit a proposed cut.
 pub enum Chat {
+    Web { turn: WebTurn }
     Idle
     Queued { id: u64, revision: i64, stamp: str, names: Option<NameApproval>, memory: Option<ChatContext>, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
     Waiting { id: u64, revision: i64, since: u64 }
@@ -31,6 +32,7 @@ pub enum TurnResult {
 // Freeze attribution with the submitted text. Neither a new draft nor
 // the currently configured model determines where an earlier turn ran.
 pub enum TurnSource {
+    Web
     Inspection
     Transcript { recipient: Provider, version: str }
     Model { name: str }
@@ -48,6 +50,9 @@ pub struct ChatTurn {
     shared_names: bool = false
     record: Option<EditRecord> = .None
     source: TurnSource
+    page: Option<WebSources> = .None
+    results_offset: u64 = 0
+    expanded: bool = false
     id: u64
     question: str
     result: Option<TurnResult> = .None
@@ -155,6 +160,7 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
 
 priv fn turn_label(source: TurnSource) -> str {
     match source {
+        .Web => "OpenShell",
         .Inspection => "Local inspection",
         .Transcript { .. } => "Local transcript search",
         .Model { name } => model_destination(name),
@@ -175,6 +181,7 @@ priv fn local_turn(s: Editor) -> bool {
 
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
     match source {
+        .Web => "Checking web access…",
         .Inspection => "Inspecting clip locally…",
         .Transcript { .. } => "Searching the transcript…",
         .Opening { .. } => "Checking the clip opening…",
@@ -200,6 +207,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     if !can_submit(s, route) {
         s.status = match route {
             .Transcript { .. } | .Removed | .Loading | .Failed | .Unknown => route_label(route, text.clone()),
+            .Web { .. } => "Use one public HTTPS address or a short search without an asset reference. Check the media worker.",
             .ReviewCuts => "Split or trim a video first, or ask to find pauses.",
             _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
         }
@@ -233,6 +241,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     keep_notices(mut s)
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
+        else if route is .Web { .. } { TurnSource.Web }
         else if route is .Inspection { TurnSource.Inspection }
         else if route is .Transcript { .. } { TurnSource.Transcript { recipient: provider_for(s.model), version: s.version.clone() } }
         else if route is .Insert { TurnSource.Insert { reference: s.dialogue.reference.clone() } }
@@ -252,6 +261,11 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     s.dialogue.turns.push(ChatTurn { started_ms: s.diagnostics.now, id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
     if route is .Transcript { .. } && !agent_allowed(s, provider_for(s.model)) {
         failed_turn(mut s, speech_denied(provider_for(s.model)))
+        return
+    }
+    if route is .Web { request } {
+        let phase = if request.tool == .Choose { WebPhase.Choose } else { WebPhase.Submit { approved: false } }
+        s.chat = .Web { turn: WebTurn { id: s.sequence, revision: s.rev, request: request.clone(), phase } }
         return
     }
     s.chat = .Queued { id: s.sequence, stamp, names, memory: move memory, reference: s.dialogue.reference.clone(), revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
@@ -279,6 +293,14 @@ priv fn failed_turn(mut s: Editor, reason: str) {
 pub fn cancel(mut s: Editor) {
     match s.chat {
         .Idle | .Cancelling { .. } => return,
+        .Web { turn } => {
+            if turn.phase is .Stopping { .. } | .Saving { .. } { return }
+            if turn.phase is .Fetching { job, .. } {
+                let next = turn.clone()
+                next.phase = .Stopping { job: job.clone() }
+                s.chat = .Web { turn: move next }
+            } else { s.chat = .Idle }
+        },
         .Queued { .. } => s.chat = .Idle,
         .Waiting { id, .. } => s.chat = .Cancelling { id, local: local_turn(s) },
     }
@@ -527,6 +549,7 @@ priv fn expire_question(mut s: Editor, now: u64) {
 // old worker exits, then recreate its private directory and both tokens.
 priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if s.chat is .Web { .. } { return move host }
     let local = !(s.chat is .Idle) && local_turn(s)
     let dir = if local { rt.session.clone() } else { "${rt.session}/agent" }
     expire_question(mut s, now)
@@ -636,9 +659,13 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
                     v.text_box("model", turn_label(turn.source), .Fill, .Hug, style)
                 }
                 v.text_box("answer", text, .Fill, .Hug, body)
+                if turn.page is .Some(page) { web_results(mut v, s, turn, page) }
             },
             .Some(.Failed { reason }) => label(mut v, s, reason, 12.0, 1, DIM),
-            .None => label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. }), 12.0, 1, DIM),
+            .None => {
+                if latest && s.chat is .Web { turn: request } { web_controls(mut v, s, request) }
+                else { label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. }), 12.0, 1, DIM) }
+            },
         }
         if turn.record is .Some(record) && record.outcome != .Pending {
             label(mut v, s, review_label(record.outcome), 12.0, 2)
@@ -815,6 +842,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
                     let caption = match route {
+                        .Web { .. } => "Run web request in OpenShell",
                         .Inspection => "Inspect clip",
                         .Transcript { .. } => "Find speech",
                         .Opening { .. } => "Local opening hold",
@@ -831,7 +859,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     }
                     composer_send(mut v, s, caption, can_submit(s, route))
                 } else {
-                    let stopping = s.chat is .Cancelling { .. }
+                    let stopping = s.chat is .Cancelling { .. } || (s.chat is .Web { turn } && turn.phase is .Stopping { .. } | .Saving { .. })
                     let title = if stopping { "Stopping request" } else { "Stop request" }
                     composer_send(mut v, s, title, !stopping)
                 }

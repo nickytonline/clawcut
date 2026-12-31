@@ -1,7 +1,12 @@
 namespace studio
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AgentGet { url: str, approved: bool }
+
+@derive(std.Json)
 priv struct WebTask {
+    agent: Option<AgentGet> = .None
     root: str
     files: Permissions
     op: str
@@ -18,7 +23,7 @@ priv struct WebRuntime {
 
 // Preserve the order and grouping used by desktop/openshell.mjs. Only
 // the fixed guest program can make a GET; there is no host HTTP client.
-priv fn web_policy(rules: Vec<DomainRule>, destinations: Vec<str>) -> std.json.Value {
+priv fn web_policy(rules: Vec<DomainRule>, destinations: Vec<str>, exact: bool = false) -> std.json.Value {
     let hosts = Vec.new<str>()
     let paths = Map.new<str,Vec<str>>()
     for rule in rules {
@@ -27,7 +32,7 @@ priv fn web_policy(rules: Vec<DomainRule>, destinations: Vec<str>) -> std.json.V
             let grouped = paths.get(host) ?? []
             if rule.pathPrefix is .Some(prefix) {
                 grouped.push(prefix.clone())
-                grouped.push("$prefix/**")
+                if !exact { grouped.push("$prefix/**") }
             } else { grouped.push("/**") }
             paths.insert(host.clone(), move grouped)
             if !rule.includeSubdomains { break }
@@ -132,7 +137,9 @@ priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTas
     let asset = task.op == "download"
     for hop in 0..4 {
         if !web_current(task, home) { return POLICY_CHANGED }
-        if !permitted_url(rules, url) { return web_error("Project network access is off for ${url.host}.") }
+        if !permitted_url(rules, url) && !(task.agent is .Some(grant) && grant.approved && grant.url == url.text) {
+            return web_error("Project network access is off for ${url.host}.")
+        }
         let input = "{\"href\":${std.json.encode(url.text)},\"asset\":$asset}"
         let start = std.sys.Clock.wall().ns.to_f64()/1000000000.0
         let raw = shell_run(os, ["sandbox", "exec", "-n", name.clone(), "--no-tty", "--no-login-shell",
@@ -147,6 +154,9 @@ priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTas
         if hop == 3 { break }
         let next = public_url(value(reply, "location"), url.text) ?? return BAD_URL
         if task.op == "search" && next.host != SEARCH_HOST { return web_error("The search provider redirected to another host. Search stopped.") }
+        // Never forward an Agent grant. The next hop needs a new policy
+        // and an independent decision, even on the same host.
+        if task.agent.is_some() { return "{\"redirect\":${std.json.encode(next.text)}}" }
         url = move next
     }
     web_error("Too many redirects. Supply the final HTTPS address.")
@@ -157,16 +167,28 @@ priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTas
 // OpenShell's main process also expires if the desktop itself is killed.
 priv fn run_web(task: WebTask, temp: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
-    let url = web_target(task.op, task.input) ?? return BAD_URL
+    if !web_operation(task.op) { return BAD_URL }
+    let target = if task.agent.is_some() { "document" } else { task.op.clone() }
+    let url = web_target(target, task.input) ?? return BAD_URL
+    if task.agent is .Some(grant) && (grant.url != url.text || !literal_path(url.path) ||
+        task.op == "search" && url.host != SEARCH_HOST) { return BAD_URL }
     let home = studio_home() ?? return POLICY_CHANGED
     if !web_current(task, home) { return POLICY_CHANGED }
     let rules = approved_domains(task.files, suffix_table()) ?? return POLICY_CHANGED
-    if !permitted_url(rules, url) { return web_error("Project network access is off for ${url.host}.") }
+    if !permitted_url(rules, url) {
+        let .Some(grant) = task.agent else { return web_error("Project network access is off for ${url.host}.") }
+        if !grant.approved {
+            return "{\"approval\":${std.json.encode(url.text)},\"stamp\":${std.json.encode(permission_stamp(task.files))}}"
+        }
+    }
     let os = resolve_shell(task.root) ?? return web_error("Check the local OpenShell installation and gateway.")
     let unavailable = web_error("Could not start the project sandbox. Check OpenShell and the Clawcut agent image.")
     let runtime = std.json.decode<WebRuntime>(resource("web.json", 65536) ?? return unavailable) ?? return unavailable
     if runtime.destinations.is_empty() || runtime.request.is_empty() || !runtime.policy.contains("network_policies: {}") { return unavailable }
-    let network = web_policy(rules, runtime.destinations)
+    let network = if task.agent.is_some() {
+        web_policy([DomainRule { host: url.host.clone(), includeSubdomains: false, pathPrefix: .Some(url.path.clone()) }],
+            runtime.destinations, true)
+    } else { web_policy(rules, runtime.destinations) }
     let path = native_path(temp, "policy.yaml")
     let policy = runtime.policy.replace("network_policies: {}", "network_policies: ${network.encode()}")
     if !replace_permission(path, policy) { return unavailable }

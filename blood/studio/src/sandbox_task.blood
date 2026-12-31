@@ -14,6 +14,10 @@ priv fn start_sandbox(b: Broker, job: std.json.Value, kind: SandboxKind, temp: s
     needs { std.sys.Fs, std.sys.Process } {
     let task = match kind {
         .Web => std.json.encode(WebTask { root: b.root.clone(), files: b.permissions.clone() ?? return .None,
+            // Only the private editor envelope can carry an Agent approval.
+            // MCP arguments are always nested under input.
+            agent: if prop(job, "agent").is_null() { .None }
+                else { .Some(std.json.decode<AgentGet>(prop(job, "agent").encode()) ?? return .None) },
             op: value(job, "op"), input: prop(job, "input") }),
         .Render => {
             cleanup_tree("${b.session}/draft")

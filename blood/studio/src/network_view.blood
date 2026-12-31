@@ -57,7 +57,7 @@ priv fn network_page(mut v: ui.View<Action>, s: Editor) {
     let save = issue.is_empty() && (!saved.approved || next != saved.rules)
     v.scroll("network", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         label(mut v, s, "Saved for this project", 15.0, 2)
-        label(mut v, s, "Allow public HTTPS sites for MCP web requests in OpenShell.", 13.0, 1, DIM)
+        label(mut v, s, "Allow public HTTPS sites for Agent and MCP requests in OpenShell.", 13.0, 1, DIM)
         label(mut v, s, "Leave the path blank for the whole site.", 13.0, 1, DIM)
         if !saved.approved {
             label(mut v, s, "Access is blocked. Review and save this list to approve it on this device.", 13.0, 2)
@@ -81,6 +81,22 @@ priv fn network_page(mut v: ui.View<Action>, s: Editor) {
         }
         if !clear { label(mut v, s, "No saved sites.", 13.0, 1, DIM) }
         for i in 0..form.rules.len() { network_rule(mut v, s, form.rules[i], i) }
+        if !s.session_sites.is_empty() {
+            line(mut v, s, "session-divider")
+            label(mut v, s, "Agent access this session", 15.0, 2)
+            for i in 0..s.session_sites.len() {
+                let rule = s.session_sites[i]
+                let site = rule.host.clone()
+                if rule.pathPrefix is .Some(path) { site.push(path) }
+                v.row("session-$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("site", site, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+                    button(mut v, s, "revoke", "Revoke session access to $site", "", network_event(.Revoke { rule: rule.clone() }),
+                        80.0, 31.0, "Revoke", WHITE, LINE, 14.0, s.chat is .Idle)
+                }
+            }
+            button(mut v, s, "clear-session", "Clear session access", "", network_event(.ClearSession),
+                155.0, 32.0, "Clear session access", CONTROL, LINE, 14.0, s.chat is .Idle)
+        }
     }
     let message = if !issue.is_empty() { issue.clone() } else { form.message.clone() }
     if !message.is_empty() {

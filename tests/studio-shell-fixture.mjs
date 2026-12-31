@@ -29,12 +29,18 @@ switch (args[1]) {
     const text = fs.readFileSync(policyFile, "utf8");
     const network = JSON.parse(text.split("network_policies: ")[1]);
     const [exact, wildcard] = network.project_assets.endpoints;
-    assert.equal(exact.host, "example.org");
-    assert.equal(wildcard.host, "**.example.org");
-    assert.deepEqual(
-      wildcard.rules,
-      ["/shots", "/shots/**"].map((path) => ({ allow: { method: "GET", path } })),
-    );
+    if (scenario === "agent") {
+      assert.equal(network.project_assets.endpoints.length, 1);
+      assert.equal(exact.host, "example.org");
+      assert.deepEqual(exact.rules, [{ allow: { method: "GET", path: "/preview" } }]);
+    } else {
+      assert.equal(exact.host, "example.org");
+      assert.equal(wildcard.host, "**.example.org");
+      assert.deepEqual(
+        wildcard.rules,
+        ["/shots", "/shots/**"].map((path) => ({ allow: { method: "GET", path } })),
+      );
+    }
     assert.ok(exact.allowed_ips.length > 100);
     if (scenario === "widened") delete exact.allowed_ips;
     emit({
@@ -64,6 +70,11 @@ switch (args[1]) {
     record("get");
     const input = JSON.parse(fs.readFileSync(0, "utf8"));
     assert.equal(input.asset, false);
+    if (scenario === "agent") {
+      assert.equal(input.href, "https://example.org/preview?clip=2");
+      emit({ location: "/preview?clip=3" });
+      break;
+    }
     if (scenario === "revoke") fs.unlinkSync(approval);
     if (scenario === "redirect") emit({ location: "https://elsewhere.org/video" });
     else if (input.href.endsWith("/index")) emit({ location: "demo#fragment" });

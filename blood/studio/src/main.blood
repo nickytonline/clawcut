@@ -61,6 +61,7 @@ pub enum Action {
     Reference { event: ReferenceEvent }
     Ask
     CancelQuestion
+    Web { id: u64, hop: u64, event: WebEvent }
     Sharing { event: SharingAction }
     InspectContext
     RetrySkills
@@ -157,6 +158,8 @@ pub struct Editor {
     messages: Vec<str> = []
     sequence: u64 = 0
     chat: Chat = .Idle
+    session_sites: Vec<DomainRule> = []
+    web_imports: Vec<u64> = []
     draft: str = ""
     field_selection: Option<FieldSelection> = .None
     removed: Vec<u64> = []
@@ -268,10 +271,10 @@ priv fn version(s: Editor) -> Version {
 priv fn restore(mut s: Editor, move item: Version, title: str) {
     for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
     s.removed = item.removed.clone()
-    // A new extraction belongs to the edit that linked it. Keep its stable
-    // worker index for Redo and reuse, but hide it from older project versions.
+    // Extracted audio and approved web imports belong to a specific edit.
+    // Keep stable worker indices for Redo while restoring older versions.
     for i in item.names.len()..s.project.assets.len() {
-        if s.project.assets[i].extractedFrom.is_some() { s.removed.push(i) }
+        if s.project.assets[i].extractedFrom.is_some() || s.web_imports.contains(i) { s.removed.push(i) }
     }
     s.timeline_only = item.timeline_only.clone()
     s.picked = .None
@@ -498,6 +501,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .RetrySkills => { if s.composer is .Failed { s.composer = .New } }
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
+        .Web { id, hop, event } => web_action(mut s, id, hop, move event)
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
         .Latest => { if s.panel == .Chat && s.dialogue.page == .Conversation { s.dialogue.scroll = .Jump } }

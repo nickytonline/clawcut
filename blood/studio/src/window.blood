@@ -96,7 +96,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let previous = s.popup
     let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
     let cancelling = s.disclosure is .Confirming { .. } && msg is .Sharing { event: .Cancel }
-    let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. }
+    let drafting = msg is .Web { event: .Draft { .. }, .. }
+    let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. } | .Web { .. }
     act(mut s, move msg)
     if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
     if previous is .Closed && s.popup is .QuitExport { phase: .Confirm } {
@@ -109,7 +110,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     if sending && s.disclosure is .Confirming { .. } {
         cmds.focus(composer_id(s.workspace.dock).child("actions").child("cancel").child("hit"))
     }
-    if (sending && s.chat is .Queued { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
+    if drafting || (sending && s.chat is .Queued { .. } | .Web { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
         cmds.focus(question_id(s.workspace.dock))
     }
     if previous is .Menu { target: .Project, .. } && s.popup is .Closed {
@@ -437,6 +438,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             probe = model_tick(mut s, rt, move probe, now)
             if !(s.models is .Checking { .. }) { r.invalidate_all() }
         }
+        web_tick(mut s, rt.session, now)
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
         if sign_out_tick(mut s, agent) { r.invalidate_all() }
         // A late decode error belongs to the preview that requested it.

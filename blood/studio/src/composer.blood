@@ -54,6 +54,7 @@ priv fn composer_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.F
 }
 
 priv enum DraftRoute {
+    Web { request: WebRequest }
     Inspection
     Transcript { valid: bool }
     Removed
@@ -75,6 +76,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
     let text = s.question.value.trim().clone()
     if spoken_phrase(text) is .Some(phrase) { return .Transcript { valid: valid_phrase(phrase) } }
     if s.dialogue.reference is .Some(id) && reference_index(s, id).is_none() { return .Removed }
+    if move web_intent(text) is .Some(request) { return .Web { request: move request } }
     if inspect_intent(text) { return .Inspection }
     // These requests are resolved before either the host or skill broker.
     if s.dialogue.reference.is_none() && !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
@@ -104,6 +106,8 @@ priv fn draft_route(s: Editor) -> DraftRoute {
 
 priv fn route_label(route: DraftRoute, text: str) -> str {
     match route {
+        .Web { request } => if request.url.is_empty() { "Use one public HTTPS address or a short search." }
+            else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
         .Inspection => "Inspect clip locally · No model request",
         .Transcript { valid } => if valid { "First spoken match · No model request" } else { "Enter a spoken phrase of 1 to 120 characters." },
         .Insert => "Local asset",
@@ -130,6 +134,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     if remote_request(s, route) && !(s.sharing is .Ready { .. }) { return false }
     match route {
+        .Web { request } => !request.url.is_empty() && s.worker != .Stopped && s.dialogue.reference.is_none(),
         .Transcript { valid } => valid,
         .Inspection | .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),
@@ -171,6 +176,11 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
             v.scroll("content", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                 if !(route is .Plain) {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
+                }
+                if route is .Web { request } {
+                    v.text_box("web", "Only the address or search goes to the website through OpenShell. The timeline and chat stay here.", .Fill, .Hug, body)
+                    v.text_box("target", request.url, .Fill, .Hug, body)
+                    return
                 }
                 if route is .Inspection {
                     v.text_box("inspection", "Clawcut checks up to six frames from one image or video clip up to ten seconds. Pictures and detected text stay on this device.", .Fill, .Hug, body)

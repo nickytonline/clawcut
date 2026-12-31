@@ -91,7 +91,7 @@ priv fn web_asset(url: std.url.Url, mime: str, data: str) -> str {
 }
 
 @derive(std.Json)
-priv struct WebRow {
+pub struct WebRow {
     url: str
     label: str
     allowed: bool
@@ -100,7 +100,7 @@ priv struct WebRow {
 }
 
 @derive(std.Json)
-priv struct WebSources {
+pub struct WebSources {
     untrusted: bool = true
     url: str
     title: str

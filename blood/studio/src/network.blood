@@ -19,6 +19,8 @@ pub struct NetworkForm {
 
 pub enum NetworkAction {
     Reload
+    Revoke { rule: DomainRule }
+    ClearSession
     Host { text: str }
     Prefix { text: str }
     Add
@@ -65,6 +67,10 @@ priv fn network_action(mut s: Editor, move event: NetworkAction) {
     let .Ready { saved } = s.setup.network.page else { return }
     s.setup.network.message = ""
     match move event {
+        .Revoke { rule } => {
+            if s.chat is .Idle { s.session_sites.retain { item => item != rule } }
+        }
+        .ClearSession => { if s.chat is .Idle { s.session_sites.clear() } }
         .Host { text } => s.setup.network.host = move text,
         .Prefix { text } => s.setup.network.prefix = move text,
         .EditPath { index, text } => {

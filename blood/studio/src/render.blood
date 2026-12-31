@@ -202,7 +202,7 @@ test "offline preview cancellation ignores a racing completion and stale clips" 
     act(mut s, .Decide { approve: true })
     let .Queued { call, .. } = s.work else { assert false; return }
     let original = call.clone()
-    s.work = .Waiting { audio: .None, id: "first", call: original.clone(), file: "", since: 0 }
+    s.work = .Waiting { job_turn: .None, id: "first", call: original.clone(), file: "", since: 0 }
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

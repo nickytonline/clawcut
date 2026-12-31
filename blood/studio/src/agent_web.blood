@@ -1,0 +1,313 @@
+namespace studio
+
+// Only literals start a request. A single URL in prose opens a local choice
+// first. No address, query, excerpt or choice is sent to a model.
+@derive(Copy, Eq)
+pub enum WebTool { Choose, Read, Discover, Import, Search }
+
+pub struct WebRequest { tool: WebTool, url: str }
+
+priv fn web_op(tool: WebTool) -> str {
+    match tool { .Read => "document", .Discover => "discover", .Search => "search", .Import => "download", .Choose => "" }
+}
+
+priv fn web_intent(raw: str) -> Option<WebRequest> {
+    let text = raw.trim()
+    let lower = std.text.lower(text)
+    if text.is_empty() || text.starts_with("/") { return .None }
+    let invalid = WebRequest { tool: .Choose, url: "" }
+    if lower.contains("search") {
+        let pattern = r#"^(?:(?:can|could|would) you )?(?:please )?(?:web[_ ]search|search (?:the )?(?:web|internet|online))(?:\s+for)?[:\s]+(.+)$"#
+        let re = regex.Matcher.compile(pattern, regex.CompileOptions { unicode: false, budget: .Runtime }) ?? return .None
+        if re.captures(lower) is .Some(groups) && groups.get(1) is .Some(term) {
+            let input = json("{}")
+            put(mut input, "query", string(text[term.lo..text.len()].trim()))
+            let url = web_target("search", input) ?? return .Some(move invalid)
+            return .Some(WebRequest { tool: .Search, url: url.text.clone() })
+        }
+    }
+    if !text.contains(".") && !lower.contains("://") { return .None }
+    let address = ""
+    let instruction = ""
+    for part in text.replace("\n"," ").replace("\t"," ").split(" ") {
+        if part.is_empty() { continue }
+        let word = part.clone()
+        let explicit = word.contains("://")
+        if !word.contains("?") {
+            while word.ends_with(".") || word.ends_with(",") || word.ends_with(")") {
+                word = word[0..word.len()-1].clone()
+            }
+        }
+        let host = word.split("/")[0].split("?")[0].split("#")[0]
+        let local_file = !word.contains("/") && (!web_kind(word).is_empty() || suffix(word) == "gif")
+        if !explicit && (local_file || !host.contains(".") || !public_host(std.text.lower(host))) {
+            if !instruction.is_empty() { instruction.push(" ") }
+            instruction.push(std.text.lower(part))
+            continue
+        }
+        if !address.is_empty() { return .Some(move invalid) }
+        address = if explicit { word.clone() } else { "https://$word" }
+    }
+    if address.is_empty() { return .None }
+    let tool = match instruction {
+        "read" | "fetch_webpage" => WebTool.Read,
+        "discover_web_assets" => WebTool.Discover,
+        "import_web_asset" | "import web asset" | "import" | "download" => WebTool.Import,
+        _ => WebTool.Choose,
+    }
+    if tool == .Choose {
+        for phrase in ["do not", "don't", "don’t", "never", "avoid", "what if", "should i", "network access",
+            "connectivity", "reachable", "isolation check", "can you access", "can we access", "can i access"] {
+            if instruction.contains(phrase) { return .Some(move invalid) }
+        }
+    }
+    let url = public_url(address) ?? return .Some(move invalid)
+    if !literal_path(url.path) { return .Some(move invalid) }
+    .Some(WebRequest { tool, url: url.text.clone() })
+}
+
+@derive(Copy, Eq)
+pub enum WebScope { Once, Session, Project }
+
+// Every hop owns a distinct approval and a new disposable OpenShell sandbox.
+// Opening a page or reviewing a result never triggers another navigation.
+pub enum WebPhase {
+    Choose
+    Submit { approved: bool }
+    Fetching { job: str, since: u64 }
+    Permission { stamp: str, scope: WebScope, prefix: str }
+    Save { stamp: str, rule: DomainRule }
+    Saving { job: str, since: u64 }
+    Stopping { job: str }
+}
+
+pub struct WebTurn {
+    id: u64
+    revision: i64
+    request: WebRequest
+    hops: u64 = 0
+    phase: WebPhase
+}
+
+pub enum WebEvent {
+    Choose { tool: WebTool }
+    Scope { scope: WebScope }
+    Prefix { text: str }
+    Allow
+    Deny
+    Draft { media: bool, index: u64 }
+    Results { offset: u64 }
+    Expand
+}
+
+priv fn web_rule(url: std.url.Url, prefix: str) -> Option<DomainRule> {
+    let path = prefix.trim().clone()
+    if path.len() > 1 && path.ends_with("/") { path = path[0..path.len()-1].clone() }
+    let rule = DomainRule { host: url.host.clone(), includeSubdomains: false,
+        pathPrefix: if path.is_empty() { .None } else { .Some(move path) } }
+    if !domain_error([rule.clone()]).is_empty() || !permitted_url([rule.clone()], url) { return .None }
+    .Some(move rule)
+}
+
+priv fn fail_web(mut s: Editor, reason: str) {
+    s.chat = .Idle
+    failed_turn(mut s, reason)
+}
+
+priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
+    if event is .Results { .. } | .Expand {
+        for i in 0..s.dialogue.turns.len() {
+            let turn = s.dialogue.turns[i]
+            if turn.id != id || !(turn.source is .Web) { continue }
+            let total = match turn.page { .Some(page) => page.assets.len()+page.links.len(), .None => return }
+            if event is .Results { offset } {
+                if offset < total && offset%4 == 0 { s.dialogue.turns[i].results_offset = offset }
+            } else { s.dialogue.turns[i].expanded = !turn.expanded }
+            return
+        }
+        return
+    }
+    if event is .Draft { media, index } {
+        if !chat_ready(s) || !s.question.value.trim().is_empty() || s.dialogue.reference.is_some() { return }
+        for turn in s.dialogue.turns {
+            if turn.id != id || !(turn.source is .Web) { continue }
+            let .Some(page) = turn.page else { return }
+            let rows = if media { page.assets } else { page.links }
+            if index >= rows.len() { return }
+            let url = public_url(rows[index].url) ?? return
+            let text = if media { "Import ${url.text}" } else { "Read ${url.text}" }
+            let request = web_intent(text) ?? return
+            if text.len() > 2000 || request.url != url.text || request.tool != (if media { WebTool.Import } else { WebTool.Read }) { return }
+            set_question(mut s.question, text)
+            s.dialogue.recall = .Draft
+            return
+        }
+        return
+    }
+    let .Web { turn } = s.chat else { return }
+    if id != turn.id || hop != turn.hops || turn.revision != s.rev { return }
+    let next = turn.clone()
+    if event is .Deny && turn.phase is .Choose | .Permission { .. } { cancel(mut s); return }
+    if turn.phase is .Choose && event is .Choose { tool } {
+        if !(tool is .Read | .Discover | .Import) { return }
+        next.request.tool = tool
+        next.phase = .Submit { approved: false }
+    } else {
+        let .Permission { stamp, scope, prefix } = turn.phase else { return }
+        if event is .Scope { scope: choice } {
+            next.phase = .Permission { stamp: stamp.clone(), scope: choice, prefix: prefix.clone() }
+        } else if event is .Prefix { text } && scope != .Once {
+            next.phase = .Permission { stamp: stamp.clone(), scope, prefix: text.clone() }
+        } else if event is .Allow {
+            if scope == .Once { next.phase = .Submit { approved: true } }
+            else {
+                let url = public_url(turn.request.url) ?? return
+                let rule = web_rule(url, prefix) ?? return
+                if scope == .Session {
+                    let rules = s.session_sites.clone()
+                    rules.push(move rule)
+                    if !domain_error(rules).is_empty() { s.status = domain_error(rules); return }
+                    s.session_sites = move rules
+                    next.phase = .Submit { approved: false }
+                } else { next.phase = .Save { stamp: stamp.clone(), rule: move rule } }
+            }
+        } else { return }
+    }
+    s.chat = .Web { turn: move next }
+}
+
+priv fn agent_web_job(turn: WebTurn, sites: Vec<DomainRule>) -> Option<str> {
+    let url = public_url(turn.request.url) ?? return .None
+    if turn.phase is .Save { stamp, rule } {
+        return .Some("{\"op\":\"agent-grant\",\"url\":${std.json.encode(url.text)},\"stamp\":${std.json.encode(stamp)},\"rule\":${std.json.encode(rule)}}")
+    }
+    let .Submit { approved } = turn.phase else { return .None }
+    let op = web_op(turn.request.tool)
+    if op.is_empty() { return .None }
+    let allowed = approved || permitted_url(sites, url)
+    let target = std.json.encode(url.text)
+    .Some("{\"op\":\"$op\",\"input\":{\"url\":$target},\"agent\":{\"url\":$target,\"approved\":$allowed}}")
+}
+
+priv fn agent_grant(mut b: Broker, job: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
+    let home = studio_home() ?? return POLICY_CHANGED
+    let files = b.permissions.clone() ?? return POLICY_CHANGED
+    if permission_stamp(files) != value(job, "stamp") || network_files(b.root, home) != b.permissions { return POLICY_CHANGED }
+    let url = public_url(value(job, "url")) ?? return BAD_URL
+    let rule = std.json.decode<DomainRule>(prop(job, "rule").encode()) ?? return BAD_URL
+    if rule.includeSubdomains || rule.host != url.host || !permitted_url([rule.clone()],url) { return BAD_URL }
+    let suffixes = suffix_table()
+    let rules = approved_domains(files, suffixes) ?? return POLICY_CHANGED
+    rules.push(move rule)
+    save_domains(mut b, home, files, rules, suffixes)
+}
+
+priv fn web_tick(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    let .Web { turn } = s.chat else { return }
+    if turn.phase is .Stopping { job } {
+        let _ = write("$dir/stop-$job", "")
+        if take("$dir/done-$job").is_some() { discard("$dir/stop-$job") }
+        s.chat = .Idle
+        return
+    }
+    let running = match turn.phase {
+        .Fetching { job, .. } | .Saving { job, .. } => job.clone(),
+        _ => "",
+    }
+    if s.worker == .Stopped || s.rev != turn.revision {
+        if !running.is_empty() { let _ = write("$dir/stop-$running", "") }
+        fail_web(mut s, if s.worker == .Stopped { MEDIA_STOPPED } else { "The cut changed. Ask again." })
+        return
+    }
+    if turn.phase is .Fetching { job, since } | .Saving { job, since } {
+        if move take("$dir/done-$job") is .Some(raw) { web_reply(mut s, running, raw) }
+        else if now-since >= 310000 {
+            let _ = write("$dir/stop-$running", "")
+            fail_web(mut s, "OpenShell web request timed out.")
+        }
+        return
+    }
+    if !(turn.phase is .Submit { .. } | .Save { .. }) { return }
+    if (try std.Uuid.v4()) is .Ok(uid) && agent_web_job(turn, s.session_sites) is .Some(raw) {
+        let job = uid.text()
+        if write("$dir/work-$job", raw) {
+            let next = turn.clone()
+            next.phase = if turn.phase is .Save { .. } { .Saving { job, since: now } } else { .Fetching { job, since: now } }
+            s.chat = .Web { turn: move next }
+            s.status = "Checking web access in OpenShell…"
+            return
+        }
+    }
+    fail_web(mut s, "Could not submit the web request.")
+}
+
+priv fn web_reply(mut s: Editor, job: str, raw: str) {
+    let .Web { turn } = s.chat else { return }
+    let n = s.dialogue.turns.len()
+    if !(turn.phase is .Fetching { job: active, .. } | .Saving { job: active, .. } && active == job) { return }
+    if n == 0 || turn.revision != s.rev || s.dialogue.turns[n-1].id != turn.id || !(s.dialogue.turns[n-1].source is .Web) {
+        fail_web(mut s, "The cut changed. Ask again.")
+        return
+    }
+    let data = json(raw)
+    let error = value(data, "error")
+    if !error.is_empty() { fail_web(mut s, web_text(error, 400)); return }
+    let next = turn.clone()
+    let id = turn.id
+    if turn.phase is .Saving { .. } {
+        if value(data, "status") != "applied" { fail_web(mut s, "Could not confirm the project rule."); return }
+        s.setup.network = NetworkForm {}
+        next.phase = .Submit { approved: false }
+        s.chat = .Web { turn: move next }
+        return
+    }
+    if shape(data, ["approval", "stamp"], []) && value(data,"approval") == turn.request.url && value(data,"stamp").len() == 64 {
+        next.phase = .Permission { stamp: value(data,"stamp"), scope: .Once, prefix: "" }
+        s.chat = .Web { turn: move next }
+        s.dialogue.scroll = .Jump
+        s.status = "Review web access in the Agent panel."
+        return
+    }
+    if shape(data, ["redirect"], []) {
+        let .Some(target) = public_url(value(data,"redirect")) else { fail_web(mut s, "Invalid redirect."); return }
+        if turn.hops >= 3 || !literal_path(target.path) || turn.request.tool == .Search && target.host != SEARCH_HOST {
+            fail_web(mut s, "Redirect stopped. Check the final HTTPS address.")
+            return
+        }
+        next.request.url = target.text.clone()
+        next.hops += 1
+        next.phase = .Submit { approved: false }
+        s.chat = .Web { turn: move next }
+        return
+    }
+    let answer = ""
+    if turn.request.tool == .Import {
+        if !shape(data, ["name","data"], ["extension"]) || s.version_rev != s.rev || s.version.is_empty() ||
+            !(s.review is .Idle) || !(s.work is .Idle) || s.storage != .Idle || !(s.popup is .Closed) {
+            fail_web(mut s, "Cannot review this download. Check the current project and try again.")
+            return
+        }
+        let reply = review_download(mut s, data, .Some(id))
+        if reply.error { fail_web(mut s, reply.text); return }
+        s.dialogue.turns[n-1].record = .Some(EditRecord { changes: ["Import one web asset"], summary: [] })
+        answer = "Review the download before adding it to Media."
+    } else {
+        let .Ok(page) = try std.json.decode<WebSources>(raw) else { fail_web(mut s, "No usable web results."); return }
+        if !shape(data, ["url","title","text","untrusted"], ["links","assets"]) || !page.untrusted || page.url != turn.request.url || page.assets.len() > 40 || page.links.len() > 30 ||
+            page.text.len() > 48000 || page.title.len() > 960 {
+            fail_web(mut s, "Could not verify the web results.")
+            return
+        }
+        let host = (public_url(page.url) ?? return).host
+        let links = if page.links.len() == 1 { "1 link" } else { "${page.links.len()} links" }
+        let media = if page.assets.len() == 1 { "1 media file" } else { "${page.assets.len()} media files" }
+        answer = if turn.request.tool == .Search { "DuckDuckGo returned $links." }
+            else { "Read $host. Found $media and $links." }
+        if turn.request.tool == .Read && page.text.is_empty() { answer.push(" No readable static text was found.") }
+        s.dialogue.turns[n-1].page = .Some(page.clone())
+    }
+    if s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
+    s.chat = .Idle
+    s.status = "OpenShell web request complete"
+    finish_turn(mut s, .Answer { text: move answer, kind: .Operation })
+}

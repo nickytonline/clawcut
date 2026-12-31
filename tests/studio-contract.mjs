@@ -894,6 +894,22 @@ test("Agent Network reviews the exact project and device files before granting a
   assert.deepEqual((await read()).rules, [{ host: "cdn.example.org", includeSubdomains: false }]);
 });
 
+test("Agent web project approvals bind the current files, host and prefix", async (t) => {
+  const { run } = await settingsBroker(t);
+  const read = () => run({ op: "network" });
+  const { stamp } = await read();
+  const rule = { host: "example.org", includeSubdomains: false, pathPrefix: "/shots" };
+  const grant = (rule) =>
+    run({ op: "agent-grant", stamp, url: "https://example.org/shots/index", rule });
+  assert.ok((await grant({ ...rule, includeSubdomains: true })).error);
+  assert.ok((await grant({ ...rule, host: "cdn.example.org" })).error);
+  assert.ok((await grant({ ...rule, pathPrefix: "/other" })).error);
+  assert.deepEqual((await read()).rules, []);
+  assert.equal((await grant(rule)).status, "applied");
+  assert.ok((await grant({ ...rule, pathPrefix: undefined })).error);
+  assert.deepEqual((await read()).rules, [rule]);
+});
+
 test(
   "native web jobs verify isolation, recheck redirects and discard revoked results",
   {
@@ -922,12 +938,12 @@ test(
         (await fs.readFile(new URL("./studio-shell-fixture.mjs", import.meta.url), "utf8")),
       { mode: 0o700 },
     );
-    async function run(scenario, url = "https://cdn.example.org/shots/index") {
+    async function run(scenario, url = "https://cdn.example.org/shots/index", agent) {
       await fs.writeFile(calls, "");
       await fs.writeFile(path.join(dir, "scenario"), JSON.stringify({ scenario, approval }));
       await fs.writeFile(
         path.join(dir, "task"),
-        JSON.stringify({ root, files, op: "document", input: { url } }),
+        JSON.stringify({ root, files, op: "document", input: { url }, agent }),
       );
       const child = spawn(executable, ["--web-task", dir], {
         cwd: dir,
@@ -961,6 +977,21 @@ test(
     const redirect = await run("redirect");
     assert.match(redirect.result.error, /access is off/);
     assert.equal(redirect.calls, "create verify probe get delete ");
+    const address = "https://example.org/preview?clip=2";
+    const grantOnce = { url: address, approved: true };
+    const pending = await run("agent", address, { ...grantOnce, approved: false });
+    assert.equal(pending.calls, "");
+    assert.equal(pending.result.approval, address);
+    assert.match(pending.result.stamp, /^[a-f0-9]{64}$/);
+    const mismatch = await run("agent", address + "0", grantOnce);
+    assert.ok(mismatch.result.error);
+    assert.equal(mismatch.calls, "");
+    const permitted = await run("agent", address, grantOnce);
+    assert.equal(permitted.calls, "create verify probe get delete ");
+    assert.deepEqual(permitted.result, { redirect: "https://example.org/preview?clip=3" });
+    const after = await run("ok", address);
+    assert.match(after.result.error, /access is off/);
+    assert.equal(after.calls, "");
     const revoked = await run("revoke");
     assert.match(revoked.result.error, /changed network permissions/);
     assert.equal(revoked.calls, "create verify probe get delete ");

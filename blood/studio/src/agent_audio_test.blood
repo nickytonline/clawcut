@@ -136,7 +136,7 @@ test "local audio checks the whole recording before linking both cuts as one rev
     assert steps[2].contains("00:00:00:00") && steps[3].contains("00:00:03:00") && steps[3].contains("Overview.mp4")
     assert s.work is .Idle && s.rev == 1 && s.past.is_empty()
     act(mut s, .Decide { approve: true })
-    assert s.work is .Queued { audio: .Some(_), .. } && s.dialogue.turns[0].record is .Some(record) && record.outcome == .Pending
+    assert s.work is .Queued { job_turn: .Some(_), .. } && s.dialogue.turns[0].record is .Some(record) && record.outcome == .Pending
     audio_result(mut s, mut doc, AUDIO_BATCH)
     assert s.dialogue.turns[0].record is .Some(record) && record.outcome == .Applied
     assert s.rev == 2 && s.project.cut.clips.len() == 5 && doc.assets.len() == 3 && s.past.len() == 1
