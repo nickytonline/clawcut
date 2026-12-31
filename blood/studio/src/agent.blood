@@ -678,9 +678,11 @@ priv fn composer_model(mut v: ui.View<Action>, s: Editor) {
             icon(mut v, s, "ChevronDown", 13.0)
         }
         if s.chat is .Idle {
-            hit(mut v, "Models · $name", .Setup { event: .Agent })
-            v.on_key(.Enter, ui.Mods {}, .Setup { event: .Agent })
-            v.on_key(.Space, ui.Mods {}, .Setup { event: .Agent })
+            let open = Action.Setup { event: .PickModel }
+            hit(mut v, "Model provider · $name", open.clone())
+            v.on_key(.Enter, ui.Mods {}, open.clone())
+            v.on_key(.Space, ui.Mods {}, open.clone())
+            v.on_key(.Down, ui.Mods {}, move open)
         }
     }
 }

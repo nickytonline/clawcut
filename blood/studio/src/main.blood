@@ -408,6 +408,18 @@ pub fn act(mut s: Editor, move msg: Action) {
         if msg is .Stream { event } { stream_event(mut s, draft, event) }
         return
     }
+    if s.popup is .ModelPicker {
+        if s.models is .Saving { .. } { return }
+        if msg is .Dismiss { s.popup = .Closed }
+        if msg is .Setup { event: .Agent } {
+            s.popup = .Closed
+            open_setup(mut s, .Agent)
+        }
+        if msg is .Setup { event: .Models { event: choice } } && choice is .Choose { .. } {
+            model_action(mut s, choice)
+        }
+        return
+    }
     if s.popup is .AssetPicker {
         if msg is .Dismiss { s.popup = .Closed }
         if move msg is .Reference { event } { reference_event(mut s, move event) }

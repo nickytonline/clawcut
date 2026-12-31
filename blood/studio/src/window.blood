@@ -75,6 +75,10 @@ priv fn question_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if s.popup is .ModelPicker && msg is .Setup { event: .Models { event: .Highlight { index } } } {
+        model_focus(mut cmds, s, .Some(index))
+        return
+    }
     if s.popup is .AssetPicker && msg is .Reference { event: .Move { from, step } } {
         if step == 1 || step == -1 { reference_focus(mut cmds, s, from, step) }
         return
@@ -109,6 +113,10 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         cmds.focus(question_id(s.workspace.dock))
     }
     if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
+    if previous is .Closed && s.popup is .ModelPicker { model_focus(mut cmds, s, .None) }
+    if previous is .ModelPicker && (s.popup is .Closed || s.models is .Saving { .. }) {
+        cmds.focus(model_trigger(s.workspace.dock))
+    }
     if previous is .Closed && s.popup is .AssetPicker { reference_focus(mut cmds, s, 0, 0) }
     if (inserting || previous is .Prompts | .AssetPicker) && s.popup is .Closed { cmds.focus(question_id(s.workspace.dock)) }
     if !(previous is .Confirm { .. }) && s.popup is .Confirm { task: .Rename, .. } {
@@ -130,7 +138,7 @@ priv enum CaptureFrame { Private, Redraw, Public }
 
 priv fn private_surface(popup: Popup) -> bool {
     if popup is .Tool { tool } { return annotation(tool) }
-    popup is .Settings { .. } | .Context | .Prompts | .AssetPicker | .Sharing
+    popup is .Settings { .. } | .Context | .Prompts | .AssetPicker | .ModelPicker | .Sharing
 }
 
 priv fn capture_frame(private_before: bool, popup: Popup) -> CaptureFrame {

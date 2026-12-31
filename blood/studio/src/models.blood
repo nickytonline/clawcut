@@ -15,6 +15,7 @@ pub enum ModelList {
 
 pub enum ModelAction {
     Refresh
+    Highlight { index: u64 }
     Choose { name: str }
     Browse { plan: Provider }
     Link { event: LinkEvent }
@@ -32,7 +33,8 @@ priv fn model_ready(s: Editor) -> bool {
 }
 
 priv fn model_action(mut s: Editor, event: ModelAction) {
-    if !(s.popup is .Settings { page: .Agent { tab: .Models } }) { return }
+    let picker = s.popup is .ModelPicker && event is .Choose { .. }
+    if !picker && !(s.popup is .Settings { page: .Agent { tab: .Models } }) { return }
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if event is .Browse { plan } {
         if s.provider_tab != plan {
@@ -62,8 +64,12 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
     if !(s.chat is .Idle) || !valid_choice(name) || provider_for(name) != s.provider_tab { return }
     if s.models is .Ready { names } | .SaveFailed { names } {
         if !names.contains(name) { return }
+        if picker && s.model == name { s.popup = .Closed; return }
         if s.provider_tab == .Ollama { s.models = .Saving { names: names.clone(), name: name.clone() } }
-        else { s.models = .Consent { names: names.clone(), name: name.clone() } }
+        else {
+            if picker { s.popup = .Settings { page: .Agent { tab: .Models } } }
+            s.models = .Consent { names: names.clone(), name: name.clone() }
+        }
     }
 }
 
@@ -102,6 +108,7 @@ priv fn save_model(mut s: Editor, home: str) needs { std.sys.Fs, std.sys.Random 
     let .Saving { names, name } = s.models else { return }
     let file = native_path(home, "model-choice")
     if (provider_for(name) != .Ollama && !outside_project(s.setup.root, file)) || !replace_permission(file, name) {
+        if s.popup is .ModelPicker { s.popup = .Settings { page: .Agent { tab: .Models } } }
         s.models = .SaveFailed { names: names.clone() }
         return
     }

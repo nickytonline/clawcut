@@ -20,6 +20,7 @@ pub enum Popup {
     Tool { tool: EditorTool }
     Prompts
     AssetPicker
+    ModelPicker
     Sharing
     Context
     Closed
@@ -227,6 +228,7 @@ pub fn shortcuts(mut v: ui.View<Action>, confirming: bool) {
 pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
     if s.popup is .Streams { draft } { stream_dialog(mut v, s, draft); return }
+    if s.popup is .ModelPicker { model_picker(mut v, s); return }
     if s.popup is .AssetPicker { reference_dialog(mut v, s); return }
     if s.popup is .Tool { tool } { tool_dialog(mut v, s, tool); return }
     if s.popup is .Prompts { prompt_dialog(mut v, s); return }

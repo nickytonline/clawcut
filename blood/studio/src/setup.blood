@@ -100,6 +100,7 @@ pub enum SetupAction {
     ScrubAudio
     Resolution { value: str }
     Agent
+    PickModel
     Toolbar
     Connect
     Permissions
@@ -120,6 +121,13 @@ pub enum SetupAction {
 
 priv fn open_setup(mut s: Editor, move event: SetupAction) {
     if !(s.popup is .Closed) || s.storage != .Idle { return }
+    if event is .PickModel {
+        if s.panel != .Chat || !s.right || s.dialogue.page != .Conversation || !(s.chat is .Idle) { return }
+        if s.models is .Saving { .. } | .Consent { .. } || linking(link_state(s, s.provider_tab)) { return }
+        s.popup = .ModelPicker
+        if s.models is .Unchecked | .Unavailable | .UnknownAccount { refresh_models(mut s) }
+        return
+    }
     let page: SetupPage = match event {
         .Transcripts => .Transcripts,
         .Global => .Global,

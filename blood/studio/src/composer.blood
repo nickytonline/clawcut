@@ -105,7 +105,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
         .Transcript { valid } => if valid { "First spoken match · No model request" } else { "Enter a spoken phrase of 1 to 120 characters." },
         .Insert => "Local asset",
         .Removed => "Remove or replace this reference.",
-        .Loading => "Checking skills…",
+        .Loading => if text.trim().is_empty() { "" } else { "Checking skills…" },
         .Failed => "Could not load skills.",
         .Unknown => "Unknown skill. Check Agent Settings.",
         .Pauses => "Find pauses locally",
