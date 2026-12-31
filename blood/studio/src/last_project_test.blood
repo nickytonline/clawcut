@@ -1,0 +1,57 @@
+namespace studio
+
+test "native launch remembers a validated manifest across watcher profiles without sharing grants or restoring on explicit launches" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-last") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let out = native_path(root, "out")
+        let a = native_path(out, "blood-dev-one")
+        let b = native_path(out, "blood-dev-two")
+        let home = native_path(a, "settings")
+        let next = native_path(b, "settings")
+        for dir in [out.clone(), a.clone(), b.clone(), home.clone(), next.clone()] { assert private_dir(dir) }
+        let project = native_path(root, "Edited demo")
+        let file = project_file(project, true, true) ?? { assert false; return }
+        assert recent_manifest(project) == .Some(file.clone())
+        assert recent_manifest("relative/project.json").is_none()
+        let initial = Launch { first: OpenProject { create: true, project: native_path(a, "Untitled") } }
+        assert first_session(mut initial, home, true, false) is .Start
+        remember_project(initial, .Switch { project: project.clone(), client: "", model: "" }, file)
+        let fresh = Launch { first: OpenProject { create: true, project: native_path(b, "Untitled") } }
+        let state = first_session(mut fresh, next, true, false)
+        assert state is .Restore { project: saved } && saved == file
+        let req = opening(state, fresh) ?? { assert false; return }
+        assert req.project == file && !req.create && req.imports.is_empty()
+        assert !(std.sys.Fs.exists(native_path(next, "last-project")) ?? true)
+        let other = Launch { first: OpenProject { project: native_path(root, "Selected") } }
+        assert first_session(mut other, next, true, false) is .Start
+        let fallback = project_file(fresh.first.project, true, true) ?? { assert false; return }
+        let offline = native_path(root, "offline")
+        assert (try std.sys.Fs.rename(project, offline)).is_ok()
+        assert first_session(mut fresh, next, true, false) is .Start
+        remember_project(fresh, .Start, fallback)
+        assert (try std.sys.Fs.rename(offline, project)).is_ok()
+        assert first_session(mut fresh, next, true, false) is .Restore { project: path } && path == file
+    }
+}
+
+test "native launch only restores on a plain start and remembers a copy independently of its original" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-local") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let copy = native_path(root, "project-copy.json")
+        assert write(copy, r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#)
+        assert write(native_path(root, "last-project"), copy)
+        let opts = Launch {}
+        assert first_session(mut opts, root, false, true) is .Restore { project } && project == copy
+        let launches: Vec<Vec<str>> = [["--connect"], ["--new"], ["--direct"], ["--import", "take.mp4"], ["--openclaw", "model"]]
+        for args in launches {
+            let explicit = launch_options(args, root) ?? { assert false; return }
+            assert first_session(mut explicit, root, false, false) is .Start
+        }
+        assert write(native_path(root, "last-project"), "../bad.json")
+        assert first_session(mut opts, root, false, true) is .Start
+    }
+}

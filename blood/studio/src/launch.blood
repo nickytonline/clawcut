@@ -4,6 +4,7 @@ namespace studio
 // Only a validated folder job can return Switch. Closed and Failed are final.
 priv enum Session {
     Start
+    Restore { project: str }
     Switch { project: str, client: str, model: str }
     Closed
     Failed
@@ -23,6 +24,8 @@ priv struct Launch {
     direct: bool = false
     model: str = ""
     capture: str = ""
+    history: str = ""
+    starter: bool = false
 }
 
 priv struct Runtime {
@@ -46,7 +49,7 @@ priv struct Prepared {
 
 priv const USAGE: str = "[PROJECT] [--new] [--import FILE ...] [--global-assets DIR] [--capture NEW_DIR] [--connect] [--direct] [--openclaw MODEL]"
 
-priv const HELP: str = r#"Open a project folder or JSON manifest. Omit PROJECT to choose a folder.
+priv const HELP: str = r#"Open a project folder or JSON manifest. Launch without arguments to reopen the last project or choose a folder.
   --new                Create a project in an empty folder
   --import FILE        Import local media (repeat for multiple files)
   --global-assets DIR  Use this shared library for the session
@@ -90,7 +93,7 @@ priv fn launch_options(args: Vec<str>, cwd: str) -> Option<Launch> {
 priv fn opening(state: Session, options: Launch) -> Option<OpenProject> {
     match state {
         .Start => .Some(options.first.clone()),
-        .Switch { project, .. } => .Some(OpenProject { project: project.clone(), library: options.first.library.clone() }),
+        .Restore { project } | .Switch { project, .. } => .Some(OpenProject { project: project.clone(), library: options.first.library.clone() }),
         .Closed | .Failed => .None,
     }
 }
@@ -201,6 +204,7 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture,
         stderr: .Inherit, own_group: true, reset_sigpipe: true }) ?? return .Failed
     let reply = prepare_worker(mut child, request, rt.session)
+    let retry = state is .Restore { .. } && reply.is_empty()
     let next = if reply == "cancel" { Session.Closed }
         else if (try std.json.decode<Prepared>(reply)) is .Ok(paths) {
             run(rt, options, state, paths, !request.imports.is_empty(), mut child)
@@ -210,11 +214,14 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
     let status = child.wait_within(grace) ?? .None
     // Also retire a picker or ffplay left behind by a worker that already exited.
     child.abort()
+    // Restore can fall back to Start exactly once on a rejected manifest.
+    // Do not retry a failed window, an explicit path or a project switch.
+    if retry && retire(rt.session) { return .Start }
     if status is .Some(exit) && !(exit is .Code { code: 0 }) { return .Failed }
     move next
 }
 
-priv fn launch(args: Vec<str>) -> u8
+priv fn launch(args: Vec<str>, development: bool = false) -> u8
     needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost, AppIdentity, FrameDriver } {
     let name = if std.os.target() == .MacOs { "Clawcut" } else { "clawcut-native" }
     let usage = "Usage: $name $USAGE"
@@ -228,7 +235,7 @@ priv fn launch(args: Vec<str>) -> u8
         return 1
     }
     let .Some(rt) = runtime() else { std.sys.Stdio.eprintln("Could not create a private editor session."); return 1 }
-    let state = Session.Start
+    let state = first_session(mut options, rt.home, development, args.is_empty())
     while opening(state, options) is .Some(request) {
         if state is .Switch { .. } && !retire(rt.session) { state = .Failed; break }
         state = open_window(rt, options, state, request)

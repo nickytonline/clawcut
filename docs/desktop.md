@@ -115,7 +115,7 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- "out/$editor" \
   "$demo" --global-assets "$sample/library" --connect
 ```
 
-To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. For launch options, run `out/Clawcut --help` on macOS or `out/clawcut-native --help` on Linux. On Windows use `out/clawcut-native.exe`. The macOS executable name also appears in Command–Tab. The sample generator and the older `python -m backend.studio` forwarding command still use Python.
+To reopen the same sample in this shell, repeat only the launcher command. Launching without arguments reopens the last project in this profile. On first use, Blood can read the Electron last-project setting. If the project is missing or invalid, the folder picker opens. Pass a project explicitly to override history. Use `--new` for an empty project and repeat `--import FILE` to bring in local media. For launch options, run `out/Clawcut --help` on macOS or `out/clawcut-native --help` on Linux. On Windows use `out/clawcut-native.exe`. The macOS executable name also appears in Command–Tab. The sample generator and the older `python -m backend.studio` forwarding command still use Python.
 
 The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
 
@@ -139,13 +139,15 @@ The book button on a thumbnail moves the asset to **Global assets** after confir
 
 From a trusted checkout, install [Blood and FFmpeg](#toolchain) and the [native panel dependencies](#run-a-disposable-sample).
 The development editor needs no npm install, Node runtime or Python environment.
-Fetch both pinned workspaces once and launch an empty project.
+Fetch both pinned workspaces once and launch the editor.
 
 ```sh
 (cd blood && blood pkg fetch)
 (cd desktop/watcher && blood pkg fetch)
 mise run dev
 ```
+
+With no argument, the watcher reopens the last project used in this checkout. On first launch or when that project is unavailable, it starts in an empty Untitled folder. The watcher stores just the last manifest path in `out/blood-recent/last-project`. It keeps the previous path when a drive is unavailable. Open another project to replace it.
 
 Run `mise run dev "$demo"` for the disposable sample above. Relative paths start at the repository root.
 The existing `npm run dev:blood` command forwards to the same mise task.

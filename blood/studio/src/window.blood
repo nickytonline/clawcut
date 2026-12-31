@@ -334,6 +334,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             s.icons.insert(names[i].clone(), image)
         }
     }
+    remember_project(options, state, paths.manifest)
     let model = match state { .Switch { model, .. } => model.clone(), _ => options.model.clone() }
     restore_model(mut s, home, model)
     let probe = ModelProbe.Idle
@@ -545,7 +546,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput, AppIdentity, Builtin } { application() }
 }
 
-pub fn application() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process,
+pub fn application(development: bool = false) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process,
     std.sys.Stdio, std.sys.Net, std.os.Libc, ui.WindowHost, PipeInput, AppIdentity, FrameDriver } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--agent-host" { return agent_worker() }
@@ -567,7 +568,7 @@ pub fn application() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, st
     if args.len() == 2 && args[0] == "--render-task" { return render_task(args[1]) }
     if args.len() == 2 && args[0] == "--scene" { return scene_job(args[1]) }
     if args.len() >= 3 && args[0] == "--render-input" { return render_input(args) }
-    launch(args)
+    launch(args, development)
 }
 
 priv fn screen(s: Editor, mut v: ui.View<Action>) {
