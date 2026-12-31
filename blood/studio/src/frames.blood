@@ -15,29 +15,67 @@ priv fn wave_pixels(peaks: Vec<f64>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn thumbnail_pixels(root: str, item: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } {
-    if value(item, "kind") == "audio" {
-        return wave_pixels(std.json.decode<Vec<f64>>(prop(item, "peaks").encode()) ?? [])
-    }
-    let path = media_path(root, item) ?? return []
-    let reader = reader_for(path) ?? return []
+// Do not block the broker inside a thumbnail decode. In particular it
+// must continue consuming audio positions and seeks during a cold drag.
+priv struct ThumbRead { child: std.sys.IoChild, since: u64, file: str }
+
+priv fn start_thumb(root: str, item: std.json.Value, file: str) -> Option<std.sys.IoChild>
+    needs { std.sys.Fs, std.sys.Process } {
+    let path = media_path(root, item) ?? return .None
+    let reader = reader_for(path) ?? return .None
     let cmd = ffmpeg()
-    cmd.timeout_ns = 30_000_000_000
     safe_input(mut cmd, reader, CONTAINERS)
-    add_args(mut cmd, ["-i", path, "-map", "0:V:0", "-an", "-vf",
+    add_args(mut cmd, ["-i", path, "-map", "0:V:0", "-an", "-filter_threads", "1", "-vf",
         "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,crop=288:180,scale=240:150",
-        "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
-    capture_bytes(cmd, 240*150*4+65536) ?? []
+        "-frames:v", "1", "-pix_fmt", "rgba", "-c:v", "rawvideo", "-threads:v", "1",
+        "-f", "image2", "-update", "1", "-atomic_writing", "1", file.clone()])
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .None)
 }
 
-priv fn next_thumb(mut b: Broker) needs { std.sys.Fs, std.sys.Process } {
-    let shared = b.thumbnails == b.doc.assets.len()
-    if shared && b.globals == b.shared.len() { return }
-    let id = if shared { "g${b.globals}" } else { "${b.thumbnails}" }
-    let pixels = if shared { thumbnail_pixels(b.library, b.shared[b.globals]) }
-        else { thumbnail_pixels(b.root, b.doc.assets[b.thumbnails]) }
-    std.sys.Fs.write_atomic("${b.session}/thumb-$id.rgba", pixels.view_of()) catch { std.sys.IoError { .. } => return }
-    if shared { b.globals += 1 } else { b.thumbnails += 1 }
+priv fn stop_thumbs(move reads: Vec<ThumbRead>) needs { std.sys.Process } {
+    reads.drain_with { move read =>
+        let ThumbRead { child, since: _, file: _ } = move read
+        child.abort()
+    }
+}
+
+// A missing or failed asset gets an empty slot so later thumbnails remain
+// reachable. Keep at most two jobs and suspend new work during playback.
+priv fn next_thumbs(mut b: Broker, mut reads: Vec<ThumbRead>, busy: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let i = reads.len()
+    while i > 0 {
+        i -= 1
+        let exit = reads[i].child.try_wait() ?? .Some(.Unknown)
+        if exit.is_none() && now-reads[i].since < 30_000_000_000 { continue }
+        reads.swap(i, reads.len()-1)
+        match move (try reads.pop_linear()) {
+            .Err(_) => {},
+            .Ok(read) => {
+                let ThumbRead { child, since: _, file } = move read
+                child.abort()
+                if !(std.sys.Fs.exists(file) ?? false) { let _ = write(file, "") }
+            },
+        }
+    }
+    if busy { return }
+    for _ in 0..2 {
+        if reads.len() >= 2 { return }
+        let shared = b.thumbnails == b.doc.assets.len()
+        if shared && b.globals == b.shared.len() { return }
+        let id = if shared { "g${b.globals}" } else { "${b.thumbnails}" }
+        let file = "${b.session}/thumb-$id.rgba"
+        let item = if shared { b.shared[b.globals] } else { b.doc.assets[b.thumbnails] }
+        if value(item, "kind") == "audio" {
+            let pixels = wave_pixels(std.json.decode<Vec<f64>>(prop(item, "peaks").encode()) ?? [])
+            std.sys.Fs.write_atomic(file, pixels.view_of()) catch { std.sys.IoError { .. } => return }
+        } else if move start_thumb(if shared { b.library } else { b.root }, item, file) is .Some(child) {
+            reads.push(ThumbRead { child: move child, since: now, file: file.clone() })
+        } else if !write(file, "") { return }
+        if shared { b.globals += 1 } else { b.thumbnails += 1 }
+    }
 }
 
 priv fn asset_file(b: Broker, id: str) -> Option<str> needs { std.sys.Fs } {

@@ -98,10 +98,14 @@ priv fn scrub(mut s: Editor, kind: ui.DragKind, frame: i64) {
         s.playback = if s.playback == .Playing { .ScrubbingPlaying } else { .ScrubbingPaused }
     }
     if !scrubbing(s) { return }
-    if kind == .Cancel { s.playback = .Paused; return }
-    seek(mut s, frame)
-    if kind == .End {
-        s.playback = if s.playback == .ScrubbingPlaying && s.frame < duration(s)-1 { .Playing } else { .Paused }
+    if kind != .Cancel { seek(mut s, frame) }
+    if kind == .End || kind == .Cancel {
+        // Keep the texture for reuse, but never show a pre-drag frame
+        // while waiting for the full-resolution picture at release.
+        if s.image_key != preview_key(s.rev, s.frame) && s.image_key != scrub_key(s.rev, s.frame) {
+            s.image_key = ""
+        }
+        s.playback = if kind == .End && s.playback == .ScrubbingPlaying && s.frame < duration(s)-1 { .Playing } else { .Paused }
     }
 }
 

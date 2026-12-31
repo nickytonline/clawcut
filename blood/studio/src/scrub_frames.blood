@@ -151,7 +151,8 @@ priv fn warm_scrub(b: Broker, mut bank: ScrubFrames, move state: ScrubDecoder, p
 // During a cold seek never leave the previous shot on screen. A thumbnail
 // belongs to its source and is only a placeholder until the frame arrives.
 priv fn viewer_image(s: Editor) -> ui.ImageId {
-    if !scrubbing(s) || s.image_key == preview_key(s.rev, s.frame) || s.image_key == scrub_key(s.rev, s.frame) {
+    if !scrubbing(s) && !s.image_key.is_empty() && !s.image_key.starts_with("scrub-") { return s.image }
+    if s.image_key == preview_key(s.rev, s.frame) || s.image_key == scrub_key(s.rev, s.frame) {
         return s.image
     }
     let first = 0i64

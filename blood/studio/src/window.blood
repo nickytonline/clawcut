@@ -458,6 +458,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                     requested = ""
                 }
             } else if drag {
+                // A drag can precede the first paused frame and its render plan.
+                if requested.is_empty() && s.image_key.is_empty() { let _ = submit_frame(s, session, frame) }
                 if requested != small && write("$session/scrub-focus", "$frame") { requested = small.clone() }
             } else if key != requested && (s.playback != .Playing || now >= next_request) {
                 if submit_frame(s, session, frame) is .Some(target) {

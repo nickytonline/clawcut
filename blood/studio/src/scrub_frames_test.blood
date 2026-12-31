@@ -82,3 +82,42 @@ test "scrub audio primes only adjacent windows inside each active source" {
     assert scrub_window(sound, 55, -1) is .Some(prior) && prior.block == 0
     assert scrub_window(sound, 654, 1).is_none()
 }
+
+test "scrub viewer uses an available source poster before the first decode and never reuses the last proxy on another shot" {
+    let .Some(s) = example() else { assert false; return }
+    s.thumbs.push(ui.ImageId { raw: 23 })
+    assert s.image.is_none() && viewer_image(s).raw == 23
+    s.image = ui.ImageId { raw: 11 }
+    s.image_key = scrub_key(1, 47)
+    s.frame = 48
+    assert viewer_image(s).raw == 23
+    s.image_key = preview_key(1, 48)
+    assert viewer_image(s).raw == 11
+    scrub(mut s, .Start, 50)
+    scrub(mut s, .End, 51)
+    assert s.image_key.is_empty() && viewer_image(s).raw == 23 && s.image.raw == 11
+    s.image_key = scrub_key(1, 53)
+    scrub(mut s, .Start, 53)
+    scrub(mut s, .Cancel, 0)
+    assert s.frame == 53 && viewer_image(s).raw == 11
+}
+
+test "scrub thumbnail queue does bounded work and never queues a new read during playback" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-thumbs") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let .Some(doc) = document(r#"{"version":1,"name":"Thumbs","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+        let b = Broker { root: dir.clone(), session: dir.clone(), library: "", shared: [], doc: move doc }
+        let reads = Vec.new<ThumbRead>()
+        defer stop_thumbs(move reads)
+        for _ in 0..3 { b.doc.assets.push(json(r#"{"kind":"video","path":"missing"}"#)) }
+        next_thumbs(mut b, mut reads, true)
+        assert b.thumbnails == 0
+        next_thumbs(mut b, mut reads, false)
+        assert b.thumbnails == 2 && reads.is_empty()
+        assert std.sys.Fs.exists("$dir/thumb-0.rgba") ?? false
+        next_thumbs(mut b, mut reads, false)
+        assert b.thumbnails == 3 && (std.sys.Fs.exists("$dir/thumb-2.rgba") ?? false)
+    }
+}

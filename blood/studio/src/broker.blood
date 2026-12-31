@@ -416,6 +416,8 @@ priv fn media_worker() -> u8
     let b = prepare_project(req, name) ?? return 1
     let cache = Vec.new<str>()
     let decoder = Decoder.Idle
+    let thumbs = Vec.new<ThumbRead>()
+    defer stop_thumbs(move thumbs)
     let bank = ScrubFrames {}
     let scrub_decoder = ScrubDecoder.Idle
     let monitor = Listening.Idle
@@ -426,7 +428,8 @@ priv fn media_worker() -> u8
         monitor = monitor_audio(b, move monitor)
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
-        if move take("$dir/device-folder") is .Some(kind) {
+        // A library switch cannot race an outstanding write to a global slot.
+        if thumbs.is_empty() && move take("$dir/device-folder") is .Some(kind) {
             let result = pick_device_folder(mut b, kind, !req.open.library.is_empty()) ?? "failed"
             if !write("$dir/device-folder-result", result) { break }
         }
@@ -434,7 +437,10 @@ priv fn media_worker() -> u8
         decoder = decode_frames(b, move decoder, mut cache, mut bank)
         let busy = monitor is .Playing { .. } || decoder is .Running { .. }
         scrub_decoder = warm_scrub(b, mut bank, move scrub_decoder, busy)
-        if decoder is .Idle && monitor is .Idle { next_thumb(mut b) }
+        let picking = std.sys.Fs.exists("$dir/device-folder") ?? false
+        // A paused read-ahead may still own the decoder when a drag starts.
+        // Keep supplying posters until the first scrub ranges are available.
+        next_thumbs(mut b, mut thumbs, picking || (busy && !(monitor is .Scrubbing { .. })))
         std.sys.Clock.sleep(std.time.millis(10))
     }
     if move scrub_decoder is .Reading { child, .. } { child.abort() }
