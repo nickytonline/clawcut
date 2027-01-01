@@ -1,0 +1,113 @@
+namespace studio
+
+// The selected Library view owns keyboard navigation. Enter and Space keep
+// the current view. Tab exits the group; arrows wrap within it.
+@derive(Copy, Eq)
+pub enum ProjectKey { Previous, Next, First, Last, Current, Before, After }
+
+priv fn project_label(tab: Library) -> str {
+    match tab { .Assets => "Assets", .Global => "Global assets", .Notes => "Notes" }
+}
+
+priv fn project_deck() -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("deck")
+}
+
+priv fn project_toggle(shown: bool) -> ui.Id {
+    let deck = project_deck()
+    if shown { deck.child("library").child("header").child("hide").child("hit") }
+    else { deck.child("preview").child("bar").child("open").child("hit") }
+}
+
+priv fn project_nav(mut s: Editor, key: ProjectKey, mut cmds: ui.Cmds<Action>) {
+    if !s.left || s.full || !(s.popup is .Closed) { return }
+    if key == .After { cmds.focus(project_toggle(true)); return }
+    if key == .Before {
+        if s.workspace.dock == .Left { cmds.focus(project_deck().child("Project panel width").child("hit")) }
+        else {
+            let bar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+            cmds.focus(bar.child(if export_button_enabled(s) { "export" } else { "history" }).child("hit"))
+        }
+        return
+    }
+    // A burst of keys can arrive before the next frame is drawn.
+    let tab: Library = match key {
+        .First => Library.Assets, .Last => Library.Notes,
+        .Previous => match s.tab { .Assets => .Notes, .Global => .Assets, .Notes => .Global },
+        .Next => match s.tab { .Assets => .Global, .Global => .Notes, .Notes => .Assets },
+        _ => s.tab,
+    }
+    if tab != s.tab { act(mut s, .Library { tab }) }
+    let tabs = project_deck().child("library").child("header").child("tabs")
+    cmds.focus(tabs.child(project_label(s.tab)).child("button").child("hit"))
+}
+
+priv const TAB_PAD: f32 = 5.0
+priv const TAB_GAP: f32 = 2.0
+
+priv fn project_tab(mut v: ui.View<Action>, s: Editor, which: Library, x: f32, y: f32, width: f32, badge: f32, count: u64) {
+    let selected = s.tab == which
+    let title = project_label(which)
+    let name = if count == 1 { "Notes, 1 open note" } else if count > 1 { "Notes, $count open notes" } else { title.clone() }
+    // Keep the same focus and accessibility IDs when a whole tab wraps.
+    v.row(title, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.stack("button", ui.Box { w: fixed(width+2.0*TAB_PAD+badge), h: fixed(32.0) }) { mut v =>
+            v.row("face", ui.Box { h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets.xy(TAB_PAD, 0.0) }) { mut v =>
+                v.decorative()
+                v.col("label", ui.Box { w: fixed(width), h: fixed(24.0), justify: .Center, align: .Center }) { mut v =>
+                    label(mut v, s, title, 12.0, 1, if selected { ACTIVE } else { DIM })
+                    if selected { v.rect("underline", ui.Box { w: fixed(width), h: fixed(2.0), style: paint(mut v, s, ACTIVE, 1.0) }) }
+                }
+                if count > 0 {
+                    v.row("badge", ui.Box { w: fixed(badge-4.0), h: fixed(17.0), align: .Center, justify: .Center, style: paint(mut v, s, SELECTED, 6.0) }) { mut v =>
+                        label(mut v, s, "$count", 11.0, 2)
+                    }
+                }
+            }
+            let style = v.style(ui.Style { color: color(TRANSPARENT), bg: color(TRANSPARENT), font: face(1.0, 0),
+                hover_bg: .Some(ui.Color.from_rgb(ACTIVE, 0.065)), radius: 5.0,
+                border: color(TRANSPARENT), border_w: 2.0, pressed_border: ink(s, ACTIVE) })
+            v.button_box("hit", name, .Fill, .Fill, style, .Library { tab: which })
+            // Blood 0.0.30 exposes mutually exclusive choices as radio buttons.
+            v.describe_radio(selected)
+            if !selected {
+                v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+                    if e.kind is .Focus { .Send(.ProjectNav { key: .Current }) } else { .Pass }
+                }
+            }
+            v.on_key(.Left, ui.Mods {}, .ProjectNav { key: .Previous })
+            v.on_key(.Right, ui.Mods {}, .ProjectNav { key: .Next })
+            v.on_key(.Home, ui.Mods {}, .ProjectNav { key: .First })
+            v.on_key(.End, ui.Mods {}, .ProjectNav { key: .Last })
+            v.on_key(.Space, ui.Mods {}, .ProjectNav { key: .Current })
+            v.on_key(.Enter, ui.Mods {}, .ProjectNav { key: .Current })
+            v.on_key(.Tab, ui.Mods {}, .ProjectNav { key: .After })
+            v.on_key(.Tab, ui.Mods { shift: true }, .ProjectNav { key: .Before })
+        }
+    }
+}
+
+priv fn project_tabs(mut v: ui.View<Action>, s: Editor, width: f32) -> f32 {
+    let count = 0u64
+    for note in s.project.cut.notes { if note.status == "open" { count += 1 } }
+    let badge = if count > 0 { v.measure_text("$count", face(11.0, 2))+14.0 } else { 0.0 }
+    let font = face(12.0, 1)
+    let assets = v.measure_text(project_label(.Assets), font)+1.0
+    let global = v.measure_text(project_label(.Global), font)+1.0
+    let notes = v.measure_text(project_label(.Notes), font)+1.0
+    let room = width-12.0-4.0-31.0
+    let second = assets+2.0*TAB_PAD+TAB_GAP
+    let third = second+global+2.0*TAB_PAD+TAB_GAP
+    let wrap = third+notes+2.0*TAB_PAD+badge > room
+    let height: f32 = if wrap { 74.0 } else { 47.0 }
+    v.row("header", ui.Box { h: fixed(height), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.stack("tabs", ui.Box { w: .Fill, h: fixed(if wrap { 66.0 } else { 32.0 }) }) { mut v =>
+            v.describe_label("Project views")
+            project_tab(mut v, s, .Assets, 0.0, 0.0, assets, 0.0, 0)
+            project_tab(mut v, s, .Global, second, 0.0, global, 0.0, 0)
+            project_tab(mut v, s, .Notes, if wrap { 0.0 } else { third }, if wrap { 34.0 } else { 0.0 }, notes, badge, count)
+        }
+        workspace_button(mut v, s, "hide", "Collapse Project panel", if s.workspace.dock == .Left { "PanelRightClose" } else { "PanelLeftClose" }, .Sidebar { left: true })
+    }
+    height
+}

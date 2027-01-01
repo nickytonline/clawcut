@@ -88,6 +88,10 @@ priv fn question_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .ProjectNav { key } {
+        project_nav(mut s, key, mut cmds)
+        return
+    }
     if msg is .BarKey { from_menu: false, key } && s.popup is .Closed {
         if editor_key(s, key) is .Some(action) { update(mut s, move action, mut cmds) }
         return
@@ -109,6 +113,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         cmds.focus(review_control(control))
         return
     }
+    let selecting_tab = msg is .Library { .. } && s.left && !s.full && s.popup is .Closed
+    let toggle_project = msg is .Sidebar { left: true } && s.popup is .Closed && !s.full
     let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
     let storage = s.storage
     let previous = s.popup
@@ -119,6 +125,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let refining = msg is .RefineVisual && visual_review(s)
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
     act(mut s, move msg)
+    if selecting_tab { project_nav(mut s, .Current, mut cmds) }
+    if toggle_project { cmds.focus(project_toggle(s.left)) }
     if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
     if previous is .Closed && s.popup is .QuitExport { phase: .Confirm } {
         cmds.focus(ui.Id.root().child("workspace").child("quit-export").child("paper").child("choices").child("keep").child("hit"))
@@ -135,6 +143,9 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     }
     if previous is .Menu { target: .Project, .. } && s.popup is .Closed {
         cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("project").child("hit"))
+    }
+    if previous is .Menu { target: .MediaTypes, .. } && s.popup is .Closed {
+        cmds.focus(project_deck().child("library").child("search").child("filter").child("hit"))
     }
     if previous is .Menu { target: .Bar { group, .. }, .. } && s.popup is .Closed && s.storage == .Idle {
         cmds.focus(ui.Id.root().child("workspace").child("editor").child("menubar").child(group_name(group)).child("hit"))

@@ -102,6 +102,7 @@ pub enum Action {
     Stream { event: StreamEvent }
     Panel { panel: Panel }
     Library { tab: Library }
+    ProjectNav { key: ProjectKey }
     Search { value: str }
     Filter { kind: str }
     ResetSearch
@@ -544,7 +545,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if frame >= 0 { s.playback = .Paused; seek(mut s, frame) }
         }
         .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
-        .BarWindow { .. } | .BarKey { .. } => {}
+        .BarWindow { .. } | .BarKey { .. } | .ProjectNav { .. } => {}
         .Dismiss => s.popup = .Closed
         .Choose { row } => choose(mut s, row)
         .Focus { delta } => navigate(mut s, delta)
@@ -563,6 +564,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Stream { .. } => {}
         .Panel { panel } => { s.right = true; s.panel = panel }
         .Library { tab } => {
+            if tab == s.tab { return }
             if s.playback != .Playing { s.playback = .Paused }
             s.tab = tab
             s.picked = .None

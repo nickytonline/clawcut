@@ -127,7 +127,7 @@ priv fn grip(mut v: ui.View<Action>, s: Editor, split: Split, range: Extent) {
     let horizontal = split == .Timeline
     let left = if split == .Agent { s.workspace.dock == .Left } else { split == .Media && s.workspace.dock != .Left }
     let direction: f32 = if left { 1.0 } else { -1.0 }
-    let title = match split { .Media => "Media panel width", .Agent => "Agent panel width", .Timeline => "Timeline height" }
+    let title = match split { .Media => "Project panel width", .Agent => "Agent panel width", .Timeline => "Timeline height" }
     let w: ui.Sizing = if horizontal { .Fill } else { fixed(GRIP) }
     let h: ui.Sizing = if horizontal { fixed(GRIP) } else { .Fill }
     v.stack(title, ui.Box { w, h, style: paint(mut v, s, TOOLBAR) }) { mut v =>
@@ -178,7 +178,7 @@ priv fn dock_button(mut v: ui.View<Action>, s: Editor) {
 priv fn restore_button(mut v: ui.View<Action>, s: Editor, left: bool) {
     let media = left != (s.workspace.dock == .Left)
     if s.full || (media && s.left) || (!media && s.right) { return }
-    workspace_button(mut v, s, if media { "open" } else { "right" }, if media { "Show media" } else { "Show agent" },
+    workspace_button(mut v, s, if media { "open" } else { "right" }, if media { "Expand Project panel" } else { "Show agent" },
         if left { "PanelLeftOpen" } else { "PanelRightOpen" }, .Sidebar { left: media })
 }
 

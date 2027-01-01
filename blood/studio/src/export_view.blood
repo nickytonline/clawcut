@@ -4,9 +4,13 @@ priv fn export_key() -> str {
     if std.os.target() == .MacOs { "⌘ E" } else { "Ctrl+E" }
 }
 
+priv fn export_button_enabled(s: Editor) -> bool {
+    s.storage == .Idle && s.work is .Idle && s.review is .Idle && s.popup is .Closed
+}
+
 priv fn export_button(mut v: ui.View<Action>, s: Editor) {
     let busy = exporting(s)
-    let available = s.storage == .Idle && s.work is .Idle && s.review is .Idle && s.popup is .Closed
+    let available = export_button_enabled(s)
     if menu_enabled(s, .Export) {
         v.key(.Char { ch: 101 }, ui.Mods { cmd: true }, .Export)
         v.key(.Char { ch: 101 }, ui.Mods { ctrl: true }, .Export)
