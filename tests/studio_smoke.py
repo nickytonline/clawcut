@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -126,7 +127,9 @@ def launch_services(root, config, library):
 
 @contextmanager
 def editor(root, config, *options):
-    launcher = [Path("out/clawcut-native.exe" if os.name == "nt" else "out/clawcut-native").resolve()]
+    binary = ("Clawcut" if sys.platform == "darwin" else
+              "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
+    launcher = [Path("out", binary).resolve()]
     env = dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))
     if APP:
         launcher = [Path(APP)/"Contents/MacOS/Clawcut Blood"]
@@ -142,7 +145,7 @@ def editor(root, config, *options):
             assert len(command) == 3 and command[1] == "--mcp"
             assert session.is_absolute() and session != config
             if APP:
-                assert Path(command[0]) == Path(APP).resolve()/"Contents/Resources/app/out/clawcut-native"
+                assert Path(command[0]) == Path(APP).resolve()/"Contents/Resources/app/out/Clawcut"
             else:
                 assert Path(command[0]) == launcher[0]
             if os.name != "nt":

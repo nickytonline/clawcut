@@ -27,6 +27,7 @@ function copy(source, relative) {
 function bundleEditor() {
   for (const file of [
     "LICENSE",
+    "public/claw.svg",
     "blood/studio/LUCIDE-LICENSE",
     "out/icons.json",
     "out/icons.rgba",
@@ -35,7 +36,7 @@ function bundleEditor() {
     "out/suffixes.txt",
     "out/web.json",
     "out/render.json",
-    "out/clawcut-native",
+    "out/Clawcut",
     "out/clawcut-panels",
     "out/clawcut-preview",
     "out/clawcut-transcripts",
@@ -80,7 +81,8 @@ function signBundle() {
     JSON.stringify({
       CFBundleExecutable: name,
       CFBundleIdentifier: "com.clawcut.blood",
-      CFBundleName: name,
+      CFBundleName: "Clawcut",
+      CFBundleDisplayName: "Clawcut",
       CFBundleIconFile: "Claw.icns",
       CFBundlePackageType: "APPL",
       CFBundleShortVersionString: version,
@@ -104,16 +106,7 @@ try {
   if (!process.argv.includes("--reuse-window")) {
     execFileSync(
       "blood",
-      [
-        "--frozen",
-        "build",
-        "studio.main",
-        "--release",
-        "--opt",
-        "s",
-        "-o",
-        "../out/clawcut-native",
-      ],
+      ["--frozen", "build", "studio.main", "--release", "--opt", "s", "-o", "../out/Clawcut"],
       {
         cwd: "blood",
         stdio: "inherit",
