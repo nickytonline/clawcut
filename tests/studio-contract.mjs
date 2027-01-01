@@ -9,14 +9,110 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { catalog } from "../desktop/editor-mcp.mjs";
 
+const app = process.env.CLAWCUT_BLOOD_APP;
+const executable = path.resolve(
+  app ? path.join(app, "Contents/Resources/app/out") : "out",
+  process.platform === "win32" ? "clawcut-native.exe" : "clawcut-native",
+);
+const byName = (a, b) => a.name.localeCompare(b.name);
+
+test("native media worker validates project scope and exits when the owner closes stdin", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood worker ")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const session = path.join(dir, "session");
+  const project = path.join(dir, "project");
+  const library = path.join(dir, "library");
+  await Promise.all([session, library, project].map((p) => fs.mkdir(p, { mode: 0o700 })));
+  const open = { project, library, create: true };
+  const run = (input) =>
+    spawnSync(executable, ["--media-worker"], {
+      cwd: dir,
+      timeout: 5000,
+      env: { HOME: dir, PATH: "", CLAWCUT_PYTHON: path.join(dir, "absent") },
+      encoding: "utf8",
+      input: `${JSON.stringify(input)}\n`,
+    });
+  assert.equal(run({}).status, 2);
+  const first = run({ session, open });
+  assert.equal(first.status, 0, first.error?.message ?? first.stderr);
+  const manifest = path.join(project, "project.json");
+  assert.deepEqual(JSON.parse(first.stdout), { manifest, library });
+  const doc = JSON.parse(await fs.readFile(manifest));
+  doc.assets.push({ id: "escape", path: "../outside.wav", kind: "audio", audio: true, frames: 30 });
+  await fs.writeFile(path.join(dir, "outside.wav"), "outside");
+  await fs.writeFile(manifest, JSON.stringify(doc));
+  open.create = false;
+  assert.equal(run({ session, open }).status, 1);
+  if (process.platform !== "win32") {
+    await fs.mkdir(path.join(project, "media"));
+    doc.assets[0].path = "media/escape.wav";
+    await fs.symlink(path.join(dir, "outside.wav"), path.join(project, doc.assets[0].path));
+    await fs.writeFile(manifest, JSON.stringify(doc));
+    assert.equal(run({ session, open }).status, 1);
+  }
+});
+
+test("native web extraction is offline, bounded and independent of the current directory", () => {
+  const run = (data) =>
+    spawnSync(executable, ["--web-document"], {
+      cwd: os.tmpdir(),
+      env: { PATH: "" },
+      encoding: "utf8",
+      timeout: 5000,
+      input: JSON.stringify({ op: "web-document", plain: false, data }),
+    });
+  const html =
+    '<title>Q&amp;A</title><script>secret</script><a class="result__a" href="/video">Watch &copy;</a>';
+  const parsed = run(Buffer.from(html).toString("base64"));
+  assert.equal(parsed.status, 0, parsed.error?.message ?? parsed.stderr);
+  assert.deepEqual(JSON.parse(parsed.stdout), {
+    title: "Q&A",
+    text: "Watch ©",
+    base: "",
+    assets: [],
+    links: [{ href: "/video", label: "Watch ©", result: true }],
+  });
+  assert.equal(run("invalid!").status, 2);
+  assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
+});
+
+test("native startup isolates its worker and removes a failed session before advertising MCP", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "Blood startup "));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const launcher = app ? path.join(app, "Contents/MacOS/Clawcut Blood") : executable;
+  const run = (...args) =>
+    spawnSync(launcher, args, {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        HOME: dir,
+        TMPDIR: dir,
+        TMP: dir,
+        TEMP: dir,
+        CLAWCUT_STUDIO_HOME: path.join(dir, "settings"),
+        CLAWCUT_SESSION: dir,
+        PYTHONPATH: dir,
+      },
+    });
+  await fs.writeFile(path.join(dir, "backend.py"), 'raise RuntimeError("wrong backend")');
+  assert.match(run("--help").stdout, /--connect/);
+  assert.equal(run("--import", "--connect").status, 2);
+  // Creation succeeds before the missing local import fails. No display needed.
+  const failed = run("New project", "--new", "--connect", "--import", "missing.png");
+  assert.equal(failed.status, 1, failed.error?.message);
+  assert.equal(failed.stdout, "");
+  const manifest = path.join(dir, "New project/project.json");
+  assert.equal(JSON.parse(await fs.readFile(manifest, "utf8")).version, 1);
+  assert.ok(!(await fs.readdir(dir)).some((name) => name.startsWith("clawcut-studio-")));
+  assert.ok((await fs.stat(path.join(dir, "backend.py"))).isFile());
+});
+
 test("native stdio matches the complete editor tool contract in isolation", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "clawcut-contract-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, "input.json"), "{}");
-  const executable = path.resolve(
-    "out",
-    process.platform === "win32" ? "clawcut-native.exe" : "clawcut-native",
-  );
   const metadata = "io.modelcontextprotocol/protocolVersion";
   const revision = "65e6c44e-1da9-4e31-a53b-1e257aa9e479";
   const tools = catalog(true);
@@ -48,7 +144,7 @@ test("native stdio matches the complete editor tool contract in isolation", asyn
     encoding: "utf8",
     cwd: dir,
     env: { PATH: dir, HOME: dir },
-    timeout: 10000,
+    timeout: 10_000,
   });
   assert.equal(run.status, 0, run.error?.message ?? run.stderr);
   const results = run.stdout
@@ -64,12 +160,12 @@ test("native stdio matches the complete editor tool contract in isolation", asyn
   assert.equal(results[1].result.resultType, "complete");
   assert.equal(results[1].result.cacheScope, "private");
   assert.deepEqual(results[1].result.supportedVersions, ["2026-07-28"]);
-  const byName = (a, b) => a.name.localeCompare(b.name);
   assert.deepEqual(results[2].result.tools.sort(byName), tools.sort(byName));
-  assert.equal(results[3].error.code, -32022);
+  assert.equal(results[3].error.code, -32_022);
   assert.equal(results[4].result.isError, true);
   assert.match(results[4].result.content[0].text, /Read the current editor state/);
-  for (const entry of results.slice(5))
-    assert.equal(entry.error?.code, -32602, JSON.stringify(entry));
+  for (const entry of results.slice(5)) {
+    assert.equal(entry.error?.code, -32_602, JSON.stringify(entry));
+  }
   assert.deepEqual(await fs.readdir(dir), ["input.json"]);
 });

@@ -27,12 +27,24 @@ priv fn schedule_save(mut s: Editor, now: u64) {
     s.autosave = .Waiting { revision: s.rev, due: now+2000 }
 }
 
-priv struct Preferences { theme: str, autosave: bool }
+priv struct Preferences { theme: str, autosave: bool, resolution: str }
+
+priv fn system_dark() -> bool needs { std.sys.Process } {
+    if std.os.target() != .MacOs { return false }
+    let cmd = std.sys.command("/usr/bin/defaults")
+    for arg in ["read", "-g", "AppleInterfaceStyle"] { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, 2_000_000_000)
+    (std.sys.Process.run(cmd) ?? return false).stdout.trim() == "Dark"
+}
 
 priv fn preferences(mut s: Editor, home: str) -> Preferences needs { std.sys.Fs } {
+    let theme = std.sys.Fs.read_text("$home/theme") ?? ""
+    if theme == "dark" || theme == "light" || theme == "system" { s.theme = move theme }
+    let resolution = std.sys.Fs.read_text("$home/resolution") ?? ""
+    if resolution == "1080p" || resolution == "1440p" || resolution == "4K" { s.resolution = move resolution }
     let enabled = (std.sys.Fs.read_text("$home/autosave") ?? "on") != "off"
     if !enabled { s.autosave = .Off }
-    Preferences { theme: s.theme.clone(), autosave: enabled }
+    Preferences { theme: s.theme.clone(), autosave: enabled, resolution: s.resolution.clone() }
 }
 
 priv fn save_preferences(mut s: Editor, mut prefs: Preferences, home: str) needs { std.sys.Fs } {
@@ -44,6 +56,10 @@ priv fn save_preferences(mut s: Editor, mut prefs: Preferences, home: str) needs
     if s.theme != prefs.theme {
         if write("$home/theme", s.theme) { prefs.theme = s.theme.clone() }
         else { s.status = "Could not save appearance"; s.theme = prefs.theme.clone() }
+    }
+    if s.resolution != prefs.resolution {
+        if write("$home/resolution", s.resolution) { prefs.resolution = s.resolution.clone() }
+        else { s.status = "Could not save export resolution"; s.resolution = prefs.resolution.clone() }
     }
 }
 
@@ -95,11 +111,16 @@ test "disabling autosave drops a deadline and persists independently of MCP" {
         schedule_save(mut s, 0)
         act(mut s, .ToggleAutosave)
         act(mut s, .Appearance { theme: "dark" })
+        s.resolution = "1080p"
         save_preferences(mut s, mut prefs, ".")
         schedule_save(mut s, 4000)
         assert s.storage == .Idle && s.saved != s.rev && s.autosave is .Off
         let .Some(reopened) = example() else { assert false; return }
         let _ = preferences(mut reopened, ".")
-        assert reopened.autosave is .Off && (std.sys.Fs.read_text("./theme") ?? "") == "dark"
+        assert reopened.autosave is .Off && reopened.theme == "dark" && reopened.resolution == "1080p"
+        assert write("./resolution", "8K") && write("./theme", "invalid")
+        let .Some(other) = example() else { assert false; return }
+        let _ = preferences(mut other, ".")
+        assert other.theme == "light" && other.resolution == "4K"
     }
 }

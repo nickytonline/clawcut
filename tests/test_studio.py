@@ -1,5 +1,7 @@
 """File and rendering boundaries for the Blood window, without a display."""
 import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -39,10 +41,10 @@ class TestStudio(unittest.TestCase):
         with patch.object(studio.studio_files, "pick_folder", return_value=""):
             result = studio.media_job(self.project, self.base, dict(assets=[]), [], job)
             self.assertEqual(result, {"status": "cancelled"})
-            self.assertFalse((self.base/"candidate").exists())
         with patch.object(studio.studio_files, "pick_folder", return_value=str(self.project)):
             result = studio.media_job(self.project, self.base, dict(assets=[]), [], job)
         self.assertEqual(result["project"]["name"], self.project.name)
+        self.assertEqual(result["folder"], str(self.project.resolve()))
         original = (self.project/"project.json").read_bytes()
         with self.assertRaises(ValueError):
             studio.studio_files.folder(str(self.project), True)
@@ -56,6 +58,15 @@ class TestStudio(unittest.TestCase):
         doc, baseline = studio.read_project(self.project, "project.json")
         self.assertEqual(doc["version"], 1)
         self.assertEqual(baseline, raw)
+
+    def test_startup_picker_cancel_publishes_no_project(self):
+        for create in (False, True):
+            output = StringIO()
+            with patch.object(studio.studio_files, "pick_folder", return_value="") as picker, redirect_stdout(output):
+                studio.worker(self.base, dict(project="", create=create), None)
+            picker.assert_called_once_with(create)
+            self.assertEqual(output.getvalue(), "cancel\n")
+            self.assertFalse((self.base/"input.json").exists())
 
     def test_pause_scan_uses_project_assets_and_aborts_on_decode_failure(self):
         doc = dict(assets=[dict(id="v", path="media/video.mov"), dict(id="a", path="media/audio.wav")])
@@ -117,11 +128,12 @@ class TestStudio(unittest.TestCase):
         with patch.object(studio.studio_files, "confirm", return_value=False):
             result = studio.media_job(self.project, self.base, doc, [], export)
             self.assertEqual(result, {"status": "cancelled"})
-        self.assertFalse(dest.exists() or (self.base/"resolution").exists())
+        self.assertFalse(dest.exists())
         with patch.object(studio.studio_files, "confirm", return_value=True):
             result = studio.media_job(self.project, self.base, doc, [], export)
         self.assertEqual((result["status"], result["version"]), ("exported", "v001"))
-        self.assertEqual((self.base/"resolution").read_bytes(), b"1080p")
+        self.assertTrue(result["remembered"])
+        self.assertEqual(result["resolution"], "1080p")
         self.assertEqual(dest.read_bytes(), (self.project/"exports/v001/video.mp4").read_bytes())
         report = json.loads((self.project/"exports/v001/report.json").read_bytes())
         self.assertEqual(report["project"], doc)

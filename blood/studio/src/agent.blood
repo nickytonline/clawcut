@@ -178,18 +178,6 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     propose(mut s, "openclaw", data, args)
 }
 
-pub fn start_agent(model: str) -> Option<std.sys.PipeChild> needs { std.sys.Env, std.sys.Process } {
-    if model.is_empty() { return .None }
-    std.sys.Process.ignore_sigpipe()
-    let script = std.sys.Env.var("CLAWCUT_AGENT_HOST") ?? return .None
-    let cmd = std.sys.command("node")
-    cmd.stdout = .Null
-    cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, script)
-    let child = std.sys.spawn_stdin(cmd) ?? return .None
-    .Some(move child)
-}
-
 priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.Process } {
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(text)

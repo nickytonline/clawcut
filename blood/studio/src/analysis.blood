@@ -1,0 +1,92 @@
+namespace studio
+
+priv fn pause_levels(text: str, scan: ScanRequest) -> std.json.Value {
+    let prefix = "lavfi.astats.Overall.Peak_level="
+    let ranges = Vec.new<std.json.Value>()
+    let n = 0i64
+    let last = -1i64
+    for line in text.lines() {
+        if !line.starts_with(prefix) { continue }
+        let raw = line[prefix.len()..line.len()].trim()
+        let peak = if raw == "-inf" { -999.0 } else { std.num.parse_f64(raw) ?? return .Null }
+        if !peak.is_finite() { return json(r#"{"reason":"incomplete"}"#) }
+        if peak >= -45.0 {
+            if last < 0 && scan.includeEdges && n >= 9 {
+                ranges.push(json("{\"start\":0,\"end\":${n-3}}"))
+            } else if last >= 0 && n-last-1 >= 15 {
+                ranges.push(json("{\"start\":${last+4},\"end\":${n-3}}"))
+            }
+            last = n
+        }
+        n += 1
+    }
+    if n != scan.frames { return json(r#"{"reason":"incomplete"}"#) }
+    if last < 0 { return json(r#"{"reason":"silent"}"#) }
+    if scan.includeEdges && n-last-1 >= 9 { ranges.push(json("{\"start\":${last+4},\"end\":$n}")) }
+    json("{\"ranges\":${std.json.encode(ranges)}}")
+}
+
+// Keep the job visible through the last read. Cancellation interrupts even
+// a single long decode, and never publishes a partial batch.
+priv fn scan_output(cmd: std.sys.Command, stop: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None
+    defer child.abort()
+    let bytes = std.bytes.Bytes.new()
+    let timer = std.time.Timer.start()
+    while bytes.len() < 96*1024*1024 && timer.elapsed_ms() < 7_200_000 {
+        if std.sys.Fs.exists(stop) ?? true { return .None }
+        let n = child.read_stdout_within(mut bytes, 50_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; return .None }
+        }
+        if n == 0 {
+            if (child.wait_within(5_000_000_000) ?? return .None) is .Some(.Code { code: 0 }) {
+                return .Some(bytes.into_str() ?? return .None)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn scan_batch(b: Broker, job: std.json.Value, stop: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let scans = std.json.decode<Vec<ScanRequest>>(prop(job, "scans").encode()) ?? return .None
+    if scans.is_empty() || scans.len() > 500 { return .None }
+    let results = Vec.new<std.json.Value>()
+    for scan in scans {
+        if scan.frames < 1 || scan.frames > 648000 || scan.offset < 0 || scan.offset > 648000-scan.frames { return .None }
+        let path = asset_file(b, scan.asset) ?? return .None
+        let probe = std.sys.command("ffprobe")
+        add_args(mut probe, ["-v", "error"])
+        safe_input(mut probe, "", CONTAINERS)
+        add_args(mut probe, ["-show_streams", "-show_format", "-of", "json", path.clone()])
+        let meta = probe_info(json(scan_output(probe, stop) ?? return .None), false) ?? return .None
+        if !meta.audio { results.push(json(r#"{"reason":"no-audio"}"#)); continue }
+        let cmd = ffmpeg()
+        std.sys.arg(mut cmd, "-xerror")
+        safe_input(mut cmd, "", CONTAINERS)
+        let range = clawcut.audio_range(scan.offset, scan.frames)
+        add_args(mut cmd, ["-i", path, "-map", "0:a:0", "-af",
+            "$range,asetpts=N/SR/TB,asetnsamples=n=1600:p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-",
+            "-f", "null", "-"])
+        let result = pause_levels(scan_output(cmd, stop) ?? return .None, scan)
+        if result.is_null() { return .None }
+        results.push(move result)
+    }
+    .Some("{\"results\":${std.json.encode(results)}}")
+}
+
+test "media scan trims interior and optional edge pauses with three frames of padding" {
+    let scan = ScanRequest { asset: "a", offset: 0, frames: 35, includeEdges: false }
+    let text = ""
+    for i in 0..35 {
+        let peak = if i == 9 || i == 25 { "-45" } else { "-inf" }
+        text.push("lavfi.astats.Overall.Peak_level=$peak\n")
+    }
+    assert pause_levels(text, scan).encode() == r#"{"ranges":[{"start":13,"end":22}]}"#
+    scan.includeEdges = true
+    assert pause_levels(text, scan).encode() == r#"{"ranges":[{"start":0,"end":6},{"start":13,"end":22},{"start":29,"end":35}]}"#
+    scan.frames += 1
+    assert value(pause_levels(text, scan), "reason") == "incomplete"
+}

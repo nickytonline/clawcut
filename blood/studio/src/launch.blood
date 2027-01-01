@@ -1,0 +1,301 @@
+namespace studio
+
+// One private directory per invocation, one worker and Editor per project.
+// Only a validated folder job can return Switch. Closed and Failed are final.
+priv enum Session {
+    Start
+    Switch { project: str, client: str }
+    Closed
+    Failed
+}
+
+@derive(std.Json)
+priv struct OpenProject {
+    project: str = ""
+    create: bool = false
+    imports: Vec<str> = []
+    library: str = ""
+}
+
+priv struct Launch {
+    first: OpenProject = OpenProject {}
+    connect: bool = false
+    direct: bool = false
+    model: str = ""
+    capture: str = ""
+}
+
+priv struct Runtime {
+    executable: str
+    base: str
+    home: str
+    session: str
+}
+
+@derive(std.Json)
+priv struct WorkerRequest {
+    session: str
+    open: OpenProject
+}
+
+@derive(std.Json)
+priv struct Prepared {
+    manifest: str
+    library: str
+}
+
+priv const USAGE: str = "Usage: clawcut-native [PROJECT] [--new] [--import FILE ...] [--global-assets DIR] [--capture NEW_DIR] [--connect] [--direct] [--openclaw MODEL]"
+
+priv const HELP: str = r#"Open a project folder or JSON manifest. Omit PROJECT to choose a folder.
+  --new                Create a project in an empty folder
+  --import FILE        Import local media (repeat for multiple files)
+  --global-assets DIR  Use this shared library for the session
+  --capture NEW_DIR    Save diagnostic window captures
+  --connect            Enable local MCP and print the private client command
+  --direct             With --connect, let all clients edit without routine review
+                       until you switch projects, revoke access or quit
+  --openclaw MODEL     Enable local OpenClaw through OpenShell"#
+
+priv fn launch_options(args: Vec<str>, cwd: str) -> Option<Launch> {
+    let options = Launch {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--new" => options.first.create = true,
+            "--connect" => options.connect = true,
+            "--direct" => options.direct = true,
+            "--global-assets" | "--import" | "--capture" | "--openclaw" => {
+                if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") { return .None }
+                let path = std.path.join_in(std.path.host_flavor(), cwd, args[i])
+                if arg == "--openclaw" { options.model = args[i].clone() }
+                else if arg == "--capture" { options.capture = move path }
+                else if arg == "--import" { options.first.imports.push(move path) }
+                else { options.first.library = move path }
+                i += 1
+            },
+            _ => {
+                if arg.is_empty() || arg.starts_with("-") || !options.first.project.is_empty() { return .None }
+                options.first.project = std.path.join_in(std.path.host_flavor(), cwd, arg)
+            },
+        }
+    }
+    .Some(move options)
+}
+
+priv fn opening(state: Session, options: Launch) -> Option<OpenProject> {
+    match state {
+        .Start => .Some(options.first.clone()),
+        .Switch { project, .. } => .Some(OpenProject { project: project.clone(), library: options.first.library.clone() }),
+        .Closed | .Failed => .None,
+    }
+}
+
+priv fn private_dir(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.create_dir_mode(path, 0o700) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn python_path(base: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    // Preserve the venv symlink; resolving it would lose its site-packages.
+    let win = std.os.target() == .Windows
+    let python = std.sys.Env.var_non_empty("CLAWCUT_PYTHON") ?? ""
+    if !std.path.OsPath.from_str(python).is_absolute() {
+        python = if win { "$base\\.venv\\Scripts\\python.exe" } else { "$base/.venv/bin/python3" }
+        if !(std.sys.Fs.exists(python) ?? false) { python = if win { "python" } else { "python3" } }
+    }
+    move python
+}
+
+priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
+    let flavor = std.path.host_flavor()
+    let executable = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
+    let out = std.path.parent_in(flavor, executable) ?? return .None
+    let base = std.path.parent_in(flavor, out) ?? return .None
+    let home = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
+    home = std.sys.Fs.resolve(home) ?? return .None
+    if std.sys.Fs.exists(home) ?? false {
+        if (std.sys.Fs.stat(home) ?? return .None).kind != .Dir { return .None }
+    } else {
+        let parent = std.path.parent_in(flavor, home) ?? return .None
+        std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return .None }
+        if !private_dir(home) { return .None }
+    }
+    let tmp = std.sys.Fs.resolve(std.sys.temp_dir()) ?? return .None
+    let session = std.path.join_in(flavor, tmp, "clawcut-studio-${(std.Uuid.v4() ?? return .None).text()}")
+    if !private_dir(session) { return .None }
+    .Some(Runtime { executable, base, home, session })
+}
+
+// Keep outstanding stdio requests and the connection's liveness file through
+// the switch. The worker atomically replaces input.json with the next project.
+priv fn retire(dir: str) -> bool needs { std.sys.Fs } {
+    let files = std.sys.Fs.list(dir) ?? return false
+    for entry in files {
+        let name = entry.name
+        if name == "input.json" || name == "quit" || name.starts_with("request-") ||
+            name.starts_with("answer-") || name.starts_with("cancel-request-") { continue }
+        std.sys.Fs.remove_tree("$dir/$name") catch { std.sys.IoError { .. } => return false }
+    }
+    true
+}
+
+// Never reuse a surrounding editor's project, permission or service settings.
+priv fn host_env() -> Vec<str> needs { std.sys.Env } {
+    let env = Vec.new<str>()
+    for (key, value) in std.sys.Env.vars() {
+        match std.text.lower(key) {
+            "clawcut_session" | "clawcut_project" | "clawcut_studio_home" | "clawcut_agent_model" |
+            "clawcut_direct" | "clawcut_agent_host" | "clawcut_services" => continue,
+            _ => env.push("$key=$value"),
+        }
+    }
+    move env
+}
+
+priv fn node_host(rt: Runtime, root: str, model: str, script: str) -> Option<std.sys.PipeChild>
+    needs { std.sys.Env, std.sys.Process } {
+    let env = host_env()
+    env.push("CLAWCUT_SESSION=${rt.session}")
+    env.push("CLAWCUT_PROJECT=$root")
+    env.push("CLAWCUT_STUDIO_HOME=${rt.home}")
+    env.push("CLAWCUT_AGENT_MODEL=$model")
+    std.sys.Process.ignore_sigpipe()
+    let cmd = std.sys.command("node")
+    cmd.env = .Some(move env)
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    std.sys.arg(mut cmd, "${rt.base}/desktop/$script.mjs")
+    .Some(std.sys.spawn_stdin(cmd) ?? return .None)
+}
+
+// A single request and reply precede file-based media work. Keep stdin open
+// for the worker's lifetime: even an unexpected editor exit sends EOF.
+priv fn prepare_worker(mut child: std.sys.IoChild, request: OpenProject, dir: str) -> str needs { std.sys.Process } {
+    let data = std.bytes.Bytes.new()
+    data.push_str(std.json.encode(WorkerRequest { session: dir.clone(), open: request.clone() }))
+    data.push_str("\n")
+    child.write_all(data.view_of()) catch { std.sys.IoError { .. } => return "" }
+    let reply = std.bytes.Bytes.new()
+    while reply.len() < 65536 {
+        // An interactive folder picker waits for the person to choose or cancel.
+        let count = if request.project.is_empty() { child.read_stdout_some(mut reply) ?? return "" }
+            else { child.read_stdout_within(mut reply, 120_000_000_000) ?? return "" }
+        if count == 0 { return "" }
+        if reply.view_of()[reply.len()-1] == 10 { return (reply.to_str() ?? "").trim().clone() }
+    }
+    ""
+}
+
+priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenProject) -> Session
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost } {
+    let cmd = std.sys.command(rt.executable)
+    cmd.cwd = rt.base.clone()
+    // Without an override the library follows the desktop settings directory.
+    let env = host_env()
+    if std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME").is_some() { env.push("CLAWCUT_STUDIO_HOME=${rt.home}") }
+    cmd.env = .Some(move env)
+    std.sys.arg(mut cmd, "--media-worker")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture,
+        stderr: .Inherit, own_group: true, reset_sigpipe: true }) ?? return .Failed
+    let reply = prepare_worker(mut child, request, rt.session)
+    let next = if reply == "cancel" { Session.Closed }
+        else if (try std.json.decode<Prepared>(reply)) is .Ok(paths) {
+            run(rt, options, state, paths, !request.imports.is_empty(), mut child)
+        } else { Session.Failed }
+    child.close_stdin()
+    let status = child.wait_within(3_000_000_000) ?? .None
+    // Also retire a picker or ffplay left behind by a worker that already exited.
+    child.abort()
+    if status is .Some(exit) && !(exit is .Code { code: 0 }) { return .Failed }
+    move next
+}
+
+priv fn launch(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.WindowHost } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { let _ = emit("$USAGE\n\n$HELP"); return 0 }
+    let .Some(options) = launch_options(args, std.sys.Fs.resolve(".") ?? return 1) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    if !options.capture.is_empty() && !private_dir(options.capture) {
+        std.sys.Stdio.eprintln("Choose a new folder for window captures.")
+        return 1
+    }
+    let .Some(rt) = runtime() else { std.sys.Stdio.eprintln("Could not create a private editor session."); return 1 }
+    let state = Session.Start
+    while opening(state, options) is .Some(request) {
+        if state is .Switch { .. } && !retire(rt.session) { state = .Failed; break }
+        state = open_window(rt, options, state, request)
+    }
+    std.sys.Fs.remove_tree(rt.session) catch { std.sys.IoError { .. } => state = .Failed }
+    if state is .Closed { return 0 }
+    std.sys.Stdio.eprintln("Could not run the editor. Check the project, media tools and display.")
+    1
+}
+
+test "native launch rejects malformed options and keeps MCP and OpenClaw opt-in" {
+    let .Some(options) = launch_options([], ".") else { assert false; return }
+    assert !options.connect && !options.direct && options.model.is_empty() && options.first.project.is_empty()
+    assert launch_options(["--connect", "--mcp", "secret"], ".").is_none()
+    assert launch_options(["--import", "--direct"], ".").is_none()
+    assert launch_options(["--capture"], ".").is_none()
+    assert launch_options(["first", "second"], ".").is_none()
+    assert launch_options(["--worker"], ".").is_none()
+}
+
+test "native launch applies creation and imports once and keeps the library on switch" {
+    let cwd = if std.os.target() == .Windows { "C:\\Demo" } else { "/Demo" }
+    let .Some(options) = launch_options(["New clip", "--new", "--global-assets", "Shared", "--import",
+        "a.png", "--connect", "--import", "b.jpg", "--direct", "--openclaw", "local:7b"], cwd) else { assert false; return }
+    let .Some(first) = opening(.Start, options) else { assert false; return }
+    assert options.connect && options.direct && options.model == "local:7b"
+    assert first.create && first.project == std.path.join_in(std.path.host_flavor(), cwd, "New clip")
+    assert first.imports.len() == 2 && first.imports[1].ends_with("b.jpg")
+    let .Some(next) = opening(.Switch { project: cwd.clone(), client: "request" }, options) else { assert false; return }
+    assert next.project == cwd && !next.create && next.imports.is_empty()
+    assert next.library == first.library && first.library.ends_with("Shared")
+    assert opening(.Closed, options).is_none() && opening(.Failed, options).is_none()
+}
+
+test "native launch retires old project data without dropping live clients" {
+    provide { std.sys.MemFs } {
+        assert private_dir("session") && !private_dir("session")
+        let keep = ["input.json", "request-a", "answer-b", "cancel-request-c"]
+        for file in keep { assert write("session/$file", file) }
+        assert write("session/1-0.rgba", "old")
+        assert private_dir("session/scratch")
+        assert write("session/scratch/data", "old")
+        assert retire("session")
+        for file in keep { assert (take("session/$file") ?? "") == file }
+        let .Ok(left) = try std.sys.Fs.list("session") else { assert false; return }
+        assert left.is_empty()
+    }
+}
+
+test "native launch worker exit unblocks file operations, keeps edits and permits saving" {
+    let raw = r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#
+    let .Some(doc) = document(raw) else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    let s = Editor { project: move p }
+    let file = Manifest { path: "./project.json", expected: raw.clone() }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        assert write(file.path, raw)
+        act(mut s, .Edit { op: "portrait" })
+        let revision = s.rev
+        s.work = .Waiting { id: "old", call: Call { name: "export_video", arguments: .None }, file: "client", since: 0 }
+        act(mut s, .WorkerStopped)
+        work_io(mut s, mut doc, ".", "")
+        assert s.worker == .Stopped && s.work is .Idle && s.rev == revision && s.saved != revision
+        assert (take("./answer-client") ?? "").contains(MEDIA_STOPPED)
+        act(mut s, .Import)
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.storage == .Idle && take("./import").is_none()
+        act(mut s, .Save)
+        storage(mut s, mut doc, mut file, ".", ".")
+        assert s.storage == .Idle && s.saved == revision
+        let .Some(saved) = document(take(file.path) ?? "") else { assert false; return }
+        assert saved.cut.portrait
+    }
+}

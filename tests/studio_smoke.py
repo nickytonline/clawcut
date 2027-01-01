@@ -8,12 +8,14 @@ from pathlib import Path
 from uuid import UUID
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import wave
 
 from .studio_project import sample
+
+
+APP = os.environ.get("CLAWCUT_BLOOD_APP")
 
 
 def call(client, method, **params):
@@ -93,16 +95,60 @@ def cached_speech(root, config):
         db.close()
 
 
+def launch_services(root, config, library):
+    # Launch as Finder would, without --connect. Only inspect our own private
+    # temporary directory, and quit through the window's normal test hook.
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        args = ["/usr/bin/open", "-n", "-g", "-W", "--env", f"TMPDIR={tmp}",
+                "--env", f"HOME={tmp}", "--env", f"CLAWCUT_STUDIO_HOME={config}",
+                "--env", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", APP, "--args", root,
+                "--global-assets", library, "--import", root/"media/overview.png"]
+        with subprocess.Popen(args, cwd=tmp) as app:
+            try:
+                deadline = time.monotonic()+15
+                while time.monotonic() < deadline:
+                    frame = next(Path(tmp).glob("clawcut-studio-*/1-0.rgba"), None)
+                    if frame:
+                        project = json.loads((frame.parent/"input.json").read_bytes())
+                        assert project["name"] == "Flight analytics"
+                        assert project["assets"][-1]["name"] == "overview.png"
+                        assert frame.stat().st_size == 1280*720*4
+                        break
+                    assert app.poll() is None, "Launch Services exited before preview"
+                    time.sleep(.05)
+                else:
+                    raise TimeoutError("Launch Services preview")
+            finally:
+                for session in Path(tmp).glob("clawcut-studio-*"):
+                    (session/"quit").touch()
+                assert app.wait(timeout=10) == 0
+
+
 @contextmanager
 def editor(root, config, *options):
-    with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", *options],
-                          text=True, stdout=subprocess.PIPE,
-                          env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))) as window:
+    launcher = [Path("out/clawcut-native.exe" if os.name == "nt" else "out/clawcut-native").resolve()]
+    env = dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))
+    if APP:
+        launcher = [Path(APP)/"Contents/MacOS/Clawcut Blood"]
+        env = dict(HOME=str(root.parent), PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+                   SDL_AUDIODRIVER="dummy", CLAWCUT_STUDIO_HOME=str(config))
+    # A stale outer window must confer neither its session nor direct access.
+    env.update(CLAWCUT_SESSION=str(config), CLAWCUT_DIRECT="1")
+    with subprocess.Popen([*launcher, root.name, "--connect", *options], text=True,
+                          stdout=subprocess.PIPE, env=env, cwd=root.parent) as window:
         command = json.loads(window.stdout.readline().removeprefix("MCP command "))
         session = Path(command[-1])
         try:
-            assert (session/"library").is_file()
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+            assert len(command) == 3 and command[1] == "--mcp"
+            assert session.is_absolute() and session != config
+            if APP:
+                assert Path(command[0]) == Path(APP).resolve()/"Contents/Resources/app/out/clawcut-native"
+            else:
+                assert Path(command[0]) == launcher[0]
+            if os.name != "nt":
+                assert session.stat().st_mode & 0o777 == 0o700
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env=env) as client:
                 try:
                     yield client, session, command
                 finally:
@@ -141,13 +187,23 @@ def check_access(root, config):
                     state = read(c)
                     assert state["direct"] and state["transcript"]["shared"]
                     assert str(session) not in str(state) and "Private test phrase" not in str(state)
-                    if (Path("out")/"model.js").is_file():
-                        deadline = time.monotonic()+10
-                        while state["transcript"]["status"] != "complete" and time.monotonic() < deadline:
-                            time.sleep(.05)
-                            state = read(c)
-                        words = tool(c, "get_transcript", revision=state["revision"], assetId="take")
-                        assert "Private test phrase" in words
+                    deadline = time.monotonic()+10
+                    while state["transcript"]["status"] != "complete" and time.monotonic() < deadline:
+                        time.sleep(.05)
+                        state = read(c)
+                    words = tool(c, "get_transcript", revision=state["revision"], assetId="take")
+                    assert "Private test phrase" in words
+                    assert json.loads(words)["coverage"] == {"done": 30, "total": 30}
+                    assert not json.loads(tool(c, "get_transcript", revision=read(c)["revision"]))["phrases"]
+                # A cached sentence on an unused take becomes searchable when
+                # placed. A later undo must remove it from the audible cut.
+                tool(client, "propose_edits", revision=read(client)["revision"],
+                     edits=[dict(op="place", asset="take", track="voice")])
+                match = json.loads(tool(client, "seek_to_speech", revision=read(client)["revision"],
+                                        search="test pharse"))
+                assert match["frame"] == 0 and match["approximate"], match
+                tool(client, "request_action", revision=read(client)["revision"], action="undo")
+                tool(client, "request_action", revision=read(client)["revision"], action="save")
                 before = read(other)
                 tool(client, "create_project", revision=read(client)["revision"], path=str(root.parent/"fresh"))
                 tool(other, "request_action", revision=before["revision"], action="home", error=True)
@@ -201,15 +257,14 @@ def check(client, session, command, root):
     assert UUID(revision).version == 4 and before["duration"] == 360
     assert "path" not in before["assets"][0] and before["direct"] and not before["unsaved"]
     wait_frame(session, "1-0")
-    if (Path("out")/"model.js").is_file():
-        for _ in range(100):
-            current = read()
-            assert current["revision"] == revision and not current["unsaved"]
-            assert "Private test phrase" not in json.dumps(current)
-            if current["transcript"]["status"] == "complete":
-                break
-            time.sleep(.05)
-        assert current["transcript"]["ready"] == 1 and not current["transcript"]["shared"]
+    for _ in range(100):
+        current = read()
+        assert current["revision"] == revision and not current["unsaved"]
+        assert "Private test phrase" not in json.dumps(current)
+        if current["transcript"]["status"] == "complete":
+            break
+        time.sleep(.05)
+    assert current["transcript"]["ready"] == 1 and not current["transcript"]["shared"]
     new = root.parent/"another"
     assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
     empty = read()
@@ -224,13 +279,13 @@ def check(client, session, command, root):
         time.sleep(.05)
     saved = read()
     assert not saved["unsaved"] and saved["revision"] == pending["revision"]
-    if sys.platform != "win32":
+    if os.name != "nt":
         assert (new/"project.json").stat().st_mode & 0o777 == 0o600
     assert json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
     destination = new.parent.resolve()/"Saved title.mp4"
     exported = json.loads(tool(client, "export_video", revision=saved["revision"],
                                path=str(destination), fps=30, resolution="1080p",
-                               formats=[], source="markers", rememberResolution=False))
+                               formats=[], source="markers", rememberResolution=True))
     assert exported["status"] == "exported" and exported["version"] == "v001"
     probe = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json",
@@ -239,8 +294,9 @@ def check(client, session, command, root):
     assert (stream["width"], stream["height"], stream["r_frame_rate"], stream["nb_frames"]) == (
         1920, 1080, "30/1", "60"), stream
     assert read()["revision"] == saved["revision"]
+    assert (root.parent/"config/resolution").read_text() == "1080p"
     act("undo")
-    if sys.platform != "win32":
+    if os.name != "nt":
         import fcntl
         with (new/"project.json.lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -254,8 +310,16 @@ def check(client, session, command, root):
     (root.parent/"config"/"autosave").write_text("off")
     tool(client, "open_project", revision=read()["revision"], path=str(root))
     before = read()
-    revision = before["revision"]
     assert before["duration"] == 360
+    act("play")
+    deadline = time.monotonic()+5
+    while read()["playhead"] == 0 and time.monotonic() < deadline:
+        time.sleep(.05)
+    act("pause")
+    paused = read()
+    assert not paused["playing"] and 0 < paused["playhead"] < 360
+    act("home")
+    revision = read()["revision"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
         tool(other, "request_action", revision=revision, action="play", error=True)
         assert json.loads(tool(other, "get_editor_state"))["revision"] == revision
@@ -293,6 +357,10 @@ def check(client, session, command, root):
     act("forward")
     tool(client, "request_action", revision=cut["revision"], action="undo", error=True)
     upload = base64.b64encode((root/"media"/"traffic.png").read_bytes()).decode()
+    files = set((root/"media").iterdir())
+    for name, data in [("broken.png", upload[:48]), ("bad.png", "AA==")]:
+        tool(client, "import_image", revision=read()["revision"], name=name, data=data, error=True)
+    assert set((root/"media").iterdir()) == files
     installed = json.loads(tool(client, "import_image", revision=read()["revision"], name="Uploaded", data=upload))
     assert read()["assets"][-1]["id"] == installed["assetId"]
     tool(client, "open_project", revision=read()["revision"], path=str(new), error=True)
@@ -311,17 +379,16 @@ def check(client, session, command, root):
     uri = next(r["uri"] for r in resources if r["mimeType"] == "application/json")
     coverage = call(client, "resources/read", uri=uri)["contents"][0]["text"]
     assert not json.loads(coverage)["shared"] and "phrases" not in coverage and "Private test phrase" not in coverage
-    if (Path("out")/"model.js").is_file():
-        entries = call(client, "skills/list")["skills"]
-        assert entries, resources
-        entry = next(item for item in entries if item["frontmatter"]["name"] == "clean-opening")
-        text = call(client, "resources/read", uri=entry["uri"])["contents"][0]["text"]
-        digest = "sha256:" + sha256(text.encode()).hexdigest()
-        assert digest == entry["resources"][0]["digest"]
-        tool(client, "propose_skill", revision=read()["revision"], uri=entry["uri"],
-             digest=digest, clipId="clip-overview")
-        assert read()["clips"][1]["openingHold"] == 3
-        act("undo")
+    entries = call(client, "skills/list")["skills"]
+    assert entries, resources
+    entry = next(item for item in entries if item["frontmatter"]["name"] == "clean-opening")
+    text = call(client, "resources/read", uri=entry["uri"])["contents"][0]["text"]
+    digest = "sha256:" + sha256(text.encode()).hexdigest()
+    assert digest == entry["resources"][0]["digest"]
+    tool(client, "propose_skill", revision=read()["revision"], uri=entry["uri"],
+         digest=digest, clipId="clip-overview")
+    assert read()["clips"][1]["openingHold"] == 3
+    act("undo")
     recording = root.parent/"pauses.mov"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
@@ -437,15 +504,19 @@ def main():
         config = root.parent/"config"
         config.mkdir()
         cached_speech(root, config)
-        original = (root/"project.json").read_bytes()
+        original = json.loads((root/"project.json").read_bytes())
         library = root.parent/"Shared"
         library.mkdir()
         (config/"settings.json").write_text(json.dumps({"globalAssetsDirectory": str(library.resolve())}))
         check_access(root, config)
+        saved = (root/"project.json").read_bytes()
+        assert json.loads(saved) == original
         (config/"mcp-access").write_text("always")
         with editor(root, config) as (client, session, command):
             check(client, session, command, root)
-        assert (root/"project.json").read_bytes() == original
+        if APP:
+            launch_services(root, config, library)
+        assert (root/"project.json").read_bytes() == saved
 
 
 if __name__ == "__main__":

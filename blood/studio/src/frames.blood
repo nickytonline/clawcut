@@ -1,0 +1,125 @@
+namespace studio
+
+priv fn wave_pixels(peaks: Vec<f64>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(240*150*4)
+    for y in 0..150 {
+        for x in 0..240 {
+            let bar = false
+            if !peaks.is_empty() && x%3 < 2 {
+                let level = (70.0*std.num.clamp(peaks[(x-x%3)*peaks.len()/240], 0.0, 1.0)).round().to_u64()
+                bar = y >= 75-level && y <= 75+level
+            }
+            out.push_u32_be(if bar { 0x92c4fcff } else { 0x18243cff })
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn thumbnail_pixels(root: str, item: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } {
+    if value(item, "kind") == "audio" {
+        return wave_pixels(std.json.decode<Vec<f64>>(prop(item, "peaks").encode()) ?? [])
+    }
+    let path = media_path(root, item) ?? return []
+    let reader = reader_for(path) ?? return []
+    let cmd = ffmpeg()
+    cmd.timeout_ns = 30_000_000_000
+    safe_input(mut cmd, reader, CONTAINERS)
+    add_args(mut cmd, ["-i", path, "-map", "0:V:0", "-an", "-vf",
+        "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,crop=288:180,scale=240:150",
+        "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
+    capture_bytes(cmd, 240*150*4+65536) ?? []
+}
+
+priv fn next_thumb(mut b: Broker) needs { std.sys.Fs, std.sys.Process } {
+    let shared = b.thumbnails == b.doc.assets.len()
+    if shared && b.globals == b.shared.len() { return }
+    let id = if shared { "g${b.globals}" } else { "${b.thumbnails}" }
+    let pixels = if shared { thumbnail_pixels(b.library, b.shared[b.globals]) }
+        else { thumbnail_pixels(b.root, b.doc.assets[b.thumbnails]) }
+    std.sys.Fs.write_atomic("${b.session}/thumb-$id.rgba", pixels.view_of()) catch { std.sys.IoError { .. } => return }
+    if shared { b.globals += 1 } else { b.thumbnails += 1 }
+}
+
+priv fn asset_file(b: Broker, id: str) -> Option<str> needs { std.sys.Fs } {
+    for item in b.doc.assets {
+        if value(item, "id") == id { return media_path(b.root, item) }
+    }
+    .None
+}
+
+priv fn picture_file(b: Broker, clip: clawcut.Clip, file: str, w: i64, h: i64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if clip.card.is_none() { return asset_file(b, clip.asset ?? "") }
+    let data = json("{\"op\":\"card\",\"width\":$w,\"height\":$h,\"clip\":${std.json.encode(clip)}}")
+    put(mut data, "path", string(file))
+    let _ = platform_call(b.session, data) ?? return .None
+    .Some(file.clone())
+}
+
+// A skip must preserve both the 30/60 fps grid and the last visible frame
+// before a long still section in a variable-frame-rate recording.
+priv fn seek_seconds(path: str, offset: i64) -> i64 needs { std.sys.Process } {
+    let seconds = offset/30-1
+    if seconds < 10 { return 0 }
+    match suffix(path) { "mp4" | "mov" | "m4v" | "mkv" | "webm" => {}, _ => return 0 }
+    let cmd = std.sys.command("ffprobe")
+    cmd.timeout_ns = 10_000_000_000
+    add_args(mut cmd, ["-v", "error"])
+    safe_input(mut cmd, "", CONTAINERS)
+    add_args(mut cmd, ["-select_streams", "V:0", "-read_intervals", "$seconds%+#1", "-show_entries",
+        "packet=pts_time:stream=start_time:format=start_time", "-of", "json", path.clone()])
+    let data = json((std.sys.Process.run(cmd) ?? return 0).stdout)
+    let stream = prop(data, "streams").at(0) ?? return 0
+    for section in [stream, prop(data, "format")] {
+        if (std.num.parse_f64(value(section, "start_time")) ?? -1.0) != 0.0 { return 0 }
+    }
+    let packet = prop(data, "packets").at(0) ?? return 0
+    let shown = std.num.parse_f64(value(packet, "pts_time")) ?? return 0
+    if shown <= seconds.to_f64() { seconds } else { 0 }
+}
+
+priv fn preview_run(b: Broker, job: Job, mut cache: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let portrait = job.cut.portrait
+    let request = json("{\"revision\":${job.rev},\"frame\":${job.frame},\"portrait\":$portrait}")
+    let count = 1i64
+    for view in job.plan.clips {
+        let c = view.clip
+        if c.track != "video" || job.frame < c.start || job.frame >= c.start+c.frames { continue }
+        let path = picture_file(b, c, "${b.session}/title.png", if portrait { 720 } else { 1280 },
+            if portrait { 1280 } else { 720 }) ?? return false
+        let reader = reader_for(path) ?? return false
+        let input = json(std.json.encode(c))
+        put(mut input, "path", string(path))
+        put(mut input, "reader", string(reader))
+        put(mut input, "seek", std.json.Value.from_i64(seek_seconds(path, c.offset)))
+        put(mut request, "source", input)
+        count = std.num.min(12, c.start+c.frames-job.frame)
+        break
+    }
+    let worker = if std.os.target() == .Windows { "out/clawcut-preview.exe" } else { "out/clawcut-preview" }
+    let cmd = std.sys.command(std.sys.Fs.resolve(worker) ?? return false)
+    std.sys.arg(mut cmd, b.session)
+    cmd.timeout_ns = 130_000_000_000
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let pipe = std.sys.spawn_stdin(cmd) ?? return false
+    let sent = signal(mut pipe, request.encode())
+    let exit = pipe.close_exit() ?? return false
+    if !sent || !(exit is .Code { code: 0 }) { return false }
+    for i in 0..count.to_u64() {
+        let key = "${job.rev}-${job.frame+i.to_i64()}.rgba"
+        cache.retain { old => old != key }
+        cache.push(move key)
+    }
+    while cache.len() > 36 {
+        let old = cache.remove(0) ?? return false
+        discard("${b.session}/$old")
+    }
+    true
+}
+
+test "media audio tiles have a bounded stereo-independent waveform" {
+    let data = wave_pixels([0.0, 1.0])
+    assert data.len() == 240*150*4 && data[0] == 0x18
+    assert data[75*240*4] == 0x92 && data[4*(5*240+120)] == 0x92
+}

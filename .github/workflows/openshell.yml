@@ -78,6 +78,8 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python3 -m pip install -r requirements.txt
       - name: Run the ${{ matrix.suite }} tests
+        env:
+          CLAWCUT_SKIP_STUDIO_RESOURCES: "1"
         run: ${{ matrix.run }}
       - name: Stop the runner gateway
         if: always()

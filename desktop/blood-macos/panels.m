@@ -1,0 +1,111 @@
+// Platform bridge only. The Blood worker chooses the operation, validates
+// the result and owns all project and export destinations.
+#import <AppKit/AppKit.h>
+
+static NSColor *color(NSString *hex, NSColor *fallback) {
+    unsigned rgb;
+    if (hex.length != 7 || ![hex hasPrefix:@"#"] ||
+        ![[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&rgb]) return fallback;
+    return [NSColor colorWithSRGBRed:(rgb >> 16)/255.0 green:((rgb >> 8)&255)/255.0
+                               blue:(rgb&255)/255.0 alpha:1];
+}
+
+static NSAttributedString *label(NSString *text, NSDictionary *style, CGFloat size, BOOL sub) {
+    NSString *family = style ? style[@"family"] : @"Arial";
+    NSString *weight = sub ? @"Regular" : style ? style[@"weight"] : @"Bold";
+    BOOL bold = [weight isEqual:@"Bold"], semi = [weight isEqual:@"Semibold"];
+    NSFontManager *manager = NSFontManager.sharedFontManager;
+    NSFontTraitMask traits = [style[@"italic"] boolValue] ? NSItalicFontMask : 0;
+    NSFont *font = [manager fontWithFamily:family traits:traits | (bold ? NSBoldFontMask : 0)
+                                   weight:bold ? 9 : semi ? 8 : 5 size:size];
+    if (!font || [family isEqual:@"System"]) {
+        font = [NSFont systemFontOfSize:size weight:bold ? NSFontWeightBold : semi ? NSFontWeightSemibold : NSFontWeightRegular];
+        if (traits) font = [manager convertFont:font toHaveTrait:traits];
+    }
+    NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+    paragraph.alignment = NSTextAlignmentCenter;
+    paragraph.lineSpacing = round(size * .16);
+    return [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName:font, NSParagraphStyleAttributeName:paragraph,
+        NSForegroundColorAttributeName:color(style[sub ? @"subtitleColor" : @"color"], NSColor.whiteColor)
+    }];
+}
+
+// Layout in design units so wraps do not move between preview and export.
+static int card(NSDictionary *data) {
+    NSInteger w = [data[@"width"] integerValue], h = [data[@"height"] integerValue];
+    if (MIN(w,h) < 1 || MAX(w,h) > 3840) return 2;
+    NSDictionary *clip = data[@"clip"], *style = clip[@"cardStyle"];
+    NSString *title = clip[@"card"], *sub = clip[@"subtitle"];
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    if (!bitmap) return 1;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    [color(style[@"background"], color(@"#151824", nil)) setFill];
+    NSRectFill(NSMakeRect(0,0,w,h));
+    CGFloat scale = MIN(w,h)/1080.0;
+    CGContextScaleCTM(NSGraphicsContext.currentContext.CGContext, scale, scale);
+    CGFloat width = w/scale, height = h/scale;
+    NSSize bounds = NSMakeSize(.8*width, CGFLOAT_MAX);
+    NSStringDrawingOptions options = NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading;
+    CGFloat initial = MIN(512, MAX(1, style ? [style[@"size"] doubleValue] : 78));
+    CGFloat size = initial;
+    for (;;) {
+        NSAttributedString *a = label(title, style, size, NO);
+        NSAttributedString *b = sub.length ? label(sub, style, MAX(1, MIN(512, [style[@"subtitleSize"] doubleValue])*size/initial), YES) : nil;
+        CGFloat top = ceil([a boundingRectWithSize:bounds options:options].size.height);
+        CGFloat bottom = b ? ceil([b boundingRectWithSize:bounds options:options].size.height) : 0;
+        CGFloat total = top + bottom + (b ? round(size*.54) : 0);
+        if (total <= height*.84 || size <= 1) {
+            CGFloat y = floor((height-total)/2);
+            [a drawWithRect:NSMakeRect(.1*width, y+total-top, bounds.width, top) options:options];
+            [b drawWithRect:NSMakeRect(.1*width, y, bounds.width, bottom) options:options];
+            break;
+        }
+        size = MAX(1, MIN(size-1,floor(size*height*.84/total)));
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    return [png writeToFile:data[@"path"] atomically:YES] ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc != 2) return 2;
+        NSData *input = [NSData dataWithContentsOfFile:@(argv[1])];
+        if (!input || input.length > 1024*1024) return 2;
+        NSDictionary *data = [NSJSONSerialization JSONObjectWithData:input options:0 error:NULL];
+        NSString *op = data[@"op"];
+        if ([op isEqual:@"card"]) return card(data);
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp activate];
+        NSString *result = @"";
+        if ([op isEqual:@"confirm"]) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"Export video";
+            alert.informativeText = data[@"message"];
+            [alert addButtonWithTitle:@"Cancel"];
+            [alert addButtonWithTitle:@"Continue"];
+            if ([alert runModal] == NSAlertSecondButtonReturn) result = @"yes";
+        } else if ([op isEqual:@"save"]) {
+            NSSavePanel *panel = NSSavePanel.savePanel;
+            panel.title = @"Export video";
+            panel.nameFieldStringValue = data[@"message"];
+            if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
+        } else if ([op isEqual:@"file"] || [op isEqual:@"new"] || [op isEqual:@"folder"]) {
+            NSOpenPanel *panel = NSOpenPanel.openPanel;
+            panel.canChooseFiles = [op isEqual:@"file"];
+            panel.canChooseDirectories = !panel.canChooseFiles;
+            panel.canCreateDirectories = [op isEqual:@"new"];
+            panel.message = panel.canChooseFiles ? @"Add media" : panel.canCreateDirectories ?
+                @"Choose an empty project folder" : @"Open project folder";
+            if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
+        } else return 2;
+        NSData *reply = [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingFragmentsAllowed error:NULL];
+        [NSFileHandle.fileHandleWithStandardOutput writeData:reply];
+        return 0;
+    }
+}

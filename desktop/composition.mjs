@@ -127,7 +127,7 @@ export async function renderComposition(
   signal,
   log,
   worker,
-  { progress, resolveAsset, limits } = {},
+  { progress, resolveAsset, limits, native } = {},
 ) {
   const { scenes, audio, script } = (resolveAsset ? mediaComposition : composition).parse(value);
   if (!validSceneSources(scenes, project.assets)) {
@@ -174,6 +174,7 @@ export async function renderComposition(
         log,
         video,
         limits,
+        native,
       );
       signal.throwIfAborted();
       start += scene.frames;
@@ -202,7 +203,13 @@ export async function renderComposition(
     const name = z
       .string()
       .regex(/^[a-f0-9]{32}\.mp4$/)
-      .parse(await worker({ root: tmp }, { op: "preview", plan: compile(draft) }, signal));
+      .parse(
+        await worker(
+          { root: tmp },
+          native ? { op: "preview", project: draft } : { op: "preview", plan: compile(draft) },
+          signal,
+        ),
+      );
     const file = path.join(tmp, ".clawcut/tmp", name);
     if ((await fs.stat(file)).size > 64 * 1024 ** 2) {
       throw Error("Preview too large. Try a shorter sequence.");

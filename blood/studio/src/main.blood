@@ -38,7 +38,15 @@ pub enum Panel { Chat, Agent, Clip, Summary, Shortcuts, History, Cuts, Speech, P
 @derive(Copy, Eq)
 pub enum Library { Assets, Global, Notes }
 
+// A stopped worker cannot accept more jobs. Keep the cut open for Save,
+// Save a copy and Close. Only a fresh project session starts another worker.
+@derive(Copy, Eq)
+pub enum MediaWorker { Running, Stopped }
+
+priv const MEDIA_STOPPED: str = "Media worker stopped. Save and reopen."
+
 pub enum Action {
+    WorkerStopped
     Preview
     Limit { file: bool }
     Setup { event: SetupAction }
@@ -107,6 +115,7 @@ pub enum Action {
 
 pub struct Editor {
     project: Project
+    worker: MediaWorker = .Running
     popup: Popup = .Closed
     review: Review = .Idle
     joins: JoinReview = JoinReview {}
@@ -171,6 +180,7 @@ pub struct Editor {
     speech: std.json.Value = .Null
     scope: str = ""
     services: bool = false
+    builtins: std.json.Value = .Null
     signal_id: str = ""
     history: Vec<str> = []
     title: bool = false
@@ -315,6 +325,13 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .WorkerStopped {
+        s.worker = .Stopped
+        s.playback = .Paused
+        if audition_id(s) != 0 { s.audition = .Failed { audio: false } }
+        s.status = MEDIA_STOPPED
+        return
+    }
     if msg is .CancelScan { cancel_scan(mut s); return }
     if msg is .Leave { .. } && (!(s.work is .Idle) || !(s.review is .Idle)) {
         s.status = "Finish the current action before leaving this project."
@@ -360,7 +377,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         if stop { return }
     }
     match move msg {
-        .Preview | .Limit { .. } => {}
+        .Preview | .Limit { .. } | .WorkerStopped => {}
         .Setup { event } => open_setup(mut s, move event)
         .Question { text } => s.question = move text
         .Ask => ask(mut s)

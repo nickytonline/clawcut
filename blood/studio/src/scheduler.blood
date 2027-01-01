@@ -1,0 +1,145 @@
+namespace studio
+
+// A new cut wakes a resting scheduler. An active lookup or recognition can
+// survive an edit only while the same recording is still present. Playback
+// cancels recognition; stopping retries the missing window. A task owns the
+// scratch folder and its entire child group until it completes or is retired.
+priv enum Scheduler {
+    Resting
+    Schedule
+    Paused
+    Running { id: str, task: SpeechTask, child: std.sys.IoChild }
+}
+
+priv struct Missing { index: u64, at: i64 }
+
+priv fn missing_window(index: Speech, installed: bool) -> Option<Missing> {
+    for audible in [true, false] {
+        for i in 0..index.sources.len() {
+            let src = index.sources[i]
+            if src.failed { continue }
+            if src.key.is_empty() { return .Some(Missing { index: i, at: 0 }) }
+            if !installed || src.chunks.len().to_i64()*CHUNK >= src.frames { continue }
+            let have = Set.new<i64>()
+            for chunk in src.chunks { have.insert(chunk.at) }
+            if audible {
+                for c in index.audible {
+                    if (c.asset ?? "") != src.id { continue }
+                    let at = c.offset/CHUNK*CHUNK
+                    while at < c.offset+c.frames && at < src.frames {
+                        if !have.contains(at) { return .Some(Missing { index: i, at }) }
+                        at += CHUNK
+                    }
+                }
+            } else {
+                let at = 0i64
+                while at < src.frames {
+                    if !have.contains(at) { return .Some(Missing { index: i, at }) }
+                    at += CHUNK
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn install_words(mut src: Recording, task: SpeechTask, raw: str) -> bool needs { std.sys.Fs } {
+    if recording_stamp(src.path) != task.stamp { return false }
+    let answer = std.json.decode<SpeechResult>(raw) ?? return false
+    if !task.key.is_empty() && (answer.key != task.key || answer.chunks.len() != 1 || answer.chunks[0].at != task.at) { return false }
+    for part in answer.chunks {
+        if part.at < 0 || part.at >= src.frames || part.at%CHUNK != 0 || part.words.len() > 10000 { return false }
+        for word in part.words {
+            if word.start < 0 || word.end <= word.start || word.end > 21602000 || utf16_units(word.text) > 2000 { return false }
+        }
+    }
+    src.key = answer.key.clone()
+    for part in answer.chunks { src.chunks.push(part.clone()) }
+    src.chunks.sort_by_key { part => part.at }
+    true
+}
+
+priv fn start_task(temp: str, task: SpeechTask) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process } {
+    if !private_dir(temp) || !write("$temp/task", std.json.encode(task)) { return .None }
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? return .None)
+    add_args(mut cmd, ["--speech-task", temp.clone()])
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .None)
+}
+
+priv fn task_source(index: Speech, id: str, task: SpeechTask) -> Option<u64> {
+    for i in 0..index.sources.len() {
+        let src = index.sources[i]
+        if src.id == id && src.stamp == task.stamp && src.path == task.path && src.frames == task.frames { return .Some(i) }
+    }
+    .None
+}
+
+priv fn schedule_speech(mut b: Broker, move state: Scheduler, playing: bool) -> Scheduler
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = b.session.clone()
+    let temp = "$dir/recognition"
+    let updated = (try std.sys.Fs.rename("$dir/speech-sync", "$dir/speech-cut")).is_ok()
+    if updated {
+        let cut = std.json.decode<SpeechCut>(take("$dir/speech-cut") ?? "") ?? SpeechCut { revision: "", shared: false, sources: [], audible: [] }
+        sync_speech(mut b.speech, b.doc, b.root, cut)
+    }
+    match move state {
+        .Resting => { if !updated { return .Resting } },
+        .Paused => { if playing && !updated { return .Paused } },
+        .Schedule => {},
+        .Running { id, task, child } => {
+            let slot = task_source(b.speech, id, task)
+            let exit = child.try_wait() ?? .Some(.Unknown)
+            let keep = slot.is_some() && (!playing || task.key.is_empty())
+            if keep && exit.is_none() {
+                if updated { let _ = write("$dir/coverage", speech_status(b.speech, if task.key.is_empty() { "checking" } else { "running" })) }
+                return .Running { id, task, child: move child }
+            }
+            child.abort()
+            if keep && slot is .Some(i) {
+                let ok = exit is .Some(.Code { code: 0 }) && install_words(mut b.speech.sources[i], task, bounded_file("$temp/result", 33554432) ?? "")
+                if !ok { b.speech.sources[i].failed = true }
+                b.speech.version += 1
+            }
+            cleanup_tree(temp)
+        },
+    }
+    let installed = !b.speech.sources.is_empty() && whisper_model().is_some()
+    if missing_window(b.speech, installed) is .Some(next) {
+        let src = b.speech.sources[next.index]
+        let task = SpeechTask { path: src.path.clone(), stamp: src.stamp.clone(), frames: src.frames, key: src.key.clone(), at: next.at }
+        if playing && !task.key.is_empty() {
+            let _ = write("$dir/coverage", speech_status(b.speech, "paused"))
+            return .Paused
+        }
+        if move start_task(temp, task) is .Some(child) {
+            let _ = write("$dir/coverage", speech_status(b.speech, if task.key.is_empty() { "checking" } else { "running" }))
+            return .Running { id: src.id.clone(), task, child: move child }
+        }
+        cleanup_tree(temp)
+        b.speech.sources[next.index].failed = true
+        return .Schedule
+    }
+    let status = if b.speech.sources.is_empty() { "idle" } else { "complete" }
+    for src in b.speech.sources {
+        if src.failed { status = "failed"; break }
+        if src.chunks.len().to_i64()*CHUNK < src.frames { status = "unavailable" }
+    }
+    let _ = write("$dir/coverage", speech_status(b.speech, status))
+    .Resting
+}
+
+test "speech scheduler prioritizes audible windows and rejects results from replaced recordings" {
+    let src = Recording { id: "source", frames: 5000, path: "one", stamp: "first", key: "key" }
+    let index = Speech { sources: [src], audible: [clawcut.Clip { id: "clip", asset: .Some("source"), offset: 4100, frames: 25, fade: .Null }] }
+    let .Some(first) = missing_window(index, true) else { assert false; return }
+    assert first.at == 3600 && missing_window(index, false).is_none()
+    index.sources[0].chunks.push(SpeechChunk { at: 3600, words: [] })
+    let .Some(next) = missing_window(index, true) else { assert false; return }
+    assert next.at == 0
+    let task = SpeechTask { path: "one", frames: 5000, stamp: "first", key: "key", at: 0 }
+    assert task_source(index, "source", task) == .Some(0)
+    index.sources[0].stamp = "second"
+    assert task_source(index, "source", task).is_none()
+}

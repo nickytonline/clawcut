@@ -5,7 +5,7 @@
 
 ## Native migration
 
-Build the [native Blood editor](desktop.md#blood-editor-preview) and serve local MCP from the same executable. Preserve version 1 projects. The finished app must work without Electron or a platform-specific MCP relay.
+Build the [native Blood editor](desktop.md#blood-editor-preview) and serve local MCP from the same executable. Preserve version 1 projects. Move Clawcut-owned runtime work into Blood, including the hosts that integrate with OpenClaw and OpenShell. Those two projects remain separate. The finished app must work without Electron, Node.js, Python or a platform-specific MCP relay. Measure startup, playback and package size against the previous build.
 
 Keep FFmpeg and FFprobe for local inspection, decoding, analysis and export throughout the migration. Blood owns timeline decisions and the render plan. Keep the same media behavior when changing which process runs the tools.
 
@@ -330,7 +330,7 @@ This section applies to the Electron reference. Exercise the Blood window with [
 - **Window and state:** The [Blood window](../blood/studio/src/window.blood) owns the project, selection, review and undo history. Route input through [typed actions and explicit transitions](../blood/studio/src/main.blood). Keep the same validation and undo semantics across UI, Agent and MCP edits.
 - **Editing engine:** Share the [Blood engine](../blood/src) across the native window, the reference renderer via WebAssembly and the media worker via a native library. Keep frame math and the preview and export plan consistent.
 - **MCP:** Run the [stdio server](../blood/studio/src/server.blood) from the editor executable. The live window validates each revision and owns approval. Test both the tool contract and the result in the running editor.
-- **During migration:** The [Python broker](../backend/studio.py) launches the window and coordinates file and media work. Node hosts [OpenClaw](../desktop/studio-agent.mjs) and [shared services](../desktop/studio-services.mjs). Keep the project on the host and enforce OpenShell isolation as these responsibilities move.
+- **During migration:** [Blood](../blood/studio/src/launch.blood) owns startup, the private session and project switches. Its [media worker](../blood/studio/src/broker.blood) handles local files, preview, playback, speech and export. macOS uses AppKit dialogs and title artwork. Windows and Linux still use Tk and Pillow for those operations. Node hosts [OpenClaw](../desktop/studio-agent.mjs), network policy, project skills and [sandboxed services](../desktop/studio-services.mjs) on demand. Keep the project on the host and enforce OpenShell isolation as these responsibilities move.
 
 ### Both editors
 
