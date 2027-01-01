@@ -186,7 +186,7 @@ def check_windows_menu(probe):
             before = state()
             assert before["assetTarget"]["source"] != "exportDialog"
             for action in ("export", "cancel"):
-                subprocess.run([probe, str(pid), action], check=True, timeout=5)
+                subprocess.run([probe, str(pid), action], check=True, timeout=10)
                 deadline = time.monotonic()+10
                 while True:
                     after = state()

@@ -1,19 +1,35 @@
 // A real Win32 window and HMENU. Substitute just the Blood host lookup.
 #include <assert.h>
+#include <stdlib.h>
 #include "../blood/studio/menu_win.c"
 
 static HWND editor;
 void *blood_win_hwnd_for_host(uint64_t host) { return host == 1 ? editor : NULL; }
 
 static int entered;
+static int select_last;
+
+static void dispatch_pending(void) {
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+}
+
 static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER) abort();
     // The pinned host suppresses menu handling, including the nested
     // SC_KEYMENU sent by DefWindowProcW on Alt+F.
     if (msg == WM_SYSCHAR || (msg == WM_SYSCOMMAND && (wp & 0xfff0u) == SC_KEYMENU)) return 0;
     if (msg == WM_ENTERMENULOOP) {
         entered++;
-        PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 1);
-        PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 1);
+        if (!select_last) {
+            PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 1);
+            PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 1);
+        }
+    }
+    if (msg == WM_INITMENUPOPUP && select_last) {
+        assert((HMENU)wp == GetSubMenu(GetMenu(hwnd), 0));
+        assert(PostMessageW(hwnd, WM_KEYDOWN, VK_END, 1));
+        assert(PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 1));
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -66,8 +82,16 @@ int main(void) {
     ShowWindow(editor, SW_SHOWNOACTIVATE);
     SetActiveWindow(editor);
     assert(GetActiveWindow() == editor);
+    assert(SetTimer(editor, 1, 5000, NULL));
     SendMessageW(editor, WM_SYSCHAR, 'f', 1L << 29);
+    dispatch_pending();
     assert(entered == 1 && !clawcut_menu_take());
+    // Exercise the actual notification Windows emits when tracking ends.
+    select_last = 1;
+    SendMessageW(editor, WM_SYSCHAR, 'f', 1L << 29);
+    dispatch_pending();
+    assert(entered == 2 && clawcut_menu_take() == 3);
+    KillTimer(editor, 1);
     SendMessageW(editor, WM_MENUCOMMAND, 0, (LPARAM)file);
     SendMessageW(editor, WM_MENUCOMMAND, 0, (LPARAM)view);
     assert(clawcut_menu_take() == 1 && !clawcut_menu_take());
