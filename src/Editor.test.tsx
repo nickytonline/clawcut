@@ -721,9 +721,13 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
   const project = sample();
   project.clips = project.clips.filter((clip) => clip.track === "video");
   project.markers.push({ id: "transcript", at: 330, kind: "phrase", text: "Across the cut" });
+  const agent = Promise.withResolvers<string>();
   const invoke = vi.fn(async (action: string) => {
     if (action === "bootstrap") {
       return { id: "demo", project };
+    }
+    if (action === "agentStatus") {
+      return agent.promise;
     }
     return action === "changed" ? false : [];
   });
@@ -764,6 +768,10 @@ it("cues frames across a cut without rebuilding the timeline and resumes only a 
     await pointer("pointermove", 238);
     expect(frame()).toBe(240);
     expect(canvas.textContent).not.toContain("Across the cut");
+    // An IPC reply can redraw the Agent between pointer moves.
+    agent.resolve("ready");
+    await advance(1);
+    expect(el.querySelector('[title="OpenClaw Gateway"]')?.textContent).toBe("Ready");
     for (const x of [330, 359, 375, 390]) {
       await pointer("pointermove", x);
       expect(canvas.textContent).toContain("Across the cut");
