@@ -112,6 +112,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
     let storage = s.storage
     let previous = s.popup
+    let confirming_log = log_confirmation(s.setup.logs)
     let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
     let cancelling = s.disclosure is .Confirming { .. } && msg is .Sharing { event: .Cancel }
     let drafting = msg is .Web { event: .Draft { .. }, .. }
@@ -159,6 +160,16 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         else { cmds.focus(paper.child("heading").child("done").child("hit")) }
     }
     setup_focus(previous, s.popup, s.workspace.dock, mut cmds)
+    if s.popup is .Settings { page:.Logs } {
+        let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+        if confirming_log.is_empty() && !log_confirmation(s.setup.logs).is_empty() {
+            cmds.focus(paper.child("decision").child("cancel").child("hit"))
+        } else if !confirming_log.is_empty() && s.setup.logs.task is .Idle {
+            if confirming_log == "clear" && !can_clear(s.diagnostics,s.setup.logs) {
+                cmds.focus(paper.child("heading").child("close").child("hit"))
+            } else { cmds.focus(paper.child("actions").child(confirming_log).child("hit")) }
+        }
+    }
 }
 
 // Screenshots read the last presented surface. Dismissing a private
@@ -328,7 +339,10 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let level = std.sys.Env.var_non_empty("CLAWCUT_LOG_LEVEL") ?? ""
     if levels().contains(level) { s.diagnostics.override_level = level.clone() }
     let archive = LogArchive {}
-    s.diagnostics.now = std.sys.Clock.now()/1000000
+    let raw_archive = LogArchive {}
+    log_clock(mut s.diagnostics)
+    let days = std.sys.Env.var_non_empty("CLAWCUT_LOG_RETENTION_DAYS") ?? ""
+    let retention_day = 0u64
     record_event(mut s.diagnostics, .Opened)
     s.scope = (std.Uuid.v4() ?? return .Failed).text()
     s.setup = Setup { root: root.clone(), projects: projects_folder(),
@@ -377,6 +391,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let model = match state { .Switch { model, .. } => model.clone(), _ => options.model.clone() }
     restore_model(mut s, home, model)
     let probe = ModelProbe.Idle
+    let reader = LogReader.Idle
+    let isolation: Option<std.sys.IoChild> = .None
     let previous = Sync {}
     let agent = if state is .Start { agent_host(rt, root, options.model) } else { AgentRuntime.Disabled }
     if state is .Start && !options.model.is_empty() {
@@ -403,7 +419,11 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
     }
     loop {
-        s.diagnostics.now = std.sys.Clock.now()/1000000
+        log_clock(mut s.diagnostics)
+        if !days.is_empty() && retention_day != s.diagnostics.wall_ms/86400000 {
+            retention_day = s.diagnostics.wall_ms/86400000
+            if !expire_archives(home, days, s.diagnostics.wall_ms) { s.diagnostics.archive_failed = true }
+        }
         if s.setup.network.page is .ConfirmSite { expires, .. } && s.diagnostics.now >= expires {
             expire_site_review(mut s)
             r.invalidate_all()
@@ -437,12 +457,13 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             save_access(mut s, home)
             r.invalidate_all()
         }
+        if export_log_io(mut s, session) { r.invalidate_all() }
         sync(mut s, rt, mut previous)
         if s.setup.effect is .Copying { part } && (mcp || part == .Logs) {
             let text = match part {
                 .Config => active_guide(s).snippet,
                 .Prompt => TEST_PROMPT.clone(),
-                .Logs => copy_events(s.diagnostics),
+                .Logs => copy_events(s.diagnostics, s.setup.logs.denials),
             }
             let copied = false
             let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(text) }
@@ -485,6 +506,18 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
         web_tick(mut s, rt.session, now)
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
+        let name = if agent is .Running { phase: .Ready { sandbox }, .. } { sandbox.clone() } else { "" }
+        let check = s.diagnostics.isolation.clone()
+        reader = tail_logs(mut s.diagnostics, root, name, move reader, now)
+        let stream = if agent is .Running { phase:.Starting, .. } { LogSource.Connecting } else { reader_status(reader) }
+        if s.diagnostics.source != stream || !s.diagnostics.lines.is_empty() {
+            if s.diagnostics.source != stream { s.diagnostics.isolation = .Idle }
+            s.diagnostics.source = move stream
+            flush_sandbox(mut s.diagnostics,mut raw_archive,home)
+            if s.popup is .Settings { page: .Logs } { r.invalidate_all() }
+        }
+        isolation = isolation_tick(mut s, root, move isolation)
+        if s.diagnostics.isolation != check && s.popup is .Settings { page:.Logs } { r.invalidate_all() }
         if sign_out_tick(mut s, agent) { r.invalidate_all() }
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
@@ -560,6 +593,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }
+    stop_reader(move reader)
+    if move isolation is .Some(child) { child.abort() }
     flush_log(mut s.diagnostics, mut archive, home)
     if move probe is .Reading { child, .. } { child.abort() }
     match move agent {

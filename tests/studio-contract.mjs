@@ -1063,6 +1063,19 @@ if (args.join(" ") === "network ls --filter driver=bridge --quiet") {
     const permitted = await run("agent", address, grantOnce);
     assert.equal(permitted.calls, "create verify probe get delete ");
     assert.deepEqual(permitted.result, { redirect: "https://example.org/preview?clip=3" });
+    const linked = await run("agent-denied", address, grantOnce);
+    assert.equal(linked.calls, "create verify probe get logs delete ");
+    assert.match(linked.result.error, /OpenShell blocked access/);
+    assert.match(linked.result.denial, /node\(42\) -> example\.org:443 /);
+    assert.ok(linked.result.started > 0);
+    const external = await run("denied");
+    assert.equal(external.calls, "create verify probe get logs delete ");
+    assert.deepEqual(external.result, { error: "OpenShell blocked access to cdn.example.org." });
+    const unrelated = await run("unrelated");
+    assert.deepEqual(unrelated.result, {
+      error: "Could not reach cdn.example.org. No matching policy denial was recorded.",
+    });
+    assert.deepEqual((await run("partial")).result, unrelated.result);
     const after = await run("ok", address);
     assert.match(after.result.error, /access is off/);
     assert.equal(after.calls, "");

@@ -19,7 +19,23 @@ assert.deepEqual(args.splice(0, 4), [
 const demo = new URL("https://cdn.example.org/shots/demo");
 for (const arg of args) assert.equal(arg.includes(demo.hostname), false);
 const policyFile = path.join(dir, "policy.yaml");
-switch (args[1]) {
+switch (args[0] === "logs" ? "logs" : args[1]) {
+  case "logs": {
+    assert.match(args[1], /^clawcut-[a-f0-9]{8}$/);
+    assert.deepEqual(args.slice(2), ["--source", "sandbox", "--tail"]);
+    record("logs");
+    const host = scenario === "agent-denied" ? "example.org" : demo.hostname;
+    const decision = (name, at) =>
+      `[${at.toFixed(3)}] [sandbox] [OCSF  ] [ocsf] NET:OPEN [LOW] DENIED /usr/local/bin/node(42) -> ${name}:443 [reason:policy_dns_ineligible]\n`;
+    const now = Date.now() / 1000;
+    process.stdout.write(decision(host, now - 120));
+    process.stdout.write(decision("other.example.org", now));
+    if (scenario === "partial") {
+      process.stdout.write(decision(host, now).trimEnd());
+      setTimeout(() => process.stdout.write(" invalid suffix\n"), 120);
+    } else if (scenario !== "unrelated") process.stdout.write(decision(host, now));
+    break;
+  }
   case "create":
     assert.ok(args.includes("--no-auto-providers") && args.includes("--no-keep"));
     assert.equal(args[args.indexOf("--policy") + 1], policyFile);
@@ -39,7 +55,7 @@ switch (args[1]) {
       assert.deepEqual(exact.rules, [{ allow: { method: "GET", path: "/demo" } }]);
       assert.ok(!text.includes("token=1"));
       if (scenario === "site-widened") exact.allowed_ips = ["192.168.171.0/24"];
-    } else if (scenario === "agent") {
+    } else if (scenario === "agent" || scenario === "agent-denied") {
       assert.equal(network.project_assets.endpoints.length, 1);
       assert.equal(exact.host, "example.org");
       assert.deepEqual(exact.rules, [{ allow: { method: "GET", path: "/preview" } }]);
@@ -81,6 +97,7 @@ switch (args[1]) {
     record("get");
     const input = JSON.parse(fs.readFileSync(0, "utf8"));
     assert.equal(input.asset, false);
+    if (["denied", "agent-denied", "unrelated", "partial"].includes(scenario)) break;
     if (scenario.startsWith("site")) {
       assert.equal(input.href, "http://192.168.171.41:3000/demo?token=1");
       assert.equal(input.site, input.href);

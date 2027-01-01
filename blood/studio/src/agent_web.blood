@@ -340,6 +340,7 @@ priv fn web_tick(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.
                 .SaveSite { pin, .. } => .Saving { job, since: now, pin: .Some(pin.clone()) },
                 _ => .Fetching { job, since: now },
             }
+            if next.phase is .Fetching { .. } { record_event(mut s.diagnostics,.WebCheck,.Some(turn.id)) }
             s.chat = .Web { turn: move next }
             s.status = "Checking web access in OpenShell…"
             return
@@ -360,6 +361,14 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
     let data = json(raw)
     if !unique_keys(data) { fail_web(mut s, "Invalid web response."); return }
     let error = value(data, "error")
+    if turn.phase is .Fetching { .. } && shape(data,["error","denial","started"],[]) &&
+        public_url(turn.request.url) is .Some(url) && prop(data,"started").as_f64() is .Some(start) {
+        let line = value(data,"denial")
+        if start > 0.0 && !line.contains("\n") && !line.contains("\r") &&
+            web_denial(line,url.host,start) == web_error(error) {
+            sandbox_line(mut s.diagnostics,line,.Some(turn.id))
+        }
+    }
     if !error.is_empty() { fail_web(mut s, web_text(error, 400)); return }
     let next = turn.clone()
     let id = turn.id

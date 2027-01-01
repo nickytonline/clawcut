@@ -134,14 +134,16 @@ int main(int argc, char **argv) {
             panel.nameFieldStringValue = data[@"message"];
             if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
         } else if ([op isEqual:@"file"] || [op isEqual:@"new"] || [op isEqual:@"folder"] ||
-                   [op isEqual:@"projects"] || [op isEqual:@"library"]) {
+                   [op isEqual:@"projects"] || [op isEqual:@"library"] || [op isEqual:@"logs"]) {
             NSOpenPanel *panel = NSOpenPanel.openPanel;
             panel.canChooseFiles = [op isEqual:@"file"];
             panel.canChooseDirectories = !panel.canChooseFiles;
             panel.canCreateDirectories = !panel.canChooseFiles && ![op isEqual:@"folder"];
             if (!panel.canChooseFiles && [data[@"message"] length])
                 panel.directoryURL = [NSURL fileURLWithPath:data[@"message"] isDirectory:YES];
-            panel.message = [op isEqual:@"library"] ? @"Choose an empty folder or a Clawcut global assets library" :
+            if ([op isEqual:@"logs"]) panel.prompt = @"Choose folder";
+            panel.message = [op isEqual:@"logs"] ? @"Choose a folder for the log export" :
+                [op isEqual:@"library"] ? @"Choose an empty folder or a Clawcut global assets library" :
                 [op isEqual:@"projects"] ? @"Choose the Clawcut projects folder" : panel.canChooseFiles ?
                 @"Add media" : [op isEqual:@"new"] ? @"Choose an empty project folder" : @"Open project folder";
             if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;

@@ -12,7 +12,7 @@ test "project diagnostics are reachable from the project menu and clear without 
     s.diagnostics.now = 202
     received(mut s, id, r#"{"answer":"PRIVATE response","edits":[]}"#)
     assert s.diagnostics.entries.len() == 2
-    assert s.diagnostics.entries[1].durationMs == .Some(99) && s.diagnostics.entries[1].request == .Some(id)
+    assert s.diagnostics.entries[1].entry.durationMs == .Some(99) && s.diagnostics.entries[1].entry.request == .Some(id)
     let log = copy_events(s.diagnostics)
     assert log.contains("request.completed") && !log.contains("PRIVATE")
     assert !state(s).contains("request.completed")
@@ -27,6 +27,8 @@ test "project diagnostics are reachable from the project menu and clear without 
     assert s.setup.effect is .Copying { part: .Logs }
     s.setup.effect = .Copied { part: .Logs }
     setup_click(mut scene, mut s, actions.child("clear").child("hit"))
+    assert s.diagnostics.entries.len() == 2
+    setup_click(mut scene, mut s, ui.Id.root().child("workspace").child("setup").child("paper").child("decision").child("confirm").child("hit"))
     assert s.diagnostics.entries.is_empty() && s.diagnostics.pending.len() == 2
     assert s.dialogue.turns.len() == 1 && s.setup.effect == .Idle
     scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
@@ -38,7 +40,7 @@ test "project diagnostics bound the newest 200 records and keep level changes lo
     record_event(mut s.diagnostics, .Submitted)
     assert s.diagnostics.entries.is_empty()
     for i in 0..208 { record_event(mut s.diagnostics, .Requested, .Some(i)) }
-    assert s.diagnostics.entries.len() == 200 && s.diagnostics.entries[0].request == .Some(8)
+    assert s.diagnostics.entries.len() == 200 && s.diagnostics.entries[0].entry.request == .Some(8)
     provide { std.sys.MemFs } {
         let prefs = preferences(mut s, ".")
         act(mut s, .Setup { event: .Global })
@@ -47,14 +49,14 @@ test "project diagnostics bound the newest 200 records and keep level changes lo
         act(mut s, .Setup { event: .Level { value: "warn" } })
         save_preferences(mut s, mut prefs, ".")
         record_event(mut s.diagnostics, .Opened)
-        assert s.diagnostics.entries[0].request == .Some(8)
+        assert s.diagnostics.entries[0].entry.request == .Some(8)
         record_event(mut s.diagnostics, .Stopped)
-        assert s.diagnostics.entries[199].event == "worker.stopped"
+        assert s.diagnostics.entries[199].entry.event == "worker.stopped"
         s.diagnostics.override_level = "silent"
         act(mut s, .Setup { event: .Level { value: "debug" } })
         record_event(mut s.diagnostics, .Failed)
         save_preferences(mut s, mut prefs, ".")
-        assert s.diagnostics.entries[199].event == "worker.stopped"
+        assert s.diagnostics.entries[199].entry.event == "worker.stopped"
         let .Some(next) = example() else { assert false; return }
         let _ = preferences(mut next, ".")
         assert log_level(next.diagnostics) == "warn" && next.diagnostics.entries.is_empty()

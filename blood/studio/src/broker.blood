@@ -243,7 +243,7 @@ priv fn platform_call(session: str, data: std.json.Value) -> Option<str>
     let cmd = std.sys.command(std.sys.Fs.resolve(helper) ?? return .None)
     std.sys.arg(mut cmd, path)
     if value(data, "op") == "downloadSkill" { cmd.timeout_ns = 30_000_000_000 }
-    if value(data, "op") == "skill" { cmd.timeout_ns = 240_000_000_000 }
+    if value(data, "op") == "skill" || value(data, "op") == "logs" { cmd.timeout_ns = 240_000_000_000 }
     let out = std.sys.Process.run(cmd) ?? return .None
     if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
     if value(data, "op") == "card" { return .Some("") }
@@ -454,6 +454,10 @@ priv fn media_worker() -> u8
         monitor = monitor_audio(b, move monitor)
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
+        if move take("$dir/log-folder") is .Some(id) && (try std.Uuid.parse(id)) is .Ok(uid) && uid.text() == id {
+            let folder = ask_panel(dir, "logs") ?? "failed"
+            if !write("$dir/log-folder-$id",folder) { break }
+        }
         // A library switch cannot race an outstanding write to a global slot.
         if thumbs.is_empty() && move take("$dir/device-folder") is .Some(kind) {
             let result = pick_device_folder(mut b, kind, !req.open.library.is_empty()) ?? "failed"

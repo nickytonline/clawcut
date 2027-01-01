@@ -120,10 +120,11 @@ static class Panels {
                         DefaultExt = "mp4", Filter = "MP4 video|*.mp4", OverwritePrompt = false })
                         if (panel.ShowDialog() == DialogResult.OK) answer = panel.FileName;
                     break;
-                case "new": case "folder": case "projects": case "library":
+                case "new": case "folder": case "projects": case "library": case "logs":
                     using (var panel = new FolderBrowserDialog { ShowNewFolderButton = job.op != "folder",
                         SelectedPath = job.message ?? "",
-                        Description = job.op == "library" ? "Choose an empty folder or a Clawcut global assets library" :
+                        Description = job.op == "logs" ? "Choose a folder for the log export" :
+                            job.op == "library" ? "Choose an empty folder or a Clawcut global assets library" :
                             job.op == "projects" ? "Choose the Clawcut projects folder" :
                             job.op == "new" ? "Choose an empty project folder" : "Open project folder" })
                         if (panel.ShowDialog() == DialogResult.OK) answer = panel.SelectedPath;

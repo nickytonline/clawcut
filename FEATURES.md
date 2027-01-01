@@ -13,6 +13,8 @@
 
 The **File** menu also opens projects, saves edits, adds media and starts export. Choose **View → Project logs** or **Help → Keyboard shortcuts** from the menu bar. On Windows and Linux, press **Alt+F** to open File or **F10** to navigate the menu bar.
 
+In **Project logs**, choose **Denials only** to investigate a blocked request. Choose **Prompt** on a linked denial to review what you asked. With the Agent ready, **Run isolation check** tests a reserved `.invalid` address inside OpenShell. **Copy logs** and **Export…** include only event metadata. Review [private log exports](docs/desktop.md#project-logs-in-blood) before sharing them.
+
 Closing the window during export offers **Keep exporting** or **Cancel export and quit**. The latter discards unsaved edits and waits for cleanup before closing. A version already being published finishes first.
 
 Drag the middle of a video clip to move it between clips. The vertical line marks where it will go. Linked audio follows its video. Drag independent audio to a new time or audio track. Press **Escape** to cancel a drag. With the clip focused, **Option+←/→** on macOS or **Alt+←/→** on Windows and Linux moves video one place or audio one frame. Use the end handles to trim.

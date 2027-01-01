@@ -1,0 +1,71 @@
+namespace studio
+
+// Only a person in Project logs can request a check. The verified Gateway
+// owns the target sandbox. Replacing it or closing the dialog cancels the
+// request. A client error or timeout can never confirm isolation.
+@derive(Eq)
+pub enum Isolation {
+    Idle
+    Requested { sandbox: str }
+    Waiting { sandbox: str, host: str, started: u64, expires: u64 }
+    Confirmed
+    Inconclusive
+    Failed
+}
+
+priv fn checking_isolation(log: Diagnostics) -> bool {
+    log.isolation is .Requested { .. } | .Waiting { .. }
+}
+
+priv fn can_check(s: Editor) -> bool {
+    s.popup is .Settings { page:.Logs } && s.setup.logs.tab == .Project && s.chat is .Idle &&
+        s.diagnostics.source is .Live { .. } && !checking_isolation(s.diagnostics) && !log_busy(s.setup.logs)
+}
+
+priv fn isolation_status(log: Diagnostics) -> str {
+    match log.isolation {
+        .Idle => if log.source is .Live { .. } { "Test an outbound request to a random .invalid address." }
+            else { "Requires a ready Agent and live OpenShell logs." },
+        .Requested { .. } | .Waiting { .. } => "Waiting for an OpenShell policy decision…",
+        .Confirmed => "OpenShell confirmed the test denial.",
+        .Inconclusive => "No matching denial. Isolation check inconclusive.",
+        .Failed => "Could not run the isolation check.",
+    }
+}
+
+priv fn isolation_decision(mut log: Diagnostics, line: str) {
+    let .Waiting { sandbox, host, started, expires } = log.isolation else { return }
+    if !(log.source is .Live { sandbox: current } && current == sandbox) || log.now >= expires ||
+        !network_decision(line,host,started.to_f64()/1000.0,8.0) { return }
+    if line.ends_with("[reason:policy_dns_no_valid_address]") || line.ends_with("[reason:policy_dns_ineligible]") ||
+        line.ends_with("[reason:transparent_tcp_policy_denied]") || line.ends_with("[reason:network connections not allowed by policy]") {
+        log.isolation = .Confirmed
+    }
+}
+
+priv fn isolation_tick(mut s: Editor, root: str, move process: Option<std.sys.IoChild>) -> Option<std.sys.IoChild>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    if s.diagnostics.isolation is .Waiting { sandbox, expires, .. } {
+        if !(s.diagnostics.source is .Live { sandbox: current } && current == sandbox) ||
+            !(s.popup is .Settings { page:.Logs }) { s.diagnostics.isolation = .Idle }
+        else if s.diagnostics.now >= expires { s.diagnostics.isolation = .Inconclusive }
+        else { return move process }
+    }
+    if move process is .Some(child) { child.abort() }
+    let .Requested { sandbox } = s.diagnostics.isolation else { return .None }
+    let name = sandbox.clone()
+    s.diagnostics.isolation = .Failed
+    if !can_check(s) || !(s.diagnostics.source is .Live { sandbox: current } && current == name) ||
+        !intent(name,"^clawcut-[a-f0-9]{11}$") { return .None }
+    let os = resolve_shell(root) ?? return .None
+    let key = (std.Uuid.v4() ?? return .None).text().replace("-","")
+    let host = "clawcut-check-${key[0..12]}.invalid"
+    let script = r#"fetch(process.argv[1],{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(4000)}).catch(()=>{})"#
+    let cmd = shell_command(os,["sandbox","exec","-n",name.clone(),"--no-tty","--no-login-shell","--timeout","6",
+        "--","/usr/local/bin/node","-e",script,"https://$host/"],8000)
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions { stdin:.Null, stdout:.Null, stderr:.Null,
+        own_group:true, reset_sigpipe:true }) ?? return .None
+    s.diagnostics.isolation = .Waiting { sandbox:name, host, started:s.diagnostics.wall_ms, expires:s.diagnostics.now+8000 }
+    record_event(mut s.diagnostics,.WebCheck)
+    .Some(move child)
+}

@@ -79,33 +79,39 @@ priv fn web_current(task: WebTask, home: str) -> bool needs { std.sys.Fs } {
     files == task.files
 }
 
-priv fn web_denial(logs: str, host: str, start: f64) -> str {
+priv fn network_decision(line: str, host: str, start: f64, seconds: f64) -> bool {
+    if line.len() > 8192 || line.contains("\n") || line.contains("\r") || !line.contains("] DENIED ") || !intent(line,
+        r#"^\[[0-9]{10}\.[0-9]+\] \[sandbox\] \[OCSF *\] \[ocsf\] NET:(OPEN|REFUSE) \[[A-Z]+\] DENIED (/usr/local/bin/node\([0-9]+\) -> )?[a-z0-9.-]+(:443)? (\[policy:[a-zA-Z0-9_.-]+ engine:[a-zA-Z0-9_.-]+\] )?\[reason:[a-z_ ]+\]$"#) { return false }
+    let end = line.find_from("]", 1) ?? return false
+    let at = std.num.parse_f64(line[1..end].clone()) ?? return false
+    if !(at >= start && at <= start+seconds) { return false }
+    let i = line.find_from("] DENIED ", end) ?? return false
+    let details = line[i+9..line.len()].clone()
+    let target = if details.starts_with("/usr/local/bin/node(") {
+        let from = (details.find_from(") -> ", 0) ?? return false)+5
+        details[from..details.len()].clone()
+    } else { details.clone() }
+    target.starts_with("$host ") || target.starts_with("$host:443 ")
+}
+
+// Only the private Agent reply can include the matching diagnostic.
+priv fn web_denial(logs: str, host: str, start: f64, agent: bool = false) -> str {
     for line in logs.lines() {
-        if !line.starts_with("[") || !line.contains("] [sandbox] [OCSF") ||
-            !(line.contains("] [ocsf] NET:OPEN [") || line.contains("] [ocsf] NET:REFUSE [")) { continue }
-        let end = line.find_from("]", 1) ?? continue
-        let at = std.num.parse_f64(line[1..end].clone()) ?? continue
-        if !(at >= start && at <= start+16.0) { continue }
-        let i = line.find_from("] DENIED ", end) ?? continue
-        let details = line[i+9..line.len()].clone()
-        let target = if details.starts_with("/usr/local/bin/node(") {
-            let from = (details.find_from(") -> ", 0) ?? continue)+5
-            details[from..details.len()].clone()
-        } else { details.clone() }
-        if !target.starts_with("$host ") && !target.starts_with("$host:443 ") { continue }
-        if line.ends_with("[reason:policy_dns_no_valid_address]") {
-            return web_error("Request blocked. This site points to a non-public IP address.")
-        }
-        if line.ends_with("[reason:policy_dns_ineligible]") || line.ends_with("[reason:transparent_tcp_policy_denied]") {
-            return web_error("OpenShell blocked access to $host.")
-        }
+        if !network_decision(line,host,start,16.0) { continue }
+        let message = if line.ends_with("[reason:policy_dns_no_valid_address]") {
+            "Request blocked. This site points to a non-public IP address."
+        } else if line.ends_with("[reason:policy_dns_ineligible]") || line.ends_with("[reason:transparent_tcp_policy_denied]") {
+            "OpenShell blocked access to $host."
+        } else { continue }
+        if !agent { return web_error(message) }
+        return "{\"error\":${std.json.encode(message)},\"denial\":${std.json.encode(line)},\"started\":${std.json.encode(start)}}"
     }
     ""
 }
 
 // The guest may exit before its OCSF decision reaches the gateway. Tail the
 // current sandbox's bounded log stream only when there is no HTTP response.
-priv fn web_failure(os: OpenShell, name: str, host: str, start: f64) -> str
+priv fn web_failure(os: OpenShell, name: str, host: str, start: f64, agent: bool) -> str
     needs { std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
     let unknown = web_error("Could not reach $host. No matching policy denial was recorded.")
     if !owner_alive() { return unknown }
@@ -114,14 +120,26 @@ priv fn web_failure(os: OpenShell, name: str, host: str, start: f64) -> str
         stderr: .Null, own_group: false, reset_sigpipe: true }) ?? return unknown
     defer child.abort()
     let logs = std.bytes.Bytes.new()
+    let begin = 0u64
     let clock = std.time.Timer.start()
     while owner_alive() && clock.elapsed_ms() < 2500 && logs.len() < 524288 {
+        let before = logs.len()
         let n = child.read_stdout_within(mut logs, 100_000_000) catch {
             std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; break }
         }
         if n == 0 { break }
-        let message = web_denial(logs.to_str() ?? continue, host, start)
-        if !message.is_empty() { return message }
+        // A read may end midway through a decision, even just after its
+        // reason. Only consider complete rows, once, on a newline boundary.
+        for i in before..logs.len() {
+            if logs.view_of()[i] != 10 { continue }
+            let from = begin
+            begin = i+1
+            if i-from > 8192 { continue }
+            let row = std.bytes.Bytes.new()
+            row.push_bytes(logs.view_range(from,i))
+            let message = web_denial(row.into_str() ?? continue, host, start, agent)
+            if !message.is_empty() { return message }
+        }
     }
     move unknown
 }
@@ -176,7 +194,7 @@ priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTas
         if !web_current(task, home) || site is .Some(saved) && site_snapshot(home, task.files) != .Some(saved.saved.clone()) { return POLICY_CHANGED }
         if raw.trim().is_empty() {
             if site.is_some() { return web_error("OpenShell could not reach the approved private address. Check the site name and port.") }
-            return web_failure(os, name, url.host, start)
+            return web_failure(os, name, url.host, start, task.agent.is_some())
         }
         let reply = json(raw)
         if !shape(reply, ["location"], []) { return guest_response(task.op, url, rules, reply, site.is_some()) }

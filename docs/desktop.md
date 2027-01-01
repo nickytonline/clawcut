@@ -139,7 +139,20 @@ The gear beside the project name opens **Global settings**. Use it to change app
 
 **Project settings** in the project menu shares the same autosave and appearance preferences. Autosave starts on. It waits two seconds after the last edit, including undo and redo, and defers during review and other file operations. Selection, playback and suggestions do not trigger a save. After a failure the same revision waits for a manual retry.
 
-**Project logs** in the project menu shows up to 200 recent events for the current session. **Copy logs** copies JSON lines without prompts, replies, paths or raw sandbox output. **Clear view** leaves chat and archived events intact. Choose **Global settings → Log level** for new events. The default is `info`. A valid `CLAWCUT_LOG_LEVEL` overrides the saved level for this session. The editor starts a new metadata file in the device profile’s `logs/` folder on project open, at midnight UTC and after 64 KiB. Archive files stay on the device until removed. For raw OpenShell output and private detail exports, use the Electron reference.
+### Project logs in Blood
+
+Choose **View → Project logs** or open **Project logs** from the project menu. Each tab holds up to 200 entries for this project session. **Denials only** filters the current tab. Confirm **Clear view** to clear that tab, including filtered entries. New arrivals, the other tab, chat and archived files stay intact.
+
+- **Project** shows event times, request numbers and durations. Expand **Prompt** or **Reply** to inspect available text. A verified web denial can show its original prompt while it is available. **Copy logs** and **Export…** include only JSON event metadata. **Export with text…** includes available private text.
+- **OpenShell** follows the current Agent sandbox and includes verified denials from the Agent’s web requests. Raw lines can reveal paths, commands and network addresses. Use **Export raw logs…** only for a trusted destination.
+
+Each export uses the current filter and freezes the selected entries when you start. Private exports require confirmation before you choose a folder. Cancel either step to leave files unchanged.
+
+With the Agent ready and the log stream live, choose **Run isolation check** on the Project tab. The editor requests only the headers of a random `.invalid` address inside the current sandbox, without following redirects. A matching OpenShell decision confirms the test denial. A timeout or connection error alone is inconclusive. Closing the dialog cancels the check.
+
+Choose **Global settings → Log level** for new structured events. The default is `info`. A valid `CLAWCUT_LOG_LEVEL` overrides it for this session. Raw lines are independent of this level. The editor keeps separate `blood-*.jsonl` metadata and `blood-openshell-*.log` raw files in the device profile’s `logs/` folder. They rotate on project open, at midnight UTC and at 64 KiB. By default, files stay until you remove them. Set `CLAWCUT_LOG_RETENTION_DAYS` to a whole number from 1 to 9999 before launch to delete older native archives in this profile on open and daily. This leaves manual exports intact.
+
+### Export in Blood
 
 **Export** (⌘/Ctrl+E) opens MP4 settings. Pick 1080p, 1440p or 4K at 30 or 60 fps. The dimensions follow the project orientation. Choosing a different resolution reveals a checkbox to make it the default after a successful export. Add SRT, WebVTT or plain text alongside the video. If both audio and an imported transcript are available, selecting a file reveals **Caption source**. Clawcut reuses complete local speech timings for non-overlapping dialogue without music. Otherwise it transcribes the finished audio locally. Select **Choose location…** and confirm any replacements or upscaling. Close during encoding and confirm **Cancel export and quit** to stop the worker and clean up before exiting. **Edit history** lists this session’s exports.
 

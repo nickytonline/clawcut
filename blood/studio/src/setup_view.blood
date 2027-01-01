@@ -12,7 +12,7 @@ priv fn setup_focus(previous: Popup, current: Popup, dock: Dock, mut cmds: ui.Cm
     if previous is .Context && current is .Closed {
         cmds.focus(question_id(dock))
     }
-    if current is .Settings { page: .Logs } {
+    if current is .Settings { page: .Logs } && !(previous is .Settings { page: .Logs }) {
         cmds.focus(paper.child("heading").child("close").child("hit"))
     }
     if previous is .Settings { page: .Logs } && current is .Closed {
@@ -309,7 +309,7 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
                 if page is .Mcp { back: .Some(_), .. } {
                     button(mut v, s, "back", "Back to Agent Settings", "", .Setup { event: .Back }, 155.0, 31.0, "Back to Agent Settings", WHITE, LINE)
                 }
-                button(mut v, s, "close", "Close settings", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE)
+                button(mut v, s, "close", "Close settings", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE, 17.0, !log_busy(s.setup.logs))
             }
             if page == .Transcripts {
                 v.scroll("transcripts", ui.Box { h: .Fill, gap: 11.0 }) { mut v =>

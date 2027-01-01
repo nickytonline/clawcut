@@ -83,6 +83,7 @@ pub enum SetupEffect {
 }
 
 pub struct Setup {
+    logs: LogPanel = LogPanel {}
     links: Connections = Connections {}
     terminal: bool = false
     skills: SkillPage = .New
@@ -103,6 +104,7 @@ pub struct Setup {
 
 pub enum SetupAction {
     Logs, ClearLogs
+    Log { action: LogAction }
     Level { value: str }
     Transcripts
     Global
@@ -153,6 +155,10 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
 }
 
 priv fn close_setup(mut s: Editor) {
+    if log_busy(s.setup.logs) { return }
+    if !log_confirmation(s.setup.logs).is_empty() { s.setup.logs.task = .Idle; return }
+    s.diagnostics.isolation = .Idle
+    s.setup.logs = LogPanel {}
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if choosing_device_folder(s) || s.setup.effect is .Saving { .. } { return }
     s.setup.links = Connections {}
@@ -173,8 +179,7 @@ priv fn setup_action(mut s: Editor, page: SetupPage, move event: SetupAction) {
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if choosing_device_folder(s) || s.setup.effect is .Saving { .. } | .Copying { .. } { return }
     if page == .Logs {
-        if event is .ClearLogs { s.diagnostics.entries.clear(); s.setup.effect = .Idle }
-        if event is .Copy { part: .Logs } && !s.diagnostics.entries.is_empty() { s.setup.effect = .Copying { part: .Logs } }
+        log_action(mut s, move event)
         return
     }
     if page == .Transcripts || page == .Global {
