@@ -108,6 +108,7 @@ import { catalog, editorBridge, listenEditor } from "./editor-mcp.mjs";
 import { adapterSetup } from "./mcp-adapter.mjs";
 
 const base = path.resolve(import.meta.dirname, "..");
+const appIcon = path.join(base, "desktop/icons/icon.png");
 app.setName("Clawcut");
 // Use the same absolute profile for Chromium and editor settings.
 const profile = process.argv
@@ -1246,6 +1247,7 @@ function updateMessages(s, update, signal) {
 function desktopWindow(options) {
   const window = new BrowserWindow({
     ...options,
+    icon: appIcon,
     show: false,
     webPreferences: {
       devTools: Boolean(development),
@@ -3022,6 +3024,10 @@ files.logger.level = environmentLevel ?? (await readSettings()).logLevel ?? file
 app
   .whenReady()
   .then(() => {
+    // An unpacked macOS app shows the stock Electron dock icon otherwise.
+    if (!app.isPackaged && process.platform === "darwin") {
+      app.dock.setIcon(appIcon);
+    }
     protocol.handle("cut", async (req) => {
       const url = new URL(req.url),
         s = session;
