@@ -159,8 +159,9 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
                 v.describe_label("Notes")
                 v.describe_pane_title("Notes")
                 if s.project.cut.notes.is_empty() && s.project.cut.markers.is_empty() { label(mut v, s, "No notes or beats yet") }
+                let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
                 for n in s.project.cut.notes {
-                    button(mut v, s, n.id, n.text, "MessageSquarePlus", .Seek { frame: n.at }, width-24.0, 38.0, "${stamp(n.at)}   ${n.text}", CONTROL)
+                    note_card(mut v, s, n, note_frame(s.project.cut, plan.starts, n), width-24.0)
                 }
                 for m in s.project.cut.markers {
                     button(mut v, s, m.id, m.text, "Flag", .Seek { frame: m.at }, width-24.0, 38.0, "${stamp(m.at)}   ${m.text}", CONTROL)

@@ -49,6 +49,8 @@ priv const MEDIA_STOPPED: str = "Media worker stopped. Save and reopen."
 
 pub enum Action {
     WorkerStopped
+    Note { id: str, event: NoteEvent }
+    ToggleNoteNotice
     SelectText { request: FieldSelection }
     Preview
     Limit { file: bool }
@@ -197,6 +199,7 @@ pub struct Editor {
     library_enabled: bool = false
     panel: Panel = .Agent
     tab: Library = .Assets
+    notes: Notes = Notes {}
     query: str = ""
     filter: str = ""
     picked: Option<u64> = .None
@@ -305,6 +308,7 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     for c in next.clips { remaining.insert(c.id.clone()) }
     s.selection.retain { key => remaining.contains(key) }
     s.project.cut = move next
+    reconcile_notes(mut s.notes, s.project.cut)
     refresh_joins(mut s)
     s.rev += 1
     s.status = message.clone()
@@ -433,6 +437,14 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Reopened { suppress } {
+        if msg is .ToggleNoteNotice { s.popup = .Reopened { suppress: !suppress } }
+        if msg is .Dismiss {
+            s.notes.show_notice = !suppress
+            s.popup = .Closed
+        }
+        return
+    }
     if s.popup is .Streams { draft } {
         if msg is .Dismiss { s.popup = .Closed }
         if msg is .Stream { event } { stream_event(mut s, draft, event) }
@@ -508,6 +520,8 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     match move msg {
+        .Note { id, event } => note_action(mut s, id, move event)
+        .ToggleNoteNotice => {}
         .Preview | .Limit { .. } | .WorkerStopped | .SelectText { .. } => {}
         .Setup { event } => open_setup(mut s, move event)
         .ClipTrim { event } => trim_clip(mut s, event)

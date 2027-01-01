@@ -144,7 +144,7 @@ priv fn agent_context(p: Project, text: str, frame: i64, selected: Option<str>, 
     for id in ids { if !starts.contains(id) { return .None } }
     let notes = p.cut.notes.clone()
     for n in mut notes {
-        if !identifier(n.id) || n.text.len() > 2000 || !(n.status is "open" | "addressed" | "accepted") { return .None }
+        if !identifier(n.id) || utf16_units(n.text) > 1500 || !(n.status is "open" | "addressed" | "accepted") { return .None }
         if n.clip is .Some(id) { n.at = starts.get(id) ?? return .None }
     }
     let beats = Vec.new<i64>()

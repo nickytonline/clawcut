@@ -1,0 +1,86 @@
+namespace studio
+
+// Electron limits notes to 1,500 UTF-16 units. A replacement counts only
+// the resulting text. The field keeps its own undo stack until Save.
+priv fn fits_note(field: ui.TextField, text: str) -> bool {
+    text.len() <= 6000 && utf16_units(field.value)-utf16_units(field.selected())+utf16_units(text) <= 1500
+}
+
+priv fn edit_note(mut d: NoteDraft, move change: ui.FieldChange) {
+    if d.paste.is_some() { return }
+    if change.basis is .Some(rev) && rev != d.field.rev { return }
+    d.viewport = .Caret
+    if change.operation is .Paste {
+        change.basis = .Some(d.field.rev)
+        d.paste = .Some(move change)
+        return
+    }
+    if change.operation is .Type | .Commit {
+        if !fits_note(d.field, change.text) { return }
+        if change.text.contains("\n") {
+            d.field.select(change.selection.anchor, change.selection.caret)
+            insert_lines(mut d.field, draft_text(change.text))
+            return
+        }
+    }
+    let _ = d.field.apply_change(change)
+}
+
+priv fn compose_note(mut d: NoteDraft, event: DraftEvent) {
+    if event is .Break && (!fits_note(d.field, "\n") || !d.field.marked_line.is_empty()) { return }
+    compose_field(mut d.field, mut d.focus, mut d.viewport, event)
+}
+
+priv fn pending_note(notes: Notes) -> Option<u64> {
+    let .Editing { id } = notes.selection else { return .None }
+    let i = note_draft(notes, id) ?? return .None
+    if notes.drafts[i].paste.is_some() { .Some(i) } else { .None }
+}
+
+priv fn paste_note(mut s: Editor, clipboard: str) {
+    let i = pending_note(s.notes) ?? return
+    let change = std.mem.replace(mut s.notes.drafts[i].paste, .None) ?? return
+    if !s.left || s.tab != .Notes || s.full || !(s.popup is .Closed) || !(s.review is .Idle) ||
+        change.basis != .Some(s.notes.drafts[i].field.rev) { return }
+    if clipboard.len() > 8192 || change.text != ui.field_single_line(clipboard) { return }
+    let text = draft_text(clipboard)
+    s.notes.drafts[i].field.select(change.selection.anchor, change.selection.caret)
+    if !fits_note(s.notes.drafts[i].field, text) { s.status = "Enter up to 1,500 characters."; return }
+    insert_lines(mut s.notes.drafts[i].field, text)
+}
+
+priv fn note_keys(mut v: ui.View<Action>, id: str) {
+    v.on_key(.Escape, ui.Mods {}, .Note { id: id.clone(), event: .Cancel })
+    for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }] {
+        v.on_key(.Enter, mods, .Note { id: id.clone(), event: .Save })
+    }
+}
+
+priv fn note_field(mut v: ui.View<Action>, s: Editor, d: NoteDraft, width: f32) {
+    let rows = draft_rows(mut v, d.field.value, width-12.0)
+    let active = draft_line(rows, d.field.selection.caret)
+    let note = Option.Some(d.id.clone())
+    v.stack("entry", ui.Box { h: fixed(73.0), pad: ui.Insets.all(5.0),
+        style: paint(mut v, s, 0xf1f3f7, 5.0, if d.focus == .Away { LINE } else { OUTLINE }) }) { mut v =>
+        let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(14.0, 0), pad: ui.Insets.all(0.0) })
+        let spec = ui.FieldSpec { w: .Fill, h: fixed(21.0), font: .Some(face(14.0, 0)), style }
+        v.text_field("text", "Note text", d.field, spec) { move change =>
+            Action.Note { id: d.id.clone(), event: .Edit { change: move change } }
+        }
+        v.describe_label("Note text")
+        v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+            match e.kind {
+                .Focus => .Send(compose_action(note, .Focus)),
+                .Blur => .Send(compose_action(note, .Blur)),
+                _ => .Pass,
+            }
+        }
+        if d.field.marked_line.is_empty() {
+            note_keys(mut v, d.id)
+            v.on_key(.Enter, ui.Mods {}, compose_action(note, .Break))
+            v.on_key(.Enter, ui.Mods { shift: true }, compose_action(note, .Break))
+            draft_cursor(mut v, d.field, rows, active, note)
+            draft_display(mut v, s, d.field, d.focus, d.viewport, rows, active, 3, note)
+        }
+    }
+}

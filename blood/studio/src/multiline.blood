@@ -93,32 +93,36 @@ priv fn complete_paste(mut s: Editor, clipboard: str) {
 }
 
 priv fn draft_event(mut s: Editor, event: DraftEvent) {
-    if event is .Move { .. } | .Break { s.dialogue.viewport = .Caret }
+    if event is .Break {
+        if !chat_ready(s) || s.dialogue.page != .Conversation || !s.question.marked_line.is_empty() { return }
+        if s.question.value.len() >= 2000 && s.question.selection.is_empty() { return }
+        s.dialogue.recall = .Draft
+    }
+    compose_field(mut s.question, mut s.dialogue.focus, mut s.dialogue.viewport, event)
+}
+
+priv fn compose_field(mut field: ui.TextField, mut focus: DraftFocus, mut viewport: DraftViewport, event: DraftEvent) {
+    if event is .Move { .. } | .Break { viewport = .Caret }
     match event {
-        .Scroll { first } => { s.dialogue.viewport = .Reading { revision: s.question.rev, first } },
-        .Focus => { if s.dialogue.focus == .Away { s.dialogue.focus = .Editing } },
-        .Blur => { s.dialogue.focus = .Away },
-        .Release => { if s.dialogue.focus == .Selecting { s.dialogue.focus = .Editing } },
-        .Break => {
-            if !chat_ready(s) || s.dialogue.page != .Conversation || !s.question.marked_line.is_empty() { return }
-            if s.question.value.len() >= 2000 && s.question.selection.is_empty() { return }
-            insert_lines(mut s.question, "\n")
-            s.dialogue.recall = .Draft
-        },
+        .Scroll { first } => { viewport = .Reading { revision: field.rev, first } },
+        .Focus => { if focus == .Away { focus = .Editing } },
+        .Blur => { focus = .Away },
+        .Release => { if focus == .Selecting { focus = .Editing } },
+        .Break => insert_lines(mut field, "\n"),
         .Point { at, clicks, extend } => {
-            if clicks >= 3 { s.question.select_all() }
+            if clicks >= 3 { field.select_all() }
             else if clicks == 2 {
-                let (lo, hi) = ui.edit_run(s.question.value, 0, s.question.value.len(), at)
-                s.question.select(lo, hi)
+                let (lo, hi) = ui.edit_run(field.value, 0, field.value.len(), at)
+                field.select(lo, hi)
             } else {
-                let anchor = if extend { s.question.selection.anchor } else { at }
-                s.question.select(anchor, at)
+                let anchor = if extend { field.selection.anchor } else { at }
+                field.select(anchor, at)
             }
-            s.dialogue.focus = if clicks == 1 { .Selecting } else { .Editing }
+            focus = if clicks == 1 { .Selecting } else { .Editing }
         },
         .Move { at, extend } => {
-            let anchor = if extend { s.question.selection.anchor } else { at }
-            s.question.select(anchor, at)
+            let anchor = if extend { field.selection.anchor } else { at }
+            field.select(anchor, at)
         },
     }
 }
@@ -175,7 +179,12 @@ priv fn draft_hit(mut v: ui.View<Action>, text: str, row: DraftRow, x: f32) -> u
     at
 }
 
-priv fn draft_cursor(mut v: ui.View<Action>, field: ui.TextField, rows: Vec<DraftRow>, active: u64) {
+priv fn compose_action(note: Option<str>, move event: DraftEvent) -> Action {
+    if note is .Some(id) { return .Note { id: id.clone(), event: .Compose { event: move event } } }
+    .Compose { event: move event }
+}
+
+priv fn draft_cursor(mut v: ui.View<Action>, field: ui.TextField, rows: Vec<DraftRow>, active: u64, note: Option<str> = .None) {
     let text = field.value
     let x = v.measure_text(text[rows[active].lo..field.selection.caret], face(14.0, 0))
     for down in [false, true] {
@@ -183,42 +192,42 @@ priv fn draft_cursor(mut v: ui.View<Action>, field: ui.TextField, rows: Vec<Draf
             else if down && active+1 == rows.len() { text.len() }
             else { draft_hit(mut v, text, rows[if down { active+1 } else { active-1 }], x) }
         for extend in [false, true] {
-            v.on_key(if down { .Down } else { .Up }, ui.Mods { shift: extend }, .Compose { event: .Move { at, extend } })
+            v.on_key(if down { .Down } else { .Up }, ui.Mods { shift: extend }, compose_action(note, .Move { at, extend }))
         }
     }
 }
 
-priv fn draft_pointer(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, first: u64, visible: u64) {
+priv fn draft_pointer(mut v: ui.View<Action>, text: str, dragging: bool, rows: Vec<DraftRow>, first: u64, visible: u64, note: Option<str>) {
     let at = 0u64
     if v.input_request is .Some(request) {
         let index = std.num.min(rows.len()-1, first+(std.num.max(0.0, request.event.y)/21.0).to_u64())
-        at = draft_hit(mut v, s.question.value, rows[index], request.event.x)
+        at = draft_hit(mut v, text, rows[index], request.event.x)
     }
     let last = rows.len()-std.num.min(visible, rows.len())
-    let dragging = s.dialogue.focus == .Selecting
     v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move e =>
         match e.kind {
             .Wheel { dy, .. } => {
                 if dy == 0.0 || last == 0 { return .Pass }
                 let step = std.num.max(1.0, dy.abs()/21.0).to_u64()
                 let next = if dy < 0.0 { first-std.num.min(step, first) } else { std.num.min(last, first+step) }
-                .Send(.Compose { event: .Scroll { first: next } })
+                .Send(compose_action(note, .Scroll { first: next }))
             },
-            .Down { button: .Left, clicks } => .Send(.Compose { event: .Point { at, clicks, extend: e.mods.shift } }),
-            .Move => if dragging { .Send(.Compose { event: .Move { at, extend: true } }) } else { .Pass },
-            .Up { .. } | .Cancel => .Send(.Compose { event: .Release }),
+            .Down { button: .Left, clicks } => .Send(compose_action(note, .Point { at, clicks, extend: e.mods.shift })),
+            .Move => if dragging { .Send(compose_action(note, .Move { at, extend: true })) } else { .Pass },
+            .Up { .. } | .Cancel => .Send(compose_action(note, .Release)),
             _ => .Pass,
         }
     }
 }
 
-priv fn draft_display(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, active: u64, visible: u64) {
-    let field = s.question
+priv fn draft_display(mut v: ui.View<Action>, s: Editor, field: ui.TextField, focus: DraftFocus, viewport: DraftViewport,
+    rows: Vec<DraftRow>, active: u64, visible: u64, note: Option<str> = .None) {
     let first = if active < visible { 0u64 } else { active+1-visible }
-    if s.dialogue.viewport is .Reading { revision, first: top } && revision == field.rev {
+    if viewport is .Reading { revision, first: top } && revision == field.rev {
         first = std.num.min(top, rows.len()-std.num.min(visible, rows.len()))
     }
-    let focused = s.dialogue.focus != .Away && s.chat is .Idle
+    let editable = note.is_some() || s.chat is .Idle
+    let focused = focus != .Away && editable
     let font = face(14.0, 0)
     let style = v.style(ui.Style { color: ink(s, TEXT), font, clip_children: true })
     v.col("lines", ui.Box { h: .Fill, style: paint(mut v, s, 0xf1f3f7) }) { mut v =>
@@ -239,7 +248,7 @@ priv fn draft_display(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, ac
             }
         }
     }
-    if s.chat is .Idle { draft_pointer(mut v, s, rows, first, visible) }
+    if editable { draft_pointer(mut v, field.value, focus == .Selecting, rows, first, visible, note) }
 }
 
 priv fn question_field(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, visible: u64, attached: bool) {
@@ -295,6 +304,8 @@ priv fn question_field(mut v: ui.View<Action>, s: Editor, rows: Vec<DraftRow>, v
         if s.dialogue.page == .Conversation && s.question.marked_line.is_empty() {
             v.on_key(.Enter, ui.Mods {}, .Ask)
         }
-        if rows.len() > 1 && s.question.marked_line.is_empty() { draft_display(mut v, s, rows, active, visible) }
+        if rows.len() > 1 && s.question.marked_line.is_empty() {
+            draft_display(mut v, s, s.question, s.dialogue.focus, s.dialogue.viewport, rows, active, visible)
+        }
     }
 }

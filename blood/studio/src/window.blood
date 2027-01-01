@@ -88,6 +88,13 @@ priv fn question_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .Note { id, event: .Focus } {
+        if s.left && !s.full && s.tab == .Notes && s.popup is .Closed && s.review is .Idle &&
+            s.storage == .Idle && s.work is .Idle && current_note(s.notes) == id {
+            note_focus(mut cmds, s.notes)
+        }
+        return
+    }
     if msg is .ProjectNav { key } {
         project_nav(mut s, key, mut cmds)
         return
@@ -114,6 +121,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         return
     }
     let selecting_tab = msg is .Library { .. } && s.left && !s.full && s.popup is .Closed
+    let note = msg is .Note { event: .Open | .Cancel | .Save | .Compose { event: .Point { .. } }, .. }
     let toggle_project = msg is .Sidebar { left: true } && s.popup is .Closed && !s.full
     let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
     let storage = s.storage
@@ -125,6 +133,11 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let refining = msg is .RefineVisual && visual_review(s)
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
     act(mut s, move msg)
+    if previous is .Closed && s.popup is .Reopened { .. } {
+        cmds.focus(ui.Id.root().child("workspace").child("notice").child("paper").child("close").child("hit"))
+    } else if (note || previous is .Reopened { .. }) && s.popup is .Closed && s.tab == .Notes && s.left {
+        note_focus(mut cmds, s.notes)
+    }
     if selecting_tab { project_nav(mut s, .Current, mut cmds) }
     if toggle_project { cmds.focus(project_toggle(s.left)) }
     if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
@@ -192,8 +205,12 @@ priv fn private_surface(popup: Popup) -> bool {
     popup is .Settings { .. } | .Context | .Prompts | .AssetPicker | .ModelPicker | .Sharing
 }
 
-priv fn capture_frame(private_before: bool, popup: Popup) -> CaptureFrame {
-    if private_surface(popup) { return .Private }
+priv fn visible_note_drafts(s: Editor) -> bool {
+    s.left && !s.full && s.tab == .Notes && !s.notes.drafts.is_empty()
+}
+
+priv fn capture_frame(private_before: bool, popup: Popup, drafts: bool = false) -> CaptureFrame {
+    if drafts || private_surface(popup) { return .Private }
     if private_before { return .Redraw }
     .Public
 }
@@ -439,7 +456,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             expire_site_review(mut s)
             r.invalidate_all()
         }
-        let private_before = private_surface(s.popup)
+        let private_before = private_surface(s.popup) || visible_note_drafts(s)
         let menu_revision = s.rev
         if std.os.target() == .MacOs || std.os.target() == .Windows { AppIdentity.enable_menu(menu_mask(s, items)) }
         let (runner, editor, running) = FrameDriver.step(move r, move s, home, file.path)
@@ -581,7 +598,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             last = move view
         }
         if !capture.is_empty() {
-            match capture_frame(private_before, s.popup) {
+            match capture_frame(private_before, s.popup, visible_note_drafts(s)) {
                 .Private => {},
                 .Redraw => {
                     r.invalidate_all()
@@ -626,15 +643,17 @@ pub service FrameDriver {
 
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
     let running = r.next(mut s, shell, draw, update)
-    let edit = s.field_selection.is_some() || s.dialogue.paste.is_some()
-    if running && (edit || s.panel == .Chat && s.right && !s.dialogue.turns.is_empty()) {
+    let edit = s.field_selection.is_some() || s.dialogue.paste.is_some() || pending_note(s.notes).is_some()
+    if running && (edit || s.notes.reveal.is_some() || s.panel == .Chat && s.right && !s.dialogue.turns.is_empty()) {
         let index = r.find_slot(ui.app.MAIN) ?? return running
         let slot = r.take_slot(index) ?? return running
         if edit {
             if s.dialogue.paste.is_some() { complete_paste(mut s, slot.session.scene.clipboard) }
+            if pending_note(s.notes).is_some() { paste_note(mut s, slot.session.scene.clipboard) }
             select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
         }
-        if follow_chat(mut slot.session.scene, mut s) || edit {
+        let revealed = reveal_note(mut slot.session.scene, mut s)
+        if follow_chat(mut slot.session.scene, mut s) || revealed || edit {
             slot.session.scene.invalidate()
             slot.session.dirty = true
         }

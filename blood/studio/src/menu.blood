@@ -16,6 +16,7 @@ pub enum Task { Rename, Delete, Move, Retitle }
 
 @derive(Copy)
 pub enum Popup {
+    Reopened { suppress: bool }
     QuitExport { phase: ExportExit }
     Streams { draft: StreamDraft }
     Tool { tool: EditorTool }
@@ -265,6 +266,7 @@ pub fn shortcuts(mut v: ui.View<Action>, s: Editor) {
 
 pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
+    if s.popup is .Reopened { suppress } { note_notice(mut v, s, suppress); return }
     if s.popup is .Streams { draft } { stream_dialog(mut v, s, draft); return }
     if s.popup is .ModelPicker { model_picker(mut v, s); return }
     if s.popup is .AssetPicker { reference_dialog(mut v, s); return }

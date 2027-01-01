@@ -58,10 +58,7 @@ pub fn snapped(s: Editor, starts: Vec<i64>, frame: i64, span: i64, width: f32) -
         if (frame-marker.at).to_f32().abs() < radius { return marker.at }
     }
     for note in s.project.cut.notes {
-        let at = note.at
-        if note.clip is .Some(id) {
-            at = starts.get(clawcut.clip_index(s.project.cut.clips, id)) ?? at
-        }
+        let at = note_frame(s.project.cut, starts, note)
         if (frame-at).to_f32().abs() < radius { return at }
     }
     frame

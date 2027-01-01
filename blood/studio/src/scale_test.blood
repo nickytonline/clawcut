@@ -1,0 +1,31 @@
+namespace studio
+
+test "Inline notes reveal and focus the selected note at the project limit" {
+    let .Some(s) = example() else { assert false; return }
+    for i in 0..500 {
+        s.project.cut.notes.push(clawcut.Note { id: "note-$i", text: "Review item $i", at: i.to_i64()%75 })
+    }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    // The runner can route the pointer after presenting the Assets view.
+    setup_click(mut scene, mut s, test_pin("note-499"))
+    assert editing_note(s.notes, "note-499")
+    assert !reveal_note(mut scene, mut s)
+    assert s.notes.reveal == .Some("note-499")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let card = note_list().child("note-499")
+    let text = card.child("entry").child("text")
+    assert scene.rect_of(text).is_some()
+    assert reveal_note(mut scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(view) = scene.rect_of(note_list()) else { assert false; return }
+    let .Some(field) = scene.rect_of(text) else { assert false; return }
+    assert field.y >= view.y && field.y+field.h <= view.y+view.h
+    let _ = reveal_note(mut scene, mut s)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == text
+    assert s.notes.reveal.is_none()
+}
