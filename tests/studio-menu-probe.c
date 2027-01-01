@@ -55,10 +55,11 @@ int main(int argc, char **argv) {
     if (info.hwndActive != editor) SetForegroundWindow(editor);
     wait_for_menu(thread, 0);
     if (!strcmp(argv[2], "export")) {
-        // Alt+F, End, Return selects the last item of the native File menu.
+        // Up wraps from the first command to Export. VK_END leaves the
+        // first command highlighted in the native Windows menu loop.
         assert(PostMessageW(editor, WM_SYSCHAR, 'f', (1L << 29) | 1));
         wait_for_menu(thread, 1);
-        press(VK_END);
+        press(VK_UP);
         press(VK_RETURN);
         wait_for_menu(thread, 0);
     } else {

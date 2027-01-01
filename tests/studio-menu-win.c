@@ -18,7 +18,13 @@ static void dispatch_pending(void) {
 
 static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TIMER) abort();
-    if (msg == WM_MENUSELECT && lp && !(HIWORD(wp) & MF_POPUP)) highlighted = LOWORD(wp);
+    if (msg == WM_MENUSELECT && lp && !(HIWORD(wp) & MF_POPUP)) {
+        highlighted = LOWORD(wp);
+        if (select_last && highlighted == GetMenuItemID((HMENU)lp, 2)) {
+            select_last = 0;
+            assert(PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 1));
+        }
+    }
     // The pinned host suppresses menu handling, including the nested
     // SC_KEYMENU sent by DefWindowProcW on Alt+F.
     if (msg == WM_SYSCHAR || (msg == WM_SYSCOMMAND && (wp & 0xfff0u) == SC_KEYMENU)) return 0;
@@ -31,8 +37,9 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_INITMENUPOPUP && select_last) {
         assert((HMENU)wp == GetSubMenu(GetMenu(hwnd), 0));
-        assert(PostMessageW(hwnd, WM_KEYDOWN, VK_END, 1));
-        assert(PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 1));
+        // Windows leaves the highlight on the first command for VK_END.
+        // Up wraps to the last command, as in the installed-editor probe.
+        assert(PostMessageW(hwnd, WM_KEYDOWN, VK_UP, 1));
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }

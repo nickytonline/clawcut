@@ -74,7 +74,7 @@ The local `out/blood-ui-proposals/` bundle contains three independent patches ag
 
 ### Platform checks
 
-The [AppKit test](../tests/studio-menu.m) exercises menu selection and key equivalents with simulated window focus. The [Win32 test](../tests/studio-menu-win.c) checks a native window, including Alt+F, selection, cancellation and cleanup. The [Windows probe](../tests/studio-menu-probe.c) checks that the relocated editor is active and owns the menu opened by Alt+F before sending End and Enter. The [stdio client](../tests/studio_smoke.py) checks that Export opens, Escape closes it and the project stays unchanged.
+The [AppKit test](../tests/studio-menu.m) exercises menu selection and key equivalents with simulated window focus. The [Win32 test](../tests/studio-menu-win.c) checks that Alt+F and Up highlight the last command before pressing Enter. It also covers cancellation and cleanup. The [Windows probe](../tests/studio-menu-probe.c) checks that the relocated editor is active and owns the menu opened by Alt+F before sending Up and Enter. The [stdio client](../tests/studio_smoke.py) checks that Export opens, Escape closes it and the project stays unchanged.
 
 On a desktop, open the sample, choose **File → Export video**, cancel, then make an edit with autosave off. Press ⌘O or Ctrl+O and cancel the unsaved changes prompt. Check that the edit and undo history survive, and that reopening a project leaves a single View menu. On macOS it should retain Full Screen alongside Project logs. On Windows check F10, AltGr text entry, Shift+F10 on a clip, moving between displays and returning from another application.
 
