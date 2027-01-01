@@ -1,0 +1,64 @@
+namespace studio
+
+priv const LAN_URL: str = "http://studio.lan:3000/demo?test=1"
+priv const LAN_IP: str = "192.168.1.50"
+
+test "private site public-looking names require exclusively private answers for any exception" {
+    for raw in ["http://example.com","https://example.com:3000","https://studio.example.org"] {
+        let .Some(url) = agent_url(raw) else { assert false; return }
+        assert site_candidate(url, []).is_none() && site_candidate(url, ["93.184.216.34"]).is_none()
+        assert site_candidate(url, ["93.184.216.34", LAN_IP]).is_none()
+        let .Some(pin) = site_candidate(url, [LAN_IP]) else { assert false; return }
+        assert valid_site(pin) && pinned_policy(url,pin).is_some()
+        if raw != "https://studio.example.org" { assert public_url(raw).is_none() }
+    }
+}
+
+test "private site controls reject host interfaces before granting any network access" {
+    provide { SiteInterfaces } {
+        for ip in ["127.0.0.1", "::1", "invalid", ""] {
+            assert SiteInterfaces.off_host(std.bytes.of_str(ip)) == 0
+        }
+    }
+}
+
+test "private site policy requires a complete Docker bridge check" {
+    assert bridge_ids("123456789abc\n0123abcdef45\n").is_some()
+    for text in ["", "--help", "123456789abc\ninvalid"] { assert bridge_ids(text).is_none() }
+    let rows = "[{\"Gateway\":\"172.17.0.1\"}]\n[{\"Gateway\":\"fd00:0:0:0::a\"}]\n"
+    assert off_bridges(LAN_IP, rows, 2) && !off_bridges(LAN_IP, rows, 3)
+    assert !off_bridges("172.17.0.1", rows, 2) && !off_bridges("fd00::a", rows, 2)
+    for text in ["", "null", "[]", "[{}]", "garbage"] { assert !off_bridges(LAN_IP, text, 1) }
+}
+
+test "private site policy pins one exact origin, private address, GET and literal path" {
+    let .Some(url) = agent_url(LAN_URL) else { assert false; return }
+    let .Some(pin) = site_candidate(url, ["fd00::a", LAN_IP, "192.168.1.51"]) else { assert false; return }
+    assert pin.origin == "http://studio.lan:3000" && pin.address == LAN_IP
+    assert !site_candidate(url, [LAN_IP, "8.8.8.8"]).is_some()
+    let .Some(policy) = pinned_policy(url, pin) else { assert false; return }
+    let expected = r#"{"approved_site":{"name":"approved_site","endpoints":[{"host":"studio.lan","port":3000,"allowed_ips":["192.168.1.50/32"],"protocol":"rest","enforcement":"enforce","rules":[{"allow":{"method":"GET","path":"/demo"}}]}],"binaries":[{"path":"/usr/local/bin/node"}]}}"#
+    assert policy.encode() == expected
+    assert same_site("/other", url).is_some()
+    for other in ["http://studio.lan:3001", "https://studio.lan:3000", "http://other.lan:3000", "http://192.168.1.50"] {
+        let .Some(another) = agent_url(other) else { assert false; return }
+        assert pinned_policy(another, pin).is_none() && same_site(other, url).is_none()
+    }
+    for address in ["10.0.0.1","172.16.0.2","172.31.255.255", LAN_IP, "fc00::a", "fd12:3456::7"] {
+        assert private_address(address).is_some()
+    }
+    for address in ["127.0.0.1","0.0.0.0","169.254.169.254","100.64.0.1","172.15.0.1","172.32.0.1",
+        "192.0.0.1","::1","fe80::1","::ffff:192.168.1.1","fd00::1%en0","not-an-ip"] {
+        assert private_address(address).is_none()
+    }
+    for host in ["localhost", "a.localhost", "127.0.0.1", "169.254.169.254", "[::1]", "[fe80::a]",
+        "host.docker.internal", "gateway.docker.internal", "host.openshell.internal", "studio.lan:11434",
+        "studio.lan:2375", "studio.lan:6443", "name@studio.lan", "*.lan", "studio.lan/secret%2Ffile", "studio.lan/*"] {
+        assert agent_url("http://$host").is_none()
+    }
+    let .Some(v6) = agent_url("https://[fd00::a]:8443/file") else { assert false; return }
+    let .Some(pin6) = site_candidate(v6, ["fd00::a"]) else { assert false; return }
+    assert pinned_policy(v6,pin6) is .Some(net) && net.encode().contains("fd00::a/128")
+    assert site_candidate(v6, ["fd00::b"]).is_none()
+    assert public_url(LAN_URL).is_none() && web_target("document", json("{\"url\":\"$LAN_URL\"}")).is_none()
+}

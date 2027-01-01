@@ -7,7 +7,7 @@ namespace studio
 priv enum SandboxKind { Web, Render }
 priv enum SandboxProcess {
     Idle
-    Running { kind: SandboxKind, id: str, since: u64, checked: u64, child: std.sys.IoChild }
+    Running { kind: SandboxKind, id: str, since: u64, checked: u64, sites: Option<str>, child: std.sys.IoChild }
 }
 
 priv fn start_sandbox(b: Broker, job: std.json.Value, kind: SandboxKind, temp: str) -> Option<std.sys.IoChild>
@@ -41,18 +41,18 @@ priv fn stop_sandbox(move child: std.sys.IoChild) needs { std.sys.Process } {
 
 priv fn sandbox_io(b: Broker, move state: SandboxProcess) -> SandboxProcess
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    let .Running { kind, id, since, checked, child } = move state else { return .Idle }
+    let .Running { kind, id, since, checked, sites, child } = move state else { return .Idle }
     let temp = "${b.session}/sandbox"
     let exit = child.try_wait() ?? .Some(.Unknown)
     let now = std.sys.Clock.now()
-    if exit.is_none() && now-checked < 200_000_000 { return .Running { kind, id, since, checked, child: move child } }
+    if exit.is_none() && now-checked < 200_000_000 { return .Running { kind, id, since, checked, sites, child: move child } }
     let expired = now-since >= 280_000_000_000
     let cancelled = std.sys.Fs.exists("${b.session}/stop-$id") ?? true
-    let current = if kind == .Render { true } else if studio_home() is .Some(home) {
-        b.permissions.is_some() && network_files(b.root, home) == b.permissions
+    let current = if kind == .Render { true } else if studio_home() is .Some(home) && b.permissions is .Some(files) {
+        network_files(b.root, home) == b.permissions && (sites.is_none() || site_stamp(home, files) == sites)
     } else { false }
     if exit.is_none() && current && !expired && !cancelled {
-        return .Running { kind, id, since, checked: now, child: move child }
+        return .Running { kind, id, since, checked: now, sites, child: move child }
     }
     stop_sandbox(move child)
     let failed = if kind == .Render { RENDER_FAILED } else { web_error("Could not complete the OpenShell web request.") }

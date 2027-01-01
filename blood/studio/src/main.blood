@@ -161,6 +161,7 @@ pub struct Editor {
     sequence: u64 = 0
     chat: Chat = .Idle
     session_sites: Vec<DomainRule> = []
+    session_pins: Vec<SitePin> = []
     undoable_imports: Vec<u64> = []
     draft: str = ""
     field_selection: Option<FieldSelection> = .None

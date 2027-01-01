@@ -187,6 +187,10 @@ writeFileSync(
     suffixHash: createHash("sha256").update(table).digest("hex"),
     image: agentImage,
     destinations: publicCidrs(blockedIPv4, publicIPv6),
+    restrictions: [
+      ...Object.entries(blockedIPv4).map(([label, ranges]) => `${label}: ${ranges.join(", ")}`),
+      `Only these IPv6 ranges are public: ${publicIPv6.join(", ")}`,
+    ],
     policy: readFileSync(path.join(root, "desktop/sandbox/policy.yaml"), "utf8"),
     request: readFileSync(path.join(root, "desktop/sandbox/web-request.cjs"), "utf8"),
   }),

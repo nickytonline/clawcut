@@ -1,0 +1,312 @@
+namespace studio
+
+test "private site text never routes blocked local addresses to an ordinary remote prompt" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    for address in ["studio.lan:11434", "host.docker.internal", "127.0.0.1", "169.254.169.254", "[::1]",
+        "studio.lan/a%2Fb", "192.168.1.50:6443", "gateway.openshell.internal", "studio.lan/*",
+        "localhost:3000", "localhost/demo", "user@studio.lan:443", "studio:11434", "office.invalid"] {
+        s.question.set("Tell me about $address")
+        let route = draft_route(s)
+        assert route is .Web { request } && request.url.is_empty() && !remote_request(s,route)
+    }
+    for address in ["studio.lan:8443", "192.168.1.50", "[fd00::a]", "‘[fd00::a]’", "demo.home.arpa", "intranet.local", "studio:3000/demo"] {
+        s.question.set("Tell me about $address")
+        assert draft_route(s) is .Web { request } && request.masked == "Tell me about [URL]" && request.named.is_some()
+    }
+    for text in ["Trim 1.2 seconds", "Trim [1,2]", "Select Demo.mp4", "Cut 0:30-0:45", "Format 16:9"] { assert web_intent(text).is_none() }
+}
+
+test "private site links stay inert and draft only another request to the same origin" {
+    let .Some(s) = site_fixture() else { assert false; return }
+    let .Some(url) = agent_url(LAN_URL) else { assert false; return }
+    let pin = SitePin { origin: site_origin(url), address: LAN_IP }
+    act(mut s,.Web { id: 1, hop: 0, event: .AllowSite { pin: pin.clone() } })
+    let data = r#"<base href="http://other.lan/"><img src="/sample.png"><a href="/two">next</a><a href="https://example.org/">outside</a>"#
+    let page = extract_page(data,false,Map.new<str,str>())
+    web_fixture_reply(mut s,page_result(page,url,[],"document",true))
+    assert s.chat is .Idle && s.question.value.is_empty() && s.session_pins.is_empty()
+    let .Some(result) = s.dialogue.turns[0].page else { assert false; return }
+    assert result.assets.len() == 1 && result.links.len() == 1 && !result.links[0].allowed
+    act(mut s,.Web { id: 1, hop: 0, event: .Draft { media: false, index: 0 } })
+    assert s.question.value == "Read ${pin.origin}/two" && s.chat is .Idle
+    s.question.set("")
+    act(mut s,.Web { id: 1, hop: 0, event: .Draft { media: true, index: 0 } })
+    assert s.question.value == "Import ${pin.origin}/sample.png" && s.chat is .Idle
+    act(mut s,.Ask)
+    let .Web { turn } = s.chat else { assert false; return }
+    let grant = prop(json(agent_web_job(turn,[],s.session_pins) ?? ""),"agent")
+    assert prop(grant,"pin").is_null() && value(grant,"named") == "${pin.origin}/sample.png"
+}
+
+test "private site reference in Global settings lists the restrictions without granting access" {
+    let .Some(s) = example() else { assert false; return }
+    s.setup.restrictions = ["This computer: 127.0.0.0/8", "Private networks: 10.0.0.0/8"]
+    act(mut s, .Setup { event: .Global })
+    let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+    let settings = ui.Id.root().child("workspace").child("setup").child("paper").child("global")
+    assert scene.rect_of(settings.child("ip-ranges")).is_some()
+    assert scene.rect_of(settings.child("range-1")).is_some()
+    assert s.session_pins.is_empty() && s.session_sites.is_empty() && s.work is .Idle
+}
+
+test "private site commands bypass inference and require a separate review for a named LAN origin" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.worker = .Running
+    s.question.set("Read http://studio.lan:3000/demo")
+    let route = draft_route(s)
+    assert !remote_request(s, route)
+    assert can_submit(s, route)
+    act(mut s, .Ask)
+    assert s.chat is .Web { turn } && turn.request.url == "http://studio.lan:3000/demo"
+}
+
+test "private site choice masks local names and requires separate remote review of page text" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.worker = .Running
+    s.question.set("What is studio.lan about?")
+    let route = draft_route(s)
+    assert route is .Web { request } && request.masked == "What is [URL] about?"
+    act(mut s,.Ask)
+    assert s.disclosure is .Confirming { .. }
+    act(mut s,.Sharing { event: .Send })
+    let .Some(reply) = research_reply(mut s, RESEARCH_READ) else { assert false; return }
+    received(mut s,1,reply)
+    web_fixture_reply(mut s, r#"{"url":"https://studio.lan/","text":"Synthetic example","title":"Demo","untrusted":true}"#)
+    let .Web { turn } = s.chat else { assert false; return }
+    assert turn.phase is .Share { prompt, .. } && prompt.webSource is .Some(page) && page.host == "studio.lan"
+    act(mut s,.Web { id: 1, hop: 0, event: .KeepLocal })
+    assert s.sequence == 1 && s.chat is .Idle && chat_context(s,.Plain).is_none()
+}
+
+priv fn site_fixture() -> Option<Editor> {
+    let s = web_fixture("Read $LAN_URL") ?? return .None
+    let pin = SitePin { origin: "http://studio.lan:3000", address: LAN_IP }
+    web_fixture_reply(mut s, "{\"url\":\"$LAN_URL\",\"site\":${std.json.encode(pin)},\"stamp\":\"$WEB_STAMP\"}")
+    if !(s.chat is .Web { turn } && turn.phase is .SiteReview { scope: .Once, .. }) { return .None }
+    .Some(move s)
+}
+
+test "private site review rejects stale pins, cross-origin redirects, expiry and late approvals" {
+    for action in ["expire","cancel","redirect","once","project"] {
+        let .Some(s) = site_fixture() else { assert false; return }
+        let pin = SitePin { origin: "http://studio.lan:3000", address: LAN_IP }
+        let other = SitePin { origin: pin.origin.clone(), address: "192.168.1.51" }
+        act(mut s,.Web { id: 1, hop: 0, event: .AllowSite { pin: move other } })
+        act(mut s,.Web { id: 1, hop: 0, event: .Allow })
+        act(mut s,.Web { id: 1, hop: 1, event: .AllowSite { pin: pin.clone() } })
+        assert s.chat is .Web { turn } && turn.phase is .SiteReview { .. }
+        if action == "cancel" { cancel(mut s) }
+        if action == "expire" { s.diagnostics.now += 120000 }
+        if action == "project" { act(mut s, .Web { id: 1, hop: 0, event: .Scope { scope: .Project } }) }
+        act(mut s,.Web { id: 1, hop: 0, event: .AllowSite { pin: pin.clone() } })
+        assert s.session_pins.is_empty() && s.session_sites.is_empty() && s.past.is_empty()
+        if action == "cancel" || action == "expire" {
+            assert s.chat is .Idle && s.question.value == "Read $LAN_URL"
+            continue
+        }
+        let .Web { turn: approved } = s.chat else { assert false; return }
+        let job = json(agent_web_job(approved, []) ?? "")
+        if action == "project" {
+            assert value(job,"op") == "agent-site" && value(job,"stamp") == WEB_STAMP
+            assert prop(job,"pin").encode() == std.json.encode(pin)
+            web_fixture_reply(mut s, POLICY_CHANGED)
+            assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed { .. })
+            continue
+        }
+        let grant = prop(job,"agent")
+        assert value(grant,"named") == LAN_URL && prop(grant,"pin").encode() == std.json.encode(pin)
+        if action == "redirect" {
+            web_fixture_reply(mut s, r#"{"redirect":"http://other.lan:3000/"}"#)
+            assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed { .. })
+        } else {
+            web_fixture_reply(mut s, r#"{"redirect":"http://studio.lan:3000/two"}"#)
+            let .Web { turn: redirected } = s.chat else { assert false; return }
+            assert redirected.hops == 1
+            let follow = prop(json(agent_web_job(redirected, []) ?? ""), "agent")
+            assert prop(follow,"pin").is_null() && value(follow,"named") == LAN_URL
+        }
+    }
+}
+
+test "private site warning and session controls preserve the draft and isolate saved rules" {
+    for theme in ["dark","light"] {
+        let .Some(s) = site_fixture() else { assert false; return }
+        s.workspace.agent = 310.0
+        s.theme = theme.clone()
+        let scene = ui.Scene.open<Action>(4096, 1200.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let card = chat_details_id().child("turn-1")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let _ = follow_chat(mut scene,mut s)
+        for key in ["pin","address","warning","access"] { assert scene.rect_of(card.child(key)).is_some() }
+        setup_click(mut scene, mut s, card.child("scope").child("Session").child("hit"))
+        let actions = card.child("decision")
+        if theme == "dark" {
+            setup_click(mut scene, mut s, actions.child("deny").child("hit"))
+            assert s.chat is .Idle && s.question.value == "Read $LAN_URL" && s.session_pins.is_empty()
+            continue
+        }
+        let allow = actions.child("allow").child("hit")
+        for _ in 0..80 {
+            if scene.focused() == allow { break }
+            scene.input_with(mut s,.Key { key: .Tab },screen,handle)
+        }
+        assert scene.focused() == allow
+        scene.input_with(mut s,.Key { key: .Enter },screen,handle)
+        assert s.session_pins.len() == 1 && s.session_sites.is_empty()
+        let pin = s.session_pins[0].clone()
+        web_fixture_reply(mut s, "{\"untrusted\":true,\"url\":\"$LAN_URL\",\"title\":\"Demo\",\"text\":\"Example\"}")
+        assert s.chat is .Idle && !state(s).contains(LAN_IP) && s.past.is_empty()
+        s.question.set("Read http://studio.lan:3000/two")
+        act(mut s,.Ask)
+        let .Web { turn } = s.chat else { assert false; return }
+        let grant = prop(json(agent_web_job(turn, [], s.session_pins) ?? ""),"agent")
+        assert prop(grant,"pin").encode() == std.json.encode(pin)
+        cancel(mut s)
+        act(mut s, .Setup { event: .Agent })
+        act(mut s, .Setup { event: .AgentTab { tab: .Network } })
+        finish_network(mut s, network_snapshot(true, []))
+        let network = ui.Id.root().child("workspace").child("setup").child("paper").child("network")
+        setup_click(mut scene, mut s, network.child("pin-true-${pin.origin}").child("revoke").child("hit"))
+        assert s.session_pins.is_empty() && s.setup.network.rules.is_empty() && s.question.value.ends_with("/two")
+    }
+}
+
+test "private site project approval retries only after saving the reviewed address and clears session overlap" {
+    for changed in [false,true] {
+        let .Some(s) = site_fixture() else { assert false; return }
+        let pin = SitePin { origin: "http://studio.lan:3000", address: LAN_IP }
+        let previous = SitePin { origin: pin.origin.clone(), address: "192.168.1.51" }
+        s.session_pins.push(previous.clone())
+        act(mut s,.Web { id: 1, hop: 0, event: .Scope { scope: .Project } })
+        act(mut s,.Web { id: 1, hop: 0, event: .AllowSite { pin: pin.clone() } })
+        provide { std.sys.MemFs, std.sys.Random.Fixed } {
+            web_tick(mut s,".",1)
+            let .Web { turn } = s.chat else { assert false; return }
+            let .Saving { job, .. } = turn.phase else { assert false; return }
+            let request = json(take("./work-$job") ?? "")
+            assert value(request,"op") == "agent-site" && value(request,"url") == LAN_URL
+            let answer = if changed { previous.clone() } else { pin.clone() }
+            assert write("./done-$job","{\"status\":\"applied\",\"pin\":${std.json.encode(answer)}}")
+            web_tick(mut s,".",2)
+            if changed {
+                assert s.chat is .Idle && s.session_pins.contains(previous)
+            } else {
+                let .Web { turn: retry } = s.chat else { assert false; return }
+                assert retry.phase is .Submit { approved: false } && s.session_pins.is_empty()
+                let grant = prop(json(agent_web_job(retry, [], s.session_pins) ?? ""),"agent")
+                assert value(grant,"named") == LAN_URL && prop(grant,"pin").is_null()
+            }
+        }
+    }
+}
+
+test "private site revocation preserves a public draft and waits for the matching saved list" {
+    let .Some(s) = example() else { assert false; return }
+    let pin = SitePin { origin: "http://studio.lan:3000", address: LAN_IP }
+    let saved = NetworkSnapshot { stamp: WEB_STAMP, approved: false, rules: [],
+        sites: SiteSnapshot { stamp: WEB_STAMP, pins: [pin.clone()] } }
+    act(mut s,.Setup { event: .Agent })
+    act(mut s,.Setup { event: .AgentTab { tab: .Network } })
+    finish_network(mut s,std.json.encode(saved))
+    act(mut s,network_event(.Host { text: "example.org" }))
+    let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+    scene.prefer(.Instant)
+    let network = ui.Id.root().child("workspace").child("setup").child("paper").child("network")
+    for stale in [true,false] {
+        setup_click(mut scene,mut s,network.child("pin-false-${pin.origin}").child("revoke").child("hit"))
+        let .NetworkQueued { job } = s.work else { assert false; return }
+        assert prop(json(job),"revoke").encode() == std.json.encode(pin) && !job.contains("example.org")
+        assert s.setup.network.page is .Removing { .. }
+        act(mut s,network_event(.Clear))
+        let next = saved.clone()
+        if !stale {
+            next.sites.pins.clear()
+            next.sites.stamp = std.enc.hex_32(std.crypto.sha256("removed"))
+        }
+        finish_network(mut s,std.json.encode(next))
+        assert s.setup.network.page is .Ready { saved: latest } && latest.sites.pins.contains(pin) == stale && !latest.approved
+        assert s.work is .Idle && s.setup.network.host == "example.org" && s.setup.network.message.is_empty() != stale
+    }
+}
+
+test "private site third-party redirects cannot start desktop resolution or carry an Agent pin" {
+    let .Some(s) = web_fixture("Read $WEB_SAMPLE") else { assert false; return }
+    web_fixture_reply(mut s, r#"{"redirect":"https://elsewhere.example.org/new"}"#)
+    let .Web { turn } = s.chat else { assert false; return }
+    let pin = SitePin { origin: "https://elsewhere.example.org", address: LAN_IP }
+    let job = json(agent_web_job(turn,[],[pin.clone()]) ?? "")
+    assert value(prop(job,"input"),"url") == "https://elsewhere.example.org/new"
+    assert prop(prop(job,"agent"),"named").is_null() && prop(prop(job,"agent"),"pin").is_null()
+    web_fixture_reply(mut s,"{\"site\":${std.json.encode(pin)},\"stamp\":\"$WEB_STAMP\",\"url\":\"https://elsewhere.example.org/new\"}")
+    assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed { .. })
+}
+
+test "private site entry in Allowed sites offers a separate review without editing the public list" {
+    let .Some(s) = example() else { assert false; return }
+    s.question.set("Keep this question")
+    act(mut s,.Setup { event: .Agent })
+    act(mut s,.Setup { event: .AgentTab { tab: .Network } })
+    let saved = NetworkSnapshot { stamp: WEB_STAMP, approved: true, rules: [], sites: SiteSnapshot { stamp: WEB_STAMP } }
+    finish_network(mut s,std.json.encode(saved))
+    let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+    scene.prefer(.Instant)
+    let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+    let confirm = paper.child("review").child("decision")
+    let pin = SitePin { origin: "http://studio.lan:3000", address: LAN_IP }
+    let prompt = "{\"url\":\"${pin.origin}/\",\"stamp\":\"$WEB_STAMP\",\"site\":${std.json.encode(pin)}}"
+    for input in ["localhost", "127.0.0.1", "host.docker.internal", "http://studio.lan:3000/path", "studio.lan:2375"] {
+        act(mut s,network_event(.Host { text: input.clone() }))
+        act(mut s,network_event(.Add))
+        assert s.work is .Idle
+    }
+    act(mut s,network_event(.Host { text: pin.origin.clone() }))
+    for decision in ["stale", "deny", "expire", "allow"] {
+        setup_click(mut scene,mut s,paper.child("network").child("add").child("add").child("hit"))
+        let .NetworkQueued { job } = s.work else { assert false; return }
+        assert value(json(job),"op") == "site-review" && s.setup.network.rules.is_empty()
+        assert value(prop(json(job),"agent"),"named") == "${pin.origin}/"
+        if decision == "stale" {
+            finish_network(mut s,prompt.replace("studio.lan","another.lan"))
+            assert s.setup.network.page is .Ready { .. } && !s.setup.network.message.is_empty()
+            continue
+        }
+        finish_network(mut s,prompt)
+        let .ConfirmSite { expires, .. } = s.setup.network.page else { assert false; return }
+        act(mut s,network_event(.ApproveSite { pin: pin.clone(), expires: expires+1 }))
+        act(mut s,network_event(.Save))
+        assert s.work is .Idle
+        if decision == "deny" {
+            setup_click(mut scene,mut s,confirm.child("deny").child("hit"))
+        } else if decision == "expire" {
+            s.diagnostics.now = expires
+            act(mut s,network_event(.ApproveSite { pin:pin.clone(), expires }))
+        } else {
+            let sh = ui.FakeShell {}
+            scene.invalidate()
+            let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+            let allow = confirm.child("allow").child("hit")
+            for _ in 0..32 {
+                if scene.focused() == allow { break }
+                scene.input_with(mut s,.Key { key:.Tab },screen,handle)
+            }
+            assert scene.focused() == allow
+            scene.input_with(mut s,.Key { key:.Enter },screen,handle)
+            let .NetworkQueued { job: change } = s.work else { assert false; return }
+            assert prop(json(change),"approve").encode() == std.json.encode(pin)
+            let next = saved.clone()
+            next.sites.pins.push(pin.clone())
+            next.sites.stamp = std.enc.hex_32(std.crypto.sha256("added"))
+            finish_network(mut s,std.json.encode(next))
+            assert s.setup.network.page is .Ready { saved: latest } && latest.sites.pins.contains(pin)
+            assert s.setup.network.host.is_empty()
+            continue
+        }
+        assert s.work is .Idle && s.setup.network.page is .Ready { .. } && s.setup.network.host == pin.origin
+    }
+    assert s.setup.network.rules.is_empty() && s.question.value == "Keep this question" && s.past.is_empty()
+}

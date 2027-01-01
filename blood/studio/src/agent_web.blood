@@ -5,7 +5,7 @@ namespace studio
 @derive(Copy, Eq)
 pub enum WebTool { Choose, Read, Discover, Import, Search }
 
-pub struct WebRequest { tool: WebTool, url: str, masked: str = "" }
+pub struct WebRequest { tool: WebTool, url: str, masked: str = "", named: Option<str> = .None }
 
 priv fn web_op(tool: WebTool) -> str {
     match tool { .Read => "document", .Discover => "discover", .Search => "search", .Import => "download", .Choose => "" }
@@ -14,7 +14,7 @@ priv fn web_op(tool: WebTool) -> str {
 // Match common prose delimiters before testing the hostname. Otherwise a
 // quoted bare domain can fall through to the ordinary timeline prompt.
 priv fn web_word(part: str) -> str {
-    if !part.contains(".") { return part.clone() }
+    if !part.contains(".") && !part.contains(":") { return part.clone() }
     let word = part.clone()
     for (left, right) in [("(", ")"), ("<", ">"), ("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’")] {
         if !word.starts_with(left) { continue }
@@ -52,7 +52,7 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
             return .Some(WebRequest { tool: .Search, url: url.text.clone() })
         }
     }
-    if !text.contains(".") && !lower.contains("://") { return .None }
+    if !text.contains(".") && !text.contains(":") && !lower.contains("localhost/") { return .None }
     let address = ""
     let token = ""
     let instruction = ""
@@ -60,9 +60,18 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
         if part.is_empty() { continue }
         let word = web_word(part)
         let explicit = word.contains("://")
-        let host = word.split("/")[0].split("?")[0].split("#")[0]
+        let authority = std.text.lower(word.split("/")[0].split("?")[0].split("#")[0])
+        let parts = authority.split("@")
+        let endpoint = parts[parts.len()-1]
+        let host = endpoint.split(":")[0]
         let local_file = !word.contains("/") && (!web_kind(word).is_empty() || suffix(word) == "gif")
-        if !explicit && (local_file || !host.contains(".") || !public_host(std.text.lower(host))) {
+        // Classify before validating. Even a blocked address must stay out
+        // of ordinary chat, especially when a remote model can send directly.
+        let candidate = endpoint.starts_with("[") && endpoint.contains(":") ||
+            host == "localhost" || endpoint.contains(":") && intent(endpoint, "^[a-z][a-z0-9-]*:[0-9]+$") ||
+            host.contains(".") && (parts.len() == 1 && public_host(host) || local_suffix(host) || host.ends_with(".invalid") ||
+                intent(host, r#"^[0-9]+(?:\.[0-9]+){3}$"#))
+        if !explicit && (local_file || !candidate) {
             if !instruction.is_empty() { instruction.push(" ") }
             instruction.push(std.text.lower(part))
             continue
@@ -84,7 +93,7 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
             if instruction.contains(phrase) { return .Some(move invalid) }
         }
     }
-    let url = public_url(address) ?? return .Some(move invalid)
+    let url = agent_url(address) ?? return .Some(move invalid)
     if !literal_path(url.path) { return .Some(move invalid) }
     let masked = ""
     if tool == .Choose && !instruction.is_empty() {
@@ -92,7 +101,7 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
         masked = text.replace(token, if media { "[media URL]" } else { "[URL]" })
         if !masked_question(masked) { return .Some(move invalid) }
     }
-    .Some(WebRequest { tool, url: url.text.clone(), masked: move masked })
+    .Some(WebRequest { tool, url: url.text.clone(), masked: move masked, named: .Some(url.text.clone()) })
 }
 
 @derive(Copy, Eq)
@@ -106,8 +115,14 @@ pub enum WebPhase {
     Submit { approved: bool }
     Fetching { job: str, since: u64 }
     Permission { stamp: str, scope: WebScope, prefix: str }
+    // Only an address verified by the private worker can enter SiteReview.
+    // Denial, expiry or cancellation ends it. Once and Session use the
+    // reviewed pin. Project first persists it, then checks the saved pin.
+    SiteReview { pin: SitePin, stamp: str, scope: WebScope, expires: u64 }
+    UseSite { pin: SitePin }
+    SaveSite { pin: SitePin, stamp: str }
     Save { stamp: str, rule: DomainRule }
-    Saving { job: str, since: u64 }
+    Saving { job: str, since: u64, pin: Option<SitePin> }
     Stopping { job: str }
 }
 
@@ -126,6 +141,7 @@ pub enum WebEvent {
     Scope { scope: WebScope }
     Prefix { text: str }
     Allow
+    AllowSite { pin: SitePin }
     Deny
     Draft { media: bool, index: u64 }
     Results { offset: u64 }
@@ -166,7 +182,8 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
             let .Some(page) = turn.page else { return }
             let rows = if media { page.assets } else { page.links }
             if index >= rows.len() { return }
-            let url = public_url(rows[index].url) ?? return
+            let url = agent_url(rows[index].url) ?? return
+            if public_url(page.url).is_none() && agent_url(page.url) is .Some(base) && same_site(url.text, base).is_none() { return }
             let text = if media { "Import ${url.text}" } else { "Read ${url.text}" }
             let request = web_intent(text) ?? return
             if text.len() > 2000 || request.url != url.text || request.tool != (if media { WebTool.Import } else { WebTool.Read }) { return }
@@ -193,7 +210,25 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
         return
     }
     let next = turn.clone()
-    if event is .Deny && turn.phase is .Choose | .Permission { .. } { cancel(mut s); return }
+    if event is .Deny && turn.phase is .Choose | .Permission { .. } | .SiteReview { .. } { cancel(mut s); return }
+    if turn.phase is .SiteReview { pin, stamp, scope, expires } {
+        if s.diagnostics.now >= expires { fail_web(mut s, "Private site permission expired. Ask again."); return }
+        if event is .Scope { scope: choice } {
+            next.phase = .SiteReview { pin: pin.clone(), stamp: stamp.clone(), scope: choice, expires }
+        } else if event is .AllowSite { pin: checked } && checked == pin {
+            if scope == .Project { next.phase = .SaveSite { pin: pin.clone(), stamp: stamp.clone() } }
+            else {
+                if scope == .Session {
+                    s.session_pins.retain { old => old.origin != pin.origin }
+                    if s.session_pins.len() >= 64 { s.status = "Remove an unused session site first."; return }
+                    s.session_pins.push(pin.clone())
+                }
+                next.phase = .UseSite { pin: pin.clone() }
+            }
+        } else { return }
+        s.chat = .Web { turn: move next }
+        return
+    }
     if turn.phase is .Choose && event is .Choose { tool } {
         if !(tool is .Read | .Discover | .Import) { return }
         next.request.tool = tool
@@ -222,17 +257,35 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
     s.chat = .Web { turn: move next }
 }
 
-priv fn agent_web_job(turn: WebTurn, sites: Vec<DomainRule>) -> Option<str> {
-    let url = public_url(turn.request.url) ?? return .None
-    if turn.phase is .Save { stamp, rule } {
-        return .Some("{\"op\":\"agent-grant\",\"url\":${std.json.encode(url.text)},\"stamp\":${std.json.encode(stamp)},\"rule\":${std.json.encode(rule)}}")
+priv fn agent_web_job(turn: WebTurn, sites: Vec<DomainRule>, temporary: Vec<SitePin> = []) -> Option<str> {
+    let url = agent_url(turn.request.url) ?? return .None
+    let target = std.json.encode(url.text)
+    let public = public_url(url.text).is_some()
+    if turn.request.named is .Some(named) {
+        let first = agent_url(named) ?? return .None
+        if turn.request.tool == .Search || site_origin(first) != site_origin(url) { return .None }
+    } else if !public { return .None }
+    if turn.phase is .SaveSite { pin, stamp } {
+        if turn.request.named.is_none() || pin.origin != site_origin(url) || !valid_site(pin) { return .None }
+        return .Some("{\"op\":\"agent-site\",\"url\":$target,\"stamp\":${std.json.encode(stamp)},\"pin\":${std.json.encode(pin)}}")
     }
-    let .Submit { approved } = turn.phase else { return .None }
+    if turn.phase is .Save { stamp, rule } {
+        if !public { return .None }
+        return .Some("{\"op\":\"agent-grant\",\"url\":$target,\"stamp\":${std.json.encode(stamp)},\"rule\":${std.json.encode(rule)}}")
+    }
     let op = web_op(turn.request.tool)
     if op.is_empty() { return .None }
-    let allowed = approved || permitted_url(sites, url)
-    let target = std.json.encode(url.text)
-    .Some("{\"op\":\"$op\",\"input\":{\"url\":$target},\"agent\":{\"url\":$target,\"approved\":$allowed}}")
+    let grant = AgentGet { url: url.text.clone(), approved: false, named: turn.request.named.clone() }
+    if turn.phase is .UseSite { pin } { grant.pin = .Some(pin.clone()) }
+    else if turn.phase is .Submit { approved } {
+        grant.approved = public && (approved || permitted_url(sites, url))
+        if grant.named.is_some() {
+            for item in temporary {
+                if item.origin == site_origin(url) { grant.pin = .Some(item.clone()); break }
+            }
+        }
+    } else { return .None }
+    .Some("{\"op\":\"$op\",\"input\":{\"url\":$target},\"agent\":${std.json.encode(grant)}}")
 }
 
 priv fn agent_grant(mut b: Broker, job: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
@@ -265,7 +318,7 @@ priv fn web_tick(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.
         fail_web(mut s, if s.worker == .Stopped { MEDIA_STOPPED } else { "The cut changed. Ask again." })
         return
     }
-    if turn.phase is .Fetching { job, since } | .Saving { job, since } {
+    if turn.phase is .Fetching { job, since } | .Saving { job, since, .. } {
         if move take("$dir/done-$job") is .Some(raw) { web_reply(mut s, running, raw) }
         else if now-since >= 310000 {
             let _ = write("$dir/stop-$running", "")
@@ -273,12 +326,20 @@ priv fn web_tick(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.
         }
         return
     }
-    if !(turn.phase is .Submit { .. } | .Save { .. }) { return }
-    if (try std.Uuid.v4()) is .Ok(uid) && agent_web_job(turn, s.session_sites) is .Some(raw) {
+    if turn.phase is .SiteReview { expires, .. } && s.diagnostics.now >= expires {
+        fail_web(mut s, "Private site permission expired. Ask again.")
+        return
+    }
+    if !(turn.phase is .Submit { .. } | .Save { .. } | .UseSite { .. } | .SaveSite { .. }) { return }
+    if (try std.Uuid.v4()) is .Ok(uid) && agent_web_job(turn, s.session_sites, s.session_pins) is .Some(raw) {
         let job = uid.text()
         if write("$dir/work-$job", raw) {
             let next = turn.clone()
-            next.phase = if turn.phase is .Save { .. } { .Saving { job, since: now } } else { .Fetching { job, since: now } }
+            next.phase = match turn.phase {
+                .Save { .. } => .Saving { job, since: now, pin: .None },
+                .SaveSite { pin, .. } => .Saving { job, since: now, pin: .Some(pin.clone()) },
+                _ => .Fetching { job, since: now },
+            }
             s.chat = .Web { turn: move next }
             s.status = "Checking web access in OpenShell…"
             return
@@ -302,14 +363,35 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
     if !error.is_empty() { fail_web(mut s, web_text(error, 400)); return }
     let next = turn.clone()
     let id = turn.id
-    if turn.phase is .Saving { .. } {
-        if value(data, "status") != "applied" { fail_web(mut s, "Could not confirm the project rule."); return }
+    if turn.phase is .Saving { pin, .. } {
+        if value(data, "status") != "applied" || !shape(data, ["status"], ["pin"]) ||
+            prop(data,"pin").encode() != std.json.encode(pin) {
+            fail_web(mut s, "Could not confirm the project rule.")
+            return
+        }
+        if pin is .Some(saved) {
+            s.session_pins.retain { old => old.origin != saved.origin }
+        }
         s.setup.network = NetworkForm {}
         next.phase = .Submit { approved: false }
         s.chat = .Web { turn: move next }
         return
     }
-    if shape(data, ["approval", "stamp"], []) && value(data,"approval") == turn.request.url && value(data,"stamp").len() == 64 {
+    if shape(data, ["site","stamp","url"], []) {
+        let .Ok(pin) = try std.json.decode<SitePin>(prop(data,"site").encode()) else { fail_web(mut s, "Invalid private site."); return }
+        let .Some(url) = agent_url(turn.request.url) else { fail_web(mut s, "Invalid private site."); return }
+        if !valid_site(pin) || turn.request.named.is_none() || pin.origin != site_origin(url) ||
+            value(data,"url") != url.text || !intent(value(data,"stamp"),"^[0-9a-f]{64}$") {
+            fail_web(mut s, "The private address changed. Ask again.")
+            return
+        }
+        next.phase = .SiteReview { pin, stamp: value(data,"stamp"), scope: .Once, expires: s.diagnostics.now+120000 }
+        s.chat = .Web { turn: move next }
+        s.dialogue.scroll = .Jump
+        s.status = "Review private site access in the Agent panel."
+        return
+    }
+    if public_url(turn.request.url).is_some() && shape(data, ["approval", "stamp"], []) && value(data,"approval") == turn.request.url && value(data,"stamp").len() == 64 {
         next.phase = .Permission { stamp: value(data,"stamp"), scope: .Once, prefix: "" }
         s.chat = .Web { turn: move next }
         s.dialogue.scroll = .Jump
@@ -317,12 +399,18 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
         return
     }
     if shape(data, ["redirect"], []) {
-        let .Some(target) = public_url(value(data,"redirect")) else { fail_web(mut s, "Invalid redirect."); return }
+        let destination = value(data, "redirect")
+        let parsed = if public_url(turn.request.url).is_none() && turn.request.named is .Some(named) && agent_url(named) is .Some(base) { same_site(destination,base) }
+            else { public_url(destination) }
+        let .Some(target) = parsed else { fail_web(mut s, "Invalid redirect."); return }
         if turn.hops >= 3 || !literal_path(target.path) || turn.request.tool == .Search && target.host != SEARCH_HOST {
             fail_web(mut s, "Redirect stopped. Check the final HTTPS address.")
             return
         }
         next.request.url = target.text.clone()
+        if turn.request.named is .Some(named) && agent_url(named) is .Some(base) && site_origin(base) != site_origin(target) {
+            next.request.named = .None
+        }
         next.hops += 1
         next.phase = .Submit { approved: false }
         s.chat = .Web { turn: move next }
@@ -346,7 +434,7 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
             fail_web(mut s, "Could not verify the web results.")
             return
         }
-        let host = (public_url(page.url) ?? return).host
+        let host = (agent_url(page.url) ?? return).host
         let links = if page.links.len() == 1 { "1 link" } else { "${page.links.len()} links" }
         let media = if page.assets.len() == 1 { "1 media file" } else { "${page.assets.len()} media files" }
         answer = if turn.request.tool == .Search { "DuckDuckGo returned $links." }

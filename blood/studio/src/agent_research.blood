@@ -44,7 +44,8 @@ priv fn research_request(data: std.json.Value) -> Option<ResolvedRequest> {
     let prompt = std.json.decode<WebPrompt>(data.encode()) ?? return .None
     if !masked_question(prompt.question) { return .None }
     if prompt.webSource is .Some(page) {
-        if !shape(data, ["question", "webSource"], []) || !public_host(page.host) ||
+        if !shape(data, ["question", "webSource"], []) || !(public_host(page.host) || local_hostname(page.host) ||
+            private_address(site_host(page.host)).is_some()) ||
             web_text(page.title, 240) != page.title || page.text.is_empty() ||
             web_text(page.text, 4000) != page.text { return .None }
     } else if !shape(data, ["question", "webChoice"], []) || prompt.webChoice != .Some(true) { return .None }
@@ -111,7 +112,7 @@ priv fn research_prompt(turn: ChatTurn) -> Option<WebPrompt> {
     let request = web_intent(turn.question) ?? return .None
     if request.tool != .Choose || request.masked.is_empty() { return .None }
     if turn.page is .Some(page) {
-        let url = public_url(page.url) ?? return .None
+        let url = agent_url(page.url) ?? return .None
         let source = WebExcerpt { host: url.host.clone(), title: excerpt_text(page.title, request.url, page.url, 240),
             text: excerpt_text(page.text, request.url, page.url, 4000) }
         if source.text.is_empty() || !page.untrusted { return .None }

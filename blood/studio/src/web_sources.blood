@@ -109,9 +109,9 @@ pub struct WebSources {
     assets: Vec<WebRow> = []
 }
 
-priv fn page_result(page: Page, url: std.url.Url, rules: Vec<DomainRule>, op: str) -> str {
+priv fn page_result(page: Page, url: std.url.Url, rules: Vec<DomainRule>, op: str, local: bool = false) -> str {
     let search = op == "search"
-    let base = public_url(page.base, url.text) ?? url.clone()
+    let base = if local { same_site(page.base,url) ?? url.clone() } else { public_url(page.base, url.text) ?? url.clone() }
     let found = WebSources { url: url.text.clone(), title: web_text(page.title, 240),
         text: if op == "document" { web_text(page.text, 12000) } else { "" } }
     let seen = Set.new<str>()
@@ -121,7 +121,7 @@ priv fn page_result(page: Page, url: std.url.Url, rules: Vec<DomainRule>, op: st
         let j = if media { 0u64 } else { i-page.assets.len() }
         if search && (media || !page.links[j].result) { continue }
         let href = if media { page.assets[i].href.clone() } else { page.links[j].href.clone() }
-        let target = public_url(href, base.text) ?? continue
+        let target = if local { same_site(href, base) ?? continue } else { public_url(href, base.text) ?? continue }
         if search && (target.host == "duckduckgo.com" || target.host.ends_with(".duckduckgo.com")) {
             let wrapped: Option<str> = try std.url.query_param(target.query ?? "", "uddg")
             if wrapped is .Some(link) {
@@ -132,7 +132,7 @@ priv fn page_result(page: Page, url: std.url.Url, rules: Vec<DomainRule>, op: st
         seen.insert(target.text.clone())
         let kind = if search { "" } else if media { page.assets[i].kind.clone() } else { web_kind(target.path) }
         let label = if media { page.assets[i].label.clone() } else { page.links[j].label.clone() }
-        let row = WebRow { url: target.text.clone(), label: web_text(label, 160), allowed: permitted_url(rules, target) }
+        let row = WebRow { url: target.text.clone(), label: web_text(label, 160), allowed: !local && permitted_url(rules, target) }
         if !kind.is_empty() && found.assets.len() < 40 {
             row.kind = .Some(move kind)
             found.assets.push(move row)

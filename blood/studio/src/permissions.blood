@@ -130,11 +130,11 @@ priv fn permitted_url(rules: Vec<DomainRule>, url: std.url.Url) -> bool {
 @derive(std.Json, Eq)
 priv struct Permissions { key: str, settings: str, approval: str }
 
-priv fn permission_file(path: str) -> Option<str> needs { std.sys.Fs } {
+priv fn permission_file(path: str, allow_empty: bool = false) -> Option<str> needs { std.sys.Fs } {
     let info = std.sys.Fs.lstat(path) catch {
         std.sys.IoError { kind, .. } => return if kind == .NotFound { .Some("") } else { .None }
     }
-    if info.kind != .File || info.len == 0 || (std.sys.Fs.resolve(path) ?? "") != path { return .None }
+    if info.kind != .File || !allow_empty && info.len == 0 || (std.sys.Fs.resolve(path) ?? "") != path { return .None }
     bounded_file(path, 32768)
 }
 
@@ -208,7 +208,7 @@ priv fn grant_domain(mut b: Broker, input: std.json.Value) -> str needs { std.sy
 // never refresh the active grant. Only a local Save can approve that exact
 // snapshot. External allow_domain still requires the original approved pair.
 @derive(std.Json)
-pub struct NetworkSnapshot { stamp: str, approved: bool, rules: Vec<DomainRule> }
+pub struct NetworkSnapshot { stamp: str, approved: bool, rules: Vec<DomainRule>, sites: SiteSnapshot = SiteSnapshot {} }
 
 priv fn permission_stamp(files: Permissions) -> str {
     std.enc.hex_32(std.crypto.sha256(std.json.encode(files)))
@@ -228,11 +228,19 @@ priv fn network_settings(mut b: Broker, job: std.json.Value) -> str
         let result = save_domains(mut b, home, files, rules, suffixes)
         if value(json(result), "status") != "applied" { return result }
         files = b.permissions.clone() ?? return unavailable
+    } else if shape(job, ["op","stamp","revoke","siteStamp"], []) || shape(job, ["op","stamp","approve","siteStamp"], []) {
+        let revoke = prop(job,"revoke").is_object()
+        let pin = std.json.decode<SitePin>(prop(job,if revoke { "revoke" } else { "approve" }).encode()) ?? return unavailable
+        if value(job, "stamp") != permission_stamp(files) || !revoke && (original != files || approved_domains(files, suffixes).is_none()) ||
+            !update_site(b.root, home, files, value(job, "siteStamp"), pin, revoke) { return POLICY_CHANGED }
     } else if !shape(job, ["op"], []) { return unavailable }
     let rules = domain_list(files.settings) ?? return unavailable
     if !safe_domains(rules, suffixes) { return unavailable }
     let approved = files == (b.permissions ?? return unavailable) && approved_domains(files, suffixes).is_some()
-    std.json.encode(NetworkSnapshot { stamp: permission_stamp(files), approved, rules })
+    // Keep the public list editable if the private file is unreadable.
+    // An empty stamp disables changes to that file until it can be checked.
+    let sites = site_snapshot(home, files) ?? SiteSnapshot {}
+    std.json.encode(NetworkSnapshot { stamp: permission_stamp(files), approved, rules, sites })
 }
 
 priv fn save_domains(mut b: Broker, home: str, files: Permissions, domains: Vec<DomainRule>, suffixes: str) -> str

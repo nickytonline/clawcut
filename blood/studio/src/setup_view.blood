@@ -232,6 +232,14 @@ priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
         line(mut v, s, "agent-rule")
         label(mut v, s, "Agent transcript access", 15.0, 2)
         agent_transcripts(mut v, s, false)
+        line(mut v, s, "network-rule")
+        label(mut v, s, "Agent web access", 15.0, 2)
+        let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+        v.text_box("ip-ranges", "Public rules block the IPv4 ranges below and restrict IPv6. The Agent can ask you to allow one private site. Manage approvals in Agent Settings → Network. Local Ollama is unaffected.", .Fill, .Hug, body)
+        if s.setup.restrictions.is_empty() { label(mut v, s, "IP range reference unavailable.") }
+        for i in 0..s.setup.restrictions.len() {
+            v.text_box("range-$i", s.setup.restrictions[i], .Fill, .Hug, body)
+        }
     }
 }
 

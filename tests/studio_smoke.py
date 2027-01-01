@@ -174,9 +174,28 @@ def check_access(root, config):
         denied = call(client, "tools/call", name="get_transcript", arguments={"revision": state["revision"]})
         assert denied["structuredContent"]["code"] == "transcript_access_required"
 
+    def private_site_blocked(client):
+        # Seed an Agent grant in the device store. Neither MCP mode may use
+        # it, expose its address or offer an approval on the Agent's behalf.
+        sites = config/"project-permissions"/(project_key(root)+".sites.json")
+        sites.parent.mkdir(exist_ok=True)
+        pin = {"origin": "http://studio.lan:3000", "address": "192.168.1.50"}
+        sites.write_text(json.dumps([pin]))
+        names = {t["name"] for t in call(client, "tools/list")["tools"]}
+        for name in ("fetch_webpage", "discover_web_assets", "import_web_asset"):
+            assert name in names
+            before = read(client)
+            assert pin["address"] not in str(before) and pin["origin"] not in str(before)
+            tool(client, name, error=True, revision=before["revision"], url=pin["origin"]+"/demo")
+            after = read(client)
+            assert not after["pendingReview"] and before["revision"] == after["revision"]
+        assert json.loads(sites.read_bytes()) == [pin]
+        sites.unlink()
+
     # Even a direct client can only propose guest code. This must reach
     # review without Node, Docker or OpenShell installed on the host.
     with editor(root, config, "--direct") as (client, session, _):
+        private_site_blocked(client)
         before = read(client)
         proposal = tool(client, "propose_composition", revision=before["revision"],
                         scenes=[dict(name="Intro", frames=3)], audio=False,
@@ -192,6 +211,7 @@ def check_access(root, config):
 
     with editor(root, config) as (client, _, _):
         assert not read(client)["direct"]
+        private_site_blocked(client)
         blocked(client)
         proposal = tool(client, "allow_domain", revision=read(client)["revision"], host="example.org")
         assert json.loads(proposal)["status"] == "pending_review"

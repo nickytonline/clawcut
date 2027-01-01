@@ -7,6 +7,13 @@ pub enum NetworkPage {
     New
     Failed
     Ready { saved: NetworkSnapshot }
+    // Add a private origin: lookup only -> explicit confirmation -> save.
+    // Denial and expiry return to the same draft. Only the reviewed address
+    // may be saved, and no step in this dialog can issue a web GET.
+    CheckingSite { saved: NetworkSnapshot, origin: str }
+    ConfirmSite { saved: NetworkSnapshot, pin: SitePin, expires: u64 }
+    Adding { saved: NetworkSnapshot, pin: SitePin }
+    Removing { saved: NetworkSnapshot, pin: SitePin }
 }
 
 pub struct NetworkForm {
@@ -20,6 +27,9 @@ pub struct NetworkForm {
 pub enum NetworkAction {
     Reload
     Revoke { rule: DomainRule }
+    Forget { pin: SitePin, temporary: bool }
+    DenySite
+    ApproveSite { pin: SitePin, expires: u64 }
     ClearSession
     Host { text: str }
     Prefix { text: str }
@@ -37,6 +47,23 @@ priv fn network_host(input: str) -> str {
     if host.ends_with("/") { host = host[0..host.len()-1].clone() }
     if host.ends_with(":443") { host = host[0..host.len()-4].clone() }
     move host
+}
+
+priv fn network_origin(form: NetworkForm) -> Option<str> {
+    let input = std.text.lower(form.host.trim())
+    if input.is_empty() || !form.prefix.is_empty() { return .None }
+    let raw = if input.contains("://") { input.clone() } else { "https://$input" }
+    let url = agent_url(raw) ?? return .None
+    let origin = site_origin(url)
+    if public_url(raw).is_some() || !(raw == origin || raw == "$origin/") { return .None }
+    .Some(move origin)
+}
+
+priv fn expire_site_review(mut s: Editor) {
+    if s.setup.network.page is .ConfirmSite { saved, expires, .. } && s.diagnostics.now >= expires {
+        s.setup.network.page = .Ready { saved: saved.clone() }
+        s.setup.network.message = "Permission expired. Review the site again."
+    }
 }
 
 priv fn draft_domains(form: NetworkForm) -> Vec<DomainRule> {
@@ -60,6 +87,20 @@ priv fn load_network(mut s: Editor) {
 }
 
 priv fn network_action(mut s: Editor, move event: NetworkAction) {
+    expire_site_review(mut s)
+    if s.setup.network.page is .ConfirmSite { saved, pin, expires } {
+        if event is .DenySite {
+            s.setup.network.page = .Ready { saved: saved.clone() }
+        } else if event is .ApproveSite { pin: reviewed, expires: deadline } && deadline == expires &&
+            reviewed == pin && network_origin(s.setup.network) == .Some(pin.origin.clone()) &&
+            s.chat is .Idle && s.review is .Idle && s.work is .Idle {
+            let job = "{\"op\":\"network\",\"stamp\":${std.json.encode(saved.stamp)},\"siteStamp\":${std.json.encode(saved.sites.stamp)},\"approve\":${std.json.encode(pin)}}"
+            s.setup.network.page = .Adding { saved: saved.clone(), pin: pin.clone() }
+            s.work = .NetworkQueued { job: move job }
+            s.status = "Saving private site…"
+        }
+        return
+    }
     if event is .Reload {
         if s.setup.network.page is .Failed { load_network(mut s) }
         return
@@ -70,7 +111,16 @@ priv fn network_action(mut s: Editor, move event: NetworkAction) {
         .Revoke { rule } => {
             if s.chat is .Idle { s.session_sites.retain { item => item != rule } }
         }
-        .ClearSession => { if s.chat is .Idle { s.session_sites.clear() } }
+        .ClearSession => { if s.chat is .Idle { s.session_sites.clear(); s.session_pins.clear() } }
+        .Forget { pin, temporary } => {
+            if !(s.chat is .Idle && s.review is .Idle && s.work is .Idle) { return }
+            if temporary { s.session_pins.retain { entry => entry != pin }; return }
+            if !saved.sites.pins.contains(pin) { return }
+            let job = "{\"op\":\"network\",\"stamp\":${std.json.encode(saved.stamp)},\"siteStamp\":${std.json.encode(saved.sites.stamp)},\"revoke\":${std.json.encode(pin)}}"
+            s.setup.network.page = .Removing { saved: saved.clone(), pin: move pin }
+            s.work = .NetworkQueued { job: move job }
+            s.status = "Removing private site…"
+        }
         .Host { text } => s.setup.network.host = move text,
         .Prefix { text } => s.setup.network.prefix = move text,
         .EditPath { index, text } => {
@@ -88,6 +138,16 @@ priv fn network_action(mut s: Editor, move event: NetworkAction) {
             s.setup.network.prefix = ""
         }
         .Add => {
+            if network_origin(s.setup.network) is .Some(origin) {
+                if !saved.approved || !intent(saved.sites.stamp,"^[0-9a-f]{64}$") ||
+                    !(s.chat is .Idle && s.review is .Idle && s.work is .Idle) { return }
+                let url = std.json.encode("$origin/")
+                let job = "{\"op\":\"site-review\",\"input\":{\"url\":$url},\"agent\":{\"url\":$url,\"named\":$url,\"approved\":false}}"
+                s.setup.network.page = .CheckingSite { saved: saved.clone(), origin }
+                s.work = .NetworkQueued { job: move job }
+                s.status = "Checking private site address…"
+                return
+            }
             let rules = draft_domains(s.setup.network)
             if s.setup.network.host.trim().is_empty() || !domain_error(rules).is_empty() { return }
             s.setup.network.rules = move rules
@@ -107,15 +167,54 @@ priv fn network_action(mut s: Editor, move event: NetworkAction) {
             s.work = .NetworkQueued { job: move job }
             s.status = "Saving network settings…"
         }
-        .Reload => {}
+        .Reload | .DenySite | .ApproveSite { .. } => {}
     }
 }
 
 priv fn finish_network(mut s: Editor, text: str) {
     let saving = s.setup.network.page is .Ready { .. }
     s.work = .Idle
+    if s.setup.network.page is .CheckingSite { saved, origin } {
+        let data = json(text)
+        if unique_keys(data) && shape(data, ["site","stamp","url"], []) && value(data,"url") == "$origin/" &&
+            value(data,"stamp") == saved.sites.stamp && (try std.json.decode<SitePin>(prop(data,"site").encode())) is .Ok(pin) &&
+            valid_site(pin) && pin.origin == origin && !saved.sites.pins.contains(pin) {
+            s.setup.network.page = .ConfirmSite { saved: saved.clone(), pin, expires: s.diagnostics.now+120000 }
+            s.status = "Review the private site address"
+        } else {
+            s.setup.network.page = .Ready { saved: saved.clone() }
+            let reason = value(data,"error")
+            s.setup.network.message = if reason.is_empty() { "Could not verify the site. Reopen settings and try again." } else { web_text(reason,400) }
+            s.status = "Check network settings"
+        }
+        return
+    }
+    if s.setup.network.page is .Removing { saved, pin } | .Adding { saved, pin } {
+        // Changing a private address must never approve or discard draft
+        // public rules. Check that the broker changed exactly one origin.
+        let adding = s.setup.network.page is .Adding { .. }
+        let expected = saved.sites.pins.clone()
+        expected.retain { item => item.origin != pin.origin }
+        if adding { expected.push(pin.clone()) }
+        if (try std.json.decode<NetworkSnapshot>(text)) is .Ok(snapshot) && snapshot.stamp == saved.stamp &&
+            snapshot.approved == saved.approved && snapshot.rules == saved.rules && snapshot.sites.pins == expected &&
+            intent(snapshot.sites.stamp,"^[0-9a-f]{64}$") && snapshot.sites.stamp != saved.sites.stamp {
+            if adding {
+                s.session_pins.retain { item => item.origin != pin.origin }
+                s.setup.network.host = ""
+            }
+            s.setup.network.page = .Ready { saved: move snapshot }
+            s.status = if adding { "Private site saved" } else { "Private site removed" }
+        } else {
+            s.setup.network.page = .Ready { saved: saved.clone() }
+            s.setup.network.message = "Could not confirm the change. Reopen settings to check the site list."
+            s.status = "Check network settings"
+        }
+        return
+    }
     if (try std.json.decode<NetworkSnapshot>(text)) is .Ok(snapshot) {
-        if snapshot.stamp.len() == 64 && domain_error(snapshot.rules).is_empty() &&
+        if snapshot.stamp.len() == 64 && domain_error(snapshot.rules).is_empty() && valid_pins(snapshot.sites.pins) &&
+            (snapshot.sites.pins.is_empty() && snapshot.sites.stamp.is_empty() || intent(snapshot.sites.stamp,"^[0-9a-f]{64}$")) &&
             (!saving || snapshot.approved && snapshot.rules == draft_domains(s.setup.network)) {
             s.setup.network = NetworkForm { rules: snapshot.rules.clone(), page: .Ready { saved: move snapshot },
                 message: if saving { "Settings saved." } else { "" } }
@@ -145,6 +244,7 @@ priv fn network_io(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sy
     } else if s.work is .NetworkPending { id, since } {
         if take("$dir/done-$id") is .Some(text) { finish_network(mut s, text) }
         else if now-since >= 10_000_000_000 {
+            if s.setup.network.page is .CheckingSite { .. } { let _ = write("$dir/stop-$id","") }
             discard("$dir/work-$id")
             finish_network(mut s, "")
         }

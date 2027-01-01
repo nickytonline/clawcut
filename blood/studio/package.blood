@@ -3,7 +3,9 @@ Package {
     src: "src"
     entry: "studio.main"
     ffi: Ffi {
-        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity", "clawcut_system_dark"]
+        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity", "clawcut_system_dark", "clawcut_off_host"]
+        common: Link { c_sources: ["interfaces.c"] }
+        windows: Link { libs: ["iphlpapi", "ws2_32"] }
         macos: Link { c_sources: ["identity.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
     }
     deps: [

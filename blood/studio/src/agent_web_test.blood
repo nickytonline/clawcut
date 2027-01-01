@@ -33,7 +33,11 @@ priv fn web_fixture(text: str) -> Option<Editor> {
 priv fn web_fixture_reply(mut s: Editor, raw: str) {
     let .Web { turn } = s.chat else { assert false; return }
     let next = turn.clone()
-    next.phase = if turn.phase is .Save { .. } { .Saving { job: "job", since: 0 } } else { .Fetching { job: "job", since: 0 } }
+    next.phase = match turn.phase {
+        .Save { .. } => .Saving { job: "job", since: 0, pin: .None },
+        .SaveSite { pin, .. } => .Saving { job: "job", since: 0, pin: .Some(pin.clone()) },
+        _ => .Fetching { job: "job", since: 0 },
+    }
     s.chat = .Web { turn: move next }
     web_reply(mut s, "job", raw)
 }
@@ -50,8 +54,8 @@ test "Agent web search keeps the original query and rejects unsafe or ambiguous 
         assert request.tool == .Search && request.url == "https://html.duckduckgo.com/html/?q=Rock%20%26%20Roll"
     }
     let .Some(s) = example() else { assert false; return }
-    for text in ["Read http://example.com", "Read https://127.0.0.1", "Read https://name@example.com",
-        "Read https://example.com:3000", "Read https://example.com/*", "Read https://example.com https://example.org"] {
+    for text in ["Read ftp://example.com", "Read https://127.0.0.1", "Read https://name@example.com",
+        "Read https://example.com:2376", "Read https://example.com/*", "Read https://example.com https://example.org"] {
         s.question.set(text)
         assert draft_route(s) is .Web { .. } && !can_submit(s, draft_route(s))
     }

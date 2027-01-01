@@ -87,6 +87,7 @@ pub struct Setup {
     terminal: bool = false
     skills: SkillPage = .New
     network: NetworkForm = NetworkForm {}
+    restrictions: Vec<str> = []
     executable: str = ""
     session: str = ""
     root: str = ""

@@ -910,6 +910,61 @@ test("Agent web project approvals bind the current files, host and prefix", asyn
   assert.deepEqual((await read()).rules, [rule]);
 });
 
+test("private sites are bound to the original project and stored only on this device", async (t) => {
+  const first = await settingsBroker(t);
+  const { run, project, home } = first;
+  const read = () => run({ op: "network" });
+  const { sites } = await read();
+  assert.deepEqual(sites.pins, []);
+  const pin = { origin: "http://studio.lan:3000", address: "192.168.1.50" };
+  const url = pin.origin + "/demo";
+  const save = (target) => run({ op: "agent-site", stamp: sites.stamp, pin: target, url });
+  assert.ok((await save({ ...pin, origin: pin.origin + "1" })).error);
+  assert.ok((await save({ ...pin, address: "127.0.0.1" })).error);
+  assert.equal((await save(pin)).status, "applied");
+  assert.ok((await save(pin)).error);
+  const saved = await read();
+  assert.deepEqual(saved.sites.pins, [pin]);
+  assert.deepEqual(saved.rules, []);
+  const { key } = await projectIdentity(project);
+  const file = path.join(home, "project-permissions", key + ".sites.json");
+  assert.deepEqual(JSON.parse(await fs.readFile(file)), [pin]);
+  await assert.rejects(fs.stat(path.join(project, ".clawcut", "network.json")), { code: "ENOENT" });
+  const copy = await settingsBroker(t, 15000, first);
+  assert.deepEqual((await copy.run({ op: "network" })).sites.pins, []);
+  const revoke = (siteStamp) => run({ op: "network", stamp: saved.stamp, siteStamp, revoke: pin });
+  assert.ok((await revoke(sites.stamp)).error);
+  assert.deepEqual((await revoke(saved.sites.stamp)).sites.pins, []);
+  assert.deepEqual(JSON.parse(await fs.readFile(file)), []);
+  await fs.writeFile(file, JSON.stringify([pin, { ...pin, address: "127.0.0.1" }]));
+  const damaged = await read();
+  assert.deepEqual(damaged.sites.pins, []);
+  assert.ok((await save(pin)).error);
+  const repair = await run({ op: "agent-site", stamp: damaged.sites.stamp, pin, url });
+  assert.deepEqual(repair, { status: "applied", pin });
+  const latest = await read();
+  const change = {
+    op: "network",
+    stamp: latest.stamp,
+    siteStamp: latest.sites.stamp,
+    approve: { ...pin, address: "192.168.1.51" },
+  };
+  assert.deepEqual((await run(change)).sites.pins, [change.approve]);
+  assert.ok((await run(change)).error);
+  assert.deepEqual((await read()).rules, []);
+  await fs.writeFile(file, "x".repeat(32769));
+  const unavailable = await read();
+  assert.deepEqual(unavailable.sites, { stamp: "", pins: [] });
+  assert.ok((await run({ ...change, siteStamp: "" })).error);
+  assert.equal((await fs.stat(file)).size, 32769);
+  await fs.writeFile(file, "");
+  const empty = await read();
+  assert.match(empty.sites.stamp, /^[0-9a-f]{64}$/);
+  assert.deepEqual((await run({ ...change, siteStamp: empty.sites.stamp })).sites.pins, [
+    change.approve,
+  ]);
+});
+
 test(
   "native web jobs verify isolation, recheck redirects and discard revoked results",
   {
@@ -938,16 +993,35 @@ test(
         (await fs.readFile(new URL("./studio-shell-fixture.mjs", import.meta.url), "utf8")),
       { mode: 0o700 },
     );
-    async function run(scenario, url = "https://cdn.example.org/shots/index", agent) {
+    await fs.writeFile(
+      path.join(dir, "docker"),
+      `#!${process.execPath}
+const fs = require("node:fs");
+const { scenario } = JSON.parse(fs.readFileSync("scenario"));
+const args = process.argv.slice(2);
+if (args.join(" ") === "network ls --filter driver=bridge --quiet") {
+  console.log("abcdef012345");
+} else if (args.join(" ") === "network inspect --format {{json .IPAM.Config}} abcdef012345") {
+  console.log(JSON.stringify([{ Gateway: scenario === "site-gateway" ? "192.168.171.41" : "172.17.0.1" }]));
+} else process.exit(1);
+`,
+      { mode: 0o700 },
+    );
+    async function run(
+      scenario,
+      url = "https://cdn.example.org/shots/index",
+      agent,
+      op = "document",
+    ) {
       await fs.writeFile(calls, "");
       await fs.writeFile(path.join(dir, "scenario"), JSON.stringify({ scenario, approval }));
       await fs.writeFile(
         path.join(dir, "task"),
-        JSON.stringify({ root, files, op: "document", input: { url }, agent }),
+        JSON.stringify({ root, files, op, input: { url }, agent }),
       );
       const child = spawn(executable, ["--web-task", dir], {
         cwd: dir,
-        env: { HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home, CLAWCUT_OPENSHELL: cli },
+        env: { HOME: dir, PATH: dir, CLAWCUT_STUDIO_HOME: home, CLAWCUT_OPENSHELL: cli },
         timeout: 8000,
         stdio: ["pipe", "ignore", "inherit"],
       });
@@ -992,6 +1066,52 @@ test(
     const after = await run("ok", address);
     assert.match(after.result.error, /access is off/);
     assert.equal(after.calls, "");
+    const named = "http://192.168.171.41:3000/demo?token=1";
+    const request = { url: named, named, approved: false };
+    const privateReview = await run("site", named, request);
+    const pin = { origin: "http://192.168.171.41:3000", address: "192.168.171.41" };
+    const site = pin.origin + "/";
+    const lookup = () =>
+      run("site", site, { url: site, named: site, approved: false }, "site-review");
+    const review = await lookup();
+    assert.deepEqual(review.result.site, pin);
+    assert.equal(review.calls, "");
+    assert.ok((await run("site", named, request, "site-review")).result.error);
+    assert.equal(privateReview.calls, "");
+    assert.deepEqual(privateReview.result.site, pin);
+    const allowed = { ...request, pin };
+    for (const grant of [
+      undefined,
+      { url: named, approved: true },
+      { ...allowed, named: "http://192.168.171.42:3000/" },
+    ]) {
+      const denied = await run("site", named, grant);
+      assert.ok(denied.result.error);
+      assert.equal(denied.calls, "");
+    }
+    assert.match((await run("site-gateway", named, allowed)).result.error, /blocked/);
+    const widened = await run("site-widened", named, allowed);
+    assert.equal(widened.calls, "create verify delete ");
+    assert.match(widened.result.error, /policy/);
+    const one = await run("site", named, allowed);
+    assert.deepEqual(one.result, { redirect: "http://192.168.171.41:3000/next" });
+    assert.equal(one.calls, "create verify probe get delete ");
+    assert.deepEqual((await run("site", named, request)).result.site, pin);
+    assert.match((await run("site-other", named, allowed)).result.error, /redirect stopped/);
+    const privateFile = path.join(home, "project-permissions", `${key}.sites.json`);
+    await fs.writeFile(privateFile, JSON.stringify([pin]));
+    const duplicate = await lookup();
+    assert.match(duplicate.result.error, /already approved/);
+    assert.equal(duplicate.calls, "");
+    assert.equal((await run("site", named)).calls, "");
+    assert.equal((await run("site", named, request)).calls, one.calls);
+    const beforeGet = await run("site-before", named, request);
+    assert.match(beforeGet.result.error, /changed network permissions/);
+    assert.equal(beforeGet.calls, "create verify probe delete ");
+    await fs.writeFile(privateFile, JSON.stringify([pin]));
+    const duringGet = await run("site-during", named, request);
+    assert.match(duringGet.result.error, /changed network permissions/);
+    assert.equal(duringGet.calls, one.calls);
     const revoked = await run("revoke");
     assert.match(revoked.result.error, /changed network permissions/);
     assert.equal(revoked.calls, "create verify probe get delete ");

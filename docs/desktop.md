@@ -221,7 +221,7 @@ In the Agent panel, try `How long is this cut?` or `Switch to portrait` and choo
 
 Use [Prompts](../blood/studio/src/prompts.blood) throughout a chat. Navigate with the arrow keys, choose with Enter or Space and close with Escape. Choosing a prompt never sends it. Timeline questions append to your single-line draft with a space. Choosing an approved skill replaces the previous approved slash command and keeps the rest. Review the updated draft and context before submitting.
 
-Start with an empty field for **Find pauses** or **Review cuts**. Review cuts opens the same dialog as the timeline button when a video has splits or trims. Clip prompts refer to the selection or to the video under the playhead. **Remove dead air** is available with Ollama. Generating multi-scene footage still needs built-in Agent support.
+Start with an empty field for **Find pauses** or **Review cuts**. Review cuts opens the same dialog as the timeline button when a video has splits or trims. Clip prompts refer to the selection or to the video under the playhead. **Remove dead air** is available with Ollama.
 
 For [public web requests](../blood/studio/src/agent_web.blood), enter `Read https://example.org`, `discover_web_assets example.org`, `Import https://example.org/banner.png` or `Search the web for product demos`. These commands bypass the model. Search sends the query to DuckDuckGo. With a bare address or no available model, choose **Read**, **Find media** or **Import** locally.
 
@@ -229,7 +229,21 @@ For a question like “What is example.org about?”, the [selected model](../bl
 
 A storyboard request ends with a text reply. Send “Build it” next with the same model to preview that storyboard. A direct video request can continue to production in the same turn. For a remote model, **Create video** authorizes sharing the excerpt once and sending the resulting brief, masked question and canvas settings to that model. Only your request determines placement. The generated program runs offline. Web turns stay out of general chat context.
 
-OpenShell checks each address. **Once** covers only that request, including its exact query. **Session** and **Project** cover the host and optionally a matching path prefix such as `/images`. Session access belongs only to the built-in Agent. Project grants also apply to MCP and require approval on each device. Change the list in **Agent Settings → Network**. Only saved rules can include subdomains. Returned links and media require a separate request. Downloads up to 8 MiB need review before import, even if MCP has direct access. Private sites remain outside this trial workflow.
+For public HTTPS, **Once** covers only that request, including its exact query. **Session** and **Project** cover the host and optionally a matching path prefix such as `/images`. Session access belongs only to the built-in Agent. Public project grants also apply to MCP and require approval on each device. Change the list in **Agent Settings → Network**. Only saved public rules can include subdomains. Returned links and media require a separate request. Downloads up to 8 MiB need review before import, even if MCP has direct access.
+
+#### Private sites in Blood
+
+Use a server you trust on another computer. For example, replace the address in `Read http://studio.lan:3000/demo` with your server’s URL. The desktop checks the hostname you supplied. A private site can expose data or control a device. HTTP sends data without encryption. Check the URL, port and resolved IP in the warning. **Deny** keeps your draft. An unanswered warning expires after two minutes.
+
+- **Once** allows one GET through OpenShell. A redirect on the same site needs another decision. A change of protocol, host or port stops the request.
+- **Session** allows all paths at that exact site and IP until you close or switch projects.
+- **Project** remembers the same access for this folder on this computer. Copying the project does not transfer it. External MCP clients cannot use private permissions, even with direct access.
+
+To approve without reading a page, open **Agent Settings → Network → Allowed sites**. Enter a private IP or LAN hostname and optional port without a path. HTTPS is the default. Keep `http://` for HTTP. Choose **Review**, check the address, then **Allow for project**. For an ordinary HTTPS domain that resolves privately, send the URL in the Agent panel. **Revoke** removes a private permission immediately and leaves public drafts alone.
+
+See **Global settings → Agent web access** for the default IP restrictions. Only private IPv4 and unique local IPv6 addresses qualify. Every DNS answer must qualify. Clawcut checks the IP again before the request. Loopback, link-local, this computer’s interfaces, Docker gateways and reserved service ports stay blocked. If verification fails, check Docker and OpenShell. The editor never retries a GET from the host.
+
+#### Clip inspection and generation
 
 Select a timeline image or video up to ten seconds long. From an empty draft, choose **Prompts → Inspect clip** and send the request. Without a selection, the prompt targets the picture at the playhead. To look for a word, try “Where does Sample appear in this clip?” with the clip selected. Blood samples up to six rendered frames, reports the area with the largest change in brightness and uses local Tesseract with English data when available to estimate text positions. It reports approximate coordinates and matches, never the detected words. The check needs no model, leaves the cut untouched and can be stopped. An absent detection does not rule out text between samples.
 

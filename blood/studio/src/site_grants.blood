@@ -1,0 +1,61 @@
+namespace studio
+
+// Match Electron's device-only store. A copied project never supplies pins.
+@derive(std.Json, Eq)
+pub struct SiteSnapshot { stamp: str = "", pins: Vec<SitePin> = [] }
+
+priv fn site_file(home: str, files: Permissions) -> str {
+    native_path(native_path(home, "project-permissions"), "${files.key}.sites.json")
+}
+
+// The broker watches the device file until the disposable worker exits,
+// including sandbox cleanup after the guest has returned a response.
+priv fn site_stamp(home: str, files: Permissions) -> Option<str> needs { std.sys.Fs } {
+    let raw = permission_file(site_file(home,files), true) ?? return .None
+    .Some(std.enc.hex_32(std.crypto.sha256(raw)))
+}
+
+priv fn valid_pins(pins: Vec<SitePin>) -> bool {
+    if pins.len() > 64 { return false }
+    let seen = Set.new<str>()
+    for pin in pins {
+        if !valid_site(pin) || seen.contains(pin.origin) { return false }
+        seen.insert(pin.origin.clone())
+    }
+    true
+}
+
+priv fn site_snapshot(home: str, files: Permissions) -> Option<SiteSnapshot> needs { std.sys.Fs } {
+    let raw = permission_file(site_file(home, files), true) ?? return .None
+    let stamp = std.enc.hex_32(std.crypto.sha256("${permission_stamp(files)}:$raw"))
+    // A malformed list grants nothing. Keep public settings available and
+    // require explicit review before replacing that exact damaged file.
+    if !raw.is_empty() && unique_keys(json(raw)) &&
+        (try std.json.decode<Vec<SitePin>>(raw)) is .Ok(pins) && valid_pins(pins) {
+        return .Some(SiteSnapshot { stamp, pins: move pins })
+    }
+    .Some(SiteSnapshot { stamp })
+}
+
+priv fn update_site(root: str, home: str, files: Permissions, stamp: str, pin: SitePin, revoke: bool) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    let saved = site_snapshot(home, files) ?? return false
+    if !valid_site(pin) || saved.stamp != stamp || revoke && !saved.pins.contains(pin) { return false }
+    let pins = saved.pins.clone()
+    pins.retain { old => old.origin != pin.origin }
+    if !revoke { pins.push(pin.clone()) }
+    let raw = std.json.encode(pins)
+    if pins.len() > 64 || raw.len() > 32768 || !subdir(native_path(home, "project-permissions")) ||
+        network_files(root, home) != .Some(files.clone()) || site_snapshot(home, files) != .Some(saved.clone()) { return false }
+    replace_permission(site_file(home, files), raw) && site_snapshot(home, files) is .Some(latest) && latest.pins == pins
+}
+
+priv fn save_site(b: Broker, job: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let files = b.permissions.clone() ?? return POLICY_CHANGED
+    let home = studio_home() ?? return POLICY_CHANGED
+    let pin = std.json.decode<SitePin>(prop(job, "pin").encode()) ?? return POLICY_CHANGED
+    let url = agent_url(value(job, "url")) ?? return POLICY_CHANGED
+    if !shape(job, ["op","url","stamp","pin"], []) || site_origin(url) != pin.origin ||
+        !update_site(b.root, home, files, value(job,"stamp"), pin, false) { return POLICY_CHANGED }
+    "{\"status\":\"applied\",\"pin\":${std.json.encode(pin)}}"
+}

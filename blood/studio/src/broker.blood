@@ -312,6 +312,10 @@ priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> 
         "streams" => probe_streams(b, job),
         "scan" => scan_batch(b, job, stop),
         "network" => .Some(network_settings(mut b, job)),
+        "agent-site" => {
+            if std.sys.Fs.exists(stop) ?? true { return .None }
+            .Some(save_site(b, job))
+        },
         "agent-grant" => {
             if std.sys.Fs.exists(stop) ?? true { return .None }
             .Some(agent_grant(mut b, job))
@@ -348,20 +352,23 @@ priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProce
         let raw = bounded_file(path, 67108864) ?? ""
         let job = json(raw)
         let op = value(job, "op")
-        if web_operation(op) || op == "scene" || op == "effect" || op == "animation" {
+        let web = web_operation(op) || op == "site-review"
+        if web || op == "scene" || op == "effect" || op == "animation" {
             discard(path)
-            if move active is .Running { kind, id: previous, since, checked, child } {
+            if move active is .Running { kind, id: previous, since, checked, sites, child } {
                 let _ = write(done, web_error("Wait for the current OpenShell request to finish."))
-                return .Running { kind, id: previous, since, checked, child: move child }
+                return .Running { kind, id: previous, since, checked, sites, child: move child }
             }
             if std.sys.Fs.exists(stop) ?? true {
                 let _ = write(done, r#"{"status":"cancelled"}"#)
                 return .Idle
             }
-            let kind = if web_operation(op) { SandboxKind.Web } else { SandboxKind.Render }
+            let kind = if web { SandboxKind.Web } else { SandboxKind.Render }
+            let sites: Option<str> = if kind == .Web && prop(prop(job,"agent"),"named").is_str() &&
+                studio_home() is .Some(home) && b.permissions is .Some(files) { site_stamp(home, files) } else { .None }
             if move start_sandbox(b, job, kind, "$dir/sandbox") is .Some(child) {
                 let now = std.sys.Clock.now()
-                return .Running { kind, id, since: now, checked: now, child: move child }
+                return .Running { kind, id, since: now, checked: now, sites, child: move child }
             }
             cleanup_tree("$dir/sandbox")
             let _ = write(done, if kind == .Web { POLICY_CHANGED } else { RENDER_FAILED })

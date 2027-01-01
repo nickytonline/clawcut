@@ -1,16 +1,29 @@
 namespace studio
 
+priv const SITE_WARNING: str = "This site is blocked by default because it can reach a private network. Allowing it could expose private data or control a device. Only continue if you trust this site."
+
 priv fn web_notice(s: Editor) -> str {
     let detail = if provider_for(s.model) == .Ollama { "A readable page excerpt goes to the local model for a text answer." }
         else { "You’ll review the question and any page excerpt separately, even with Send without asking on." }
     "${model_destination(s.model)} chooses a web action or none from the question with the address hidden. $detail The timeline, Media and chat history stay local."
 }
 
+priv fn web_scopes(mut v: ui.View<Action>, s: Editor, id: u64, hop: u64, scope: WebScope) {
+    v.row("scope", ui.Box { gap: 5.0 }) { mut v =>
+        for choice in [WebScope.Once, WebScope.Session, WebScope.Project] {
+            let caption = match choice { .Once => "Once", .Session => "Session", .Project => "Project" }
+            let active = scope == choice
+            button(mut v, s, caption, "Allow for $caption", "", .Web { id, hop, event: .Scope { scope: choice } },
+                72.0, 30.0, caption, if active { SELECTED } else { WHITE }, if active { OUTLINE } else { LINE })
+        }
+    }
+}
+
 priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
     let id = turn.id
     let hop = turn.hops
     let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
-    let url = public_url(turn.request.url) ?? return
+    let url = agent_url(turn.request.url) ?? return
     if turn.phase is .Share { prompt, .. } && prompt.webSource is .Some(page) {
         let n = s.dialogue.turns.len()
         if n == 0 { return }
@@ -47,9 +60,29 @@ priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
         }
         return
     }
+    if turn.phase is .SiteReview { pin, scope, .. } {
+        label(mut v, s, "Allow a private site?", 14.0, 2)
+        v.text_box("warning", SITE_WARNING, .Fill, .Hug, body)
+        if url.scheme == "http" { label(mut v, s, "HTTP sends data without encryption.", 12.0, 2) }
+        v.text_box("address", url.text, .Fill, .Hug, body)
+        v.text_box("pin", "${pin.origin} at ${pin.address}", .Fill, .Hug, body)
+        web_scopes(mut v, s, id, hop, scope)
+        let detail = match scope {
+            .Once => "One request to this address only.",
+            .Session => "All paths on this site until you close the project.",
+            .Project => "All paths on this site for this project on this computer.",
+        }
+        v.text_box("access", "$detail Only the built-in Agent can use this permission.", .Fill, .Hug, body)
+        v.row("decision", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, s, "deny", "Deny private site access", "", .Web { id, hop, event: .Deny }, 74.0, 30.0, "Deny", SELECTED, OUTLINE)
+            button(mut v, s, "allow", "Allow ${pin.origin} at ${pin.address}", "", .Web { id, hop, event: .AllowSite { pin: pin.clone() } },
+                110.0, 30.0, if scope == .Once { "Allow once" } else { "Allow site" }, WHITE, LINE)
+        }
+        return
+    }
     let .Permission { scope, prefix, .. } = turn.phase else {
         let message = match turn.phase {
-            .Save { .. } | .Saving { .. } => "Saving project access…",
+            .Save { .. } | .SaveSite { .. } | .Saving { .. } => "Saving project access…",
             .Stopping { .. } => "Stopping request…",
             _ => "Checking web access in OpenShell…",
         }
@@ -63,14 +96,7 @@ priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
     label(mut v, s, title, 14.0, 2)
     if hop > 0 { label(mut v, s, "Redirect to a new address", 12.0, 1, DIM) }
     v.text_box("address", url.text, .Fill, .Hug, body)
-    v.row("scope", ui.Box { gap: 5.0 }) { mut v =>
-        for choice in [WebScope.Once, WebScope.Session, WebScope.Project] {
-            let caption = match choice { .Once => "Once", .Session => "Session", .Project => "Project" }
-            let active = scope == choice
-            button(mut v, s, caption, "Allow for $caption", "", .Web { id, hop, event: .Scope { scope: choice } },
-                72.0, 30.0, caption, if active { SELECTED } else { WHITE }, if active { OUTLINE } else { LINE })
-        }
-    }
+    web_scopes(mut v, s, id, hop, scope)
     let detail = match scope {
         .Once => "OpenShell can read only this address once.",
         .Session => "Allow this host for the Agent until you close this project. Leave the path blank for the whole host.",
@@ -116,13 +142,15 @@ priv fn web_results(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, page: Web
         let media = i < page.assets.len()
         let index = if media { i } else { i-page.assets.len() }
         let row = if media { page.assets[index] } else { page.links[index] }
-        let target = public_url(row.url) ?? continue
+        let target = agent_url(row.url) ?? continue
         let caption = if media { "Draft import" } else { "Draft read" }
         v.col("source-$i", ui.Box { gap: 4.0 }) { mut v =>
             line(mut v, s, "line")
             if !row.label.is_empty() { v.text_box("label", row.label, .Fill, .Hug, body) }
             v.text_box("address", target.text, .Fill, .Hug, muted)
-            if !row.allowed && !permitted_url(s.session_sites, target) {
+            if public_url(target.text).is_none() {
+                label(mut v, s, "Private site · address checked on send", 12.0, 1, DIM)
+            } else if !row.allowed && !permitted_url(s.session_sites, target) {
                 label(mut v, s, "Requires permission", 12.0, 1, DIM)
             }
             button(mut v, s, "draft", "$caption from ${target.host}", "", .Web { id, hop: 0, event: .Draft { media, index } },

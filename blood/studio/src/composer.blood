@@ -109,7 +109,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
 
 priv fn route_label(route: DraftRoute, text: str) -> str {
     match route {
-        .Web { request } => if request.url.is_empty() { "Use one public HTTPS address or a short search." }
+        .Web { request } => if request.url.is_empty() { "Use one public HTTPS address, a private site or a short search." }
             else if request.tool == .Choose { "Choose a web action" }
             else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
         .Inspection => "Inspect clip locally · No model request",
@@ -197,6 +197,9 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                         v.text_box("site", "Address for OpenShell", .Fill, .Hug, dim)
                     } else {
                         v.text_box("web", "Only the address or search goes to the website through OpenShell. The timeline and chat stay here.", .Fill, .Hug, body)
+                    }
+                    if request.named.is_some() {
+                        v.text_box("lookup", "Clawcut checks the name locally. Private sites need separate approval for one address and port.", .Fill, .Hug, dim)
                     }
                     v.text_box("target", request.url, .Fill, .Hug, body)
                     return

@@ -8,6 +8,7 @@ const { scenario, approval } = JSON.parse(fs.readFileSync(path.join(dir, "scenar
 const record = (op) => fs.appendFileSync(path.join(dir, "calls"), op + " ");
 const emit = (data) => process.stdout.write(JSON.stringify(data));
 const args = process.argv.slice(2);
+const revokeSite = () => fs.writeFileSync(approval.replace(/\.json$/, ".sites.json"), "[]");
 assert.deepEqual(args.splice(0, 4), [
   "--gateway-endpoint",
   "https://localhost:17670",
@@ -28,8 +29,17 @@ switch (args[1]) {
     record("verify");
     const text = fs.readFileSync(policyFile, "utf8");
     const network = JSON.parse(text.split("network_policies: ")[1]);
-    const [exact, wildcard] = network.project_assets.endpoints;
-    if (scenario === "agent") {
+    const [exact, wildcard] = (network.project_assets ?? network.approved_site).endpoints;
+    if (scenario.startsWith("site")) {
+      assert.deepEqual(Object.keys(network), ["approved_site"]);
+      assert.equal(network.approved_site.endpoints.length, 1);
+      assert.equal(exact.host, "192.168.171.41");
+      assert.equal(exact.port, 3000);
+      assert.deepEqual(exact.allowed_ips, ["192.168.171.41/32"]);
+      assert.deepEqual(exact.rules, [{ allow: { method: "GET", path: "/demo" } }]);
+      assert.ok(!text.includes("token=1"));
+      if (scenario === "site-widened") exact.allowed_ips = ["192.168.171.0/24"];
+    } else if (scenario === "agent") {
       assert.equal(network.project_assets.endpoints.length, 1);
       assert.equal(exact.host, "example.org");
       assert.deepEqual(exact.rules, [{ allow: { method: "GET", path: "/preview" } }]);
@@ -41,7 +51,7 @@ switch (args[1]) {
         ["/shots", "/shots/**"].map((path) => ({ allow: { method: "GET", path } })),
       );
     }
-    assert.ok(exact.allowed_ips.length > 100);
+    if (!scenario.startsWith("site")) assert.ok(exact.allowed_ips.length > 100);
     if (scenario === "widened") delete exact.allowed_ips;
     emit({
       scope: "sandbox",
@@ -64,12 +74,20 @@ switch (args[1]) {
     assert.deepEqual(args.slice(-3, -1), ["/usr/local/bin/node", "-e"]);
     if (args.at(-1).includes("/clawcut-denied.txt")) {
       record("probe");
+      if (scenario === "site-before") revokeSite();
       process.stdout.write(scenario === "unverified" ? "readable" : "denied");
       break;
     }
     record("get");
     const input = JSON.parse(fs.readFileSync(0, "utf8"));
     assert.equal(input.asset, false);
+    if (scenario.startsWith("site")) {
+      assert.equal(input.href, "http://192.168.171.41:3000/demo?token=1");
+      assert.equal(input.site, input.href);
+      if (scenario === "site-during") revokeSite();
+      emit({ location: scenario === "site-other" ? "http://192.168.171.42:3000/next" : "/next" });
+      break;
+    }
     if (scenario === "agent") {
       assert.equal(input.href, "https://example.org/preview?clip=2");
       emit({ location: "/preview?clip=3" });

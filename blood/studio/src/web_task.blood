@@ -2,7 +2,31 @@ namespace studio
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct AgentGet { url: str, approved: bool }
+priv struct AgentGet {
+    url: str
+    approved: bool
+    @std.Json(omit_empty)
+    named: Option<str> = .None
+    @std.Json(omit_empty)
+    pin: Option<SitePin> = .None
+}
+
+priv struct SiteAccess { pin: SitePin, saved: SiteSnapshot }
+
+priv fn task_url(task: WebTask) -> Option<std.url.Url> {
+    let .Some(grant) = task.agent else { return web_target(task.op, task.input) }
+    if !shape(task.input, ["url"], []) || value(task.input,"url") != grant.url { return .None }
+    if grant.named is .Some(named) {
+        if task.op == "search" || grant.approved && public_url(grant.url).is_none() { return .None }
+        let first = agent_url(named) ?? return .None
+        let url = same_site(grant.url, first) ?? return .None
+        if grant.url != url.text { return .None }
+        if grant.pin is .Some(pin) && (!valid_site(pin) || pin.origin != site_origin(url)) { return .None }
+        return .Some(move url)
+    }
+    if grant.pin.is_some() { return .None }
+    web_target("document", task.input)
+}
 
 @derive(std.Json)
 priv struct WebTask {
@@ -102,7 +126,7 @@ priv fn web_failure(os: OpenShell, name: str, host: str, start: f64) -> str
     move unknown
 }
 
-priv fn guest_response(op: str, url: std.url.Url, rules: Vec<DomainRule>, reply: std.json.Value) -> str
+priv fn guest_response(op: str, url: std.url.Url, rules: Vec<DomainRule>, reply: std.json.Value, local: bool = false) -> str
     needs { std.sys.Fs, std.sys.Process } {
     if shape(reply, ["status"], []) {
         let status = prop(reply, "status").as_i64() ?? 0
@@ -127,31 +151,40 @@ priv fn guest_response(op: str, url: std.url.Url, rules: Vec<DomainRule>, reply:
         return web_error("Expected an HTML or plain text page.")
     }
     let page = decode_page(data, mime == "text/plain") ?? return web_error("Choose a page up to 1 MiB.")
-    page_result(page, url, rules, op)
+    page_result(page, url, rules, op, local)
 }
 
 priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTask, home: str,
-                     rules: Vec<DomainRule>, first: std.url.Url) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, PipeInput } {
+                     rules: Vec<DomainRule>, first: std.url.Url, site: Option<SiteAccess>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, PipeInput, std.sys.Dns, SiteInterfaces } {
     let url = first.clone()
     let asset = task.op == "download"
     for hop in 0..4 {
         if !web_current(task, home) { return POLICY_CHANGED }
-        if !permitted_url(rules, url) && !(task.agent is .Some(grant) && grant.approved && grant.url == url.text) {
+        let input = "{\"href\":${std.json.encode(url.text)},\"asset\":$asset}"
+        if site is .Some(access) {
+            if hop != 0 || resolve_site(url) != .Some(access.pin.clone()) || !off_host(task.root, os, access.pin) ||
+                site_snapshot(home, task.files) != .Some(access.saved.clone()) || !web_current(task,home) || !owner_alive() { return POLICY_CHANGED }
+            input = "{\"href\":${std.json.encode(url.text)},\"site\":${std.json.encode(url.text)},\"asset\":$asset}"
+        } else if !permitted_url(rules, url) && !(task.agent is .Some(grant) && grant.approved && grant.url == url.text) {
             return web_error("Project network access is off for ${url.host}.")
         }
-        let input = "{\"href\":${std.json.encode(url.text)},\"asset\":$asset}"
         let start = std.sys.Clock.wall().ns.to_f64()/1000000000.0
         let raw = shell_run(os, ["sandbox", "exec", "-n", name.clone(), "--no-tty", "--no-login-shell",
             "--timeout", "14", "--", "/usr/local/bin/node", "-e", runtime.request.clone()],
             if asset { 11185836u64 } else { 1399128u64 }, 16000, input) ?? ""
-        if !web_current(task, home) { return POLICY_CHANGED }
+        if !web_current(task, home) || site is .Some(saved) && site_snapshot(home, task.files) != .Some(saved.saved.clone()) { return POLICY_CHANGED }
         if raw.trim().is_empty() {
+            if site.is_some() { return web_error("OpenShell could not reach the approved private address. Check the site name and port.") }
             return web_failure(os, name, url.host, start)
         }
         let reply = json(raw)
-        if !shape(reply, ["location"], []) { return guest_response(task.op, url, rules, reply) }
+        if !shape(reply, ["location"], []) { return guest_response(task.op, url, rules, reply, site.is_some()) }
         if hop == 3 { break }
+        if site.is_some() {
+            let next = same_site(value(reply,"location"), url) ?? return web_error("Private site redirect stopped. Enter the destination address yourself.")
+            return "{\"redirect\":${std.json.encode(next.text)}}"
+        }
         let next = public_url(value(reply, "location"), url.text) ?? return BAD_URL
         if task.op == "search" && next.host != SEARCH_HOST { return web_error("The search provider redirected to another host. Search stopped.") }
         // Never forward an Agent grant. The next hop needs a new policy
@@ -166,26 +199,44 @@ priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTas
 // immutable. No model, Gateway bridge, project mount or automatic provider.
 // OpenShell's main process also expires if the desktop itself is killed.
 priv fn run_web(task: WebTask, temp: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
-    if !web_operation(task.op) { return BAD_URL }
-    let target = if task.agent.is_some() { "document" } else { task.op.clone() }
-    let url = web_target(target, task.input) ?? return BAD_URL
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Dns, SiteInterfaces } {
+    let review = task.op == "site-review"
+    if !web_operation(task.op) && !review { return BAD_URL }
+    let url = task_url(task) ?? return BAD_URL
+    if review && !(task.agent is .Some(g) && g.named == .Some(g.url.clone()) && !g.approved &&
+        g.pin.is_none() && url.text == "${site_origin(url)}/") { return BAD_URL }
     if task.agent is .Some(grant) && (grant.url != url.text || !literal_path(url.path) ||
         task.op == "search" && url.host != SEARCH_HOST) { return BAD_URL }
     let home = studio_home() ?? return POLICY_CHANGED
     if !web_current(task, home) { return POLICY_CHANGED }
     let rules = approved_domains(task.files, suffix_table()) ?? return POLICY_CHANGED
-    if !permitted_url(rules, url) {
+    let site: Option<SiteAccess> = .None
+    if task.agent is .Some(grant) && grant.named.is_some() && resolve_site(url) is .Some(pin) {
+        let os = resolve_shell(task.root) ?? return web_error("Check the local OpenShell installation and gateway.")
+        if !off_host(task.root, os, pin) {
+            return web_error("Private site blocked. Check the local address and Docker network. This computer and Docker gateways cannot be approved.")
+        }
+        let saved = site_snapshot(home,task.files) ?? return POLICY_CHANGED
+        if review && saved.pins.contains(pin) { return web_error("This private address is already approved.") }
+        if grant.pin != .Some(pin.clone()) && !saved.pins.contains(pin) {
+            return "{\"site\":${std.json.encode(pin)},\"url\":${std.json.encode(url.text)},\"stamp\":${std.json.encode(saved.stamp)}}"
+        }
+        site = .Some(SiteAccess { pin: move pin, saved: move saved })
+    } else if review || public_url(url.text).is_none() || task.agent is .Some(grant) && grant.pin.is_some() {
+        return web_error("Site blocked. Use public HTTPS or a name that resolves only to eligible private addresses.")
+    } else if !permitted_url(rules, url) {
         let .Some(grant) = task.agent else { return web_error("Project network access is off for ${url.host}.") }
         if !grant.approved {
             return "{\"approval\":${std.json.encode(url.text)},\"stamp\":${std.json.encode(permission_stamp(task.files))}}"
         }
     }
+    if review { return BAD_URL }
     let os = resolve_shell(task.root) ?? return web_error("Check the local OpenShell installation and gateway.")
     let unavailable = web_error("Could not start the project sandbox. Check OpenShell and the Clawcut agent image.")
     let runtime = std.json.decode<WebRuntime>(resource("web.json", 65536) ?? return unavailable) ?? return unavailable
     if runtime.destinations.is_empty() || runtime.request.is_empty() || !runtime.policy.contains("network_policies: {}") { return unavailable }
-    let network = if task.agent.is_some() {
+    let network = if site is .Some(access) { pinned_policy(url, access.pin) ?? return BAD_URL }
+    else if task.agent.is_some() {
         web_policy([DomainRule { host: url.host.clone(), includeSubdomains: false, pathPrefix: .Some(url.path.clone()) }],
             runtime.destinations, true)
     } else { web_policy(rules, runtime.destinations) }
@@ -207,11 +258,11 @@ priv fn run_web(task: WebTask, temp: str) -> str
     let check = shell_run(os, ["sandbox", "exec", "-n", name.clone(), "--no-tty", "--no-login-shell",
         "--timeout", "6", "--", "/usr/local/bin/node", "-e", probe], 1024, 8000) ?? ""
     if check.trim() != "denied" { return web_error("Could not verify OpenShell filesystem isolation.") }
-    verified_get(os, name, runtime, task, home, rules, url)
+    verified_get(os, name, runtime, task, home, rules, url, site)
 }
 
 priv fn web_task(temp: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Dns, SiteInterfaces } {
     let task = std.json.decode<WebTask>(bounded_file("$temp/task", 524288) ?? return 2) ?? return 2
     let answer = run_web(task, temp)
     if write("$temp/result", answer) { 0 } else { 1 }

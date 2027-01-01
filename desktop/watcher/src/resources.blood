@@ -1,9 +1,9 @@
 namespace watcher
 
 @derive(std.Json)
-priv struct Network { agent: str, media: str, destinations: Vec<str> }
+priv struct Network { agent: str, media: str, destinations: Vec<str>, restrictions: Vec<str> }
 @derive(std.Json)
-priv struct Web { suffixHash: str, image: str, destinations: Vec<str>, policy: str, request: str }
+priv struct Web { suffixHash: str, image: str, destinations: Vec<str>, restrictions: Vec<str>, policy: str, request: str }
 @derive(std.Json)
 priv struct Render { image: str, policy: str }
 
@@ -28,7 +28,8 @@ priv fn tables(root: str, refresh: bool) -> bool needs { std.sys.Fs, std.sys.Std
     let data = "$root/blood/dev/data"
     let web = std.json.decode<Web>(std.sys.Fs.read_text("$reference/web.json") ?? return false) ?? return false
     let render = std.json.decode<Render>(std.sys.Fs.read_text("$reference/render.json") ?? return false) ?? return false
-    let net = Network { agent: web.image.clone(), media: render.image.clone(), destinations: web.destinations.clone() }
+    let net = Network { agent: web.image.clone(), media: render.image.clone(), destinations: web.destinations.clone(),
+        restrictions: web.restrictions.clone() }
     for name in ["network.json", "skills.json", "entities.json", "suffixes.txt"] {
         let value = if name == "network.json" { std.json.encode(net) } else {
             std.sys.Fs.read_text("$reference/$name") ?? return false
@@ -53,6 +54,7 @@ priv fn resources(root: str, bin: str) -> bool needs { std.sys.Fs } {
     let web = Web {
         suffixHash: std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read_text("$bin/suffixes.txt") ?? return false)),
         image: net.agent.clone(), destinations: net.destinations.clone(),
+        restrictions: net.restrictions.clone(),
         policy: std.sys.Fs.read_text("$sandbox/policy.yaml") ?? return false,
         request: std.sys.Fs.read_text("$sandbox/web-request.cjs") ?? return false,
     }

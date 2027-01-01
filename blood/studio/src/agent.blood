@@ -230,7 +230,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     if !can_submit(s, route) {
         s.status = match route {
             .Transcript { .. } | .Removed | .Loading | .Failed | .Unknown => route_label(route, text.clone()),
-            .Web { .. } => "Use one public HTTPS address or a short search without an asset reference. Check the media worker.",
+            .Web { .. } => "Use one public HTTPS address, a private site or a short search without an asset reference. Check the media worker.",
             .ReviewCuts => "Split or trim a video first, or ask to find pauses.",
             _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
         }
