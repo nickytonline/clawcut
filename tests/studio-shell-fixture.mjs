@@ -102,10 +102,23 @@ switch (args[0] === "logs" ? "logs" : args[1]) {
       break;
     }
     if (scenario.startsWith("head")) {
-      assert.ok(args.every((arg) => !arg.includes("example.org")));
+      // Only the sandbox name varies. The destination must arrive over stdin.
+      assert.match(args[3], /^clawcut-[a-f0-9]{8}$/);
+      assert.deepEqual(args, [
+        "sandbox",
+        "exec",
+        "-n",
+        args[3],
+        "--no-tty",
+        "--no-login-shell",
+        "--timeout",
+        "6",
+        "--",
+        "/usr/local/bin/node",
+        "-e",
+        "const href=require('node:fs').readFileSync(0,'utf8');fetch(href,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})",
+      ]);
       assert.equal(fs.readFileSync(0, "utf8"), "https://example.org/");
-      assert.match(args.at(-1), /method:'HEAD'/);
-      assert.match(args.at(-1), /redirect:'manual'/);
       record("head");
       if (scenario === "head") process.stdout.write("302\n");
       if (scenario === "head-bad") process.stdout.write("200\n302\n");
