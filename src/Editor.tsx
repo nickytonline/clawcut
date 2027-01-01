@@ -172,13 +172,6 @@ function EditorToolbar(workspace: Workspace) {
   return (
     <header className="row">
       <div className="flex items-center gap-3">
-        <div className="brand">
-          <span className="brand-icon">
-            <img src="./claw.svg" width="44" alt="" />
-          </span>
-          Clawcut
-        </div>
-        <i />
         <button type="button" className="project" title="Project menu" onClick={() => show("file")}>
           <FolderOpen />
           {p.name}
