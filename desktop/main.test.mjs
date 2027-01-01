@@ -78,8 +78,10 @@ vi.mock("electron", () => ({
     whenReady: () => Promise.resolve(),
     on: vi.fn(),
     exit: shell.exit,
+    quit: vi.fn(),
     getPath: (name) => path.join(tmpdir(), "clawcut-test-" + name),
     setName: vi.fn(),
+    dock: { setIcon: vi.fn() },
   },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {
@@ -107,6 +109,7 @@ vi.mock("electron", () => ({
     }
   },
   dialog: {
+    showErrorBox: vi.fn(),
     showOpenDialog: shell.dialog,
     showSaveDialog: shell.saveDialog,
     showMessageBoxSync: shell.confirm,
@@ -139,9 +142,14 @@ async function pendingNetwork(id) {
 }
 
 it("creates a folder, imports media, saves, previews and detects conflicting external edits", async () => {
+  const { app, dialog } = await import("electron");
+  app.dock.setIcon.mockClear();
+  dialog.showErrorBox.mockClear();
   vi.stubEnv("CLAWCUT_DEV_PORT", "5173");
   await import("./main.mjs");
   vi.unstubAllEnvs();
+  expect(dialog.showErrorBox.mock.calls).toEqual([]);
+  expect(app.dock.setIcon.mock.calls).toEqual([]);
   expect(shell.event.senderFrame.url).toMatch(/^file:.*\/dist\/index\.html$/);
   const dir = await fs.mkdtemp(path.join(tmpdir(), "clawcut-folder-"));
   try {
@@ -1245,13 +1253,19 @@ it("resumes the last successful project and falls back to the demo while it is u
 
 it("limits dev IPC to the active Vite page and asks before a restart discards edits", async () => {
   vi.resetModules();
-  const { app } = await import("electron");
+  const { app, dialog } = await import("electron");
+  app.dock.setIcon.mockClear();
+  dialog.showErrorBox.mockClear();
   const folder = await fs.mkdtemp(path.join(tmpdir(), "clawcut-dev-"));
   const listeners = new Set(process.listeners("message"));
   app.isPackaged = false;
   vi.stubEnv("CLAWCUT_DEV_PORT", "5188");
   try {
     await import("./main.mjs");
+    expect(dialog.showErrorBox.mock.calls).toEqual([]);
+    expect(app.dock.setIcon.mock.calls).toEqual(
+      process.platform === "darwin" ? [[path.join(import.meta.dirname, "icons", "icon.png")]] : [],
+    );
     const frame = shell.event.senderFrame;
     expect(frame.url).toBe("http://127.0.0.1:5188/");
     frame.url = "http://127.0.0.1:5189/";
