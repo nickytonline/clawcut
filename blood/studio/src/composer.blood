@@ -151,6 +151,9 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
 // Use the same projection as the host, including the live, retained assets.
 // The skill stamp, file paths and unselected instructions stay out of it.
 priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
+    if scene_request(s, route) is .Some(request) {
+        return .Some(scene_context(s.question.value.trim().clone(), s.project.cut.portrait, request.brief))
+    }
     let guidance: Option<std.json.Value> = match route {
         .Skill { item } => .Some(item.clone()),
         .Plain | .Insert => .None,
@@ -193,6 +196,13 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                     return
                 }
                 if route is .Credit { .. } { return }
+                if scene_request(s, route) is .Some(request) {
+                    let ctx = scene_context(s.question.value.trim().clone(), s.project.cut.portrait, request.brief)
+                    v.text_box("scenes", scene_notice(request), .Fill, .Hug, body)
+                    v.text_box("recipient", "${model_destination(s.model)} receives this text and canvas format. Media and the timeline stay local.", .Fill, .Hug, dim)
+                    v.text_box("json", std.json.encode_pretty(json(provider_context(ctx))), .Fill, .Hug, body)
+                    return
+                }
                 if visual_request(route, s.question.value) {
                     v.text_box("visual", "Clawcut checks up to six frames locally. The model receives motion estimates, approximate text bounds and match flags. Pictures, sound and detected words stay local. Review the offline OpenShell preview before applying.", .Fill, .Hug, body)
                 }

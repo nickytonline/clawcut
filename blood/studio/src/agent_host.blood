@@ -34,7 +34,13 @@ priv fn run_planner(mut g: Gateway, raw: str, model: str, catalog: Option<SkillC
         match move step {
             .Finish { reply } => return .Some(move reply),
             .Read { observation } => plan.ctx.observations.push(move observation),
-            .Invalid => plan.ctx.observations.push(json(r#"{"error":"Unsupported decision or ambiguous target. Answer without edits or ask for clarification."}"#)),
+            .Invalid => {
+                if plan.ctx.composition.is_some() && !plan.ctx.observations.is_empty() {
+                    // Never treat a failed plan as a storyboard for "Build it".
+                    return .Some(SCENE_INVALID)
+                }
+                plan.ctx.observations.push(json(r#"{"error":"Unsupported decision or ambiguous target. Answer without edits or ask for clarification."}"#))
+            },
         }
     }
     .Some(r#"{"answer":"I couldn't verify that request. Please specify one change and its target.","edits":[]}"#)
@@ -80,7 +86,9 @@ priv fn gateway_loop(mut g: Gateway, dir: str, root: str, home: str, model: str,
                 let reply = run_planner(mut g, raw, model, agent_catalog(root, home), end)
                 if !owner_alive() { return true }
                 if std.sys.Clock.now() >= end {
-                    let _ = write("$dir/reply-$id", r#"{"answer":"OpenClaw timed out.","edits":[]}"#)
+                    let error = if prop(json(raw), "composition").is_object() { SCENE_INVALID }
+                        else { r#"{"answer":"OpenClaw timed out.","edits":[]}"# }
+                    let _ = write("$dir/reply-$id", error)
                     return false
                 }
                 let .Some(answer) = reply else { return false }

@@ -81,6 +81,7 @@ pub enum Action {
     CancelScan
     CancelRender
     RefineVisual
+    ReplaceScenes
     StopExportAndQuit
     Import
     Drop { index: u64, frame: i64, lane: str }
@@ -469,6 +470,7 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.review is .Idle) {
         if msg is .RefineVisual { refine_visual(mut s); return }
+        if msg is .ReplaceScenes { decide(mut s, true, true); return }
         if msg is .Limit { file } { adjust(mut s, file) }
         if msg is .Preview {
             if s.review is .Pending { command, .. } {
@@ -508,7 +510,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .ChatHistory => chat_history(mut s)
         .Latest => { if s.panel == .Chat && s.dialogue.page == .Conversation { s.dialogue.scroll = .Jump } }
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .StopExportAndQuit => {}
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .ReplaceScenes | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { .. } | .InsertText | .Input { .. } => {}
         .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }

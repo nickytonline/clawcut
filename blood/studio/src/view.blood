@@ -95,7 +95,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             hit(mut v, title, msg.clone())
             // As on workspace buttons, the focused control owns these
             // keys before the global Clip settings and playback shortcuts.
-            if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } | .Preview | .RefineVisual | .Limit { .. } {
+            if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } | .Preview | .RefineVisual | .ReplaceScenes | .Limit { .. } {
                 review_keys(mut v, s, key, msg)
             }
             if msg is .Tool { .. } | .FindPauses | .StopExportAndQuit || (s.popup is .QuitExport { .. } && msg is .Dismiss) {

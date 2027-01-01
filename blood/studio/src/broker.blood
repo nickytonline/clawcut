@@ -215,9 +215,15 @@ priv fn install_group(mut b: Broker, job: std.json.Value) -> Option<str> needs {
             let files = std.json.decode<Vec<std.json.Value>>(prop(job, "files").encode()) ?? return .None
             if files.is_empty() || files.len() > 10 || files.len() > room { return .None }
             for file in files {
-                let id = (std.Uuid.parse(value(file, "id")) ?? return .None).text()
+                let id = (std.Uuid.parse(value(file, "id")) ?? break).text()
                 let path = native_path(draft, "$id.mp4")
-                items.push(import_media(b.root, value(file, "name"), .File { path }, false) ?? return .None)
+                items.push(import_media(b.root, value(file, "name"), .File { path }, false) ?? break)
+            }
+            if items.len() != files.len() {
+                for item in items {
+                    if media_path(b.root, item) is .Some(path) { discard(path) }
+                }
+                return .None
             }
         },
         _ => return .None,

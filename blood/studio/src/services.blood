@@ -20,7 +20,7 @@ priv fn domain(name: str) -> str {
 priv fn speech_tool(name: str) -> bool { name == "get_transcript" || name == "seek_to_speech" }
 priv fn web_operation(op: str) -> bool { op == "search" || op == "document" || op == "discover" || op == "download" }
 
-priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
+priv fn service_job(s: Editor, doc: Document, call: Call, source: Option<JobTurn> = .None) -> str {
     let op = domain(call.name)
     let args = call.arguments.clone() ?? json("{}")
     let input = json("{}")
@@ -33,7 +33,13 @@ priv fn service_job(s: Editor, doc: Document, call: Call) -> str {
     put(mut job, "input", input)
     if creative(call.name) {
         put(mut job, "limits", json("{\"fileMiB\":${s.file_mib},\"memoryMiB\":${s.memory_mib}}"))
-        put(mut job, "project", json(std.json.encode(snapshot_document(s, doc))))
+        if op == "scene" && source.is_some() {
+            // The built-in creative route cannot read any source asset.
+            // Even its local render task receives just a blank canvas.
+            let canvas = Document { name: "Draft", version: 1, assets: [],
+                cut: clawcut.Cut { portrait: s.project.cut.portrait, clips: [], notes: [], markers: [], cards: .None } }
+            put(mut job, "project", json(std.json.encode(canvas)))
+        } else { put(mut job, "project", json(std.json.encode(snapshot_document(s, doc)))) }
     }
     job.encode()
 }

@@ -7,7 +7,8 @@ pub enum Review {
     Pending { origin: str, turn: Option<u64>, revision: i64, cut: clawcut.Cut, steps: Vec<str>, command: Option<Call>, preview: Option<ClipPreview>, batch: Option<Batch> }
 }
 
-pub fn decide(mut s: Editor, approve: bool) {
+pub fn decide(mut s: Editor, approve: bool, replace_scenes: bool = false) {
+    if replace_scenes && (!approve || !scene_review(s)) { return }
     let .Pending { revision, cut, origin, command, batch, turn, .. } = s.review else { return }
     if approve && revision == s.rev {
         if batch is .Some(b) {
@@ -35,6 +36,22 @@ pub fn decide(mut s: Editor, approve: bool) {
                 s.status = "This preview is unavailable. Decline and ask again."
                 return
             }
+            if scene_review(s) {
+                let args = accepted.arguments.clone() ?? return
+                let count = prop(args, "scenes").len()
+                if !replace_scenes && !append_available(s) {
+                    s.status = "Make room before appending scenes."
+                    return
+                }
+                if replace_scenes {
+                    put(mut args, "replace", .Bool { value: true })
+                    accepted.arguments = .Some(move args)
+                    let i = s.dialogue.turns.len()-1
+                    let description = "Replace the timeline with $count generated clips"
+                    s.dialogue.turns[i].record = .Some(EditRecord { changes: [description.clone()],
+                        summary: [ChangeSummary { description }] })
+                }
+            }
         }
         if accepted.name == "install_preview" { s.watch = "stop" }
         s.review = .Idle
@@ -59,6 +76,7 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
     let .Pending { origin, revision, cut, steps, command, preview, batch, .. } = s.review else { return }
     let audio = command is .Some(call) && call.name == "extract_audio"
     let animation = command is .Some(call) && !value(call.arguments ?? .Null, "stillId").is_empty()
+    let scenes = scene_review(s)
     let refine = visual_review(s) && s.question.value.is_empty()
     let frames = clawcut.plan(cut.clips, s.project.assets).duration
     v.button_box("shade", "Review in progress", .Fill, .Fill,
@@ -66,13 +84,13 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
     if batch is .Some(b) { pause_dialog(mut v, s, b); return }
     v.key(.Escape, ui.Mods {}, .Decide { approve: false })
     let assembly = preview is .Some(ClipPreview { change: .Sequence, .. })
-    let width = if preview.is_some() { 680.0 } else { 540.0 }
+    let width = if preview.is_some() || scenes { 680.0 } else { 540.0 }
     v.col("review", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("paper", ui.Box { w: fixed(width), h: fixed(if assembly { std.num.min(v.height()-20.0, 540.0) } else { 420.0 }), pad: ui.Insets.all(22.0),
             gap: 14.0, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
             v.describe_dialog()
             let title = if failure_info(s).is_some() { "Preview failed" } else if animation { "Review animation" }
-                else if visual_review(s) { "Review visual edit" }
+                else if scenes { "Review generated scenes" } else if visual_review(s) { "Review visual edit" }
                 else if assembly { "Review sequence   ·   $origin" } else if audio { "Review audio extraction" } else if preview.is_none() { "Review $origin changes" }
                 else if preview is .Some(ClipPreview { change: .Opening, .. }) { "Review opening hold" }
                 else if origin == "local asset" { "Review local asset" }
@@ -80,9 +98,16 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, title, 18.0, 2)
             if keyboard_review(s) {
                 v.key(.Tab, ui.Mods {}, .ReviewFocus { control: first_review_control(s) })
-                v.key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: .Apply })
+                v.key(.Tab, ui.Mods { shift: true }, .ReviewFocus { control: last_review_control(s) })
             }
-            if audio {
+            if scenes && command is .Some(call) {
+                let args = call.arguments ?? .Null
+                let count = prop(args, "scenes").len()
+                let length = 0i64
+                for i in 0..count { length += prop(prop(args,"scenes").at(i) ?? .Null,"frames").as_i64() ?? 0 }
+                let sound = if prop(args,"audio").as_bool() ?? false { "Additional sound" } else { "No additional sound" }
+                label(mut v, s, "$count new clips   ·   ${duration_label(length)}   ·   30 fps   ·   $sound", 13.0, 1, DIM)
+            } else if audio {
                 label(mut v, s, "$origin    ·    Clip audio    ·    Undo restores the whole cut.", 13.0, 1, DIM)
             } else {
                 label(mut v, s, "Revision $revision    ·    ${duration(s)} → $frames frames    ·    ${s.project.cut.clips.len()} → ${cut.clips.len()} clips", 13.0, 1, DIM)
@@ -96,26 +121,35 @@ pub fn review_dialog(mut v: ui.View<Action>, s: Editor) {
                     let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
                     for i in 0..steps.len() {
                         if audio && i == 2 { label(mut v, s, "Video clips", 13.0, 2) }
-                        v.item_styled(i, if audio { steps[i].clone() } else { "${i+1}.   ${steps[i]}" }, style)
+                        v.item_styled(i, if audio || scenes { steps[i].clone() } else { "${i+1}.   ${steps[i]}" }, style)
                     }
                 }
             }
             review_buttons(mut v, s, command)
+            if scenes {
+                if !append_available(s) { label(mut v, s, "Appending would exceed 500 clips.", 13.0, 1, DIM) }
+                label(mut v, s, "Replace clears all tracks, notes and markers. Both actions keep Media and can be undone.", 13.0, 1, DIM)
+            }
             let caption = if audio { "Extract audio" } else if command is .Some(call) {
                 if call.failure.is_some() { "Retry preview" } else if creative(call.name) { "Render preview" }
-                else if animation { "Add to Media" } else { "Apply changes" }
+                else if animation { "Add to Media" } else if scenes { "Append scenes" } else { "Apply changes" }
             } else { "Apply changes" }
             line(mut v, s, "after")
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 let hint = if audio { "Original files stay unchanged." }
                     else if command.is_some() { "Review before running." } else { "Undo restores the whole cut." }
                 if refine {
-                    button(mut v, s, "refine", if animation { "Revise animation of the original still" } else { "Keep editing the original clip" },
+                    button(mut v, s, "refine", if animation { "Revise animation of the original still" } else if scenes || command is .Some(Call { name: "propose_composition", .. }) { "Revise the scene request" } else { "Keep editing the original clip" },
                         "", .RefineVisual, 116.0, 34.0, "Keep editing", CONTROL, LINE)
                 } else { label(mut v, s, hint, 12.0, 0, DIM) }
                 v.rect("space", ui.Box { w: .Fill })
                 button(mut v, s, "decline", if audio { "Dismiss" } else { "Decline proposal" }, "", .Decide { approve: false }, 88.0, 34.0, if audio { "Dismiss" } else { "Decline" }, WHITE, LINE)
-                button(mut v, s, "apply", if command.is_some() { caption.clone() } else { "Apply proposal" }, "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+                if scenes {
+                    button(mut v, s, "replace", "Replace timeline including notes and markers", "", .ReplaceScenes, 158.0, 34.0, "Replace timeline", WHITE, LINE)
+                }
+                if append_available(s) {
+                    button(mut v, s, "apply", if command.is_some() { caption.clone() } else { "Apply proposal" }, "Check", .Decide { approve: true }, 148.0, 34.0, caption, SELECTED, OUTLINE, 14.0)
+                }
             }
         }
     }

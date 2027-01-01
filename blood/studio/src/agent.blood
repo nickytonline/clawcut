@@ -39,6 +39,7 @@ pub enum TurnSource {
     Inspection
     Visual { name: str, clip: str }
     Animation { name: str, brief: AnimationBrief, revision: i64 }
+    Scenes { name: str, request: SceneRequest, revision: i64 }
     Credit
     Transcript { recipient: Provider, version: str }
     Model { name: str }
@@ -82,6 +83,8 @@ pub struct Dialogue {
 
 @derive(std.Json)
 priv struct Question {
+    @std.Json(omit_empty)
+    composition: Option<SceneBrief> = .None
     @std.Json(omit_empty)
     animation: Option<AnimationBrief> = .None
     @std.Json(omit_empty)
@@ -172,7 +175,7 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Web => "OpenShell",
         .Inspection => "Local inspection",
-        .Visual { name, .. } | .Animation { name, .. } => model_destination(name),
+        .Visual { name, .. } | .Animation { name, .. } | .Scenes { name, .. } => model_destination(name),
         .Credit => "Local title",
         .Transcript { .. } => "Local transcript search",
         .Model { name } => model_destination(name),
@@ -188,7 +191,7 @@ priv fn turn_label(source: TurnSource) -> str {
 priv fn local_turn(s: Editor) -> bool {
     if s.chat is .Cancelling { local, .. } { return local }
     let n = s.dialogue.turns.len()
-    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Visual { .. } | .Animation { .. })
+    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Visual { .. } | .Animation { .. } | .Scenes { .. })
 }
 
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
@@ -197,6 +200,7 @@ priv fn pending_label(source: TurnSource, queued: bool) -> str {
         .Inspection => "Inspecting clip locally…",
         .Visual { .. } => if queued { "Inspecting clip locally…" } else { "Preparing visual edit…" },
         .Animation { .. } => "Preparing animation…",
+        .Scenes { request, .. } => if request.mode == .Plan { "Planning storyboard…" } else { "Preparing scenes…" },
         .Credit => "Checking the title…",
         .Transcript { .. } => "Searching the transcript…",
         .Opening { .. } => "Checking the clip opening…",
@@ -228,7 +232,10 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         }
         return
     }
-    let animation = animation_request(s, route)
+    let scenes = scene_request(s, route)
+    if route is .Plain && scene_command(text) == "compose:" { s.status = "Describe the new scenes after Compose:."; return }
+    if scenes is .Some(request) && request.mode != .Plan && s.worker == .Stopped { s.status = MEDIA_STOPPED; return }
+    let animation: Option<AnimationBrief> = if scenes.is_none() { animation_request(s, route) } else { .None }
     if animation is .Some(brief) {
         let reason = animation_problem(s, brief)
         if !reason.is_empty() { s.status = move reason; return }
@@ -242,8 +249,8 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     if remote_request(s, route) {
         let .Ready { prefs } = s.sharing else { return }
         if !prefs.direct {
-            let review = SendReview { names: name_approval(s), reference: s.dialogue.reference.clone(),
-                animation: animation.clone(),
+            let review = SendReview { names: if scenes.is_some() { .None } else { name_approval(s) }, reference: s.dialogue.reference.clone(),
+                animation: animation.clone(), scenes: scenes.clone(),
                 revision: s.rev, frame: s.frame, selected: selected_id(s),
                 batch: s.selection.clone(), model: s.model.clone(), question: text.clone(), stamp: stamp.clone() }
             if !confirmed || s.disclosure != (Disclosure.Confirming { draft: review.clone() }) {
@@ -252,7 +259,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
                 return
             }
         } else if confirmed { return }
-        names = name_approval(s)
+        if scenes.is_none() { names = name_approval(s) }
     } else if confirmed { return }
     reset_disclosure(mut s)
     if route is .ReviewCuts {
@@ -269,6 +276,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         else if route is .Web { .. } { TurnSource.Web }
         else if route is .Inspection { TurnSource.Inspection }
         else if route is .Credit { .. } { TurnSource.Credit }
+        else if scenes is .Some(request) { TurnSource.Scenes { name: s.model.clone(), request: request.clone(), revision: s.rev } }
         else if move animation is .Some(brief) { TurnSource.Animation { name: s.model.clone(), brief: move brief, revision: s.rev } }
         else if visual_request(route, text) {
             let target = visual_index(s.project, text, selected_id(s), s.selection, s.frame, s.dialogue.reference)
@@ -285,7 +293,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         else if route is .Correct { prior } { TurnSource.Correct { prior: prior.clone() } }
         else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
         else { TurnSource.Model { name: s.model.clone() } }
-    let memory = chat_context(s, route)
+    let memory: Option<ChatContext> = if scenes.is_some() { .None } else { chat_context(s, route) }
     s.status = pending_label(source, true)
     s.dialogue.scroll = .Jump
     record_event(mut s.diagnostics, .Requested, .Some(s.sequence))
@@ -385,6 +393,10 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         return
     }
     let envelope = json(raw)
+    if n > 0 && s.dialogue.turns[n-1].source is .Scenes { .. } {
+        receive_scenes(mut s, id, envelope)
+        return
+    }
     if n > 0 && s.dialogue.turns[n-1].source is .Animation { .. } {
         receive_animation(mut s, id, envelope)
         return
@@ -470,7 +482,8 @@ priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
     let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
     if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
     let animation: Option<AnimationBrief> = if s.dialogue.turns[n-1].source is .Animation { brief, .. } { .Some(brief.clone()) } else { .None }
-    .Some(Question { animation, names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+    let composition: Option<SceneBrief> = if s.dialogue.turns[n-1].source is .Scenes { request, .. } { .Some(request.brief.clone()) } else { .None }
+    .Some(Question { composition, animation, names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -853,11 +866,13 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let route = draft_route(s)
     let remote = idle && s.dialogue.page == .Conversation && remote_request(s, route)
     let confirming = remote && s.disclosure is .Confirming { .. }
-    let included = remote && name_approval(s).is_some()
+    let scenes: Option<SceneRequest> = if idle && s.dialogue.page == .Conversation { scene_request(s, route) } else { .None }
+    let included = remote && scenes.is_none() && name_approval(s).is_some()
     let visual = idle && s.dialogue.page == .Conversation && visual_request(route, s.question.value)
-    let animation: Option<AnimationBrief> = if idle && s.dialogue.page == .Conversation { animation_request(s, route) } else { .None }
+    let animation: Option<AnimationBrief> = if scenes.is_none() && idle && s.dialogue.page == .Conversation { animation_request(s, route) } else { .None }
     let extra: f32 = if remote && route is .Skill { .. } { 32.0 } else { 0.0 }
     if visual || animation.is_some() { extra += 34.0 }
+    if scenes.is_some() { extra += 49.0 }
     if included { extra += 19.0 }
     if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
@@ -882,7 +897,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
-                if animation is .Some(brief) {
+                if scenes is .Some(request) {
+                    v.text_box("scenes", scene_notice(request), .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                } else if animation is .Some(brief) {
                     let info = animation_problem(s, brief)
                     if info.is_empty() { info = "Offline animation preview. The model gets text only. Review before adding to Media." }
                     v.text_box("animation", info, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
@@ -890,7 +907,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
-                if remote { sharing_button(mut v, s, included) }
+                if remote { sharing_button(mut v, s, included, scenes.is_some()) }
             }
             v.rect("space", ui.Box { h: .Fill })
             if s.dialogue.page == .Conversation && idle {
@@ -944,6 +961,11 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     }
                     if remote && s.sharing is .Ready { prefs } {
                         caption = if prefs.direct { "Send request" } else { "Review request" }
+                    } else if scenes is .Some(request) {
+                        caption = match request.mode {
+                            .Plan => "Plan storyboard", .Preview => "Preview scenes",
+                            .Append => "Render and append scenes", .Replace => "Render and replace timeline",
+                        }
                     } else if animation.is_some() { caption = "Preview animation" }
                     composer_send(mut v, s, caption, can_submit(s, route))
                 } else {

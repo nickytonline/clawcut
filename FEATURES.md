@@ -39,6 +39,10 @@ For a picture edit, select one timeline video or image up to ten seconds long. T
 
 To animate a still, select its timeline clip or attach the image in Agent. With an empty draft, choose **Prompts → Animate image**. Send the suggested zoom and pan or describe your own motion. **Play preview** opens the rendered MP4. **Keep editing** restores the request with the original image attached. **Add to Media** saves a separate video. Drag it onto the timeline when you want to use it. Undo and Redo affect the new asset and leave the original cut intact.
 
+To create new shots, choose **Prompts → New video sequence** with an empty draft and no attachment. Try `Compose: 0:00-0:02 A red square moves right. 0:02-0:05 A blue circle grows. Black backgrounds. No captions or sound.` Use **Play preview** to check the sequence, then **Append scenes** or **Replace timeline**. Each shot becomes its own video clip. Replacement clears all tracks, notes and markers, keeps your Media and can be undone in one step.
+
+For a plan first, ask for a storyboard. Send “Build it” as the next message to render that plan for review. Check the action above the send button: a direct request such as “Create a new video about a sunrise” **appends automatically**. “Start over and create a new video about a sunrise” **replaces the timeline automatically**. Start with `Compose:` to review before either change.
+
 Drag **Referrals** from Assets into Agent, or choose **Add asset** in chat. Pick a different item to replace it, or use **×** to remove it. **Timeline context** shows the reference details a model can receive, including which clips use the asset. Attaching an asset keeps its name, path and file private.
 
 Try “Add this at the beginning for 2 seconds.” **Local asset** means Clawcut checks the request on this device without a model. You can also name an image or video and ask to append it. Choose **Preview insertion**, **Play insertion** or **Show original** before deciding. **Apply changes** keeps the existing video in order and leaves voice and music at their original times. Undo removes the insertion.

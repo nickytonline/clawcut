@@ -163,7 +163,7 @@ priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Cli
 }
 
 @derive(Copy)
-pub enum ReviewControl { Preview, Play, Rendered, Memory, File, Refine, Decline, Apply }
+pub enum ReviewControl { Preview, Play, Rendered, Memory, File, Refine, Decline, Replace, Apply }
 
 priv fn review_control(control: ReviewControl) -> ui.Id {
     let paper = ui.Id.root().child("workspace").child("review").child("paper")
@@ -176,6 +176,7 @@ priv fn review_control(control: ReviewControl) -> ui.Id {
         .File => paper.child("limits").child("file"),
         .Refine => paper.child("actions").child("refine"),
         .Decline => paper.child("actions").child("decline"),
+        .Replace => paper.child("actions").child("replace"),
         .Apply => paper.child("actions").child("apply"),
     }
     item.child("hit")
@@ -195,6 +196,10 @@ priv fn first_review_control(s: Editor) -> ReviewControl {
     .Decline
 }
 
+priv fn last_review_control(s: Editor) -> ReviewControl {
+    if append_available(s) { .Apply } else { .Replace }
+}
+
 priv fn review_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
     let first = first_review_control(s)
     let after = if visual_review(s) && s.question.value.is_empty() { ReviewControl.Refine } else { ReviewControl.Decline }
@@ -205,12 +210,13 @@ priv fn review_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
         _ => ReviewControl.Apply,
     }
     let prev = match key {
-        "preview" | "memory" | "toggle" => ReviewControl.Apply,
+        "preview" | "memory" | "toggle" => last_review_control(s),
         "file" => ReviewControl.Memory,
         "refine" => before,
         "play" => ReviewControl.Preview,
         "decline" => if after is .Refine { ReviewControl.Refine } else { before },
-        "apply" => ReviewControl.Decline,
+        "replace" => ReviewControl.Decline,
+        "apply" => if scene_review(s) { ReviewControl.Replace } else { ReviewControl.Decline },
         _ => return,
     }
     let next = match key {
@@ -219,7 +225,8 @@ priv fn review_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
         "refine" => ReviewControl.Decline,
         "toggle" => ReviewControl.Play,
         "play" => ReviewControl.Decline,
-        "decline" => ReviewControl.Apply,
+        "decline" => if scene_review(s) { ReviewControl.Replace } else { ReviewControl.Apply },
+        "replace" => if append_available(s) { ReviewControl.Apply } else { first },
         "apply" => first,
         _ => return,
     }

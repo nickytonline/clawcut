@@ -99,6 +99,17 @@ if (path.basename(process.argv[1]) === "docker") {
         assert.equal(spec.audio, false);
         assert.ok(!spec.script.includes(dir));
         assert.equal(spec.script.includes("/clip.z"), scenario === "effect");
+        if (scenario === "sequence") {
+          const second = spec.script.includes('caption = "Circle"');
+          assert.ok(
+            spec.script.startsWith(
+              second
+                ? 'scene = 1\nstart_frame = 2\ncaption = "Circle"'
+                : 'scene = 0\nstart_frame = 0\ncaption = "Square"',
+            ),
+          );
+          assert.ok(input.subarray(start).equals(Buffer.alloc(rgb)));
+        }
         if (scenario === "animation") {
           assert.equal(spec.mode, "pixels");
           assert.match(spec.script, /def camera\(t\)/);

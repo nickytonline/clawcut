@@ -1178,6 +1178,24 @@ test(
     assert.deepEqual(await fs.readFile(path.join(project, asset.path)), video);
     assert.deepEqual(await fs.readFile(source), original);
     assert.ok(!(await fs.readdir(session)).includes("draft"));
+
+    const shots = ["Square", "Circle"].map((name) => ({ name, frames: 2 }));
+    const sequence = await run("sequence", {
+      ...scene,
+      input: { ...scene.input, scenes: shots },
+    });
+    assert.deepEqual(
+      sequence.files.map((file) => file.name),
+      ["Square.mp4", "Circle.mp4"],
+    );
+    assert.equal(new Set([sequence.preview, ...sequence.files.map((f) => f.id)]).size, 3);
+    assert.equal((await fs.readFile(calls, "utf8")).match(/delete clean/g).length, 2);
+    const before = await fs.readdir(path.join(project, "media"));
+    // Losing a later shot must roll back even the first import.
+    await fs.unlink(path.join(draft, sequence.files[1].id + ".mp4"));
+    assert.ok((await run("apply", { op: "rendered", files: sequence.files })).error);
+    assert.deepEqual(await fs.readdir(path.join(project, "media")), before);
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
     child.stdin.end();
     assert.equal((await once(child, "exit"))[0], 0);
   },

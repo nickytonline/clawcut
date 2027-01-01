@@ -80,7 +80,7 @@ priv fn visual_problem(s: Editor) -> str {
 priv fn current_render(s: Editor, source: Option<JobTurn>, args: std.json.Value) -> bool {
     let clip = value(args, "clipId")
     let still = value(args, "stillId")
-    let .Some(job) = source else { return still.is_empty() }
+    let .Some(job) = source else { return still.is_empty() && prop(args, "replace").is_null() }
     let n = s.dialogue.turns.len()
     if n == 0 || job.revision != s.rev { return false }
     let turn = s.dialogue.turns[n-1]
@@ -89,13 +89,19 @@ priv fn current_render(s: Editor, source: Option<JobTurn>, args: std.json.Value)
         .Visual { clip: expected, .. } => still.is_empty() && !clip.is_empty() && expected == clip,
         .Animation { name, brief, revision } => clip.is_empty() && revision == s.rev && name == s.model &&
             brief.source == still && animation_problem(s, brief).is_empty(),
+        .Scenes { name, request, revision } => revision == s.rev && name == s.model && request.mode != .Plan &&
+            clip.is_empty() && still.is_empty() && prop(args, "scenes").is_array() &&
+            scene_mode(turn.question, request.brief) == .Some(request.mode),
         _ => false,
     }
 }
 
 priv fn visual_review(s: Editor) -> bool {
-    s.review is .Pending { command: .Some(call), turn: .Some(_), .. } &&
-        (call.name == "install_preview" || creative(call.name) && call.failure.is_some())
+    let .Pending { command: .Some(call), turn: .Some(_), .. } = s.review else { return false }
+    if !(call.name == "install_preview" || creative(call.name) && call.failure.is_some()) { return false }
+    let n = s.dialogue.turns.len()
+    if n > 0 && s.dialogue.turns[n-1].source is .Scenes { request, .. } && request.brief.plan.is_some() { return false }
+    true
 }
 
 priv fn refine_visual(mut s: Editor) {
@@ -107,7 +113,7 @@ priv fn refine_visual(mut s: Editor) {
     let request = if turn.source is .Animation { brief, .. } {
         s.dialogue.reference = .Some(brief.source.clone())
         animation_text(brief, turn.question)
-    } else {
+    } else if turn.source is .Scenes { .. } { turn.question.clone() } else {
         s.selection = [value(args, "clipId")]
         turn.question.clone()
     }

@@ -41,6 +41,7 @@ pub enum Disclosure { Editing, Confirming { draft: SendReview } }
 pub struct SendReview {
     names: Option<NameApproval>, reference: Option<str>,
     animation: Option<AnimationBrief>,
+    scenes: Option<SceneRequest>,
     revision: i64, frame: i64, selected: Option<str>, batch: Vec<str>,
     model: str, question: str, stamp: str
 }

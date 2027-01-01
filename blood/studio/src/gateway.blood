@@ -30,9 +30,11 @@ priv fn gateway_tools() -> str {
     {"name":"review_cuts","description":"Review quiet pauses locally","inputSchema":{"type":"object","properties":{"includeEdges":{"type":"boolean"}},"additionalProperties":false}},
     {"name":"propose_clip_edit","description":"Preview a picture edit on the inspected clip in offline OpenShell","inputSchema":{"type":"object","properties":{"script":{"type":"string","minLength":1,"maxLength":10500}},"required":["script"],"additionalProperties":false}},
     {"name":"propose_animation","description":"Preview an animation of the chosen still in offline OpenShell","inputSchema":ANIMATION_SCHEMA},
+    {"name":"propose_composition","description":"Render new scenes from a creative brief in offline OpenShell","inputSchema":SCENE_SCHEMA},
     {"name":"propose_sequence","description":"Append an editable sequence after review","inputSchema":{"type":"object","properties":{"shots":SHOT_SCHEMA,"voiceId":ASSET_SCHEMA,"musicId":ASSET_SCHEMA},"required":["shots"],"additionalProperties":false}},
     {"name":"propose_edits","description":"Propose timeline edits for review","inputSchema":{"type":"object","properties":{"edits":EDIT_SCHEMA},"required":["edits"],"additionalProperties":false}}]"#
-    items.replace("EDIT_SCHEMA", edits_schema(true)).replace("SHOT_SCHEMA", shots_schema(true)).replace("ASSET_SCHEMA", schema("shot", "asset")).replace("ANIMATION_SCHEMA", ANIMATION_SCHEMA)
+    items.replace("EDIT_SCHEMA", edits_schema(true)).replace("SHOT_SCHEMA", shots_schema(true)).replace("ASSET_SCHEMA", schema("shot", "asset"))
+        .replace("ANIMATION_SCHEMA", ANIMATION_SCHEMA).replace("SCENE_SCHEMA", SCENE_SCHEMA)
 }
 
 priv fn write_bridge(mut g: Gateway, line: str, end: u64) -> bool

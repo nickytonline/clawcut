@@ -170,7 +170,7 @@ priv fn subscription_infer(root: str, choice: str, ctx: AgentContext, end: u64) 
     if !(inventory(account) ?? return .None).contains(choice) || !verify_subscription(account, end) { return .None }
     let target = "${provider_id(plan)}/${id_for(choice)}"
     let args: Vec<str> = ["infer","model","run","--local","--model",target,"--prompt-stdin"]
-    let prompt = "${planner_system(ctx)}\n\n${std.json.encode(ctx)}"
+    let prompt = "${planner_system(ctx)}\n\n${provider_context(ctx)}"
     subscription_output(choice, subscription_command(account, args, prompt, end) ?? return .None)
 }
 

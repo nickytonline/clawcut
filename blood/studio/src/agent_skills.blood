@@ -97,8 +97,8 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     let input = json(raw)
     let optional: Vec<str> = match target {
         .Broker => ["selected", "priorTrim", "referenceId"],
-        .Ollama => ["selected", "referenceId", "memory", "inspection", "animation"],
-        .Subscription => ["selected", "names", "referenceId", "memory", "inspection", "animation"],
+        .Ollama => ["selected", "referenceId", "memory", "inspection", "animation", "composition"],
+        .Subscription => ["selected", "names", "referenceId", "memory", "inspection", "animation", "composition"],
     }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
@@ -123,6 +123,12 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
         }
     }
     let guidance = match_skill(catalog.items, q.question)
+    if q.composition is .Some(brief) {
+        if guidance.is_some() || q.referenceId.is_some() || q.inspection.is_some() || q.animation.is_some() ||
+            q.memory.is_some() || q.names.is_some() || scene_mode(q.question, brief).is_none() { return .None }
+        let ctx = scene_context(q.question, p.cut.portrait, brief)
+        return .Some(.Plan { p: move p, ctx: move ctx, names: .None })
+    }
     if guidance.is_none() && q.question.starts_with("/") {
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
     }
