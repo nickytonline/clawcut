@@ -57,17 +57,19 @@ priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut hos
         s.version = uid.text()
         s.version_rev = s.rev
     }
-    let updated = s.version != previous.version || previous.shared != s.share_speech
+    let shared = share_speech(s)
+    let updated = s.version != previous.version || previous.shared != shared
+    // Permission changes can enqueue several syncs at the same edit revision.
+    let id = if updated && host.is_some() { (std.Uuid.v4() ?? return).text() } else { "" }
     if updated {
         previous.version = s.version.clone()
-        previous.shared = s.share_speech
-        s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"unavailable\",\"shared\":${s.share_speech},\"local\":true,\"paused\":false,\"sources\":0,\"ready\":0}")
+        previous.shared = shared
+        s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"unavailable\",\"shared\":$shared,\"local\":true,\"paused\":false,\"sources\":0,\"ready\":0}")
     }
     if move host is .Some(child) {
         if updated {
-            let id = s.version.clone()
             let project = std.json.encode(snapshot_document(s, doc))
-            let job = "{\"op\":\"sync\",\"revision\":\"${s.version}\",\"shared\":${s.share_speech},\"project\":$project}"
+            let job = "{\"op\":\"sync\",\"revision\":\"${s.version}\",\"shared\":$shared,\"project\":$project}"
             if !write("$dir/domain-$id", job) || !signal(mut child, id) { s.services = false }
         }
         if !s.signal_id.is_empty() {
@@ -79,7 +81,7 @@ priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut hos
         }
         if move take("$dir/coverage") is .Some(raw) {
             let status = json(raw)
-            if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == s.share_speech {
+            if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == shared {
                 s.speech = move status
             }
         }
@@ -93,13 +95,13 @@ priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut hos
 
 priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     if call.name == "get_transcript" || call.name == "seek_to_speech" {
-        if !s.share_speech {
-            return result("To find spoken words, choose Project Settings → Transcript access → Allow. This shares speech from this project, including unused takes, with all local MCP clients.", true)
+        if !share_speech(s) {
+            return result("To find spoken words, choose MCP → Access → This project → Allow. This shares speech from this project, including unused takes, with all local MCP clients.", true)
         }
         if value(s.speech, "revision") != s.version { return result("Transcript is not ready.", true) }
     }
     if !s.services { return result("Project services unavailable. Build the local model files and restart.", true) }
-    if call.name == "allow_domain" && !s.direct {
+    if call.name == "allow_domain" && !direct(s) {
         let rule = if prop(raw, "includeSubdomains").as_bool() ?? false { " and its subdomains" } else { "" }
         return review_command(mut s, call, ["Allow read-only HTTPS access to ${value(raw, "host")}$rule in OpenShell"])
     }

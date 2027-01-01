@@ -1,6 +1,6 @@
 # Clawcut Blood port handoff
 
-Continue on [feat/blood-media](https://github.com/nickytonline/clawcut/tree/feat/blood-media) while the stack is open. Keep [#124](https://github.com/nickytonline/clawcut/pull/124) in draft. The Blood editor and stdio MCP server share one executable. Keep FFmpeg and FFprobe for local media work and the packaged Electron editor for comparisons. Read the [migration requirements](PRD.md#native-migration) before changing behavior.
+Continue on `feat/blood-connect`, based on [feat/blood-media](https://github.com/nickytonline/clawcut/tree/feat/blood-media). Keep [#124](https://github.com/nickytonline/clawcut/pull/124) in draft. The Blood editor and stdio MCP server share one executable. Keep FFmpeg and FFprobe for local media work and the packaged Electron editor for comparisons. Read the [migration requirements](PRD.md#native-migration) before changing behavior.
 
 ## Where to resume
 
@@ -14,9 +14,19 @@ The base `feat/blood-port` includes `origin/main` through `38ebfc2`, [pause revi
 | [#136](https://github.com/nickytonline/clawcut/pull/136) | `feat/blood-workspace`        | Resize panels, move the Agent panel, revisit chats and preview or undo the restoration of a cut.              |
 | [#137](https://github.com/nickytonline/clawcut/pull/137) | `feat/blood-media`            | Configure MP4 exports and captions, mix up to 500 preview cues and check the native executable in desktop CI. |
 
-1. Run `git status --short --branch`. Check the current PR bases before starting a new branch. Use the latest combined head for further changes. Check the [desktop jobs on #137](https://github.com/nickytonline/clawcut/pull/137/checks) for **Build the native Blood window**, **Verify the Blood executable's isolated stdio contract** and the Ubuntu **Exercise the Blood window with live stdio clients** step. Earlier desktop jobs covered Electron packaging.
+1. Run `git status --short --branch`. Check the current PR bases before starting a new branch. The [desktop jobs on #137 at `75a7ee8`](https://github.com/nickytonline/clawcut/actions/runs/52656314733) built the native window and passed the isolated contract on all three hosts. Ubuntu also passed the live window check. That run predates the connection changes below.
 2. Follow [Run a disposable sample](desktop.md#run-a-disposable-sample) and [Verify the native client](desktop.md#verify-the-native-client). `build:model` skips the window. Use a private settings folder and Global assets directory. Keep the printed session command private.
-3. For the next editor change, compare the [native Agent settings and connection panels](../blood/studio/src/panels.blood) with [Connect an agent](editor-mcp.md#connect-a-local-client) in Electron. The native panel currently points to the launch command. Check review by default, explicit direct access, transcript permission and revocation with two clients before and after switching projects. Keep OpenShell isolation and user approval in place.
+3. Continue [Agent Settings](../blood/studio/src/setup_view.blood) with project network rules and skills. Compare the Electron settings and [OpenShell requirements](PRD.md#project-folder-and-agent-boundary). The native gear shows the local launch model and read-only folder paths. Provider selection, Network and Skills management remain open. Verify clipboard integration and client-specific setup on each host.
+
+### Native MCP setup and access
+
+[Connect an agent](desktop.md#verify-the-native-client) now has [client guides](../blood/studio/src/guides.blood), **Tools** and **Access**. The [settings actions](../blood/studio/src/setup.blood) keep the private command, device choices and project paths out of project snapshots and client state. The window skips settings during diagnostic capture.
+
+Before the fix, `--direct` reapplied the grant on every project switch. A second client could edit the new project immediately. **This session** and `--direct` now expire on switch. **Always allow** persists on this device. Transcript sharing has its own default and folder overrides. See the [scene tests](../blood/studio/src/setup_test.blood) and [two-client checks](../tests/studio_smoke.py).
+
+On macOS arm64, development Electron and Blood opened the same Flight analytics project. Electron showed the client guides and switched between **This session** and **Review**. The standard Blood smoke test used disposable preferences and cached speech. A separate temporary Blood build dispatched UI actions while two live clients verified grants, revocation and reopening a folder. It checked the generated Codex arguments without writing the private command to the system clipboard. No live model was used.
+
+Local checks passed: `npm run check`, `npm test` (74 Blood, 932 Vitest with two skipped, 73 Python), `npm run test:conversation`, `npm run test:mcp`, the Electron stdio client test, the isolated native 25-tool contract and the graphical smoke test with dummy audio. Windows and Linux still need verification on this branch.
 
 ### Verification at `9e36649`
 
@@ -65,7 +75,7 @@ At `9e36649`, the [desktop workflow](../.github/workflows/desktop.yml) built `st
 ### Clawcut work remaining
 
 - Compare the [resizable workspace](../blood/studio/src/workspace.blood) across display scales, narrow windows and keyboard-only navigation. Docking cycles through three positions. Panel sizes last for the window. Verify focus restoration after closing dialogs and keyboard access to each timeline command.
-- Complete the Agent settings, permissions and MCP connection guides described in the [PRD](PRD.md#project-folder-and-agent-boundary). [Chat history](../blood/studio/src/agent.blood) keeps up to 20 turns per chat and five previous chats in the current window. Earlier turns stay out of model requests, project snapshots and MCP state.
+- Complete the remaining [Agent settings](PRD.md#project-folder-and-agent-boundary) and built-in provider permissions. [Chat history](../blood/studio/src/agent.blood) keeps up to 20 turns per chat and five previous chats in the current window. Earlier turns stay out of model requests, project snapshots and MCP state.
 - Check [existing cut restoration](../blood/studio/src/joins.blood), [export settings](../blood/studio/src/export.blood), [autosave](../blood/studio/src/preferences.blood) and [local audio monitoring](../backend/studio_audio.py) with long projects. Verify timing across FFmpeg passes on real devices. Active encoding still lacks a cancel control. Check shutdown while busy, concurrent saves and disconnects during folder switches. A comparison before atomic replacement cannot prevent an external writer from racing the replacement.
 - Keep the Electron package runnable until native packaging, project isolation, visual comparisons and actual window tests pass on each supported OS.
 

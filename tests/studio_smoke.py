@@ -1,5 +1,6 @@
 """Exercise a real window and its stdio client against disposable local media."""
 import base64
+from contextlib import contextmanager
 import json
 from hashlib import sha256
 import os
@@ -92,6 +93,80 @@ def cached_speech(root, config):
         db.close()
 
 
+@contextmanager
+def editor(root, config, *options):
+    with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", *options],
+                          text=True, stdout=subprocess.PIPE,
+                          env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))) as window:
+        command = json.loads(window.stdout.readline().removeprefix("MCP command "))
+        session = Path(command[-1])
+        try:
+            assert (session/"library").is_file()
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+                try:
+                    yield client, session, command
+                finally:
+                    client.stdin.close()
+                    assert client.wait(timeout=5) == 0
+        finally:
+            if session.exists():
+                (session/"quit").touch()
+            assert window.wait(timeout=10) == 0
+    assert not session.exists()
+
+
+def check_access(root, config):
+    def read(client):
+        return json.loads(tool(client, "get_editor_state"))
+
+    def blocked(client):
+        state = read(client)
+        assert not state["transcript"]["shared"]
+        denied = call(client, "tools/call", name="get_transcript", arguments={"revision": state["revision"]})
+        assert denied["structuredContent"]["code"] == "transcript_access_required"
+
+    with editor(root, config) as (client, _, _):
+        assert not read(client)["direct"]
+        blocked(client)
+
+    # Seed the same device choices exercised by the Blood UI tests. There
+    # must be no client command for granting access or accepting a proposal.
+    override = config/("mcp-speech-"+sha256(str(root.resolve()).encode()).hexdigest())
+    override.write_text("allow")
+    with editor(root, config, "--direct") as (client, session, command):
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
+            try:
+                for c in (client, other):
+                    assert "get_transcript" in {t["name"] for t in call(c, "tools/list")["tools"]}
+                    state = read(c)
+                    assert state["direct"] and state["transcript"]["shared"]
+                    assert str(session) not in str(state) and "Private test phrase" not in str(state)
+                    if (Path("out")/"model.js").is_file():
+                        deadline = time.monotonic()+10
+                        while state["transcript"]["status"] != "complete" and time.monotonic() < deadline:
+                            time.sleep(.05)
+                            state = read(c)
+                        words = tool(c, "get_transcript", revision=state["revision"], assetId="take")
+                        assert "Private test phrase" in words
+                before = read(other)
+                tool(client, "create_project", revision=read(client)["revision"], path=str(root.parent/"fresh"))
+                tool(other, "request_action", revision=before["revision"], action="home", error=True)
+                for c in (client, other):
+                    assert not read(c)["direct"]
+                    blocked(c)
+                override.write_text("block")
+                tool(other, "open_project", revision=read(other)["revision"], path=str(root))
+                for c in (client, other):
+                    assert not read(c)["direct"]
+                    blocked(c)
+                reply = tool(other, "request_action", revision=read(other)["revision"], action="seek", frame=42)
+                assert json.loads(reply)["status"] == "pending_review"
+                pending = read(client)
+                assert pending["pendingReview"] and pending["playhead"] == 0 and not pending["unsaved"]
+            finally:
+                other.stdin.close()
+
+
 def check(client, session, command, root):
     hello = call(client, "initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo=dict(name="smoke", version="1"))
@@ -138,7 +213,7 @@ def check(client, session, command, root):
     new = root.parent/"another"
     assert json.loads(tool(client, "create_project", revision=revision, path=str(new)))["status"] == "opened"
     empty = read()
-    assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision
+    assert empty["duration"] == 0 and empty["name"] == new.name and empty["revision"] != revision and empty["direct"]
     (new/"project.json").chmod(0o600)
     tool(client, "propose_edits", revision=empty["revision"], edits=[
         dict(op="card", text="Saved title", position="start", frames=60)])
@@ -366,22 +441,10 @@ def main():
         library = root.parent/"Shared"
         library.mkdir()
         (config/"settings.json").write_text(json.dumps({"globalAssetsDirectory": str(library.resolve())}))
-        with subprocess.Popen([sys.executable, "-m", "backend.studio", root, "--connect", "--direct"],
-                              text=True, stdout=subprocess.PIPE,
-                              env=dict(os.environ, CLAWCUT_STUDIO_HOME=str(config))) as window:
-            command = json.loads(window.stdout.readline().removeprefix("MCP command "))
-            session = Path(command[-1])
-            try:
-                assert (session/"library").is_file()
-                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      text=True) as client:
-                    check(client, session, command, root)
-                    client.stdin.close()
-                    assert client.wait(timeout=5) == 0
-            finally:
-                if session.exists():
-                    (session/"quit").touch()
-                assert window.wait(timeout=10) == 0
+        check_access(root, config)
+        (config/"mcp-access").write_text("always")
+        with editor(root, config) as (client, session, command):
+            check(client, session, command, root)
         assert (root/"project.json").read_bytes() == original
 
 

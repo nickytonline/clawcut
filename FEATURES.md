@@ -11,7 +11,7 @@
 3. Use <kbd>←</kbd> and <kbd>→</kbd> to step through the join. Press <kbd>N</kbd>, type a note and choose **Insert**. Press <kbd>M</kbd> to mark a story beat.
 4. Choose **Save** or wait two seconds for autosave. Reopen the folder from the menu beside the project name to resume the edit. **Save a copy** makes a separate snapshot. **Export** writes a numbered version under `exports/`.
 
-To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or [connect an external MCP client](docs/desktop.md#verify-the-native-client). Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
+To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-native-panel) or launch with `--connect` and choose [MCP → Connect an agent](docs/desktop.md#verify-the-native-client). Copy your client’s instructions and keep the session path private. Leave **Access** on **Review**. Ask *“How many clips are on my timeline?”* Then try *“Add a two-second title reading Flight analytics at the beginning.”* Review the proposal in the window. **Decline** keeps the cut unchanged. **Apply changes** adds 60 frames. One undo removes the title.
 
 Drag a divider to resize Media, Agent or the timeline. With the divider focused, use the arrow keys to resize, Home or End for the limits, and Enter or Space to reset. The dock button in the Agent heading cycles between the left side, above the timeline and the right side. The editor remembers the dock on this device.
 

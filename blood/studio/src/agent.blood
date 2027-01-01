@@ -300,6 +300,7 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
     label(mut v, s, "Ollama   ·   ${s.model}", 12.0, 1, DIM)
     label(mut v, s, "Only this question and timeline context go to the local model. Chat history stays in this window. Review edits before applying.", 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
+    if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
     for i in 0..count {
         let turn = s.dialogue.turns[count-1-i]

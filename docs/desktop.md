@@ -99,9 +99,15 @@ The book button on a thumbnail moves the asset to **Global assets** after confir
 
 ### Verify the native client
 
-Use `--connect` with a trusted local client. Copy the printed command array into the client’s stdio configuration. Keep the session path private. It works for the lifetime of this editor session. Discover tools with `tools/list`. Use `get_editor_state` with empty arguments before each command and pass its revision on the same connection. Media paths stay out of the state response.
+Launch with `--connect`. Choose **MCP → Connect an agent** in the toolbar, or **Connect an external agent via MCP** in Agent Settings or an empty chat. Pick your client and copy the command or configuration. **Other MCP client** shows the generic stdio settings. The launcher also prints the command array. Keep the session path private. Replace the entry when you restart Clawcut.
 
-The window starts in review mode. Use `--direct` to opt into immediate actions for this session. Proposals such as `propose_sequence` still require review. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits an edit batch in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview`. It cannot approve its own proposal.
+Start a new client session and try the read-only prompt in the guide. **Server available** describes the editor. A response about your cut verifies that the client connected. Use **Tools** to search the server’s catalog and inspect its hints. For a scripted client, discover tools with `tools/list`. Use `get_editor_state` with empty arguments before each command and pass its revision on the same connection. Media paths stay out of the state response.
+
+**MCP → Access** controls all local clients of this window. **Review** is the default. **This session** or `--direct` allows immediate commands until you switch projects or quit. **Always allow** saves direct access across projects and restarts on this device. You still need `--connect` at launch. Choose **Review** to revoke direct access. A failed save can leave an older choice on disk. Retry before switching or quitting.
+
+Under **Transcript access**, choose **Allow**, **Block** or **Use device default** for this project folder. The default starts blocked. Allowing access shares speech and timings from unused takes as well as the timeline. These choices stay on this device and are separate from command access and built-in Agent approvals.
+
+Proposals such as `propose_sequence` still require review. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits an edit batch in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview`. It cannot approve its own proposal.
 
 After [building the model and window](#run-a-disposable-sample), run these from the root. Keep Node on PATH for shared services. OpenShell is required for sandboxed services.
 
@@ -110,9 +116,9 @@ After [building the model and window](#run-a-disposable-sample), run these from 
 | `mise exec -- node --test tests/studio-contract.mjs` | Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
 | `mise exec -- node desktop/python.mjs -m unittest tests.test_studio` | Checks file operations, preview and export without a display. |
 | `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
-| `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Opens its own synthetic project, connects real stdio clients and checks edits, stale revisions, history, seeking, previews and review protection. |
+| `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Checks two clients, session expiry on project switch, transcript sharing, revocation, edits, stale revisions, history, seeking, previews and review protection with synthetic projects. |
 
-`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `backend.studio` launch command. Only capture disposable projects for publication.
+`npm test` includes the Python broker tests. Run the contract and graphical checks separately. For local diagnostics, add `--capture NEW_DIR` to the `backend.studio` launch command. Capture pauses in Agent Settings and MCP setup to avoid recording private paths. Only capture disposable projects for publication.
 
 ### Ask OpenClaw from the native panel
 
@@ -125,7 +131,7 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.
 
 In the Agent panel, enter a question about the timeline and choose **Ask OpenClaw**. The [Blood panel](../blood/studio/src/agent.blood) sends the current question and project snapshot to a local [Node host](../desktop/studio-agent.mjs). That host validates the snapshot and uses the desktop's context builder, project agent and OpenShell sandbox. The local model receives text context such as clip timing, selection and notes. The native panel offers no remote provider, file commands or web access. If OpenShell or Ollama is unavailable, editing remains available offline.
 
-A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. The panel currently shows one exchange at a time. Choose **Timeline tools** to add notes and cards. The separate `--connect` flag controls external MCP clients.
+A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. **History** reopens recent chats in this window. Choose **Timeline tools** to add notes and cards. The gear opens **Agent Settings** with the launch model and read-only folder paths. The separate `--connect` flag controls external MCP clients.
 
 ### How the native window communicates
 

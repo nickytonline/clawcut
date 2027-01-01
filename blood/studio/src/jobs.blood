@@ -95,7 +95,7 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     if name == "extract_audio" {
         let .Some(plan) = extract_plan(s, raw) else { return result("Invalid clip selection or project limit reached.", true) }
         if plan.eligible.is_empty() { return extracted(plan, "unchanged") }
-        if !s.direct {
+        if !direct(s) {
             let _ = review_command(mut s, call, [plan.message.clone(), "Audio stream ${prop(raw, "stream").as_i64() ?? 0}"])
             return extracted(plan, "pending_review")
         }
@@ -108,7 +108,7 @@ priv fn prepare_job(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
         if decoded.len() > 8388608 || std.enc.base64_str(decoded, .Standard) != data { return result("Supply up to 8 MiB of canonical base64 media.", true) }
         steps.push("Import ${std.json.encode(value(raw, "name"))} • ${decoded.len()} bytes")
     }
-    if !s.direct { return review_command(mut s, call, steps) }
+    if !direct(s) { return review_command(mut s, call, steps) }
     queue_job(mut s, call)
 }
 

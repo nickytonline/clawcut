@@ -1,0 +1,176 @@
+namespace studio
+
+priv fn setup_click(mut scene: ui.Scene<Action>, mut s: Editor, id: ui.Id) {
+    let sh = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    click(mut scene, mut s, r.x+r.w/2.0, r.y+r.h/2.0)
+}
+
+test "MCP setup preserves the originating agent tab, focus, guide and drafts" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.input = "Timeline note"
+    s.question = "Where is the first cut?"
+    s.setup.executable = if std.os.target() == .Windows { "C:\\Studio\\app.exe" } else { "/private/app" }
+    s.setup.session = if std.os.target() == .Windows { "C:\\Temp\\secret" } else { "/private/secret" }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.Id.root().child("workspace")
+    let paper = root.child("setup").child("paper")
+    let agent = root.child("editor").child("workspace").child("agent")
+    setup_click(mut scene, mut s, agent.child("head").child("settings").child("hit"))
+    assert s.popup is .Settings { page: .Agent { tab: .Models } }
+    setup_click(mut scene, mut s, paper.child("tabs").child("File access"))
+    setup_click(mut scene, mut s, paper.child("connect"))
+    assert s.popup is .Settings { page: .Mcp { tab: .Connect, back: .Some(.Files) } }
+    setup_click(mut scene, mut s, paper.child("clients").child("row-0").child("Codex"))
+    assert s.setup.guide == "Codex"
+    setup_click(mut scene, mut s, paper.child("tabs").child("Tools"))
+    act(mut s, .Setup { event: .Search { text: "export_video" } })
+    setup_click(mut scene, mut s, paper.child("filters").child("Write"))
+    assert s.setup.query == "export_video" && s.setup.filter == .Write && s.query.is_empty()
+    setup_click(mut scene, mut s, paper.child("tools").child("export_video").child("heading").child("hit"))
+    assert s.setup.expanded == "export_video"
+    setup_click(mut scene, mut s, paper.child("tabs").child("Connect an agent"))
+    assert s.setup.guide == "Codex"
+    setup_click(mut scene, mut s, paper.child("steps").child("setup").child("copy").child("hit"))
+    assert s.setup.effect is .Copying { part: .Config }
+    s.setup.effect = .Copied { part: .Config }
+    setup_click(mut scene, mut s, paper.child("guide").child("all").child("hit"))
+    assert s.setup.guide.is_empty()
+    setup_click(mut scene, mut s, paper.child("heading").child("back").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Settings { page: .Agent { tab: .Files } }
+    assert scene.focused() == paper.child("connect")
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.panel == .Chat && s.question == "Where is the first cut?"
+    setup_click(mut scene, mut s, agent.child("details").child("Connect an external agent via MCP").child("hit"))
+    assert s.popup is .Settings { page: .Mcp { tab: .Connect, back: .None } }
+    assert s.setup.query.is_empty() && s.input == "Timeline note" && !direct(s) && !share_speech(s)
+    assert !state(s).contains("secret") && !state(s).contains("first cut")
+}
+
+test "MCP setup quotes the executable and session separately and escapes JSON" {
+    let bin = r#"/Local Studio/Démo's $app"#
+    let dir = "/Temp/it's 'private'"
+    let posix = guide("Codex", bin, dir, false)
+    assert posix.snippet == r#"codex mcp add clawcut -- '/Local Studio/Démo'\''s $app' --mcp '/Temp/it'\''s '\''private'\'''"#
+    let win = guide("Claude Code", "D:\\It's here\\app.exe", "D:\\Temp dir", true)
+    assert win.snippet == r#"claude mcp add --transport stdio --scope user clawcut -- 'D:\It''s here\app.exe' --mcp 'D:\Temp dir'"#
+    for client in clients() {
+        let path = "D:\\Demo\\Éditeur.exe"
+        let session = "D:\\Private dir\\temp"
+        let config = guide(client, path, session, true)
+        assert config.snippet.contains("--mcp")
+        if config.snippet.starts_with("{") {
+            let key = if client == "VS Code" { "servers" } else { "mcpServers" }
+            let entry = prop(prop(json(config.snippet), key), "clawcut")
+            assert value(entry, "command") == path
+            let args: Vec<str> = ["--mcp", session]
+            assert prop(entry, "args").encode() == std.json.encode(args)
+            if client == "GitHub Copilot CLI" { assert prop(entry, "tools").encode() == r#"["*"]"# }
+        } else { assert config.snippet.contains(path) && config.snippet.contains(session) }
+    }
+}
+
+test "MCP setup filters the server catalog without affecting authorization" {
+    assert matching_tools("", .All) == available_tools()
+    assert matching_tools("  ASSEMBLE EDITABLE  ", .Read).contains("get_editor_state")
+    assert matching_tools("Get editor state", .Read).contains("get_editor_state")
+    assert !matching_tools("get_editor_state", .Write).contains("get_editor_state")
+    assert matching_tools("unlisted", .All).is_empty()
+    let external = matching_tools("", .External)
+    let reads = matching_tools("", .Read)
+    let writes = matching_tools("", .Write)
+    for name in available_tools() {
+        let hints = clawcut.annotations(name)
+        assert external.contains(name) == hints.openWorldHint
+        assert reads.contains(name) == hints.readOnlyHint && writes.contains(name) != hints.readOnlyHint
+    }
+}
+
+priv fn change_access(mut s: Editor, change: Permission) needs { std.sys.Fs } {
+    act(mut s, .Setup { event: .Change { change } })
+    save_access(mut s, ".")
+}
+
+test "MCP setup only grants access from its Access tab, survives restart by choice and fails closed" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(other) = example() else { assert false; return }
+    let .Some(reopened) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let root = ui.Id.root().child("workspace")
+    let toolbar = root.child("editor").child("toolbar").child("mcp").child("hit")
+    let paper = root.child("setup").child("paper")
+    s.setup.root = "project"
+    provide { std.sys.MemFs } {
+        read_access(mut s, ".", "project", false)
+        change_access(mut s, .Control { mode: .Always })
+        assert !direct(s) && !share_speech(s)
+        setup_click(mut scene, mut s, toolbar)
+        change_access(mut s, .ProjectSpeech { choice: .Allow })
+        assert !share_speech(s)
+        setup_click(mut scene, mut s, paper.child("tabs").child("Access"))
+        setup_click(mut scene, mut s, paper.child("access").child("modes").child("This session"))
+        assert s.setup.effect is .Saving { .. } && !direct(s)
+        act(mut s, .Dismiss)
+        save_access(mut s, ".")
+        assert s.access == .Session && direct(s) && !share_speech(s)
+        assert s.popup is .Settings { page: .Mcp { tab: .Access, .. } }
+        act(mut s, .Dismiss)
+        setup_click(mut scene, mut s, toolbar)
+        assert s.popup is .Settings { page: .Mcp { tab: .Access, .. } }
+        read_access(mut other, ".", "elsewhere", false)
+        assert !direct(other)
+        change_access(mut s, .Control { mode: .Always })
+        change_access(mut s, .ProjectSpeech { choice: .Allow })
+        read_access(mut other, ".", "elsewhere", false)
+        read_access(mut reopened, ".", "project", false)
+        assert direct(other) && direct(reopened) && !share_speech(other) && share_speech(reopened)
+        change_access(mut s, .DeviceSpeech { allow: true })
+        change_access(mut s, .ProjectSpeech { choice: .Block })
+        read_access(mut other, ".", "elsewhere", false)
+        read_access(mut reopened, ".", "project", false)
+        assert share_speech(other) && !share_speech(reopened)
+        change_access(mut s, .ProjectSpeech { choice: .Inherit })
+        assert share_speech(s)
+        change_access(mut s, .DeviceSpeech { allow: false })
+        assert !share_speech(s)
+        act(mut s, .Setup { event: .Change { change: .Control { mode: .Review } } })
+        save_access(mut s, "./missing")
+        assert !direct(s) && s.setup.effect is .SaveFailed { .. }
+        act(mut s, .Setup { event: .Retry })
+        save_access(mut s, ".")
+        assert s.setup.effect is .Idle
+        read_access(mut reopened, ".", "project", false)
+        assert !direct(reopened) && !share_speech(reopened)
+        assert s.rev == 1 && s.past.is_empty() && s.saved == s.rev
+    }
+}
+
+test "MCP setup keeps the built-in Agent under review and disabled MCP cannot grant access" {
+    let .Some(s) = example() else { assert false; return }
+    s.connected = false
+    act(mut s, .Setup { event: .Permissions })
+    act(mut s, .Setup { event: .Change { change: .Control { mode: .Always } } })
+    assert s.setup.effect is .Idle
+    act(mut s, .Dismiss)
+    s.connected = true
+    s.access = .Always
+    s.model = "local"
+    s.question = "Split at frame 45"
+    act(mut s, .Ask)
+    s.chat = .Waiting { id: 1, revision: 1, since: 0 }
+    received(mut s, 1, r#"{"answer":"Review this split.","edits":[{"op":"split","id":"clip","at":45}]}"#)
+    act(mut s, .Setup { event: .Toolbar })
+    assert s.popup is .Closed && s.review is .Pending { .. } && s.rev == 1
+    act(mut s, .Decide { approve: false })
+    let args = r#"{"revision":1,"edits":[{"op":"split","id":"clip","at":45}]}"#
+    assert submit_tool(mut s, "propose_edits", args).text.contains("applied")
+    assert s.rev == 2 && s.project.cut.clips[0].frames == 45
+}

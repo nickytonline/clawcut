@@ -38,7 +38,7 @@ test "the export shortcut opens options before any file operation" {
     let options = prop(json(worker_job(s, call)), "options")
     assert value(options, "resolution") == "4K" && prop(options, "fps").as_i64() == .Some(60)
     assert prop(options, "formats").encode() == "[]" && prop(options, "path").is_null()
-    assert !s.direct && s.storage == .Idle && s.rev == 1 && s.past.is_empty()
+    assert !direct(s) && s.storage == .Idle && s.rev == 1 && s.past.is_empty()
 }
 
 test "export settings use available sources, protect the draft and leave device defaults alone" {
@@ -114,7 +114,7 @@ test "export worker cancellation, retry, partial success and MCP approval share 
             assert s.work is .Idle && s.exports.is_empty() && s.resolution == "4K"
             assert s.status.contains(if response.contains("cancelled") { "cancelled" } else { "failed" })
         }
-        s.direct = true
+        s.access = .Session
         assert !submit_tool(mut s, "export_video", args).error
         work_io(mut s, mut doc, ".", "client")
         let .Waiting { id, .. } = s.work else { assert false; return }

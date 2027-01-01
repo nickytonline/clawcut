@@ -1,0 +1,225 @@
+namespace studio
+
+priv fn access_name(mode: Access) -> str {
+    match mode { .Review => "Review", .Session => "This session", .Always => "Always allow" }
+}
+
+priv fn setup_focus(previous: Popup, current: Popup, mut cmds: ui.Cmds<Action>) {
+    let paper = ui.Id.root().child("workspace").child("setup").child("paper")
+    if previous is .Settings { page: .Mcp { back: .Some(_), .. } } &&
+        current is .Settings { page: .Agent { .. } } {
+        cmds.focus(paper.child("connect"))
+    }
+}
+
+priv fn option_button(mut v: ui.View<Action>, s: Editor, text: str, move event: SetupAction, active: bool = false) {
+    let style = v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT), radius: 6.0,
+        bg: ink(s, if active { SELECTED } else { WHITE }), border_w: 1.0,
+        border: ink(s, if active { OUTLINE } else { LINE }), hover_border: ink(s, OUTLINE),
+        pressed_border: ink(s, TEXT), pressed_bg: ink(s, CONTROL) })
+    v.button_box(text, if active { "✓  $text" } else { text.clone() }, .Fill, fixed(35.0), style, .Setup { event: move event })
+}
+
+priv fn copy_block(mut v: ui.View<Action>, s: Editor, part: Snippet, text: str) {
+    let name = if part == .Prompt { "test prompt" } else { "setup" }
+    v.row(name, ui.Box { pad: ui.Insets.all(12.0), gap: 10.0, align: .Center,
+        style: paint(mut v, s, TRACK, 8.0) }) { mut v =>
+        v.text_box("value", text, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 4), color: ink(s, TEXT) }))
+        let copied = s.setup.effect == .Copied { part }
+        button(mut v, s, "copy", "Copy $name", "", .Setup { event: .Copy { part } }, 74.0, 30.0,
+            if copied { "Copied" } else { "Copy" }, WHITE, LINE)
+    }
+}
+
+priv fn connect_page(mut v: ui.View<Action>, s: Editor) {
+    if !setup_available(s) {
+        label(mut v, s, "Could not identify this window’s command. Reopen Clawcut with --connect.")
+        return
+    }
+    if s.setup.guide.is_empty() {
+        v.scroll("clients", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            label(mut v, s, "Choose a local client. The built-in OpenClaw Agent needs no MCP setup.")
+            let names = clients()
+            for i in 0..(names.len()+1)/2 {
+                v.row("row-$i", ui.Box { gap: 10.0 }) { mut v =>
+                    for j in i*2..std.num.min(i*2+2, names.len()) {
+                        option_button(mut v, s, names[j], .Guide { name: names[j].clone() })
+                    }
+                }
+            }
+            label(mut v, s, "Clients on this account can read filenames, titles, notes and unsaved edits. Check what they send to model providers.", 13.0, 0, DIM)
+        }
+        return
+    }
+    v.row("guide", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        label(mut v, s, s.setup.guide, 16.0, 2)
+        v.rect("gap", ui.Box { w: .Fill })
+        button(mut v, s, "all", "Back to all agents", "", .Setup { event: .Guide { name: "" } },
+            142.0, 31.0, "Back to all agents", CONTROL, LINE)
+    }
+    let info = active_guide(s)
+    v.scroll("steps", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        label(mut v, s, "Keep this command private. It expires when you quit. Replace any previous clawcut entry before reconnecting.", 13.0, 1, DIM)
+        label(mut v, s, "1. ${info.instruction}")
+        copy_block(mut v, s, .Config, info.snippet)
+        label(mut v, s, "2. ${info.next}")
+        label(mut v, s, "3. Keep Clawcut open and try this read-only prompt.")
+        copy_block(mut v, s, .Prompt, TEST_PROMPT)
+        if s.setup.effect is .CopyFailed { label(mut v, s, "Clipboard unavailable. Check clipboard access and try again.") }
+    }
+}
+
+priv fn filter_label(filter: ToolFilter) -> str {
+    match filter { .All => "All", .Read => "Read only", .Write => "Write", .External => "External access" }
+}
+
+priv fn tool_row(mut v: ui.View<Action>, s: Editor, name: str) {
+    let hints = clawcut.annotations(name)
+    let summary = if hints.readOnlyHint { "Read only" } else { "Write" }
+    if hints.openWorldHint { summary.push("   ·   External access") }
+    let expanded = name == s.setup.expanded
+    let description = guidance(name)
+    v.col(name, ui.Box { gap: 5.0 }) { mut v =>
+        line(mut v, s, "rule")
+        v.stack("heading", ui.Box { h: fixed(30.0) }) { mut v =>
+            v.row("face", ui.Box { gap: 8.0, align: .Center, h: .Fill }) { mut v =>
+                label(mut v, s, if expanded { "−" } else { "+" }, 16.0, 2)
+                label(mut v, s, name, 14.0, 4)
+                v.rect("space", ui.Box { w: .Fill })
+                label(mut v, s, summary, 12.0, 2, DIM)
+            }
+            hit(mut v, if expanded { "Collapse $name" } else { "Expand $name" }, .Setup { event: .Inspect { name: name.clone() } })
+        }
+        let preview = if expanded { description.clone() } else { description.split(". ")[0].clone() }
+        if preview.len() < description.len() { preview.push(".") }
+        v.text_box("description", preview, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+        if expanded && !hints.readOnlyHint {
+            let destructive = if hints.destructiveHint ?? false { "Yes" } else { "No" }
+            let idempotent = if hints.idempotentHint ?? false { "Yes" } else { "No" }
+            label(mut v, s, "Destructive: $destructive    ·    Idempotent: $idempotent", 12.0, 2, DIM)
+        }
+    }
+}
+
+priv fn tools_page(mut v: ui.View<Action>, s: Editor) {
+    let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT), bg: ink(s, TRACK), radius: 6.0 })
+    let field = ui.FieldSpec { w: .Fill, h: fixed(32.0), font: .Some(face(13.0, 0)), style }
+    v.field("query", "Search tool names and descriptions", s.setup.query, field) { move text =>
+        Action.Setup { event: .Search { text: move text } }
+    }
+    v.row("filters", ui.Box { gap: 6.0 }) { mut v =>
+        for filter in [ToolFilter.All, ToolFilter.Read, ToolFilter.Write, ToolFilter.External] {
+            option_button(mut v, s, filter_label(filter), .Filter { filter }, filter == s.setup.filter)
+        }
+    }
+    let names = matching_tools(s.setup.query, s.setup.filter)
+    let external = v.scope_id().child("filters").child("External access")
+    if v.is_hovered(external) || s.setup.filter == .External {
+        label(mut v, s, "External access (openWorldHint): may contact services or change network permissions.", 12.0, 1, DIM)
+    } else { label(mut v, s, "${names.len()} of ${available_tools().len()} tools   ·   Expand for details and hints. Access controls still apply.", 12.0, 1, DIM) }
+    v.scroll("tools", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        if names.is_empty() { label(mut v, s, "No matching tools. Try a different search or filter.") }
+        for name in names { tool_row(mut v, s, name) }
+    }
+}
+
+priv fn access_page(mut v: ui.View<Action>, s: Editor) {
+    if s.setup.effect is .SaveFailed { .. } {
+        label(mut v, s, "Could not save. Previous permissions may return after switching projects or restarting.")
+        option_button(mut v, s, "Retry", .Retry)
+    }
+    v.scroll("access", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        label(mut v, s, "Control for all local MCP clients", 15.0, 2)
+        label(mut v, s, "All modes allow reading the cut and opening or creating a project by path when saved. The built-in Agent has separate approvals.", 13.0, 0, DIM)
+        v.row("modes", ui.Box { gap: 8.0 }) { mut v =>
+            for mode in [Access.Review, Access.Session, Access.Always] {
+                option_button(mut v, s, access_name(mode), .Change { change: .Control { mode } }, s.access == mode)
+            }
+        }
+        label(mut v, s, "Review asks before edits and commands. This session grants direct control until you switch projects or quit. Always allow applies across projects and restarts on this device.", 13.0, 0, DIM)
+        label(mut v, s, "Direct control includes editing, saving, exporting, changing appearance and allowing network domains. Sequences and custom renders still require review.", 13.0, 0, DIM)
+        line(mut v, s, "rule")
+        label(mut v, s, if share_speech(s) { "Transcript access   ·   Allowed" } else { "Transcript access   ·   Blocked" }, 15.0, 2)
+        label(mut v, s, "Share speech and timings from this folder, including unused takes, with all local MCP clients. The project choice overrides the device default.", 13.0, 0, DIM)
+        label(mut v, s, "This project   ·   ${s.project.name}", 13.0, 2)
+        v.row("project", ui.Box { gap: 8.0 }) { mut v =>
+            for choice in [SpeechChoice.Inherit, SpeechChoice.Allow, SpeechChoice.Block] {
+                let text = match choice { .Inherit => "Use device default", .Allow => "Allow", .Block => "Block" }
+                option_button(mut v, s, text, .Change { change: .ProjectSpeech { choice } }, choice == s.transcript_access.project)
+            }
+        }
+        label(mut v, s, "Device default for all projects", 13.0, 2)
+        v.row("device", ui.Box { gap: 8.0 }) { mut v =>
+            for allow in [false, true] {
+                option_button(mut v, s, if allow { "Allow" } else { "Block" }, .Change { change: .DeviceSpeech { allow } }, allow == s.transcript_access.device)
+            }
+        }
+    }
+}
+
+priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
+    v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
+        option_button(mut v, s, "Models", .AgentTab { tab: .Models }, tab == .Models)
+        option_button(mut v, s, "File access", .AgentTab { tab: .Files }, tab == .Files)
+    }
+    v.scroll("details", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        if tab == .Models {
+            label(mut v, s, "Local Ollama", 15.0, 2)
+            label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable the built-in Agent." } else { "Selected model   ·   ${s.model}" })
+            label(mut v, s, "The built-in Agent runs through OpenShell. It receives your question and timeline context as text. Review proposed edits in Clawcut.")
+        } else {
+            label(mut v, s, "Project folder", 14.0, 2)
+            label(mut v, s, s.setup.root)
+            label(mut v, s, "Global assets", 14.0, 2)
+            label(mut v, s, if s.library_enabled { s.setup.library.clone() } else { "Unavailable" })
+            label(mut v, s, "Clawcut manages these folders. The OpenShell sandbox has no direct access to them.", 13.0, 0, DIM)
+        }
+    }
+    line(mut v, s, "bottom")
+    v.button_box("connect", "Connect an external agent via MCP", .Fill, fixed(36.0),
+        v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT), bg: ink(s, CONTROL), hover_bg: ink(s, SELECTED), radius: 6.0 }),
+        .Setup { event: .Connect })
+}
+
+priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    let width = std.num.min(636.0, v.width()-24.0)
+    let height = std.num.min(if page is .Agent { .. } { 330.0 } else { 580.0 }, v.height()-24.0)
+    v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(22.0), gap: 13.0,
+            style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("heading", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+                if page is .Agent { .. } { label(mut v, s, "Agent Settings", 18.0, 2) }
+                else {
+                    label(mut v, s, "Local MCP", 18.0, 2)
+                    label(mut v, s, if s.connected { "Server available" } else { "Server off" }, 13.0, 1, DIM)
+                }
+                v.rect("space", ui.Box { w: .Fill })
+                if page is .Mcp { back: .Some(_), .. } {
+                    button(mut v, s, "back", "Back to Agent Settings", "", .Setup { event: .Back }, 155.0, 31.0, "Back to Agent Settings", WHITE, LINE)
+                }
+                button(mut v, s, "close", "Close settings", "", .Dismiss, 70.0, 31.0, "Close", CONTROL, LINE)
+            }
+            if page is .Agent { tab } { agent_settings(mut v, s, tab); return }
+            let .Mcp { tab, .. } = page else { return }
+            v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
+                for next in [McpTab.Connect, McpTab.Tools, McpTab.Access] {
+                    let text = match next { .Connect => "Connect an agent", .Tools => "Tools", .Access => "Access" }
+                    option_button(mut v, s, text, .Tab { tab: next }, tab == next)
+                }
+            }
+            line(mut v, s, "top")
+            if !s.connected {
+                label(mut v, s, "Reopen Clawcut with --connect to enable local MCP. The built-in Agent works independently.")
+                return
+            }
+            match tab {
+                .Connect => connect_page(mut v, s),
+                .Tools => tools_page(mut v, s),
+                .Access => access_page(mut v, s),
+            }
+        }
+    }
+}

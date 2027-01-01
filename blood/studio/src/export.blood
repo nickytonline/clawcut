@@ -142,7 +142,7 @@ priv fn prepare_export(mut s: Editor, raw: std.json.Value, origin: ExportOrigin)
         return result("Supply an explicit resolution to remember.", true)
     }
     let call = Call { name: "export_video", arguments: .Some(raw.clone()) }
-    if origin == .Dialog || s.direct { return queue_job(mut s, call) }
+    if origin == .Dialog || direct(s) { return queue_job(mut s, call) }
     let steps = Vec.new<str>()
     steps.push("Export ${value(options, "resolution")} at ${prop(options, "fps").as_i64() ?? 60} fps")
     steps.push(if path.is_empty() { "Choose a destination in Clawcut" } else { path.clone() })
