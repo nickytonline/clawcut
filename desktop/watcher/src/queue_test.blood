@@ -72,6 +72,24 @@ test "host restarts keep the worker executable" {
     }
 }
 
+test "watcher prepares a new host with the packaged resources and Mac Dock icon" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-host") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let root = std.sys.Fs.resolve("../..") ?? { assert false; return }
+        let session = Session { root: root.clone(), dir: dir.clone(), home: dir.clone(), project: "", active: dir.clone() }
+        for file in ["icons.json", "icons.rgba", executable("clawcut-panels"), executable("clawcut-preview"), executable("clawcut-transcripts")] {
+            assert text("$dir/$file", "fixture")
+        }
+        assert plan(session, .Host).is_some()
+        let icon = "$dir/0/out/icon.png"
+        if std.os.target() == .MacOs {
+            assert std.sys.Fs.read(icon)? == std.sys.Fs.read("$root/desktop/icons/icon.png")?
+        } else { assert !std.sys.Fs.exists(icon)? }
+    }
+}
+
 test "the native watcher sees an atomic save inside a subdirectory" {
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("clawcut-watch") ?? { assert false; return }

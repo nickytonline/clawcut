@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { characterEntities } from "character-entities";
 import { parse } from "yaml";
@@ -87,6 +87,10 @@ for (const worker of ["preview", "transcripts"]) {
 // Only jobs that never build or run the native editor may omit its resources.
 if (process.env.CLAWCUT_SKIP_STUDIO_RESOURCES === "1") {
   process.exit(0);
+}
+
+if (process.platform === "darwin") {
+  copyFileSync(path.join(root, "desktop/icons/icon.png"), path.join(out, "icon.png"));
 }
 
 // Expand the icon atlas once at build time. The helper stays out of the app.

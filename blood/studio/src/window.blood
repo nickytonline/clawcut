@@ -370,7 +370,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let items = application_items(s)
     defer { if std.os.target() == .MacOs || std.os.target() == .Windows { AppIdentity.remove_menu() } }
     if std.os.target() == .MacOs {
-        let icon = std.sys.Fs.read("${rt.base}/public/claw.svg") ?? []
+        let icon = std.sys.Fs.read("${rt.base}/out/icon.png") ?? []
         AppIdentity.window(icon.view_of())
         s.os_dark = AppIdentity.system_dark() != 0
         let labels = menu_labels(items)
@@ -692,16 +692,13 @@ test "the toolbar clears native window controls and keeps the project menu below
     if std.os.target() == .MacOs {
         let .Some(title) = scene.rect_of(editor.child("titlebar")) else { assert false; return }
         assert title.y+title.h < row.y
-        assert scene.rect_of(toolbar.child("Claw")).is_none() && project.x == 15.0 && folder.x == project.x+6.0
-    } else {
-        let .Some(logo) = scene.rect_of(toolbar.child("Claw")) else { assert false; return }
-        assert logo.x == 15.0 && folder.x > logo.x+logo.w
     }
+    assert scene.rect_of(toolbar.child("Claw")).is_none() && project.x == 15.0 && folder.x == project.x+6.0
     assert folder.y >= row.y && export.y >= row.y
     assert workspace.y == row.y+64.0 && workspace.y+workspace.h == 900.0
     click(mut scene, mut s, project.x+10.0, project.y+10.0)
     let .Menu { target: .Project, x, y, .. } = s.popup else { assert false; return }
-    if std.os.target() == .MacOs { assert x == project.x }
+    assert x == project.x
     assert y >= project.y+project.h && y <= workspace.y
 }
 

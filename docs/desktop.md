@@ -47,7 +47,7 @@ For source comparisons, use [desktop setup](../README.md#desktop-setup) once. `m
 
 ### Apple Silicon development DMG
 
-On an Apple Silicon Mac, use the [toolchain](#toolchain) above, Xcode Command Line Tools and Homebrew’s `ffmpeg` formula (including `ffplay`). You can skip the Python environment and Pillow installation for this build. A [Blood build tool](../blood/artwork/src/main.blood) prepares the window and app icons. Node generates the HTML entity table from the locked `character-entities` package. The development app uses the build host’s macOS version as its minimum.
+On an Apple Silicon Mac, use the [toolchain](#toolchain) above, Xcode Command Line Tools and Homebrew’s `ffmpeg` formula (including `ffplay`). You can skip the Python environment and Pillow installation for this build. A [Blood build tool](../blood/artwork/src/main.blood) prepares the editor controls. The app and Dock use the same [icons](../desktop/icons/) as Electron. Node generates the HTML entity table from the locked `character-entities` package. The development app uses the build host’s macOS version as its minimum.
 
 ```sh
 mise exec -- npm run build:blood-dmg

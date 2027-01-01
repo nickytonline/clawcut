@@ -12,6 +12,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Menu } from "@base-ui/react/menu";
+import { Tabs } from "@base-ui/react/tabs";
 import {
   BookPlus,
   ArrowRightLeft,
@@ -20,7 +21,6 @@ import {
   Funnel,
   X,
   LayoutGrid,
-  MessageSquareText,
   Search,
   Plus,
   Music2,
@@ -332,7 +332,6 @@ export function Library({
   left: number;
   resize: (width: number) => void;
 }) {
-  const global = tab === "Global";
   const plan = useMemo(() => (p.notes.length ? compile(p) : undefined), [p]);
   const openNotes = p.notes.filter((n) => n.status === "open").length;
   const updateNote = (next: Note, modified: boolean) => {
@@ -348,84 +347,106 @@ export function Library({
     return updated;
   };
   return (
-    <aside className="pane library">
+    <Tabs.Root
+      render={<aside />}
+      className="pane library"
+      aria-label="Project"
+      value={tab}
+      onValueChange={(value) => {
+        if (typeof value === "string") {
+          changeTab(value);
+        }
+      }}
+    >
       <div className="tabs">
-        <button type="button" aria-pressed={tab === "Media"} onClick={() => changeTab("Media")}>
-          Assets
-        </button>
-        <button type="button" aria-pressed={global} onClick={() => changeTab("Global")}>
-          Global assets
-        </button>
-        <button type="button" aria-pressed={tab === "Notes"} onClick={() => changeTab("Notes")}>
-          <MessageSquareText />
-          <span>Notes</span>
-          {openNotes > 0 && <b>{openNotes}</b>}
-        </button>
+        <Tabs.List className="project-tabs" aria-label="Project views" activateOnFocus>
+          <Tabs.Tab value="Media">
+            <span>Assets</span>
+          </Tabs.Tab>
+          <Tabs.Tab value="Global">
+            <span>Global assets</span>
+          </Tabs.Tab>
+          <Tabs.Tab
+            value="Notes"
+            aria-label={
+              openNotes > 0
+                ? `Notes, ${openNotes} open ${openNotes === 1 ? "note" : "notes"}`
+                : "Notes"
+            }
+          >
+            <span>Notes</span>
+            {openNotes > 0 && <b aria-hidden="true">{openNotes}</b>}
+          </Tabs.Tab>
+        </Tabs.List>
         {sidebarTrigger}
       </div>
-      {tab !== "Notes" && (
-        <LibraryAssets
-          global={global}
-          globals={globals}
-          project={p}
-          reveal={reveal}
-          editCard={editCard}
-          command={command}
-          thumb={thumb}
-          audioPreview={audioPreview}
-          add={add}
-          remove={remove}
-          rename={rename}
-          promote={promote}
-          move={move}
-        />
-      )}
-      <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
-        <div className="grow overflow-auto p-3">
-          <div className="row mb-3">
-            <h3>Review notes</h3>
-            <button type="button" className="soft" onClick={() => command("note")}>
-              <Plus />
-              Add note
-            </button>
-          </div>
-          {p.notes.map((n) => (
-            <NoteCard
-              key={n.id}
-              note={n}
-              frame={noteFrame(p, n, plan)}
-              selection={activeNote?.id === n.id ? activeNote : undefined}
-              open={() => openNote(n.id)}
-              finish={() => finishNote(n.id)}
-              update={(next, modified) => updateNote(next, modified)}
-              remove={() => edit({ ...p, notes: p.notes.filter((m) => m !== n) })}
-            />
-          ))}
-          <h3>Beats &amp; phrases</h3>
-          {p.markers.map((m) => (
-            <div className="row my-2" key={m.id}>
-              <button type="button" onClick={() => seek(m.at)}>
-                {time(m.at)} {m.text}
+      {["Media", "Global"].map((view) => (
+        <Tabs.Panel key={view} value={view} className="project-view" tabIndex={-1}>
+          <LibraryAssets
+            global={view === "Global"}
+            globals={globals}
+            project={p}
+            reveal={reveal}
+            editCard={editCard}
+            command={command}
+            thumb={thumb}
+            audioPreview={audioPreview}
+            add={add}
+            remove={remove}
+            rename={rename}
+            promote={promote}
+            move={move}
+          />
+        </Tabs.Panel>
+      ))}
+      <Tabs.Panel value="Notes" className="project-view" keepMounted tabIndex={-1}>
+        <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
+          <div className="grow overflow-auto p-3">
+            <div className="row mb-3">
+              <h3>Review notes</h3>
+              <button type="button" className="soft" onClick={() => command("note")}>
+                <Plus />
+                Add note
               </button>
-              <Button
-                label="Remove marker"
-                onClick={() => edit({ ...p, markers: p.markers.filter((b) => b !== m) })}
-              >
-                <Trash2 />
-              </Button>
             </div>
-          ))}
-        </div>
-      </Activity>
+            {p.notes.map((n) => (
+              <NoteCard
+                key={n.id}
+                note={n}
+                frame={noteFrame(p, n, plan)}
+                selection={activeNote?.id === n.id ? activeNote : undefined}
+                open={() => openNote(n.id)}
+                finish={() => finishNote(n.id)}
+                update={(next, modified) => updateNote(next, modified)}
+                remove={() => edit({ ...p, notes: p.notes.filter((m) => m !== n) })}
+              />
+            ))}
+            <h3>Beats &amp; phrases</h3>
+            {p.markers.map((m) => (
+              <div className="row my-2" key={m.id}>
+                <button type="button" onClick={() => seek(m.at)}>
+                  {time(m.at)} {m.text}
+                </button>
+                <Button
+                  label="Remove marker"
+                  onClick={() => edit({ ...p, markers: p.markers.filter((b) => b !== m) })}
+                >
+                  <Trash2 />
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Activity>
+      </Tabs.Panel>
       <Divider
         axis={side}
-        label="Media panel width"
+        label="Project panel width"
         value={left}
         min={222}
         max={370}
         change={resize}
       />
-    </aside>
+    </Tabs.Root>
   );
 }
 

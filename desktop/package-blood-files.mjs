@@ -11,7 +11,7 @@ export function bloodFiles(platform) {
   const editor = platform === "darwin" ? "Clawcut" : "clawcut-native" + suffix;
   return [
     "LICENSE",
-    "public/claw.svg",
+    ...(platform === "darwin" ? ["out/icon.png"] : []),
     "blood/studio/LUCIDE-LICENSE",
     "out/icons.json",
     "out/icons.rgba",

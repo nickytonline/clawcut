@@ -46,6 +46,14 @@ function checkContents() {
     clean,
   );
   assert.equal(display.trim(), "Clawcut");
+  assert.deepEqual(
+    fs.readFileSync(path.join(resources, "Claw.icns")),
+    fs.readFileSync("desktop/icons/icon.icns"),
+  );
+  assert.deepEqual(
+    fs.readFileSync(path.join(resources, "app/out/icon.png")),
+    fs.readFileSync("desktop/icons/icon.png"),
+  );
   const icons = path.join(tmp, "Claw.iconset");
   execFileSync(
     "iconutil",
