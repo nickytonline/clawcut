@@ -17,13 +17,12 @@ import {
   animationIntent,
   projectSchema,
   assetSchema,
-  compile,
   uid,
 } from "./model";
 import { localExtraction } from "./audio";
 import { webIntent } from "./domains";
 import { sequenceIntent } from "./composition";
-import type { Asset, Project, EditorAction, EditorReply } from "./model";
+import type { Asset, Project, EditorAction, EditorReply, compile } from "./model";
 import { useStore } from "zustand";
 import { useAgentSession } from "./useAgentSession";
 import { useChatScroll } from "./useChatScroll";
@@ -53,6 +52,7 @@ export type AgentProps = {
   modelPreference: ReturnType<typeof useModelPreference>;
   composer: RefObject<HTMLTextAreaElement | null>;
   project: Project;
+  projectPlan: ReturnType<typeof compile>;
   revision: string;
   isCurrent: (expected: string) => boolean;
   run: (action: EditorAction, request: string) => boolean;
@@ -153,7 +153,7 @@ function requestRoute(
 }
 
 function useRequestContext(
-  { id, project, clock, selected, batch }: AgentProps,
+  { id, project, projectPlan, clock, selected, batch }: AgentProps,
   text: string,
   inspect: boolean,
   messages: ReturnType<typeof useAgentSession>["prior"]["data"],
@@ -164,7 +164,7 @@ function useRequestContext(
   const at = useStore(clock, (frame) => (inspect ? frame : undefined)) ?? clock.getState();
   const clip = selected
     ? project.clips.find((c) => c.id === selected)
-    : compile(project).clips.find(
+    : projectPlan.clips.find(
         (c) => c.track === "video" && c.start <= at && at < c.start + c.frames,
       );
   const asset = project.assets.find((a) => a.id === clip?.asset);
@@ -193,6 +193,7 @@ function useRequestContext(
     activeSkill,
     reference?.id,
     batch,
+    projectPlan,
   );
   const composing = z.object({ composition: z.object({}) }).safeParse(JSON.parse(prompt)).success;
   const animationMode = !web && !composing && !customEdit && animationIntent(question, memory);
@@ -635,6 +636,7 @@ export function useAgentChat(panel: AgentProps) {
                 activeSkill,
                 reference?.id,
                 batch,
+                panel.projectPlan,
               ),
         names:
           remote && shareNames && !localOnly
