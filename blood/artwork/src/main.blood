@@ -1,0 +1,115 @@
+namespace artwork
+
+// Build tool only. The window uploads consecutive 64×64 RGBA cells directly.
+priv struct Atlas { names: Vec<str> = [], pixels: Vec<u8> = [] }
+
+priv fn cell(src: image.Image, index: u64) -> Option<image.Image> {
+    let x = index%10*64
+    let y = index/10*64
+    if src.w != 640 || y+64 > src.h.to_u64() { return .None }
+    // The wide Claw logo occupies the middle 44 rows of its first cell.
+    let margin = if index == 0 { 10u64 } else { 0u64 }
+    let pixels = Vec.with_capacity<u8>(16384)
+    for row in y+margin..y+64-margin {
+        let pos = (row*640+x)*4
+        pixels.push_bytes(src.pixels.view_of()[pos..pos+256])
+    }
+    let tile = image.Image { w: 64, h: (64-margin*2).to_u32(), pixels: move pixels }
+    if index == 0 { return .Some(image.resample(tile, 64, 64, .Bicubic) ?? return .None) }
+    .Some(move tile)
+}
+
+priv fn expand(src: image.Image, names: Vec<str>) -> Option<Atlas> {
+    if names.is_empty() || names[0] != "Claw" { return .None }
+    let atlas = Atlas {}
+    for i in 0..names.len() {
+        let name = names[i]
+        if name.is_empty() || atlas.names.contains(name) { return .None }
+        let tile = cell(src, i) ?? return .None
+        atlas.names.push(name.clone())
+        atlas.pixels.push_bytes(tile.pixels.view_of())
+        if i == 0 { continue }
+        for j in 0..4096 {
+            for channel in 0..3 { tile.pixels[4*j+channel] = 255 }
+        }
+        atlas.names.push("$name-white")
+        atlas.pixels.push_bytes(tile.pixels.view_of())
+        match name {
+            "Play" | "Pause" | "Plus" | "Trash2" | "BookPlus" => {
+                atlas.names.push("${name}White")
+                atlas.pixels.push_bytes(tile.pixels.view_of())
+            },
+            _ => {},
+        }
+    }
+    .Some(move atlas)
+}
+
+priv fn center(src: image.Image) -> Option<image.Image> {
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    if w == 0 || h == 0 || w > 1024 || h > 1024 { return .None }
+    let pixels = Vec.with_capacity<u8>(4194304)
+    let first = ((1024-h)/2*1024+(1024-w)/2)*4
+    for row in 0..h {
+        pixels.resize_u8(first+row*4096, 0)
+        pixels.push_bytes(src.pixels.view_of()[row*w*4..(row+1)*w*4])
+    }
+    pixels.resize_u8(4194304, 0)
+    .Some(image.Image { w: 1024, h: 1024, pixels: move pixels })
+}
+
+// iconutil consumes one PNG per point size and scale. Adjacent point sizes
+// share pixels, so downsample each distinct size only once.
+priv fn iconset(src: image.Image, dir: str) -> u8 needs { std.sys.Fs } {
+    let square = center(src) ?? return 1
+    for size in [16u32, 32u32, 64u32, 128u32, 256u32, 512u32, 1024u32] {
+        let icon = image.resample(square, size, size, .Lanczos) ?? return 1
+        let data = image.png_encode(icon) ?? return 1
+        if size != 64 && size != 1024 {
+            std.sys.Fs.write("$dir/icon_${size}x$size.png", data) catch { std.sys.IoError { .. } => return 1 }
+        }
+        if size != 16 && size != 128 {
+            let points = size/2
+            std.sys.Fs.write("$dir/icon_${points}x$points@2x.png", data) catch { std.sys.IoError { .. } => return 1 }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 { return 2 }
+        let png = std.sys.Fs.read(args[0]) ?? return 1
+        let src = image.png_decode(png.view_of(), image.Caps.default(), .Libpng) ?? return 1
+        if args[1] == "--iconset" { return iconset(src, args[2]) }
+        let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text(args[1]) ?? return 1) ?? return 1
+        let atlas = expand(src, names) ?? return 1
+        std.sys.Fs.write("${args[2]}/icons.rgba", atlas.pixels) catch { std.sys.IoError { .. } => return 1 }
+        std.sys.write_text("${args[2]}/icons.json", std.json.encode(atlas.names)) catch { std.sys.IoError { .. } => return 1 }
+        0
+    }
+}
+
+test "artwork expands the dark and white variants with the original alpha" {
+    let pixels = Vec.new<u8>()
+    pixels.resize_u8(640*64*4, 0)
+    pixels[256] = 12
+    pixels[259] = 77
+    let src = image.Image { w: 640, h: 64, pixels: move pixels }
+    assert cell(src, 10).is_none() && expand(src, ["Play"]).is_none()
+    let .Some(atlas) = expand(src, ["Claw", "Play"]) else { assert false; return }
+    assert atlas.names == ["Claw", "Play", "Play-white", "PlayWhite"]
+    assert atlas.pixels.len() == 4*16384 && atlas.pixels[16384] == 12
+    for n in [2u64, 3u64] {
+        assert atlas.pixels[n*16384] == 255 && atlas.pixels[n*16384+3] == 77
+    }
+}
+
+test "artwork centers the application icon on transparent pixels" {
+    let .Some(square) = center(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] }) else { assert false; return }
+    let i = (511*1024+511)*4u64
+    assert square.pixels.len() == 4194304 && square.pixels[i-1] == 0
+    assert square.pixels[i] == 1 && square.pixels[i+3] == 255 && square.pixels[i+7] == 0
+}

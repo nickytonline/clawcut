@@ -37,7 +37,7 @@ mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 
 ### Apple Silicon development DMG
 
-On an Apple Silicon Mac, use the [toolchain](#toolchain) above, Xcode Command Line Tools and Homebrew’s `ffmpeg` formula (including `ffplay`). The build uses Python and Pillow to prepare icons and the HTML entity table. The development app uses the build host’s macOS version as its minimum.
+On an Apple Silicon Mac, use the [toolchain](#toolchain) above, Xcode Command Line Tools and Homebrew’s `ffmpeg` formula (including `ffplay`). You can skip the Python environment and Pillow installation for this build. A [Blood build tool](../blood/artwork/src/main.blood) prepares the window and app icons. Node generates the HTML entity table from the locked `character-entities` package. The development app uses the build host’s macOS version as its minimum.
 
 ```sh
 mise exec -- npm run build:blood-dmg

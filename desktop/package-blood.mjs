@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "vite-plus";
 import manifest from "../package.json" with { type: "json" };
-import { python } from "./python.mjs";
 import { audit, bundleMedia } from "./blood-macos/macho.mjs";
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
@@ -74,12 +73,7 @@ async function bundleEditor() {
   }
   copy("desktop/blood-macos/licenses/Blood.txt", "Licenses/Blood.txt");
   copy("node_modules/tldts/LICENSE", "Licenses/tldts.txt");
-  // The generated HTML entity table comes from the Python standard library.
-  const license = execFileSync(python, [
-    "-c",
-    "import sysconfig; from pathlib import Path; print(Path(sysconfig.get_path('stdlib')) / 'LICENSE.txt')",
-  ]);
-  copy(license.toString().trim(), "Licenses/Python.txt");
+  copy("node_modules/character-entities/license", "Licenses/character-entities.txt");
 }
 
 function sign(file) {
@@ -100,17 +94,10 @@ function signBundle() {
   ]);
   const png = path.join(scratch, "claw.png");
   execFileSync("sips", ["-s", "format", "png", "-Z", "880", "public/claw.svg", "--out", png]);
-  execFileSync(python, [
-    "-c",
-    `from PIL import Image
-import sys
-icon = Image.new("RGBA", (1024, 1024))
-claw = Image.open(sys.argv[1])
-icon.paste(claw, ((1024-claw.width)//2, (1024-claw.height)//2))
-icon.save(sys.argv[2])`,
-    png,
-    path.join(resources, "Claw.icns"),
-  ]);
+  const icons = path.join(scratch, "Claw.iconset");
+  fs.mkdirSync(icons);
+  execFileSync(path.resolve("out/clawcut-artwork"), [png, "--iconset", icons]);
+  execFileSync("iconutil", ["-c", "icns", icons, "-o", path.join(resources, "Claw.icns")]);
   const code = audit(app);
   // Target the machine that actually runs the installed smoke checks. Some
   // Homebrew codecs specify a later minor release than the host running them.
