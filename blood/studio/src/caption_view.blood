@@ -1,0 +1,108 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum CaptionView { Viewer, Cuts, Pauses }
+
+pub struct CaptionTrack {
+    cues: Vec<clawcut.Cue> = []
+    duration: i64 = 0
+}
+
+// Build once per cut, with the same sorting, coalescing and six-second cap
+// used for sidecars. A restored cut can run past the current duration.
+priv fn imported_cues(markers: Vec<clawcut.Marker>, frames: i64) -> Vec<clawcut.Cue> {
+    let phrases = Vec.new<clawcut.Phrase>()
+    for m in markers {
+        if m.kind == "phrase" { phrases.push(clawcut.Phrase { kind: "phrase", at: m.at, text: m.text.clone() }) }
+    }
+    clawcut.captions(mut phrases, frames, 30)
+}
+
+priv fn refresh_captions(mut s: Editor) {
+    // A version 1 marker starts at or before six hours.
+    s.captions = CaptionTrack { cues: imported_cues(s.project.cut.markers, 648000+180), duration: duration(s) }
+}
+
+priv fn caption_available(s: Editor, view: CaptionView) -> bool {
+    if s.captions.cues.is_empty() { return false }
+    view != .Viewer || s.captions.cues[0].start < s.captions.duration
+}
+
+priv fn toggle_captions(mut s: Editor, view: CaptionView) {
+    if s.storage != .Idle || !caption_available(s, view) { return }
+    match view {
+        .Viewer => {
+            if s.popup is .Closed && s.review is .Idle { s.show_captions = !s.show_captions }
+        },
+        .Cuts => {
+            if s.popup is .Tool { tool: .Cuts } && s.review is .Idle { s.review_captions = !s.review_captions }
+        },
+        .Pauses => {
+            if s.popup is .Closed && s.review is .Pending { batch: .Some(b), revision, .. } &&
+                b.phase == .Reviewing && revision == s.rev { s.review_captions = !s.review_captions }
+        },
+    }
+}
+
+priv fn caption_on(s: Editor, view: CaptionView) -> bool {
+    if view == .Viewer { s.show_captions } else { s.review_captions }
+}
+
+priv fn current_caption(s: Editor, view: CaptionView) -> str {
+    if !caption_on(s, view) || !caption_available(s, view) { return "" }
+    let frame = if view == .Viewer { s.frame } else { preview_frame(s) }
+    let low = 0u64
+    let high = s.captions.cues.len()
+    while low < high {
+        let mid = (low+high)/2
+        let cue = s.captions.cues[mid]
+        if frame < cue.start { high = mid }
+        else if frame >= cue.end { low = mid+1 }
+        else { return cue.text.clone() }
+    }
+    ""
+}
+
+priv fn caption_toggle(mut v: ui.View<Action>, s: Editor, view: CaptionView) {
+    if !caption_available(s, view) { return }
+    let on = caption_on(s, view)
+    let title = if view == .Viewer { "Toggle preview captions" } else { "Toggle review captions" }
+    v.stack("captions", ui.Box { w: fixed(31.0), h: fixed(31.0),
+        style: paint(mut v, s, if on { SELECTED } else { TRANSPARENT }, 6.0, if on { OUTLINE } else { TRANSPARENT }) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.row("box", ui.Box { w: fixed(21.0), h: fixed(16.0), align: .Center, justify: .Center,
+                style: paint(mut v, s, if on { TEXT } else { TRANSPARENT }, 3.0, TEXT) }) { mut v =>
+                label(mut v, s, "CC", 10.0, 2, if on { WHITE } else { TEXT })
+            }
+        }
+        let action = Action.Captions { view }
+        hit(mut v, title, action.clone())
+        v.on_key(.Enter, ui.Mods {}, action.clone())
+        v.on_key(.Space, ui.Mods {}, action.clone())
+        v.describe_switch(on)
+    }
+}
+
+priv fn captioned_image(mut v: ui.View<Action>, s: Editor, view: CaptionView, size: ui.Size, image: ui.ImageId, style: ui.StyleId) {
+    v.stack("screen", ui.Box { w: fixed(size.w), h: fixed(size.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if image.is_none() {
+            v.row("pending", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                label(mut v, s, if duration(s) == 0 { "Add a clip or title to begin" } else { "Preparing preview…" })
+            }
+        } else { v.image_styled("picture", size, image, style) }
+        let text = current_caption(s, view)
+        if text.is_empty() { return }
+        // The decoder pads portrait video to a landscape surface. Constrain
+        // the caption to the picture, leaving the side bars uncovered.
+        let picture = if s.project.cut.portrait { size.h*9.0/16.0 } else { size.w }
+        let font = face(std.num.max(13.0, size.w*0.04), 1)
+        let width = std.num.min(picture*0.9, v.measure_text(text, font)+16.0)
+        v.col("overlay", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: size.h*0.06 } }) { mut v =>
+            let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.9)), radius: 3.0 })
+            v.col("backdrop", ui.Box { w: fixed(width), pad: ui.Insets.xy(7.0, 1.0), style: shade }) { mut v =>
+                let st = v.style(ui.Style { font, color: color(WHITE), text_align: .Some(.Center) })
+                v.text_box("caption", text, .Fill, .Hug, st)
+            }
+        }
+    }
+}

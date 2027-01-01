@@ -252,7 +252,7 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
             if s.image.is_none() {
                 v.rect("pending", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, ACTIVE, 6.0) })
             } else {
-                v.image_styled("picture", ui.Size { w, h }, s.image, paint(mut v, s, ACTIVE, 6.0))
+                captioned_image(mut v, s, .Cuts, ui.Size { w, h }, s.image, paint(mut v, s, ACTIVE, 6.0))
             }
             let title = if s.audition is .Playing { mode: .Proposed, .. } { "Previewing restored footage" }
                 else if s.audition is .Failed { .. } { s.status.clone() }

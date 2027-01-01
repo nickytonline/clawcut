@@ -133,6 +133,7 @@ pub enum Action {
     Edit { op: str }
     Toggle
     Monitor
+    Captions { view: CaptionView }
     Listen { index: u64, shared: bool }
     Undo
     Redo
@@ -183,6 +184,9 @@ pub struct Editor {
     selection: Vec<str> = []
     playback: Playback = .Paused
     quiet: bool = false
+    captions: CaptionTrack = CaptionTrack {}
+    show_captions: bool = false
+    review_captions: bool = false
     scrub_audio: bool = true
     scrub_notice: ScrubNotice = .Hidden
     scrub_sequence: u64 = 0
@@ -309,6 +313,7 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     for c in next.clips { remaining.insert(c.id.clone()) }
     s.selection.retain { key => remaining.contains(key) }
     s.project.cut = move next
+    refresh_captions(mut s)
     reconcile_notes(mut s.notes, s.project.cut)
     refresh_joins(mut s)
     s.rev += 1
@@ -422,7 +427,7 @@ pub fn act(mut s: Editor, move msg: Action) {
     if !(msg is .Sharing { event: .Send } | .Ask) { s.disclosure = .Editing }
     // A command taking the playhead away cancels the drag. Ignore its
     // eventual pointer-up, including after a save or modal transition.
-    if scrubbing(s) && !(msg is .Scrub { .. } | .Monitor | .ToggleScrubAudio) {
+    if scrubbing(s) && !(msg is .Scrub { .. } | .Monitor | .ToggleScrubAudio | .Captions { .. }) {
         s.playback = .Paused
         if msg is .ClearSelection { frame: -1 } { return }
     }
@@ -442,6 +447,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     if !(s.work is .Idle) { return }
+    if msg is .Captions { view } { toggle_captions(mut s, view); return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
     if s.popup is .Reopened { suppress } {
         if msg is .ToggleNoteNotice { s.popup = .Reopened { suppress: !suppress } }
@@ -642,6 +648,7 @@ pub fn act(mut s: Editor, move msg: Action) {
                 s.scrub_notice = .Show
             }
         }
+        .Captions { .. } => {}
         .Monitor => s.quiet = !s.quiet
         .Listen { index, shared } => listen(mut s, index, shared)
         .Toggle => {

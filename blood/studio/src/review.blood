@@ -188,13 +188,14 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
             v.row("summary", ui.Box { align: .Center }) { mut v =>
                 label(mut v, s, "Review suggested pauses", 18.0, 2)
                 v.rect("space", ui.Box { w: .Fill })
+                caption_toggle(mut v, s, .Pauses)
                 label(mut v, s, "${t.included} of ${t.count} cuts • ${saved_time(t.removedFrames)} saved", 13.0, 1, DIM)
             }
             v.row("example", ui.Box { gap: 16.0, h: fixed(180.0) }) { mut v =>
                 if s.image.is_none() {
                     v.rect("pending", ui.Box { w: fixed(320.0), h: .Fill, style: paint(mut v, s, ACTIVE, 6.0) })
                 } else {
-                    v.image_styled("picture", ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
+                    captioned_image(mut v, s, .Pauses, ui.Size { w: 320.0, h: 180.0 }, s.image, paint(mut v, s, ACTIVE, 6.0))
                 }
                 v.col("current", ui.Box { gap: 10.0 }) { mut v =>
                     label(mut v, s, "Cut ${t.current} of ${t.count}", 15.0, 2)

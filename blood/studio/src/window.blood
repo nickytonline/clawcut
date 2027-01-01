@@ -363,6 +363,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let file = Manifest { path: paths.manifest.clone(),
         expected: std.sys.Fs.read_text("$session/baseline") ?? return .Failed }
     let s = Editor { project: move project, connected: mcp }
+    refresh_captions(mut s)
     if imported { s.saved = 0 }
     restore_library(mut s, doc)
     let prefs = preferences(mut s, home)

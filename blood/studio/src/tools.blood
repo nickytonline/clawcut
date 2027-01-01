@@ -12,6 +12,7 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
     if tool == .Cuts {
         let joins = boundaries(s)
         if joins.is_empty() { return }
+        s.review_captions = false
         let index = current_join(s, joins)
         go_join(mut s, joins[index])
     }
@@ -98,6 +99,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                 label(mut v, s, tool_title(tool), 18.0, 2)
                 v.rect("space", ui.Box { w: .Fill })
                 if tool == .Cuts {
+                    caption_toggle(mut v, s, .Cuts)
                     tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
                     tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
                 }

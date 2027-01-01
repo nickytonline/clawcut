@@ -114,11 +114,7 @@ priv fn caption_files(doc: Document, frames: i64, formats: Vec<str>, ready: str,
     needs { std.sys.Process, std.sys.Fs } {
     let raw = Vec.new<clawcut.Cue>()
     if input is .Imported {
-        let phrases = Vec.new<clawcut.Phrase>()
-        for m in doc.cut.markers {
-            phrases.push(clawcut.Phrase { kind: m.kind.clone(), at: m.at, text: m.text.clone() })
-        }
-        raw = clawcut.captions(mut phrases, frames, 30)
+        raw = imported_cues(doc.cut.markers, frames)
         for cue in mut raw {
             cue.start = (cue.start*1000+15)/30
             cue.end = (cue.end*1000+15)/30

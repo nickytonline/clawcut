@@ -13,6 +13,8 @@
 
 Purple diamonds on the ruler mark story beats and transcript phrases. Click a diamond to jump to its frame. In **Notes → Beats & phrases**, choose a timestamp to jump or use the trash button to remove just that marker. **Undo** restores it. Gold flags open review notes.
 
+If the cut contains imported transcript phrases, choose **CC** beside the preview sound control to see captions. Captions start off. Cut and pause reviews have their own **CC** switch. These controls affect playback in this window only. Choose caption files separately in **Export**.
+
 The **File** menu also opens projects, saves edits, adds media and starts export. Choose **View → Project logs** or **Help → Keyboard shortcuts** from the menu bar. On Windows and Linux, press **Alt+F** to open File or **F10** to navigate the menu bar.
 
 In **Project logs**, choose **Denials only** to investigate a blocked request. Choose **Prompt** on a linked denial to review what you asked. With the Agent ready, **Run isolation check** tests a reserved `.invalid` address inside OpenShell. **Copy logs** and **Export…** include only event metadata. Review [private log exports](docs/desktop.md#project-logs-in-blood) before sharing them.

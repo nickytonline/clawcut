@@ -325,6 +325,7 @@ priv fn install_batch(mut s: Editor, batch: Batch) -> Reply {
         pause_draft(s, chosen, batch.scan_id) ?? return result("These cuts no longer fit the recording.", true)
     } else { s.project.cut.clone() }
     let reply = result(batch_summary(s, batch).encode())
+    if !(s.review is .Pending { batch: .Some(_), .. }) { s.review_captions = false }
     s.playback = .Paused
     s.audition = .Idle
     s.activity = "Reviewing ${batch.status.count} suggested cuts"
