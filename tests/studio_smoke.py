@@ -171,9 +171,24 @@ def check_access(root, config):
         denied = call(client, "tools/call", name="get_transcript", arguments={"revision": state["revision"]})
         assert denied["structuredContent"]["code"] == "transcript_access_required"
 
+    # Even a direct client can only propose guest code. This must reach
+    # review without Node, Docker or OpenShell installed on the host.
+    with editor(root, config, "--direct") as (client, session, _):
+        before = read(client)
+        proposal = tool(client, "propose_composition", revision=before["revision"],
+                        scenes=[dict(name="Intro", frames=3)], audio=False,
+                        script="def frame(t): return source.copy()")
+        assert json.loads(proposal)["status"] == "pending_review"
+        after = read(client)
+        assert after["pendingReview"] and after["revision"] == before["revision"]
+        assert after["clips"] == before["clips"] and not (session/"sandbox").exists()
+
     with editor(root, config) as (client, _, _):
         assert not read(client)["direct"]
         blocked(client)
+        proposal = tool(client, "allow_domain", revision=read(client)["revision"], host="example.org")
+        assert json.loads(proposal)["status"] == "pending_review"
+        assert read(client)["pendingReview"] and not (root/".clawcut/network.json").exists()
 
     # Seed the same device choices exercised by the Blood UI tests. There
     # must be no client command for granting access or accepting a proposal.
@@ -223,7 +238,98 @@ def check_access(root, config):
                 other.stdin.close()
 
 
-def check(client, session, command, root):
+def project_key(root):
+    info = (root/".clawcut").stat()
+    data = json.dumps([str(root.resolve()), str(info.st_dev), str(info.st_ino)],
+                      ensure_ascii=False, separators=(",", ":"))
+    return sha256(data.encode()).hexdigest()
+
+
+def check_network(client, root, config):
+    def request(name, error=False, **args):
+        state = json.loads(tool(client, "get_editor_state"))
+        return tool(client, name, error=error, revision=state["revision"], **args)
+
+    def grant(host, recursive=False, error=False):
+        return request("allow_domain", error, host=host, includeSubdomains=recursive)
+
+    settings = root/".clawcut/network.json"
+    approval = config/"project-permissions"/(project_key(root)+".json")
+    for host in ("github.io", "co.uk", "test.ck"):
+        assert "specific public domain" in grant(host, True, True)
+    assert not settings.exists() and not approval.exists()
+    assert "HTTPS" in request("fetch_webpage", True, url="http://example.org")
+    assert "access is off" in request("web_search", True, query="public sample")
+    assert json.loads(grant("example.org"))["status"] == "applied"
+    assert "access is off" in request("fetch_webpage", True, url="https://www.example.org/")
+    assert json.loads(grant("example.org", True))["status"] == "applied"
+    assert json.loads(grant("www.example.org"))["status"] == "already_allowed"
+    assert settings.read_bytes() == approval.read_bytes()
+    assert json.loads(settings.read_bytes()) == {"allowedDomains": [
+        {"host": "example.org", "includeSubdomains": True}]}
+    if os.name != "nt":
+        assert approval.stat().st_mode & 0o077 == 0
+    saved = settings.read_bytes()
+    settings.write_text('{"allowedDomains":[]}')
+    assert "changed network permissions" in grant("other.org", error=True)
+    assert approval.read_bytes() == saved
+    settings.write_bytes(saved)
+    approval.unlink()
+    assert "changed network permissions" in request("fetch_webpage", True, url="https://example.org/")
+    assert "changed network permissions" in grant("other.org", error=True)
+    assert not approval.exists() and settings.read_bytes() == saved
+    settings.unlink()
+
+
+def check_skills(client, root, config):
+    def catalog():
+        return {s["frontmatter"]["name"]: s for s in call(client, "skills/list")["skills"]}
+
+    folder = root/"skills"/"review-shot"
+    folder.mkdir(parents=True)
+    file = folder/"SKILL.md"
+    body = "Compare the opening."
+    recipe = {"version": 1, "steps": [{"op": "holdOpening", "frames": 2}]}
+    compact = lambda value: json.dumps(value, separators=(",", ":"))
+    markdown = ("---\nname: review-shot\ndescription: Check opening\nmetadata:\n"
+                f"  clawcut-recipe: '{compact(recipe)}'\n---\n{body}\n")
+    file.write_text(markdown)
+    approvals = config/"project-skills"/(project_key(root)+".json")
+    approvals.parent.mkdir(exist_ok=True)
+    payload = compact(["review-shot", "Check opening", body, True]) + compact([recipe, None])
+    grant = dict(name="review-shot", digest=sha256(payload.encode()).hexdigest(), automatic=False)
+    approvals.write_text(json.dumps([grant]))
+    assert "review-shot" not in catalog()
+    approvals.write_text(json.dumps([dict(grant, shared=True)]))
+    entry = catalog()["review-shot"]
+    assert "/builtin/" not in entry["uri"]
+    args = dict(uri=entry["uri"], digest=entry["resources"][0]["digest"], clipId="clip-overview")
+    read = lambda: json.loads(tool(client, "get_editor_state"))
+    tool(client, "propose_skill", revision=read()["revision"], **args)
+    assert read()["clips"][1]["openingHold"] == 2
+    tool(client, "request_action", revision=read()["revision"], action="undo")
+    file.write_text(markdown + "Changed")
+    assert "review-shot" not in catalog()
+    tool(client, "propose_skill", revision=read()["revision"], error=True, **args)
+    file.write_text(markdown)
+    if os.name != "nt":
+        backup = root.parent/"outside.md"
+        file.rename(backup)
+        file.symlink_to(backup)
+        assert "review-shot" not in catalog()
+        file.unlink()
+        backup.rename(file)
+    assert "review-shot" in catalog()
+    approvals.unlink()
+    assert "review-shot" not in catalog()
+    tool(client, "propose_skill", revision=read()["revision"], error=True, **args)
+    shadow = root/"skills"/"clean-opening"
+    shadow.mkdir()
+    (shadow/"SKILL.md").write_text("A project copy with no grant.")
+    assert "clean-opening" not in catalog()
+
+
+def check(client, session, command, root, config):
     hello = call(client, "initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo=dict(name="smoke", version="1"))
     assert hello["serverInfo"]["name"] == "clawcut-editor"
@@ -389,6 +495,8 @@ def check(client, session, command, root):
          digest=digest, clipId="clip-overview")
     assert read()["clips"][1]["openingHold"] == 3
     act("undo")
+    check_skills(client, root, config)
+    check_network(client, root, config)
     recording = root.parent/"pauses.mov"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     "color=black:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
@@ -513,7 +621,7 @@ def main():
         assert json.loads(saved) == original
         (config/"mcp-access").write_text("always")
         with editor(root, config) as (client, session, command):
-            check(client, session, command, root)
+            check(client, session, command, root, config)
         if APP:
             launch_services(root, config, library)
         assert (root/"project.json").read_bytes() == saved

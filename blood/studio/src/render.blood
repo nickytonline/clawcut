@@ -5,7 +5,7 @@ priv fn creative(name: str) -> bool { name == "propose_clip_edit" || name == "pr
 priv fn preview_request(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     let steps = Vec.new<str>()
     if value(raw, "script").trim().is_empty() { return result("The program is empty.", true) }
-    if !s.services { return result("The offline OpenShell renderer requires the local project services.", true) }
+    if s.worker == .Stopped { return result(MEDIA_STOPPED, true) }
     steps.push("Render a temporary preview in offline OpenShell. Review it before applying.")
     if call.name == "propose_clip_edit" {
         let id = value(raw, "clipId")
@@ -56,6 +56,10 @@ priv fn failure_info(s: Editor) -> Option<std.json.Value> {
 }
 
 priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str) -> Reply {
+    let raw = call.arguments ?? return result("Missing proposal.", true)
+    if value(raw, "revision") != s.version || s.version_rev != s.rev {
+        return result("The project changed. Request a new preview.", true)
+    }
     let limit = value(data, "renderLimit")
     if !limit.is_empty() {
         let info = json(r#"{"adjustable":false,"resource":"fixed"}"#)
@@ -73,7 +77,6 @@ priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: st
     if !prop(data, "error").is_null() || !prop(data, "files").is_array() {
         return result("Preview failed. Check OpenShell and the program, then retry.", true)
     }
-    let raw = call.arguments ?? return result("Missing proposal.", true)
     let args = json("{}")
     put(mut args, "revision", prop(raw, "revision"))
     put(mut args, "files", prop(data, "files"))
@@ -142,6 +145,79 @@ priv fn show_limits(s: Editor, raw: std.json.Value) -> Reply {
         return result(r#"{"status":"review_changed"}"#)
     }
     result(r#"{"status":"dispatched","nextStep":"Choose the limits in Clawcut and select Retry preview."}"#)
+}
+
+test "offline preview requires two decisions, binds retries to their proposal and undoes in one step" {
+    let .Some(s) = example() else { assert false; return }
+    s.access = .Session
+    s.version_rev = s.rev
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true,"path":"media/s.mp4"}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let proposal = r#"{"revision":1,"scenes":[{"name":"Intro","frames":3}],"audio":false,"script":"def frame(t): return source.copy()"}"#
+    assert submit_tool(mut s, "propose_composition", proposal).text.contains("pending_review")
+    assert s.work is .Idle && s.past.is_empty() && duration(s) == 120
+    act(mut s, .Decide { approve: false })
+    assert s.review is .Idle && s.work is .Idle
+    assert submit_tool(mut s, "propose_composition", proposal).text.contains("pending_review")
+    act(mut s, .Decide { approve: true })
+    assert s.review is .Idle && rendering(s)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let first = id.clone()
+        let job = json(take("./work-$first") ?? "")
+        assert value(job, "op") == "scene" && value(prop(job, "input"), "script").contains("source.copy")
+        assert write("./done-$first", limit_reply("Limit", "memory", 2048))
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && value(failure_info(s) ?? .Null, "id") == first
+        act(mut s, .Limit { file: false })
+        act(mut s, .Decide { approve: true })
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: retry_id, .. } = s.work else { assert false; return }
+        let retry = retry_id.clone()
+        let next = json(take("./work-$retry") ?? "")
+        assert prop(job, "input") == prop(next, "input") && prop(prop(next, "limits"), "memoryMiB").as_i64() == .Some(4096)
+        assert write("./done-$retry", r#"{"preview":"sample","files":[{"id":"first","name":"Intro.mp4"}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Pending { .. } && s.past.is_empty() && duration(s) == 120
+        act(mut s, .Preview)
+        assert s.watch == "sample" && s.project.assets.len() == 1
+        act(mut s, .Decide { approve: true })
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: install, .. } = s.work else { assert false; return }
+        assert value(json(take("./work-$install") ?? ""), "op") == "rendered"
+        assert write("./done-$install", r#"{"assets":[{"id":"intro","name":"Intro.mp4","kind":"video","frames":3,"audio":false}]}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Idle && s.past.len() == 1 && duration(s) == 123
+        act(mut s, .Undo)
+        assert duration(s) == 120
+    }
+}
+
+test "offline preview cancellation ignores a racing completion and stale clips" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let proposal = r#"{"revision":1,"clipId":"clip","description":"Flip","script":"def edit(source, i): return source"}"#
+    assert submit_tool(mut s, "propose_clip_edit", proposal).text.contains("pending_review")
+    act(mut s, .CancelRender)
+    act(mut s, .Decide { approve: true })
+    let .Queued { call } = s.work else { assert false; return }
+    let original = call.clone()
+    s.work = .Waiting { id: "first", call: original.clone(), file: "", since: 0 }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.work is .CancellingRender { .. }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .CancellingRender { .. } && regular("./stop-first")
+        assert write("./done-first", r#"{"files":[],"preview":"late"}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert s.work is .Idle && s.review is .Idle && s.rev == 1 && !regular("./stop-first")
+    }
+    s.rev += 1
+    assert render_ready(mut s, original, json(r#"{"files":[],"preview":"late"}"#), "first").error
+    assert s.review is .Idle && s.past.is_empty()
 }
 
 priv fn limits(mut client: Connection, id: str, params: std.json.Value, modern: bool, call: Call,

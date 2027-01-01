@@ -7,7 +7,30 @@ pub enum Work {
     Queued { call: Call }
     Waiting { call: Call, file: str, id: str, since: u64 }
     CancellingScan { id: str, file: str }
+    CancellingRender { id: str, since: u64 }
     Switching { project: str, client: str }
+}
+
+priv fn rendering(s: Editor) -> bool {
+    match s.work {
+        .Queued { call } => creative(call.name),
+        .Waiting { call, .. } => creative(call.name),
+        .CancellingRender { .. } => true,
+        _ => false,
+    }
+}
+
+// A new preview may not start until the broker has retired the previous
+// sandbox. Ignore even a successful completion that raced with Cancel.
+priv fn cancel_render(mut s: Editor) {
+    if !rendering(s) || s.work is .CancellingRender { .. } { return }
+    if s.work is .Waiting { id, since, .. } {
+        s.work = .CancellingRender { id: id.clone(), since }
+        s.status = "Stopping preview…"
+    } else {
+        s.work = .Idle
+        s.status = "Preview cancelled"
+    }
 }
 
 priv fn scanning(s: Editor) -> bool {
@@ -202,8 +225,8 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
 priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.worker == .Stopped {
         let client: Option<str> = match s.work {
-            .Queued { call } if !host_tool(call.name) => .Some(request.clone()),
-            .Waiting { call, file, .. } if !host_tool(call.name) => .Some(file.clone()),
+            .Queued { .. } | .CancellingRender { .. } => .Some(request.clone()),
+            .Waiting { file, .. } => .Some(file.clone()),
             _ => .None,
         }
         if client is .Some(file) {
@@ -219,6 +242,19 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
         }
     }
     match s.work {
+        .CancellingRender { id, since } => {
+            let stop = "$dir/stop-$id"
+            if !(std.sys.Fs.exists(stop) ?? false) { let _ = write(stop, "") }
+            if take("$dir/done-$id").is_some() {
+                discard(stop)
+                s.watch = "discard"
+                s.work = .Idle
+                s.status = "Preview cancelled"
+            } else if std.sys.Clock.now()-since >= 310_000_000_000 {
+                s.work = .Idle
+                s.status = "Could not confirm preview cleanup. Check OpenShell."
+            }
+        },
         .CancellingScan { id, file } => {
             // Publish before looking for a racing completion. The broker
             // checks for this marker after publication, too.
@@ -233,11 +269,8 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
         .Queued { call } => {
             let uid = std.Uuid.v4() ?? return
             let id = uid.text()
-            let service = host_tool(call.name)
             let job = if !domain(call.name).is_empty() { service_job(s, doc, call) } else { worker_job(s, call) }
-            let file = if service { "domain-$id" } else { "work-$id" }
-            if !job.is_empty() && write("$dir/$file", job) {
-                if service { s.signal_id = id.clone() }
+            if !job.is_empty() && write("$dir/work-$id", job) {
                 s.work = .Waiting { call: call.clone(), file: request.clone(), id: move id, since: std.sys.Clock.now() }
                 return
             }

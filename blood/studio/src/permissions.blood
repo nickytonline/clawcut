@@ -1,0 +1,223 @@
+namespace studio
+
+// Keep device approvals compatible with desktop/project-files.mjs. Copying
+// project files or replacing the settings directory must not carry a grant.
+priv fn project_identity(root: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = native_path(root, ".clawcut")
+    let info = std.sys.Fs.lstat(dir) ?? return .None
+    if info.kind != .Dir || info.inode_hi != 0 || info.inode == 0 || (std.sys.Fs.resolve(dir) ?? "") != dir { return .None }
+    let parts: Vec<str> = [root.clone(), "${info.dev}", "${info.inode}"]
+    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode(parts))))
+}
+
+priv fn public_host(host: str) -> bool {
+    if host.len() > 253 || host == "home.arpa" || host.ends_with(".home.arpa") { return false }
+    let labels = host.split(".")
+    if labels.len() < 2 { return false }
+    let last = labels[labels.len()-1]
+    if last.len() < 2 { return false }
+    match last { "local" | "internal" | "localhost" | "invalid" | "openshell" | "lan" => return false, _ => {} }
+    for c in last.chars() { if c < 97 || c > 122 { return false } }
+    for label in labels {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in label.chars() {
+            if !(c == 45 || c >= 48 && c <= 57 || c >= 97 && c <= 122) { return false }
+        }
+    }
+    true
+}
+
+priv fn registrable(host: str, suffixes: str) -> bool {
+    let i = host.find_from(".", 0) ?? return false
+    if !suffixes.contains("\nco.uk\n") || !suffixes.contains("\ngithub.io\n") { return false }
+    if suffixes.contains("\n!$host\n") { return true }
+    !suffixes.contains("\n$host\n") && !suffixes.contains("\n*.${host[i+1..host.len()]}\n")
+}
+
+priv fn literal_path(path: str) -> bool {
+    if path.len() > 2048 || !path.starts_with("/") || path.contains("//") { return false }
+    for segment in path.split("/") { if segment == "." || segment == ".." { return false } }
+    let i = 0u64
+    while i < path.len() {
+        let c = path.byte(i)
+        if c == 37 {
+            if i+3 > path.len() { return false }
+            let a = path.byte(i+1)
+            let b = path.byte(i+2)
+            if !(a == 50 && b == 48 || (a == 56 || a == 57 || a >= 65 && a <= 70) &&
+                (b >= 48 && b <= 57 || b >= 65 && b <= 70)) { return false }
+            i += 3
+        } else {
+            if !std.text.is_ascii_alnum(c) && (c > 127 || !r#"._~!$&'()+,:=@-/"#.contains(path[i..i+1].clone())) { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+@derive(std.Json, Eq)
+priv struct DomainRule {
+    host: str
+    includeSubdomains: bool
+    @std.Json(omit_empty)
+    pathPrefix: Option<str> = .None
+}
+
+// Match src/domains.ts: reserve space for OpenShell's public CIDRs,
+// protobuf framing and GET/HEAD paths for each distinct endpoint.
+priv fn safe_domains(rules: Vec<DomainRule>, suffixes: str) -> bool {
+    if rules.len() > 64 { return false }
+    let names = Set.new<str>()
+    let hosts = Set.new<str>()
+    let bytes = 512u64
+    for rule in rules {
+        let host = rule.host
+        if !public_host(host) || rule.includeSubdomains && !registrable(host, suffixes) { return false }
+        let prefix = rule.pathPrefix ?? ""
+        if rule.pathPrefix.is_some() && (prefix.len() < 2 || prefix.len() > 256 || prefix.ends_with("/") || !literal_path(prefix)) { return false }
+        let key = "$host$prefix"
+        if names.contains(key) { return false }
+        names.insert(move key)
+        for pattern in [host.clone(), "**.$host"] {
+            if !hosts.contains(pattern) {
+                bytes += 2100+pattern.len()
+                hosts.insert(pattern.clone())
+            }
+            bytes += if prefix.is_empty() { 40u64 } else { 4*(17+prefix.len())+6 }
+            if !rule.includeSubdomains { break }
+        }
+    }
+    bytes <= 262144
+}
+
+priv fn permitted_host(rule: DomainRule, host: str) -> bool {
+    rule.host == host || rule.includeSubdomains && host.ends_with(".${rule.host}")
+}
+
+priv fn permitted_url(rules: Vec<DomainRule>, url: std.url.Url) -> bool {
+    for rule in rules {
+        if !permitted_host(rule, url.host) { continue }
+        if rule.pathPrefix is .Some(prefix) {
+            if !literal_path(url.path) || !(url.path == prefix || url.path.starts_with("$prefix/")) { continue }
+        }
+        return true
+    }
+    false
+}
+
+// Bind the policy to the exact pair of files seen when opening the project.
+// An absent file and a failed read have different meanings.
+@derive(std.Json, Eq)
+priv struct Permissions { key: str, settings: str, approval: str }
+
+priv fn permission_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => return if kind == .NotFound { .Some("") } else { .None }
+    }
+    if info.kind != .File || info.len == 0 || (std.sys.Fs.resolve(path) ?? "") != path { return .None }
+    bounded_file(path, 32768)
+}
+
+priv fn network_files(root: str, home: str) -> Option<Permissions> needs { std.sys.Fs } {
+    let key = project_identity(root) ?? return .None
+    let settings = permission_file(native_path(native_path(root, ".clawcut"), "network.json")) ?? return .None
+    let approval = permission_file(native_path(native_path(home, "project-permissions"), "$key.json")) ?? return .None
+    .Some(Permissions { key, settings, approval })
+}
+
+priv fn domain_list(raw: str) -> Option<Vec<DomainRule>> {
+    if raw.is_empty() { return .Some([]) }
+    let data = json(raw)
+    if !unique_keys(data) || !shape(data, ["allowedDomains"], []) { return .None }
+    let items = prop(data, "allowedDomains")
+    let .List { items: entries } = items else { return .None }
+    if entries.len() > 64 { return .None }
+    for i in 0..entries.len() {
+        if !shape(entries[i], ["host", "includeSubdomains"], ["pathPrefix"]) { return .None }
+    }
+    .Some(std.json.decode<Vec<DomainRule>>(items.encode()) ?? return .None)
+}
+
+priv fn approved_domains(files: Permissions, suffixes: str) -> Option<Vec<DomainRule>> {
+    let rules = domain_list(files.settings) ?? return .None
+    if !safe_domains(rules, suffixes) || rules != (domain_list(files.approval) ?? return .None) { return .None }
+    .Some(move rules)
+}
+
+priv fn replace_permission(path: str, raw: str) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let temp = "$path.${(std.Uuid.v4() ?? return false).text()}.tmp"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 0o600) ?? return false
+    let ok = (try std.sys.Fs.write_all(fd, std.bytes.of_str(raw))).is_ok()
+    let closed = (try std.sys.Fs.close(move fd)).is_ok()
+    if ok && closed && (try std.sys.Fs.rename(temp, path)).is_ok() { return true }
+    discard(temp)
+    false
+}
+
+priv const POLICY_CHANGED: str = r#"{"error":"Review changed network permissions in Agent Settings and reopen this project."}"#
+
+priv fn suffix_table() -> str needs { std.sys.Fs, std.sys.Process } {
+    let table = resource("suffixes.txt", 524288) ?? return ""
+    let hash = value(json(resource("web.json", 65536) ?? return ""), "suffixHash")
+    if std.enc.hex_32(std.crypto.sha256(table)) != hash { return "" }
+    "\n$table"
+}
+
+priv fn grant_domain(mut b: Broker, input: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process } {
+    let host = value(input, "host")
+    let recursive = prop(input, "includeSubdomains").as_bool() ?? false
+    let home = studio_home() ?? return POLICY_CHANGED
+    let files = b.permissions.clone() ?? return POLICY_CHANGED
+    if network_files(b.root, home) != b.permissions { return POLICY_CHANGED }
+    let suffixes = suffix_table()
+    let domains = approved_domains(files, suffixes) ?? return POLICY_CHANGED
+    if !public_host(host) || recursive && !registrable(host, suffixes) {
+        return r#"{"error":"Choose a specific public domain before including subdomains."}"#
+    }
+    for rule in domains {
+        if rule.pathPrefix.is_none() && permitted_host(rule, host) && (rule.includeSubdomains || !recursive) {
+            return r#"{"status":"already_allowed"}"#
+        }
+    }
+    domains.retain { rule => rule.host != host || rule.pathPrefix.is_some() }
+    domains.push(DomainRule { host, includeSubdomains: recursive })
+    let raw = "{\"allowedDomains\":${std.json.encode(domains)}}\n"
+    if raw.len() > 32768 || !safe_domains(domains, suffixes) { return r#"{"error":"This list exceeds the project network policy limits."}"# }
+    let dir = native_path(home, "project-permissions")
+    if !subdir(dir) || network_files(b.root, home) != b.permissions { return POLICY_CHANGED }
+    let approval = native_path(dir, "${files.key}.json")
+    let settings = native_path(native_path(b.root, ".clawcut"), "network.json")
+    // Stage the portable list first. A read-only project cannot leave a new
+    // device approval behind. Only roll back the contents we just wrote.
+    if !replace_permission(settings, raw) { return r#"{"error":"Could not save project network permissions."}"# }
+    let staged = Permissions { key: files.key.clone(), settings: raw.clone(), approval: files.approval.clone() }
+    if network_files(b.root, home) != .Some(staged) || !replace_permission(approval, raw) {
+        if project_identity(b.root) == .Some(files.key.clone()) && permission_file(settings) == .Some(raw.clone()) {
+            if files.settings.is_empty() { discard(settings) } else { let _ = replace_permission(settings, files.settings) }
+        }
+        return POLICY_CHANGED
+    }
+    b.permissions = .Some(Permissions { key: files.key.clone(), settings: raw.clone(), approval: move raw })
+    if network_files(b.root, home) != b.permissions { return POLICY_CHANGED }
+    r#"{"status":"applied"}"#
+}
+
+test "project network rules reject public suffixes, unsafe paths, duplicate and oversized policies" {
+    let table = "\nco.uk\ngithub.io\n*.ck\n!www.ck\n"
+    for bad in ["localhost", "user@a.org", "example.com:80", "a.local", "a.lan", "a.home.arpa", "127.0.0.1", "-a.org", "a..org"] {
+        assert !public_host(bad)
+    }
+    assert public_host("example.com") && registrable("www.ck", table)
+    for suffix in ["co.uk", "github.io", "test.ck"] { assert !registrable(suffix, table) }
+    let rule = DomainRule { host: "assets.example.org", includeSubdomains: true, pathPrefix: .Some("/shots") }
+    assert safe_domains([rule.clone()], table) && !safe_domains([rule.clone(),rule.clone()], table)
+    assert permitted_host(rule, "a.assets.example.org") && !permitted_host(rule, "otherassets.example.org")
+    for path in ["/x/*", "/x/..", "/x//y", "/x/%2F", "/x/%ff", "no", "/?query", "/猫"] { assert !literal_path(path) }
+    assert literal_path("/images/%E7%8C%AB%20x")
+    let many = Vec.new<DomainRule>()
+    for i in 0..64 { many.push(DomainRule { host: "site$i.example.org", includeSubdomains: true }) }
+    assert !safe_domains(many, table)
+    let raw = "{\"allowedDomains\":[${std.json.encode(rule)}]}"
+    assert approved_domains(Permissions { key: "k", settings: raw.clone(), approval: "" }, table).is_none()
+    assert approved_domains(Permissions { key: "k", settings: raw.clone(), approval: raw }, table).is_some()
+}

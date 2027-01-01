@@ -56,7 +56,13 @@ Omit `--connect` to leave MCP off. With it enabled, follow [Verify the native cl
 
 The [launcher](../desktop/blood-macos/launcher.m) starts the bundled `clawcut-native`. The [packager](../desktop/package-blood.mjs) includes the Blood binaries, an AppKit helper, FFmpeg, FFprobe and FFplay. The app runs offline without Python, Node or Electron for editing, preview, export, built-in skills and cached transcript access. Media licenses and source locations are in `Contents/Resources/Licenses/media/`. Settings and cache data live outside the bundle.
 
-The development image still includes optional JavaScript hosts. OpenClaw, project-supplied skills, network permissions, web requests and sandboxed rendering require **Node 26 on the launcher's PATH**. To use them from a shell with the checkout's pinned Node, run `mise exec -- "/Applications/Clawcut Blood.app/Contents/MacOS/Clawcut Blood" "$demo" --global-assets "$sample/library" --connect` with the disposable sample below. Add `--openclaw MODEL` for the local agent. Models, Whisper, Docker and [OpenShell](openclaw.md#openshell-setup) are separate installations. The native editor never runs guest scripts on the host.
+The [Blood skill loader](../blood/studio/src/project_skills.blood) reads plain Markdown and the scalar YAML headers and visual recipes written by Clawcut. It skips unsupported YAML features. Project skills must already have a matching approval and explicit MCP sharing on this device. The broker checks the directory identity, file content and sharing grant again on each list, read or replay. The native window does not yet include the Electron skill management controls.
+
+Blood handles MCP domain approvals and web tools without a host Node installation. Fetching requires [OpenShell](openclaw.md#openshell-setup), Docker and the Clawcut agent image. Set `CLAWCUT_OPENSHELL` to the absolute CLI path if the launcher cannot find it. Each request starts a disposable sandbox. The fixed GET program uses Node **inside that image**. The project and its media stay on the host.
+
+Blood also handles offline MCP previews without host Node or Python. [OpenShell setup](openclaw.md#openshell-setup) builds the media image that runs the proposed program. The editor invokes `docker` on the same local engine as the OpenShell gateway. On macOS, OrbStack can supply that command. Check `docker context show` if the renderer cannot find the workload. Clawcut stops the render if it cannot verify the sandbox or its limits.
+
+The optional OpenClaw panel still requires **Node 26 on the launcher's PATH**. To use the checkout's pinned Node with the disposable sample below, run `mise exec -- "/Applications/Clawcut Blood.app/Contents/MacOS/Clawcut Blood" "$demo" --global-assets "$sample/library" --connect --openclaw MODEL`. Models and Whisper are separate installations.
 
 **Verification:** [Desktop CI](../.github/workflows/desktop.yml) runs [the installer check](../tests/blood-dmg.mjs) on macOS arm64. It verifies and mounts the DMG, copies the app to a path with spaces, ejects the image, checks signatures and library paths, exercises the bundled runtimes with a system-only `PATH` and compares the installed stdio contract with Electron. It uploads the DMG and checksum together in a separate artifact.
 
@@ -79,7 +85,7 @@ cd ..
 Rebuild `studio.main` after changing `blood/studio/`. Rebuild both the model and window after changing `blood/src/`. For changes confined to `blood/transcripts/`, run `mise exec -- npm run build:blood`.
 
 <details>
-<summary>Build just the native editor without the shared Node services</summary>
+<summary>Build the native editor and MCP server without the OpenClaw host</summary>
 
 To skip the TypeScript model, build the workers, AppKit helper and resources from the repository root, then build the window:
 
@@ -90,7 +96,7 @@ blood --frozen build studio.main --release --opt s -o ../out/clawcut-native
 cd ..
 ```
 
-Use the full build above for OpenClaw, shared MCP services and the verification commands.
+Use the full build above for OpenClaw and the verification commands that compare against Electron.
 
 </details>
 
@@ -135,11 +141,13 @@ Under **Transcript access**, choose **Allow**, **Block** or **Use device default
 
 Proposals such as `propose_sequence` still require review. When the reply says `pending_review`, inspect the steps in Clawcut. **Apply changes** commits an edit batch in one undo step. **Decline** or Escape leaves the cut unchanged. The client can read `pendingReview`. It cannot approve its own proposal.
 
-After [building the model and window](#run-a-disposable-sample), run these from the root. Keep Node on PATH for shared services. OpenShell is required for sandboxed services.
+For `propose_composition` or `propose_clip_edit`, review the program and choose **Render preview**. Escape cancels an active render. If a resource limit is reached, review the limit and choose **Retry preview**. Select **Play preview** to inspect the temporary MP4. Only **Apply changes** imports the rendered clips. Undo restores the prior cut.
+
+After [building the model and window](#run-a-disposable-sample), run these from the root. The test harness uses Node and Python. The contract tests use local CLI fixtures and require no live OpenShell gateway.
 
 | Command | Coverage |
 | --- | --- |
-| `mise exec -- node --test tests/studio-contract.mjs` | Checks worker isolation and cleanup after a failed import. Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
+| `mise exec -- node --test tests/studio-contract.mjs` | Checks worker isolation, cleanup, speech, web access and offline preview staging. Launches the native stdio server with an empty PATH and compares its advertised tools with [Electron MCP](editor-mcp.md). |
 | `mise exec -- node desktop/python.mjs -m unittest tests.test_studio` | Checks file operations, preview and export without a display. |
 | `mise exec -- node_modules/.bin/vp test run desktop/studio-transcripts.test.mjs desktop/recording-hashes.test.mjs desktop/transcription.test.mjs` | Exercises the Blood worker and Electron store with disposable SQLite databases, including restart, contention and cache damage. |
 | `mise exec -- .venv/bin/python -m tests.studio_smoke` | Requires a graphical session. Checks two clients, session expiry on project switch, transcript sharing, revocation, edits, stale revisions, history, seeking, previews and review protection with synthetic projects. |
@@ -166,7 +174,9 @@ The [window](../blood/studio/src/window.blood) owns the editor state. Buttons, c
 - [Blood startup](../blood/studio/src/launch.blood) creates a private session directory, starts `clawcut-native --media-worker` for the chosen project and waits for the validated manifest before advertising MCP. On a project switch it stops the old worker and service hosts, clears project data and opens the next project on the same connection. Startup imports and `--direct` apply only to the first project. On exit Blood removes the session directory.
 - An external client speaks JSON-RPC over stdio to [the Blood server](../blood/studio/src/server.blood) in the same executable. It publishes a uniquely named request in the window’s private temporary directory. The window validates the revision, applies or stages the operation and publishes the matching reply. The [client bridge](../blood/studio/src/mcp.blood) checks for a reply every 25 ms for about ten seconds. File and service jobs allow up to 30 minutes. After a timeout, read the current state before retrying. A request already taken by the editor can still complete.
 - The [project broker](../blood/studio/src/broker.blood) validates the local source and sends a bounded request to the [Blood preview worker](../blood/preview/src/main.blood). The worker launches FFmpeg, reads up to twelve pictures and publishes each completed 1280 × 720 RGBA frame by revision and frame number. The window uploads the requested frame to its texture. Acknowledging a seek means the playhead moved. The picture can arrive later. The temporary files and polling add overhead during playback.
-- The broker owns [media preparation](../blood/studio/src/media.blood), [pause scans](../blood/studio/src/analysis.blood), [monitoring](../blood/studio/src/mixer.blood), [encoding](../blood/studio/src/encoder.blood) and [version publication](../blood/studio/src/publish.blood). The optional Node host passes approved OpenShell responses to the [inert document parser](../blood/studio/src/web.blood) and fixed-size render data to [native scene preparation](../blood/studio/src/scenes.blood).
+- The broker owns [media preparation](../blood/studio/src/media.blood), [pause scans](../blood/studio/src/analysis.blood), [monitoring](../blood/studio/src/mixer.blood), [encoding](../blood/studio/src/encoder.blood) and [version publication](../blood/studio/src/publish.blood).
+- Each [preview task](../blood/studio/src/render_task.blood) verifies the [offline policy and workload](../blood/studio/src/offline.blood) before sending the program and selected pixels. The host accepts [fixed-size RGB and optional PCM](../blood/studio/src/render_stream.blood), verifies resource counters, removes the sandbox and [encodes the MP4](../blood/studio/src/scenes.blood) in the private session. Original clip audio stays local.
+- [MCP network approvals](../blood/studio/src/permissions.blood) bind the domain list to this device and the current `.clawcut` directory. Review mode requires a decision in the editor. Direct access can add domains immediately. An external change to either permission file blocks new requests until you reopen the project. The [web worker](../blood/studio/src/web_task.blood) checks the effective policy and filesystem isolation before sending a URL, checks every redirect against the approved rules, and deletes the sandbox on completion. It returns [inert page text](../blood/studio/src/web.blood) and labeled links. Downloads go through the usual import controls.
 
 The native window is experimental. OpenClaw and OpenShell integration, project skills, device-level audio synchronization, shortcuts and platform coverage still need work. If the media worker stops, save your edits and reopen the project. Keep using the packaged Electron editor for production projects.
 
@@ -176,7 +186,9 @@ With `--connect`, the [Blood scheduler](../blood/studio/src/scheduler.blood) res
 
 The cache contains timed words, recording fingerprints and content hashes. Keep it private. On POSIX the worker sets mode `0600`; on Windows use a private profile directory so the database inherits its access controls. For compatibility tests use a disposable copy of a closed database. A live database can have uncheckpointed changes in sidecar files.
 
-Each request releases its database lock before returning. Speech requests allow three seconds of lock contention. The native scheduler currently hashes each recording on open and checks file identity before returning words. A damaged cache is left in place. The worker does not retry a write after a connection failure. Local MCP clients receive coverage only until transcript access is allowed in the editor.
+On macOS and Linux, Blood can reuse a saved hash for recordings of at least 16 MiB on the same device as the cache. The file must have a usable identifier and a precise change time at least two seconds old. Blood matches the device, inode, size, modification time and change time against the same fingerprint format Electron uses. It hashes the file again on a miss, on Windows or when these checks fail. It rechecks file identity before returning words.
+
+Each request releases its database lock before returning. Speech requests allow three seconds of lock contention. A damaged cache is left in place. The worker does not retry a write after a connection failure. Local MCP clients receive coverage only until transcript access is allowed in the editor.
 
 ## Ubuntu sandbox
 

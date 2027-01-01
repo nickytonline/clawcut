@@ -185,16 +185,20 @@ pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
     v.stack("workspace", ui.Box { h: .Fill }) { mut v =>
         editor(s, mut v)
         if s.storage is .ExportDialog { draft } { export_dialog(mut v, s, draft) }
-        else if scanning(s) {
-            v.key(.Escape, ui.Mods {}, .CancelScan)
-            v.button_box("shade", "Finding pauses", .Fill, .Fill,
+        else if scanning(s) || rendering(s) {
+            let render = rendering(s)
+            let stopping = s.work is .CancellingRender { .. }
+            let cancel = if render { Action.CancelRender } else { Action.CancelScan }
+            v.key(.Escape, ui.Mods {}, cancel.clone())
+            v.button_box("shade", if render { "Rendering preview" } else { "Finding pauses" }, .Fill, .Fill,
                 v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)
             v.col("scan", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.row("progress", ui.Box { w: fixed(380.0), h: fixed(76.0), pad: ui.Insets.all(20.0),
                     align: .Center, style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
-                    label(mut v, s, "Finding pauses locally…", 15.0, 2)
+                    label(mut v, s, if stopping { "Stopping preview…" } else if render { "Rendering in OpenShell…" } else { "Finding pauses locally…" }, 15.0, 2)
                     v.rect("space", ui.Box { w: .Fill })
-                    button(mut v, s, "cancel", "Cancel pause scan", "", .CancelScan, 106.0, 34.0, "Cancel scan", WHITE, LINE)
+                    button(mut v, s, "cancel", if render { "Cancel preview" } else { "Cancel pause scan" }, "", cancel,
+                        106.0, 34.0, if render { "Cancel" } else { "Cancel scan" }, WHITE, LINE, 14.0, !stopping)
                 }
             }
         } else if s.review is .Idle { popup(s, mut v) } else { review_dialog(mut v, s) }
@@ -203,7 +207,7 @@ pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
 
 priv fn editor(s: Editor, mut v: ui.View<Action>) {
     v.col("editor", ui.Box { h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
-        if s.popup is .Closed && s.review is .Idle && !scanning(s) { shortcuts(mut v) }
+        if s.popup is .Closed && s.review is .Idle && !scanning(s) && !rendering(s) { shortcuts(mut v) }
         toolbar(mut v, s)
         workspace(mut v, s)
     }

@@ -1,0 +1,137 @@
+namespace studio
+
+priv const RGB_BYTES: u64 = 720*1280*3
+priv struct PictureJob {
+    frames: u64, portrait: bool, script: str, audio: bool
+    stream: bool = false, still: bool = false, original: bool = false
+}
+
+// Each picture has its own length-prefixed zlib stream. Bound the scratch
+// space to a frame even for a ten-second selection. Neither the file path
+// nor the original container or audio is sent to the guest.
+priv fn pack_frames(job: Offline, dir: str, frames: u64, path: str) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, PipeInput } {
+    let source = std.sys.Fs.open("$dir/source.rgb", .ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move source)
+    let info = std.sys.Fs.stat_fd(source) ?? return false
+    if info.kind != .File || info.len != frames*RGB_BYTES { return false }
+    let dest = std.sys.Fs.open(path, .CreateNew) ?? return false
+    defer std.sys.Fs.close_quiet(move dest)
+    let data = std.bytes.Bytes.with_capacity(RGB_BYTES)
+    let compressed = Vec.new<u8>()
+    let scratch = std.compress.deflate.CompressScratch.new()
+    for i in 0..frames {
+        if !owner_alive() || std.sys.Clock.now() >= job.deadline { return false }
+        data.clear()
+        compressed.clear()
+        if (std.sys.Fs.read_at(source, i*RGB_BYTES, RGB_BYTES, mut data) ?? return false) != RGB_BYTES { return false }
+        let n = std.compress.deflate.deflate_zlib_level_with_scratch_into(data.view_of(), 1, mut scratch, mut compressed)
+        if n == 0 || n > 3*MIB { return false }
+        std.sys.Fs.write_all(dest, std.bytes.of_str("$n\n")) catch { std.sys.IoError { .. } => return false }
+        std.sys.Fs.write_all(dest, compressed.view_of()) catch { std.sys.IoError { .. } => return false }
+    }
+    // Docker Desktop supplies the read permissions on Windows. A Windows
+    // read-only attribute would prevent deletion of the host scratch file.
+    if std.os.target() != .Windows {
+        std.sys.set_file_mode(dest, 0o444) catch { std.sys.IoError { .. } => return false }
+    }
+    true
+}
+
+priv fn transfer_rgb(job: Offline, work: Workload, dir: str, frames: u64) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let path = native_path(dir, "clip.z")
+    defer discard(path)
+    if !pack_frames(job, dir, frames, path) { return false }
+    discard("$dir/source.rgb")
+    let info = std.sys.Fs.lstat(path) ?? return false
+    if info.kind != .File || info.len == 0 || info.len > 1024*MIB { return false }
+    docker_run(job, ["cp", path.clone(), "${work.container}:/clip.z"]).is_some()
+}
+
+priv fn picture_program(spec: PictureJob) -> str {
+    let script = spec.script.clone()
+    if spec.stream {
+        script = r#"import zlib
+_clip = open("/clip.z", "rb")
+def _picture():
+    data = zlib.decompress(_clip.read(int(_clip.readline(12))))
+    return Image.frombytes("RGB", (width, height), data)
+source = _picture()
+"#
+        script.push(spec.script)
+        script.push(r#"
+_draw = frame
+def frame(t):
+    global source
+    if t > 0:
+        source = _picture()
+    return _draw(t)
+"#)
+    }
+    let width = if spec.portrait { 720i64 } else { 1280i64 }
+    let height = 2000-width
+    let bands = Vec.new<u64>()
+    for size in FILE_PRESETS { bands.push(size*MIB*4/5) }
+    "{\"mode\":\"pixels\",\"frames\":${spec.frames},\"width\":$width,\"height\":$height,\"audio\":${spec.audio},\"fileThresholdBytes\":${std.json.encode(bands)},\"script\":${std.json.encode(script)}}\n"
+}
+
+priv fn checked_render(exit: i64, complete: bool, events: str, limits: VerifiedLimits) -> Option<str> {
+    let counter = events.trim()
+    if render_limit(std.num.parse_i64(counter) ?? -1, limits) is .Some(reason) { return .Some(reason) }
+    if exit != 0 || !complete { return render_limit(exit, limits) }
+    if counter != "0" { return .None }
+    .Some("")
+}
+
+// Only fixed-size RGB and optional mono PCM may cross back into the host.
+// Wait for a short stream's exit code (it can signal a resource limit);
+// immediately stop excess data. Never use guest stderr as a diagnostic.
+priv fn receive_render(job: Offline, dir: str, spec: PictureJob, limits: VerifiedLimits) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let header = picture_program(spec)
+    if header.len() > 50000 || !owner_alive() { return .None }
+    let ms = milliseconds_left(job.deadline, job.budget.seconds*1000)
+    if ms == 0 { return .None }
+    let end = std.sys.Clock.now()+ms*1_000_000
+    let cmd = shell_command(job.os, guest(job, ["render", "${limits.bytes}"]), ms)
+    let output = std.sys.Fs.open("$dir/frames.raw", .CreateNew) ?? return .None
+    defer std.sys.Fs.close_quiet(move output)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: false, reset_sigpipe: true }) ?? return .None
+    defer child.abort()
+    let bytes = std.bytes.Bytes.with_capacity(RGB_BYTES)
+    if spec.still {
+        let input = std.sys.Fs.read_regular_bounded_nofollow("$dir/source.rgb", RGB_BYTES) ?? return .None
+        if input.len() != RGB_BYTES { return .None }
+        bytes.push_bytes(input.view_of())
+    } else { bytes.resize(RGB_BYTES, 0) }
+    let sent = (try child.write_all(std.bytes.of_str(header))).is_ok() && (try child.write_all(bytes.view_of())).is_ok()
+    child.close_stdin()
+    let remaining = spec.frames*(RGB_BYTES + if spec.audio { 3200u64 } else { 0u64 })
+    loop {
+        if !owner_alive() || std.sys.Clock.now() >= end { return .None }
+        bytes.clear()
+        let n = child.read_stdout_within(mut bytes, 100_000_000) catch {
+            std.sys.IoError { kind, .. } => { if kind == .TimedOut { continue }; return .None }
+        }
+        if n == 0 { break }
+        if n > remaining { return .None }
+        std.sys.Fs.write_all(output, bytes.view_of()) catch { std.sys.IoError { .. } => return .None }
+        remaining -= n
+    }
+    let status = child.wait_within(1_000_000_000) ?? .None
+    let exit = if status is .Some(.Code { code }) { code.to_i64() } else { -1i64 }
+    let events = shell_run(job.os, guest(job, ["events"]), 128, milliseconds_left(end, 5000)) ?? ""
+    checked_render(exit, sent && remaining == 0, events, limits)
+}
+
+test "offline render requires a complete stream, successful exit and independent limit counters" {
+    let limits = VerifiedLimits { budget: RenderBudget { memory: 2048, maximum: 8192, file: 64, seconds: 120 },
+        bytes: 64*MIB, storage: 512*MIB }
+    assert checked_render(0, true, "0\n", limits) == .Some("")
+    assert checked_render(0, true, "", limits).is_none() && checked_render(0, false, "0", limits).is_none()
+    assert checked_render(1, true, "0", limits).is_none()
+    assert value(json(checked_render(0, true, "71", limits) ?? ""), "renderLimit") == "memory"
+    assert value(json(checked_render(81, false, "0", limits) ?? ""), "renderLimit") == "file"
+}

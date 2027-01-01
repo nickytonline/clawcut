@@ -193,11 +193,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     }
     let model = options.model
     let prefs = preferences(mut s, home)
-    let services: Option<std.sys.PipeChild> = .None
-    s.services = mcp && regular("${rt.base}/out/model.js") && std.sys.which("node", .BinaryOnly).is_some()
-    if mcp { s.builtins = json(bounded_file("${rt.base}/out/skills.json", 262144) ?? "{}") }
     let previous = Sync {}
-    let host: Option<std.sys.PipeChild> = if model.is_empty() { .None } else { node_host(rt, root, model, "studio-agent") }
+    let host: Option<std.sys.PipeChild> = if model.is_empty() { .None } else { agent_host(rt, root, model) }
     if host.is_some() {
         s.model = model.clone()
         s.panel = .Chat
@@ -241,7 +238,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                 let _ = write("$session/watch", s.watch)
                 s.watch = ""
             }
-            sync(mut s, rt, mut previous, mut services)
+            sync(mut s, rt, mut previous)
             poll(mut s, mut doc, session)
         } else {
             work_io(mut s, mut doc, session, "")
@@ -319,7 +316,6 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }
-    if move services is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
     if move host is .Some(child) { let _ = child.close_exit() ?? std.sys.Exit.Unknown }
     if s.work is .Switching { project, client } {
         return .Switch { project: project.clone(), client: client.clone() }
@@ -335,6 +331,8 @@ pub fn main() -> u8 {
         if args.len() == 2 && args[0] == "--play-audio" { return play_audio(args[1]) }
         if args.len() == 2 && args[0] == "--speech-task" { return speech_task(args[1]) }
         if args.len() == 1 && args[0] == "--web-document" { return web_document() }
+        if args.len() == 2 && args[0] == "--web-task" { return web_task(args[1]) }
+        if args.len() == 2 && args[0] == "--render-task" { return render_task(args[1]) }
         if args.len() == 2 && args[0] == "--scene" { return scene_job(args[1]) }
         if args.len() >= 3 && args[0] == "--render-input" { return render_input(args) }
         launch(args)

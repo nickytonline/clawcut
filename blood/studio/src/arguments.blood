@@ -55,8 +55,7 @@ priv fn fits(text: str, pattern: str) -> bool {
         if pattern.contains("<") && (text.contains("<") || text.contains(">")) { return false }
         return true
     }
-    // The project network policy performs the hostname and suffix checks.
-    pattern.starts_with("^(?!")
+    pattern.starts_with("^(?!") && public_host(text)
 }
 
 // Only the schema vocabulary used by the editor. The oneOf/anyOf variants

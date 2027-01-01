@@ -28,7 +28,7 @@ function copy(source, relative) {
 }
 
 async function bundleEditor() {
-  // The remaining optional OpenShell hosts run only on demand, with Node
+  // The remaining optional OpenClaw host runs only on demand, with Node
   // supplied by the developer. Keep import.meta.dirname relative to desktop/.
   await build({
     configFile: false,
@@ -40,22 +40,14 @@ async function bundleEditor() {
       ssr: true,
       target: "node26",
       minify: true,
-      outDir: root,
+      outDir: path.join(root, "desktop"),
       emptyOutDir: false,
       license: { fileName: "Licenses/npm.md" },
       rolldownOptions: {
-        input: [
-          "desktop/studio-agent.mjs",
-          "desktop/studio-services.mjs",
-          "out/model.js",
-          "out/blood-bytes.js",
-        ],
+        input: ["desktop/studio-agent.mjs"],
         external: ["./python.mjs"],
         preserveEntrySignatures: "strict",
-        output: {
-          entryFileNames: (entry) => path.relative(process.cwd(), entry.facadeModuleId),
-          chunkFileNames: "desktop/[hash].mjs",
-        },
+        output: { entryFileNames: "[name].mjs", chunkFileNames: "[hash].mjs" },
       },
     },
   });
@@ -67,6 +59,9 @@ async function bundleEditor() {
     "out/icons.rgba",
     "out/skills.json",
     "out/entities.json",
+    "out/suffixes.txt",
+    "out/web.json",
+    "out/render.json",
     "out/clawcut-native",
     "out/clawcut-panels",
     "out/clawcut-preview",
@@ -74,14 +69,11 @@ async function bundleEditor() {
     "desktop/python.mjs",
     "desktop/sandbox/web-request.cjs",
     "desktop/sandbox/policy.yaml",
-    "desktop/media-sandbox/policy.yaml",
-    ...["assemble-video", "clean-opening", "extract-audio"].map(
-      (skill) => `desktop/sandbox/skills/${skill}/SKILL.md`,
-    ),
   ]) {
     copy(file, `app/${file}`);
   }
   copy("desktop/blood-macos/licenses/Blood.txt", "Licenses/Blood.txt");
+  copy("node_modules/tldts/LICENSE", "Licenses/tldts.txt");
   // The generated HTML entity table comes from the Python standard library.
   const license = execFileSync(python, [
     "-c",

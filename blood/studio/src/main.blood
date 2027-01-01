@@ -62,6 +62,7 @@ pub enum Action {
     JoinNumber { value: str }
     FindPauses
     CancelScan
+    CancelRender
     Import
     Drop { index: u64, frame: i64, lane: str }
     Position { index: u64, frame: i64 }
@@ -179,9 +180,6 @@ pub struct Editor {
     os_dark: bool = false
     speech: std.json.Value = .Null
     scope: str = ""
-    services: bool = false
-    builtins: std.json.Value = .Null
-    signal_id: str = ""
     history: Vec<str> = []
     title: bool = false
 }
@@ -333,6 +331,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     if msg is .CancelScan { cancel_scan(mut s); return }
+    if msg is .CancelRender { cancel_render(mut s); return }
     if msg is .Leave { .. } && (!(s.work is .Idle) || !(s.review is .Idle)) {
         s.status = "Finish the current action before leaving this project."
         return
@@ -385,7 +384,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .CancelScan => {}
+        .Decide { .. } | .PauseReview { .. } | .CancelScan | .CancelRender => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
         .FindPauses => find_pauses(mut s, .None)

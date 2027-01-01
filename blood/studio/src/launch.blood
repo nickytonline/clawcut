@@ -108,13 +108,17 @@ priv fn python_path(base: str) -> str needs { std.sys.Env, std.sys.Fs } {
     move python
 }
 
+priv fn studio_home() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
+    .Some(std.sys.Fs.resolve(path) ?? return .None)
+}
+
 priv fn runtime() -> Option<Runtime> needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env } {
     let flavor = std.path.host_flavor()
     let executable = std.sys.Fs.resolve(std.sys.Process.self_path() ?? return .None) ?? return .None
     let out = std.path.parent_in(flavor, executable) ?? return .None
     let base = std.path.parent_in(flavor, out) ?? return .None
-    let home = std.sys.Env.var_non_empty("CLAWCUT_STUDIO_HOME") ?? "${std.sys.home_dir() ?? return .None}/.config/clawcut"
-    home = std.sys.Fs.resolve(home) ?? return .None
+    let home = studio_home() ?? return .None
     if std.sys.Fs.exists(home) ?? false {
         if (std.sys.Fs.stat(home) ?? return .None).kind != .Dir { return .None }
     } else {
@@ -154,7 +158,7 @@ priv fn host_env() -> Vec<str> needs { std.sys.Env } {
     move env
 }
 
-priv fn node_host(rt: Runtime, root: str, model: str, script: str) -> Option<std.sys.PipeChild>
+priv fn agent_host(rt: Runtime, root: str, model: str) -> Option<std.sys.PipeChild>
     needs { std.sys.Env, std.sys.Process } {
     let env = host_env()
     env.push("CLAWCUT_SESSION=${rt.session}")
@@ -166,7 +170,7 @@ priv fn node_host(rt: Runtime, root: str, model: str, script: str) -> Option<std
     cmd.env = .Some(move env)
     cmd.stdout = .Null
     cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, "${rt.base}/desktop/$script.mjs")
+    std.sys.arg(mut cmd, "${rt.base}/desktop/studio-agent.mjs")
     .Some(std.sys.spawn_stdin(cmd) ?? return .None)
 }
 
@@ -205,7 +209,8 @@ priv fn open_window(rt: Runtime, options: Launch, state: Session, request: OpenP
             run(rt, options, state, paths, !request.imports.is_empty(), mut child)
         } else { Session.Failed }
     child.close_stdin()
-    let status = child.wait_within(3_000_000_000) ?? .None
+    let grace = if std.sys.Fs.exists("${rt.session}/sandbox") ?? false { 24_000_000_000u64 } else { 3_000_000_000u64 }
+    let status = child.wait_within(grace) ?? .None
     // Also retire a picker or ffplay left behind by a worker that already exited.
     child.abort()
     if status is .Some(exit) && !(exit is .Code { code: 0 }) { return .Failed }

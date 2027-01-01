@@ -11,6 +11,7 @@ priv struct Broker {
     thumbnails: u64 = 0
     globals: u64 = 0
     speech: Speech = Speech {}
+    permissions: Option<Permissions> = .None
 }
 
 priv fn bounded_file(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
@@ -177,11 +178,13 @@ priv fn install_group(mut b: Broker, job: std.json.Value) -> Option<str> needs {
             }
         },
         "rendered" => {
+            let draft = native_path(b.session, "draft")
+            defer cleanup_tree(draft)
             let files = std.json.decode<Vec<std.json.Value>>(prop(job, "files").encode()) ?? return .None
             if files.is_empty() || files.len() > 10 || files.len() > room { return .None }
             for file in files {
                 let id = (std.Uuid.parse(value(file, "id")) ?? return .None).text()
-                let path = native_path(b.session, "$id.mp4")
+                let path = native_path(draft, "$id.mp4")
                 items.push(import_media(b.root, value(file, "name"), .File { path }, false) ?? return .None)
             }
         },
@@ -260,25 +263,32 @@ priv fn prepare_project(req: WorkerRequest, name: str) -> Option<Broker>
     let library = desktop_library(req.open.library)
     let shared = library_entries(library)
     if !write("$session/global.json", std.json.encode(shared)) || !write("$session/input.json", std.json.encode(doc)) { return .None }
+    let permissions: Option<Permissions> = if studio_home() is .Some(home) { network_files(root, home) } else { .None }
     if !emit(std.json.encode(Prepared { manifest: file, library: library.clone() })) { return .None }
-    .Some(Broker { session: session.clone(), root, library, doc, shared })
+    .Some(Broker { session: session.clone(), root, library, doc, shared, permissions })
 }
 
-priv fn broker_task(mut b: Broker, raw: str, stop: str) -> Option<str>
+priv fn broker_task(mut b: Broker, raw: str, job: std.json.Value, stop: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
-    let job = json(raw)
     match value(job, "op") {
         "folder" => choose_project(b.session, job),
         "scan" => scan_batch(b, job, stop),
+        "grant" => .Some(grant_domain(mut b, prop(job, "input"))),
+        "skills" => {
+            let bundled = json(resource("skills.json", 262144) ?? "{}")
+            .Some(shared_skills(b.root, studio_home() ?? return .None, bundled))
+        },
         "phrases" | "locate" => .Some(speech_query(b.speech, job) ?? r#"{"error":"Transcript unavailable. Refresh the current project."}"#),
         "export" => export_media(b, raw, prop(job, "options")),
         _ => install_group(mut b, job),
     }
 }
 
-priv fn broker_jobs(mut b: Broker) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProcess
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let dir = b.session.clone()
-    let entries = std.sys.Fs.list(dir) ?? return
+    let active = sandbox_io(b, move sandbox)
+    let entries = std.sys.Fs.list(dir) ?? return move active
     for file in entries {
         if !file.name.starts_with("work-") { continue }
         let id = file.name[5..file.name.len()].clone()
@@ -287,7 +297,28 @@ priv fn broker_jobs(mut b: Broker) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         let stop = "$dir/stop-$id"
         let done = "$dir/done-$id"
         let raw = bounded_file(path, 67108864) ?? ""
-        let answer = broker_task(mut b, raw, stop) ?? r#"{"error":true}"#
+        let job = json(raw)
+        let op = value(job, "op")
+        if web_operation(op) || op == "scene" || op == "effect" {
+            discard(path)
+            if move active is .Running { kind, id: previous, since, checked, child } {
+                let _ = write(done, web_error("Wait for the current OpenShell request to finish."))
+                return .Running { kind, id: previous, since, checked, child: move child }
+            }
+            if std.sys.Fs.exists(stop) ?? true {
+                let _ = write(done, r#"{"status":"cancelled"}"#)
+                return .Idle
+            }
+            let kind = if web_operation(op) { SandboxKind.Web } else { SandboxKind.Render }
+            if move start_sandbox(b, job, kind, "$dir/sandbox") is .Some(child) {
+                let now = std.sys.Clock.now()
+                return .Running { kind, id, since: now, checked: now, child: move child }
+            }
+            cleanup_tree("$dir/sandbox")
+            let _ = write(done, if kind == .Web { POLICY_CHANGED } else { RENDER_FAILED })
+            return .Idle
+        }
+        let answer = broker_task(mut b, raw, job, stop) ?? r#"{"error":true}"#
         discard(path)
         let _ = write(done, answer)
         if take(stop).is_some() { discard(done) }
@@ -298,6 +329,7 @@ priv fn broker_jobs(mut b: Broker) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         let result = if job is .Some(op) { (transfer_asset(mut b, op) ?? std.json.Value.Null).encode() } else { "null" }
         let _ = write("$dir/transfer-result", result)
     }
+    move active
 }
 
 // Only the handshake carries data. EOF, a hangup or a stray second message
@@ -321,8 +353,9 @@ priv fn watch_preview(dir: str, move prev: Option<std.sys.IoChild>) -> Option<st
         if request.is_none() && (child.try_wait() ?? .Some(.Unknown)).is_none() { return .Some(move child) }
         child.abort()
     }
+    if request == .Some("discard") { cleanup_tree("$dir/draft"); return .None }
     let uid = std.Uuid.parse(request ?? return .None) ?? return .None
-    let path = "$dir/${uid.text()}.mp4"
+    let path = "$dir/draft/${uid.text()}.mp4"
     if !regular(path) { return .None }
     let cmd = std.sys.command("ffplay")
     add_args(mut cmd, ["-v", "error", "-autoexit", "-window_title", "Clawcut preview", "-protocol_whitelist", "file", path])
@@ -343,12 +376,13 @@ priv fn media_worker() -> u8
     let cache = Vec.new<str>()
     let monitor = Listening.Idle
     let scheduler = Scheduler.Resting
+    let sandbox = SandboxProcess.Idle
     let preview: Option<std.sys.IoChild> = .None
     while owner_alive() {
         monitor = monitor_audio(b, move monitor)
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, monitor is .Playing { .. })
-        broker_jobs(mut b)
+        sandbox = broker_jobs(mut b, move sandbox)
         if (try std.sys.Fs.rename("$dir/frame.json", "$dir/job.json")).is_ok() {
             let job = std.json.decode<Job>(take("$dir/job.json") ?? "") ?? continue
             if job.op != "frame" || !preview_run(b, job, mut cache) { let _ = write("$dir/error", "${job.audition}") }
@@ -359,5 +393,6 @@ priv fn media_worker() -> u8
     if move monitor is .Playing { child, .. } { child.abort() }
     if move scheduler is .Running { child, .. } { child.abort() }
     if move preview is .Some(child) { child.abort() }
+    if move sandbox is .Running { child, .. } { stop_sandbox(move child) }
     0
 }

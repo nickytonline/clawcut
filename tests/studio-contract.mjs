@@ -5,9 +5,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { catalog } from "../desktop/editor-mcp.mjs";
+import { saveNetwork } from "../desktop/project-network.mjs";
+import { projectIdentity } from "../desktop/project-files.mjs";
 
 const app = process.env.CLAWCUT_BLOOD_APP;
 const executable = path.resolve(
@@ -52,6 +58,64 @@ test("native media worker validates project scope and exits when the owner close
   }
 });
 
+test(
+  "native speech reuses stable hashes and rejects replaced recordings",
+  {
+    skip: process.platform === "win32",
+  },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood speech ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "recording");
+    const bytes = Buffer.alloc(16 * 1024 * 1024);
+    await fs.writeFile(file, bytes);
+    const stat = () => fs.stat(file, { bigint: true });
+    const stamp = (s) => [s.dev, 0, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
+    const lookup = async (s, status = 0) => {
+      const task = { path: file, stamp: stamp(s), frames: 3600, at: 0, key: "" };
+      await fs.writeFile(path.join(dir, "task"), JSON.stringify(task));
+      const run = spawnSync(executable, ["--speech-task", dir], {
+        cwd: dir,
+        env: { HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: dir },
+        timeout: 10000,
+      });
+      assert.equal(run.status, status, run.error?.message ?? run.stderr.toString());
+      const result = path.join(dir, "result");
+      if (status) return assert.rejects(fs.access(result), { code: "ENOENT" });
+      const key = `whisper-base-a0-v1:3600:3600:${createHash("sha256").update(bytes).digest("hex")}`;
+      assert.deepEqual(JSON.parse(await fs.readFile(result)), { key, chunks: [] });
+      await fs.unlink(result);
+    };
+    const original = await stat();
+    if (original.ctimeNs % 100n !== 0n && original.dev && original.ino) {
+      // Wait only until the real file crosses the two-second reuse threshold.
+      await delay(Math.max(0, Number(original.ctimeNs / 1000000n) + 2001 - Date.now()));
+      await lookup(original);
+      const fingerprint = stamp(original).replace(":0:", ":");
+      const row = () => {
+        const db = new DatabaseSync(path.join(dir, "clawcut.sqlite"), { readOnly: true });
+        try {
+          return db.prepare("SELECT rowid FROM recordings WHERE fingerprint=?").get(fingerprint)
+            .rowid;
+        } finally {
+          db.close();
+        }
+      };
+      const first = row();
+      await lookup(original);
+      // A second Remember would replace the row, changing its rowid.
+      assert.equal(row(), first);
+    } else {
+      await lookup(original);
+    }
+    bytes[0] = 1;
+    await fs.writeFile(file + ".new", bytes);
+    await fs.rename(file + ".new", file);
+    await lookup(original, 2);
+    await lookup(await stat());
+  },
+);
+
 test("native web extraction is offline, bounded and independent of the current directory", () => {
   const run = (data) =>
     spawnSync(executable, ["--web-document"], {
@@ -75,6 +139,184 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run("invalid!").status, 2);
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
+
+test(
+  "native web jobs verify isolation, recheck redirects and discard revoked results",
+  {
+    skip: process.platform === "win32" || /\s/.test(process.execPath),
+    timeout: 30000,
+  },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood web ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const root = path.join(dir, "project");
+    const home = path.join(dir, "user");
+    const cli = path.join(dir, "openshell.mjs");
+    const calls = path.join(dir, "calls");
+    await fs.mkdir(path.join(root, ".clawcut"), { recursive: true });
+    await saveNetwork(root, home, [
+      { host: "example.org", includeSubdomains: true, pathPrefix: "/shots" },
+    ]);
+    const { key } = await projectIdentity(root);
+    const settings = await fs.readFile(path.join(root, ".clawcut/network.json"), "utf8");
+    const approval = path.join(home, "project-permissions", `${key}.json`);
+    const files = { key, settings, approval: await fs.readFile(approval, "utf8") };
+    // A CLI protocol fixture. Never execute guest code or make a network request.
+    await fs.writeFile(
+      cli,
+      `#!${process.execPath}\n` +
+        (await fs.readFile(new URL("./studio-shell-fixture.mjs", import.meta.url), "utf8")),
+      { mode: 0o700 },
+    );
+    async function run(scenario, url = "https://cdn.example.org/shots/index") {
+      await fs.writeFile(calls, "");
+      await fs.writeFile(path.join(dir, "scenario"), JSON.stringify({ scenario, approval }));
+      await fs.writeFile(
+        path.join(dir, "task"),
+        JSON.stringify({ root, files, op: "document", input: { url } }),
+      );
+      const child = spawn(executable, ["--web-task", dir], {
+        cwd: dir,
+        env: { HOME: dir, PATH: "", CLAWCUT_STUDIO_HOME: home, CLAWCUT_OPENSHELL: cli },
+        timeout: 8000,
+        stdio: ["pipe", "ignore", "inherit"],
+      });
+      const [status] = await once(child, "exit");
+      assert.equal(status, 0);
+      const result = JSON.parse(await fs.readFile(path.join(dir, "result")));
+      await fs.unlink(path.join(dir, "result"));
+      assert.equal((await fs.readdir(dir)).includes("policy.yaml"), false);
+      return { result, calls: await fs.readFile(calls, "utf8") };
+    }
+    const blocked = await run("ok", "https://example.org/shots2");
+    assert.match(blocked.result.error, /access is off/);
+    assert.equal(blocked.calls, "");
+    for (const failure of ["widened", "unverified"]) {
+      const { result, calls } = await run(failure);
+      assert.match(result.error, /policy|isolation/);
+      assert.equal(
+        calls,
+        failure === "widened" ? "create verify delete " : "create verify probe delete ",
+      );
+    }
+    const ok = await run("ok");
+    assert.equal(ok.calls, "create verify probe get get delete ");
+    assert.equal(ok.result.untrusted, true);
+    assert.equal(ok.result.text, "Demo");
+    assert.equal(ok.result.links[0].allowed, false);
+    const redirect = await run("redirect");
+    assert.match(redirect.result.error, /access is off/);
+    assert.equal(redirect.calls, "create verify probe get delete ");
+    const revoked = await run("revoke");
+    assert.match(revoked.result.error, /changed network permissions/);
+    assert.equal(revoked.calls, "create verify probe get delete ");
+    assert.equal((await run("ok")).calls, "");
+  },
+);
+
+test(
+  "native offline jobs verify limits, cancel, stage for review and install only on approval",
+  { skip: process.platform === "win32" || /\s/.test(process.execPath), timeout: 45000 },
+  async (t) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood render ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const session = path.join(dir, "session");
+    const project = path.join(dir, "project");
+    const library = path.join(dir, "library");
+    await Promise.all([session, project, library].map((p) => fs.mkdir(p, { mode: 0o700 })));
+    const cli = path.join(dir, "openshell.mjs");
+    const fixture = await fs.readFile(new URL("./studio-render-fixture.mjs", import.meta.url));
+    for (const file of [cli, path.join(dir, "docker-tools.mjs")]) {
+      await fs.writeFile(file, `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    }
+    // OrbStack routes by the invoked name. Resolving this link before
+    // spawning the CLI would invoke docker-tools without selecting Docker.
+    await fs.symlink("docker-tools.mjs", path.join(dir, "docker"));
+    for (const tool of ["ffprobe", "ffmpeg"]) {
+      const source = app
+        ? path.join(app, "Contents/Resources/bin", tool)
+        : spawnSync("which", [tool], { encoding: "utf8" }).stdout.trim();
+      await fs.symlink(source, path.join(dir, tool));
+    }
+    const child = spawn(executable, ["--media-worker"], {
+      cwd: dir,
+      env: { HOME: dir, PATH: dir, CLAWCUT_OPENSHELL: cli },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    t.after(() => child.kill());
+    child.stdin.write(JSON.stringify({ session, open: { project, library, create: true } }) + "\n");
+    const [ready] = await once(child.stdout, "data");
+    const doc = JSON.parse(await fs.readFile(JSON.parse(ready).manifest));
+    const calls = path.join(dir, "calls");
+    const scene = {
+      op: "scene",
+      revision: randomUUID(),
+      project: doc,
+      limits: { memoryMiB: 2048, fileMiB: 64 },
+      input: {
+        scenes: [{ name: "Intro", frames: 2 }],
+        audio: false,
+        script: "def frame(t): return source",
+      },
+    };
+    async function run(scenario, task = scene) {
+      await fs.writeFile(calls, "");
+      await fs.writeFile(path.join(dir, "scenario"), scenario);
+      const id = randomUUID();
+      await fs.writeFile(path.join(session, "tmp-job"), JSON.stringify(task));
+      await fs.rename(path.join(session, "tmp-job"), path.join(session, `work-${id}`));
+      const deadline = Date.now() + 10000;
+      let cancelled = false;
+      while (Date.now() < deadline) {
+        const log = await fs.readFile(calls, "utf8");
+        if (scenario === "cancel" && log.includes("render ") && !cancelled) {
+          await fs.writeFile(path.join(session, `stop-${id}`), "");
+          cancelled = true;
+        }
+        if ((await fs.readdir(session)).includes(`done-${id}`)) {
+          const reply = JSON.parse(await fs.readFile(path.join(session, `done-${id}`)));
+          assert.ok(!(await fs.readdir(session)).includes("sandbox"));
+          if (task.op !== "rendered")
+            assert.match(await fs.readFile(calls, "utf8"), /delete clean $/);
+          return reply;
+        }
+        await delay(25);
+      }
+      assert.fail(`${scenario}: ${await fs.readFile(calls, "utf8")}`);
+    }
+    assert.ok((await run("unverified")).error);
+    assert.equal(
+      await fs.readFile(calls, "utf8"),
+      "create verify identify restrict probe delete clean ",
+    );
+    for (const failure of ["short", "excess"]) assert.ok((await run(failure)).error);
+    assert.equal((await run("limit")).renderLimit, "memory");
+    assert.equal((await run("cancel")).status, "cancelled");
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
+    const { files, preview } = await run("ok");
+    assert.equal(files[0].name, "Intro.mp4");
+    assert.ok((await fs.stat(path.join(session, "draft", preview + ".mp4"))).size > 0);
+    assert.ok(!(await fs.readdir(project)).includes("media"));
+    const { assets } = await run("apply", { op: "rendered", files });
+    assert.equal(assets[0].frames, 2);
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
+    const effect = await run("effect", {
+      ...scene,
+      op: "effect",
+      project: {
+        ...doc,
+        assets,
+        clips: [{ id: "c", asset: assets[0].id, frames: 2, fade: false }],
+      },
+      input: { clipId: "c", description: "Flip", script: "def edit(source, i): return source" },
+    });
+    assert.match(await fs.readFile(calls, "utf8"), /probe copy render events delete clean/);
+    assert.equal(effect.files[0].name, "Clip edit.mp4");
+    assert.equal((await fs.readdir(path.join(project, "media"))).length, 1);
+    child.stdin.end();
+    assert.equal((await once(child, "exit"))[0], 0);
+  },
+);
 
 test("native startup isolates its worker and removes a failed session before advertising MCP", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "Blood startup "));

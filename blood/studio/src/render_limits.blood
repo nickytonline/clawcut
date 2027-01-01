@@ -1,0 +1,106 @@
+namespace studio
+
+priv const MIB: u64 = 1048576
+priv const FILE_PRESETS: [u64; 6] = [64, 128, 256, 512, 1024, 2048]
+
+// Only the local editor and launch environment set budgets. A guest can
+// report a limit code, never a size, a diagnostic, or an instruction to retry.
+@derive(Copy)
+priv struct RenderBudget { memory: u64, maximum: u64, file: u64, seconds: u64 }
+priv struct VerifiedLimits { budget: RenderBudget, bytes: u64, storage: u64 }
+
+priv fn render_budget(data: std.json.Value, ceiling: str, timeout: str) -> Option<RenderBudget> {
+    let requested = prop(data, "memoryMiB").as_u64() ?? return .None
+    let file = prop(data, "fileMiB").as_u64() ?? return .None
+    if requested < 256 || requested > 8192 || file < 1 || file > 2048 || file > requested { return .None }
+    let maximum = if ceiling.is_empty() { 8192u64 } else { std.num.parse_u64(ceiling) ?? return .None }
+    if maximum < 256 || (!ceiling.is_empty() && maximum > 2048) { return .None }
+    let seconds = std.num.parse_u64(timeout) ?? return .None
+    if seconds < 5 || seconds > 120 { return .None }
+    let memory = std.num.min(requested, maximum)
+    .Some(RenderBudget { memory, maximum, file: std.num.min(memory, file), seconds })
+}
+
+priv fn probe_limits(budget: RenderBudget, raw: str) -> Option<VerifiedLimits> {
+    let parts = raw.trim().split(" ")
+    if parts.len() != 2 { return .None }
+    let bytes = std.num.parse_u64(parts[0]) ?? return .None
+    let storage = std.num.parse_u64(parts[1]) ?? return .None
+    if bytes == 0 || bytes > budget.file*MIB || bytes > storage { return .None }
+    .Some(VerifiedLimits { budget, bytes, storage })
+}
+
+priv fn limit_reply(message: str, kind: str = "fixed", amount: u64 = 0, next: u64 = 0) -> str {
+    let data = json("{\"renderLimit\":\"$kind\",\"message\":${std.json.encode(message)}}")
+    if amount > 0 { put(mut data, "limitMiB", std.json.Value.from_i64(amount.to_i64())) }
+    if next > 0 { put(mut data, "nextFileMiB", std.json.Value.from_i64(next.to_i64())) }
+    data.encode()
+}
+
+priv fn suggested_file(limit: VerifiedLimits, code: i64) -> u64 {
+    let next = 0u64
+    for i in 0..FILE_PRESETS.len() {
+        let size = FILE_PRESETS[i]
+        if size*MIB <= limit.bytes || size > limit.budget.memory || size*MIB > limit.storage { continue }
+        if code >= 80 {
+            if code == 80+i.to_i64() { return size }
+        } else {
+            if next > 0 { return size }
+            next = size
+        }
+    }
+    next
+}
+
+priv fn render_limit(code: i64, limit: VerifiedLimits) -> Option<str> {
+    let budget = limit.budget
+    let memory = budget.memory
+    if code == 75 { return .Some(limit_reply("The sandbox ran out of temporary storage. Check Docker’s shared memory.")) }
+    if code == 72 || code == 74 || code == 152 {
+        let kind = if code == 72 { "process" } else { "CPU time" }
+        return .Some(limit_reply("The render hit its $kind limit. Try a simpler scene."))
+    }
+    if code == 71 || code == 137 || code == 76 {
+        let lead = if code == 137 { "The render hit its memory or CPU time limit. The CPU time limit is fixed." }
+            else if code == 76 { "Temporary files and the renderer together hit the memory limit." }
+            else { "The render hit its memory limit." }
+        if memory == budget.maximum {
+            let source = if memory < 8192 { "launch" } else { "project" }
+            return .Some(limit_reply("$lead Memory is at the $source maximum of $memory MiB. Try a simpler scene."))
+        }
+        return .Some(limit_reply("$lead The sandbox has $memory MiB. More memory may help.",
+            if code == 137 { "memoryOrCpu" } else { "memory" }, memory))
+    }
+    if code == 73 || code == 153 || (code >= 80 && code <= 86) {
+        let file = budget.file
+        if limit.bytes < file*MIB || limit.storage <= limit.bytes {
+            return .Some(limit_reply("Temporary file size is limited by Docker or your system. Check Docker’s shared memory."))
+        }
+        if file >= std.num.min(2048u64, budget.maximum) {
+            return .Some(limit_reply("Temporary files are at the maximum of $file MiB each. Try a simpler scene."))
+        }
+        let hint = if file >= memory { "Increase render memory first." } else { "Docker’s shared memory may also limit file size." }
+        return .Some(limit_reply("The render hit its temporary file size limit of $file MiB per file. $hint",
+            "file", file, suggested_file(limit, code)))
+    }
+    .None
+}
+
+test "offline limits respect launch caps, verified storage and bounded guest exit codes" {
+    let values = json(r#"{"memoryMiB":4096,"fileMiB":1024}"#)
+    let .Some(budget) = render_budget(values, "512", "5") else { assert false; return }
+    assert budget.file == 512 && budget.memory == 512 && budget.seconds == 5
+    assert render_budget(values, "4096", "120").is_none()
+    assert render_budget(values, "", "121").is_none()
+    assert probe_limits(budget, "0 128").is_none() && probe_limits(budget, "1024 12").is_none()
+    let .Some(reduced) = probe_limits(budget, "67108864 67108864") else { assert false; return }
+    for code in [71i64, 72, 73, 74, 75, 76, 81, 137, 152, 153] {
+        assert value(json(render_limit(code, reduced) ?? ""), "renderLimit") == "fixed"
+    }
+    let limits = VerifiedLimits { budget: RenderBudget { memory: 2048, maximum: 8192, file: 64, seconds: 120 },
+        bytes: 64*MIB, storage: 512*MIB }
+    assert suggested_file(limits, 73) == 256 && suggested_file(limits, 81) == 128
+    assert suggested_file(limits, 84) == 0 && suggested_file(limits, 86) == 0
+    assert render_limit(87, limits).is_none() && render_limit(0, limits).is_none()
+    assert value(json(render_limit(137, limits) ?? ""), "renderLimit") == "memoryOrCpu"
+}
