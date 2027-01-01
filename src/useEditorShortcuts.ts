@@ -32,6 +32,12 @@ export function useEditorShortcuts(
       ) {
         return;
       }
+      if (
+        target?.closest(".script-editor, .script-tab") &&
+        ["delete", "clip", "play"].includes(action)
+      ) {
+        return;
+      }
       if (action === "exitFullScreen") {
         exitFullScreen();
         return;

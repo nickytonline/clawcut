@@ -29,6 +29,7 @@ import { createProjectAgent } from "./openclaw.mjs";
 import { scanPauses } from "./review-cuts.mjs";
 import { openingRepair } from "./opening-hold.mjs";
 import { projectLog } from "./project-log.mjs";
+import { correctedSpeech, dialogueWords } from "./transcript-view.mjs";
 
 import { testClient, nativeAdapter as adapter } from "../tests/mcp-client.mjs";
 
@@ -52,14 +53,17 @@ const scanFixture = (project, ids, includeEdges) =>
 
 // Only the native window/IPC and unrelated desktop services are simulated.
 // The real SDK client spawns the adapter and talks to the React editor.
-export async function openEditor({ withAgent = false, mount = true, elicit, scan } = {}) {
+export async function openEditor({ withAgent = false, mount = true, elicit, scan, dialogue } = {}) {
   const home = await fs.mkdtemp(path.join(tmpdir(), "mcp-"));
   const project = sample();
+  let speechProject = project;
+  let speechOverrides = {};
   project.assets[1].audio = true;
   await fs.writeFile(path.join(home, "project.json"), JSON.stringify(project));
   const log = projectLog(randomUUID());
   const agent = withAgent ? createProjectAgent(home, log) : undefined;
   let session, receive, command, uploadWrite, delivered;
+  let onSpeech;
   let mcpAlways = false;
   await fs.mkdir(path.join(home, "media"));
   await fs.mkdir(path.join(home, ".clawcut", "tmp"), { recursive: true });
@@ -116,6 +120,14 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("desktop", {
+    onTranscript: dialogue
+      ? (fn) => {
+          onSpeech = fn;
+          return () => {
+            onSpeech = undefined;
+          };
+        }
+      : undefined,
     onEditorCall(fn) {
       receive = fn;
       return () => {
@@ -130,6 +142,48 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
     },
     async invoke(action, data) {
       switch (action) {
+        case "transcriptControl": {
+          if (data.event.type !== "SYNC") {
+            return;
+          }
+          speechProject = data.event.project;
+          const status = {
+            status: "complete",
+            version: 1,
+            done: 1080,
+            total: 1080,
+            paused: false,
+            local: true,
+            shared: dialogue.shared,
+            ready: 1,
+            sources: 1,
+            ...speechOverrides,
+            revision: data.event.revision,
+          };
+          session.speech = { status: () => status };
+          onSpeech({ id: session.id, status });
+          return;
+        }
+        case "transcriptPage": {
+          const cache = new Map(
+            [...Map.groupBy(dialogue.words, (w) => w.asset)].map(([asset, words]) => [
+              asset,
+              {
+                chunks: new Map([
+                  [0, words.map((w) => ({ text: w.text, start: w.startMs, end: w.endMs }))],
+                ]),
+              },
+            ]),
+          );
+          return {
+            revision: data.revision,
+            version: 1,
+            words: dialogueWords(
+              correctedSpeech(compile(speechProject), speechProject.corrections),
+              cache,
+            ),
+          };
+        }
         case "mcpSetup":
           return {
             adapter,
@@ -407,6 +461,12 @@ export async function openEditor({ withAgent = false, mount = true, elicit, scan
     newFolder,
     createAt,
     sessionId: () => session.id,
+    updateSpeech: (change) => {
+      speechOverrides = { ...speechOverrides, ...change };
+      const status = { ...session.speech.status(), ...change };
+      session.speech = { status: () => status };
+      onSpeech({ id: session.id, status });
+    },
     alwaysAllowed: () => mcpAlways,
   };
 }

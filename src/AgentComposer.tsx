@@ -232,6 +232,16 @@ function RequestNotice(chat: Chat) {
         </p>
       )}
       <PauseNotice {...chat} />
+      {chat.intent.transcriptEdit && (
+        <p role="status" className="mb-2 text-xs text-(--secondary)">
+          Local transcript · Review before cutting all tracks. No model request.
+        </p>
+      )}
+      {chat.intent.transcriptCorrection && (
+        <p className="text-xs text-(--secondary)">
+          Correct transcript text locally · No model request · Audio stays unchanged
+        </p>
+      )}
       {extracting && (
         <p role="status" className="mb-2 text-xs text-(--secondary)">
           Local audio · Review before extracting. No model request.

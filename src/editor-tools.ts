@@ -191,6 +191,34 @@ export const reviewCuts = z.strictObject({
     includeEdges: z.boolean().optional(),
   }),
 });
+export const reviewTranscript = z.strictObject({
+  name: z.literal("review_transcript"),
+  arguments: z
+    .strictObject({
+      search: z.string().trim().min(1).max(120).optional(),
+      fillers: z
+        .array(z.enum(["um", "uh", "ah"]))
+        .min(1)
+        .max(3)
+        .optional(),
+      scope: z.enum(["selection", "timeline"]).optional(),
+      clipId: extraction.shape.clipIds.element.optional(),
+    })
+    .refine((a) => !(a.search && a.fillers) && !(a.scope && a.clipId)),
+});
+export type TranscriptRequest = z.infer<typeof reviewTranscript>["arguments"];
+export const correctTranscript = z.strictObject({
+  name: z.literal("correct_transcript"),
+  arguments: z
+    .strictObject({
+      search: z.string().trim().min(1).max(160).regex(/^\S+$/u),
+      replacement: z.string().trim().min(1).max(160),
+      scope: z.enum(["selection", "timeline"]).optional(),
+      clipId: extraction.shape.clipIds.element.optional(),
+    })
+    .refine((a) => !(a.scope && a.clipId)),
+});
+export type TranscriptCorrection = z.infer<typeof correctTranscript>["arguments"];
 export const proposeClipEdit = z.strictObject({
   name: z.literal("propose_clip_edit"),
   arguments: videoProgram.extend({

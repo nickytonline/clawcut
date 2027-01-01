@@ -4,6 +4,8 @@ import { compile } from "../out/model.js";
 import { chunkFrames, contentKey, fingerprint, timedWords } from "./transcript-engine.mjs";
 import {
   audible,
+  correctedSpeech,
+  dialogueWords,
   exportSpeech,
   progress,
   readSpeech,
@@ -114,7 +116,7 @@ const sync = assign(({ context, event }) => {
   if (context.revision === revision) {
     return { busy };
   }
-  const plan = compile(project);
+  const plan = correctedSpeech(compile(project), project.corrections);
   const assets = sources(project, plan);
   const cache = new Map();
   const pending = new Map();
@@ -344,7 +346,11 @@ export function startTranscription(input, notify) {
       const c = authorized(recipient, revision);
       return { ...readSpeech(c.plan, c.assets, c.cache, args), revision, version: c.version };
     },
-    async export(plan) {
+    editorWords(revision) {
+      const c = authorized("editor", revision);
+      return { words: dialogueWords(c.plan, c.cache), revision, version: c.version };
+    },
+    async export(plan, corrections) {
       const { cache } = snapshot().context;
       for (const clip of audible(plan)) {
         const source = cache.get(clip.asset);
@@ -356,7 +362,7 @@ export function startTranscription(input, notify) {
           return;
         }
       }
-      return exportSpeech(plan, cache);
+      return exportSpeech(correctedSpeech(plan, corrections), cache);
     },
   };
 }

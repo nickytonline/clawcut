@@ -41,6 +41,7 @@ import { ScrubAudio } from "./ScrubAudio";
 import { useEditorWorkspace } from "./useEditorWorkspace";
 import type { Workspace } from "./useEditorWorkspace";
 import { EditorFeedback } from "./EditorFeedback";
+import { useTranscriptEditing } from "./TranscriptEditor";
 
 export function Editor() {
   const workspace = useEditorWorkspace();
@@ -67,10 +68,13 @@ export function Editor() {
   const { busy } = files;
 
   const { stop, clock, reviewing, shown, plan, pending, job, seek, scrub } = preview;
-  const { agent, layout, change, max } = useAgentLayout(library.open ? library.width : 0);
+  const { agent, layout, change, max, libraryWidth, libraryMax } = useAgentLayout(
+    library.open ? library.width : 0,
+  );
   const agentLeft = layout === "left";
   const [bottom, setBottom] = useState(298);
   const [full, expand] = useState(false);
+  const dialogue = useTranscriptEditing(workspace, !full && library.open);
   useEditorShortcuts(!!modal, command, () => expand(false));
   useDesktopCommands(command);
   const libraryTrigger = (
@@ -90,6 +94,9 @@ export function Editor() {
       <div inert={!!busy} className="workspace">
         <WorkspaceLibrary
           {...workspace}
+          library={{ ...library, width: libraryWidth }}
+          maxWidth={libraryMax}
+          transcript={dialogue.panel}
           agentLeft={agentLeft}
           full={full}
           trigger={libraryTrigger}
@@ -134,6 +141,7 @@ export function Editor() {
           change={setBottom}
         />
         <Timeline
+          passage={dialogue.selection}
           p={shown}
           plan={plan}
           proposed={reviewing ? undefined : pending?.next}
@@ -232,6 +240,8 @@ function EditorToolbar(workspace: Workspace) {
 }
 
 function EditorConnection({
+  correctTranscript,
+  reviewTranscript,
   desktop,
   p,
   id,
@@ -265,6 +275,10 @@ function EditorConnection({
           selected={picked?.id}
           batch={batch}
           cutControls={modal === "reviewCuts" ? cutControls : undefined}
+          reviewTranscript={(request) => reviewTranscript("mcp", request)}
+          correctTranscript={(request, direct, complete) =>
+            correctTranscript("mcp", request, direct, complete)
+          }
           reviewCuts={(target) => {
             stop();
             show("reviewCuts", undefined, target);
@@ -470,6 +484,8 @@ function PreviewStage({
 }
 
 function WorkspaceAgent({
+  correctTranscript,
+  reviewTranscript,
   speech,
   desktop,
   p,
@@ -523,6 +539,8 @@ function WorkspaceAgent({
                 : undefined
       }
       reviewCuts={() => command("reviewCuts", undefined, { kind: "agent" })}
+      reviewTranscript={(request) => reviewTranscript("agent", request)}
+      correctTranscript={(request) => correctTranscript("agent", request)}
       togglePreview={togglePreview}
       pausePlayback={stop}
       key={id}
@@ -555,6 +573,8 @@ function WorkspaceAgent({
 }
 
 function WorkspaceLibrary({
+  maxWidth,
+  transcript,
   agentLeft,
   full,
   trigger,
@@ -570,12 +590,20 @@ function WorkspaceLibrary({
   preview,
   edit,
   generation,
-}: Workspace & { agentLeft: boolean; full: boolean; trigger: ReactNode }) {
+}: Workspace & {
+  agentLeft: boolean;
+  full: boolean;
+  trigger: ReactNode;
+  transcript: ReactNode;
+  maxWidth: number;
+}) {
   const { playing, hearScrub, stop, seek } = preview;
   return (
     <>
       <Sidebar sidebar={library}>
         <Library
+          transcript={transcript}
+          maxWidth={maxWidth}
           side={agentLeft ? "right" : "left"}
           sidebarTrigger={library.open && trigger}
           p={p}

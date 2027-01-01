@@ -7,6 +7,33 @@ export type Mode = "Proposed" | "Original" | "Removed only";
 type Decision = "Cut" | "Keep" | "Shorten";
 type Choice = { included: boolean; shorten: boolean };
 type Choices = Array<Choice | undefined>;
+export type CutSpan = { start: number; end: number };
+export type CutDraft =
+  | {
+      error: string;
+      next?: undefined;
+      plan?: undefined;
+      frame?: undefined;
+      removed?: undefined;
+      ranges?: undefined;
+    }
+  | {
+      next: Project;
+      plan: ReturnType<typeof compile>;
+      frame: number;
+      removed: number;
+      ranges: Array<CutSpan>;
+      error?: undefined;
+    };
+export type CutProposal = {
+  ranges: Array<CutSpan>;
+  included: Array<boolean>;
+  duration: number;
+  current: () => boolean;
+  prepare: (ranges: Array<CutSpan>, choices: Choices) => CutDraft;
+  commit: (next: Project, frame: number) => boolean;
+  cancel: () => void;
+};
 export function decisionFor(choice?: Choice): Decision | undefined {
   if (!choice) {
     return undefined;
@@ -16,6 +43,7 @@ export function decisionFor(choice?: Choice): Decision | undefined {
 type Join = { key: string; skipped: number; blocked?: boolean };
 type ReviewInput =
   | { count: number }
+  | { proposal: CutProposal }
   | { timeline: Array<Join>; reviewed: ReadonlySet<string>; resume?: string; longest?: boolean };
 type Context = {
   batchId: string;
@@ -29,6 +57,10 @@ type Context = {
   previous?: Choices;
   auto: boolean;
   playback: number;
+  proposal?: CutProposal;
+  boundaries: Array<CutSpan>;
+  draft?: CutDraft;
+  failure?: string;
 };
 type Event =
   | { type: "GO"; index: number; mode?: Mode }
@@ -42,6 +74,8 @@ type Event =
   | { type: "MARK" | "MARK_NEXT" | "NEXT_UNREVIEWED" | "ORDER" }
   | { type: "RESTORE_FOOTAGE"; key: string }
   | { type: "REQUEST_CLOSE" | "KEEP_REVIEWING" | "LEAVE" }
+  | { type: "APPLY" | "COMMITTED" | "REJECTED" | "CANCEL" | "SYNC" }
+  | { type: "ADJUST"; edge: "start" | "end"; delta: -1 | 1 }
   | { type: "TOGGLE" | "ALL" | "AUTO" | "REPLAY" };
 
 function nextUnreviewed({ timeline, index, reviewed }: Context) {
@@ -64,7 +98,10 @@ function replayable(cut?: Join) {
   return !!cut && cut.skipped > 0 && !cut.blocked;
 }
 
-function canCompare({ timeline }: Context, index: number, mode?: Mode) {
+function canCompare({ timeline, proposal, draft }: Context, index: number, mode?: Mode) {
+  if (proposal && mode === "Proposed") {
+    return !!draft?.plan?.duration;
+  }
   return (
     !timeline ||
     !mode ||
@@ -88,6 +125,8 @@ export const cutReview = setup({
     events: Event;
   },
   guards: {
+    canApply: ({ context }) => !!context.draft?.next && !!context.proposal?.current(),
+    playable: ({ context }) => canCompare(context, context.index, context.mode),
     stableTarget: or([
       ({ context }) => !context.auto,
       stateIn({ transport: "paused" }),
@@ -95,7 +134,21 @@ export const cutReview = setup({
     ]),
   },
   actions: {
-    leave: () => {},
+    leave: ({ context }) => context.proposal?.cancel(),
+    validate: assign(({ context }) => ({
+      draft: context.proposal?.prepare(context.boundaries, context.choices),
+      failure: undefined,
+    })),
+    commit: ({ context, self }) => {
+      try {
+        const { proposal, draft } = context;
+        const applied =
+          proposal?.current() && draft?.next && proposal.commit(draft.next, draft.frame);
+        self.send({ type: applied ? "COMMITTED" : "REJECTED" });
+      } catch {
+        self.send({ type: "REJECTED" });
+      }
+    },
     saveProgress: () => {},
     restoreFootage: () => {},
     mark: assign({
@@ -116,6 +169,7 @@ export const cutReview = setup({
     toggleAuto: assign({ auto: ({ context }) => !context.auto }),
   },
 }).createMachine({
+  id: "cutReview",
   initial: "transport",
   context: ({ input }) => {
     const longest = "timeline" in input && !!input.longest;
@@ -141,8 +195,21 @@ export const cutReview = setup({
         }
       }
     }
-    const count = "count" in input ? input.count : input.timeline.length;
+    const proposal = "proposal" in input ? input.proposal : undefined;
+    const count =
+      "count" in input
+        ? input.count
+        : "timeline" in input
+          ? input.timeline.length
+          : input.proposal.ranges.length;
+    const choices = Array.from({ length: count }, (_, i) =>
+      proposal ? { included: proposal.included[i], shorten: false } : undefined,
+    );
+    const boundaries = proposal?.ranges ?? [];
     return {
+      proposal,
+      boundaries,
+      draft: proposal?.prepare(boundaries, choices),
       batchId: uid(),
       count,
       timeline,
@@ -157,13 +224,38 @@ export const cutReview = setup({
                 timeline.findIndex((c) => !reviewed.has(c.key)),
               )
             : 0,
-      choices: Array.from({ length: count }, () => undefined),
+      choices,
       mode: "Proposed",
       auto: false,
       playback: 0,
     };
   },
+  on: {
+    CANCEL: { guard: ({ context }) => !!context.proposal, target: ".closed", actions: "leave" },
+    REQUEST_CLOSE: {
+      guard: ({ context }) => !!context.proposal,
+      target: ".closed",
+      actions: "leave",
+    },
+    SYNC: {
+      target: ".invalidated",
+      guard: ({ context }) => !!context.proposal && !context.proposal.current(),
+    },
+  },
   states: {
+    applying: {
+      entry: "commit",
+      on: {
+        COMMITTED: "applied",
+        REJECTED: {
+          target: "transport.paused",
+          actions: assign({ failure: "Unable to apply the cut. Review your choices and retry." }),
+        },
+      },
+    },
+    applied: { type: "final" },
+    invalidated: {},
+    empty: {},
     confirmingExit: {
       // Invalidate any MCP approval in flight, even if the editor stays open.
       entry: assign({ batchId: () => uid() }),
@@ -175,7 +267,37 @@ export const cutReview = setup({
     closed: { type: "final" },
     transport: {
       initial: "paused",
+      always: [
+        {
+          target: "invalidated",
+          guard: ({ context }) => !!context.proposal && !context.proposal.current(),
+        },
+        { target: "empty", guard: ({ context }) => context.count === 0 },
+      ],
       on: {
+        ADJUST: {
+          target: ".paused",
+          guard: ({ context, event }) => {
+            const c = context.boundaries[context.index];
+            if (!c || !context.proposal?.current()) {
+              return false;
+            }
+            const at = c[event.edge] + event.delta;
+            return event.edge === "start"
+              ? at >= (context.boundaries[context.index - 1]?.end ?? 0) && at < c.end
+              : at > c.start &&
+                  at <= (context.boundaries[context.index + 1]?.start ?? context.proposal.duration);
+          },
+          actions: [
+            assign(({ context, event }) => ({
+              ...changedSelection(context),
+              boundaries: context.boundaries.map((c, i) =>
+                i === context.index ? { ...c, [event.edge]: c[event.edge] + event.delta } : c,
+              ),
+            })),
+            "validate",
+          ],
+        },
         REQUEST_CLOSE: { guard: ({ context }) => !context.timeline, target: "confirmingExit" },
         MARK: {
           guard: and(["stableTarget", ({ context }) => !!context.timeline?.[context.index]]),
@@ -244,6 +366,7 @@ export const cutReview = setup({
         FIT: {
           guard: ({ context, event }) =>
             !context.timeline &&
+            !context.proposal &&
             event.ranges.length === context.count &&
             Number.isInteger(event.limit) &&
             event.limit >= 0 &&
@@ -292,34 +415,43 @@ export const cutReview = setup({
             Number.isInteger(event.index) &&
             event.index >= 0 &&
             event.index < context.count,
-          actions: assign(({ context, event }) => ({
-            ...changedSelection(context),
-            choices: context.choices.with(event.index, {
-              included: event.included,
-              shorten: !!context.choices[event.index]?.shorten,
-            }),
-          })),
+          actions: [
+            assign(({ context, event }) => ({
+              ...changedSelection(context),
+              choices: context.choices.with(event.index, {
+                included: event.included,
+                shorten: !!context.choices[event.index]?.shorten,
+              }),
+            })),
+            "validate",
+          ],
         },
         SELECT_ALL: {
           target: ".paused",
           guard: ({ context }) => !context.timeline,
-          actions: assign(({ context, event }) => ({
-            ...changedSelection(context),
-            previous: context.previous ?? context.choices,
-            choices: context.choices.map((choice) => ({
-              included: event.included,
-              shorten: !!choice?.shorten,
+          actions: [
+            assign(({ context, event }) => ({
+              ...changedSelection(context),
+              previous: context.previous ?? context.choices,
+              choices: context.choices.map((choice) => ({
+                included: event.included,
+                shorten: !!choice?.shorten,
+              })),
             })),
-          })),
+            "validate",
+          ],
         },
         RESTORE_SELECTION: {
           target: ".paused",
           guard: ({ context }) => !!context.previous,
-          actions: assign(({ context }) => ({
-            ...changedSelection(context),
-            choices: context.previous ?? context.choices,
-            previous: undefined,
-          })),
+          actions: [
+            assign(({ context }) => ({
+              ...changedSelection(context),
+              choices: context.previous ?? context.choices,
+              previous: undefined,
+            })),
+            "validate",
+          ],
         },
         GO: {
           guard: ({ context, event }) =>
@@ -347,6 +479,7 @@ export const cutReview = setup({
         DECIDE: {
           guard: ({ context, event }) =>
             !context.timeline &&
+            (!context.proposal || event.choice !== "Shorten") &&
             (event.index === undefined ||
               (Number.isInteger(event.index) && event.index >= 0 && event.index < context.count)),
           target: ".playing",
@@ -364,6 +497,7 @@ export const cutReview = setup({
               mode: event.choice === "Keep" ? ("Original" as const) : ("Proposed" as const),
             })),
             "restart",
+            "validate",
           ],
         },
         AUTO: { actions: "toggleAuto" },
@@ -371,6 +505,10 @@ export const cutReview = setup({
       },
       states: {
         playing: {
+          always: {
+            target: "paused",
+            guard: ({ context }) => !canCompare(context, context.index, context.mode),
+          },
           on: {
             TOGGLE: "paused",
             STOP: [
@@ -394,8 +532,18 @@ export const cutReview = setup({
             ],
           },
         },
-        paused: { on: { TOGGLE: "playing" } },
-        finished: { on: { TOGGLE: { target: "playing", actions: "restart" } } },
+        paused: {
+          on: {
+            TOGGLE: { target: "playing", guard: "playable" },
+            APPLY: { target: "#cutReview.applying", guard: "canApply" },
+          },
+        },
+        finished: {
+          on: {
+            TOGGLE: { target: "playing", actions: "restart", guard: "playable" },
+            APPLY: { target: "#cutReview.applying", guard: "canApply" },
+          },
+        },
         between: {
           on: { TOGGLE: "finished", AUTO: { target: "finished", actions: "toggleAuto" } },
           after: {

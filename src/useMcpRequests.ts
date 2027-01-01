@@ -1,7 +1,9 @@
 import { currentAppearance, setAppearance } from "./appearance";
 import type { RefObject } from "react";
 import type { renderSettings } from "./render-limits";
-import type { CutControls } from "./editor-tools";
+import type { CutControls, TranscriptRequest, TranscriptCorrection } from "./editor-tools";
+import type { InputFrom } from "xstate";
+import type { textCorrection } from "./transcript-edit";
 import type { VideoFormat } from "./video-export";
 import type { Playhead } from "./TimelinePreview";
 import type { ActorRefFrom } from "xstate";
@@ -31,6 +33,12 @@ export type McpEditor = {
   batch?: Array<string>;
   cutControls?: RefObject<CutControls | null>;
   reviewCuts?: (target: PauseSource) => void;
+  reviewTranscript?: (request: TranscriptRequest) => boolean;
+  correctTranscript?: (
+    request: TranscriptCorrection,
+    direct: boolean,
+    complete?: InputFrom<typeof textCorrection>["complete"],
+  ) => boolean;
   openRenderLimits: () => void;
   busy: boolean;
   edit: (next: Project) => boolean;
@@ -247,6 +255,50 @@ export function useMcpRequests(editor: McpEditor, actor: ActorRefFrom<typeof mcp
             send({ type: "DONE" });
             respond(result);
           });
+          return;
+        }
+        if (call.name === "review_transcript") {
+          if (!editor.reviewTranscript?.(call.arguments)) {
+            respond({ error: true });
+            return;
+          }
+          send({ type: "DIRECT" });
+          void afterCommit().then(() => {
+            send({ type: "DONE" });
+            respond({ status: "pending_review" });
+          });
+          return;
+        }
+        if (call.name === "correct_transcript") {
+          const direct = current.context.mode !== "review";
+          const finish = (value: object) => {
+            void afterCommit().then(() => {
+              send({ type: "DONE" });
+              respond(value);
+            });
+          };
+          if (
+            !editor.correctTranscript?.(
+              call.arguments,
+              direct,
+              direct
+                ? (status, count) => {
+                    finish(
+                      status === "applied" || status === "unchanged"
+                        ? { status, count }
+                        : { error: true },
+                    );
+                  }
+                : undefined,
+            )
+          ) {
+            respond({ error: true });
+            return;
+          }
+          send({ type: "DIRECT" });
+          if (!direct) {
+            finish({ status: "pending_review" });
+          }
           return;
         }
         if (call.name === "review_cuts") {

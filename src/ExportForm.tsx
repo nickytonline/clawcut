@@ -17,6 +17,7 @@ function captionMessage(coverage?: Coverage) {
 }
 
 export function ExportForm({
+  corrected,
   coverage,
   portrait,
   preferredResolution,
@@ -29,6 +30,7 @@ export function ExportForm({
   cancel,
 }: {
   coverage?: Coverage;
+  corrected?: boolean;
   portrait: boolean;
   preferredResolution: ExportResolution;
   format: VideoFormat;
@@ -138,6 +140,12 @@ export function ExportForm({
           </label>
         ))}
       </fieldset>
+      {formats.length > 0 && corrected && (
+        <p>
+          Spelling corrections apply to cached dialogue. Imported captions and fresh transcription
+          of the finished mix use their own text.
+        </p>
+      )}
       {formats.length > 0 && audio && markers && (
         <label>
           Caption source

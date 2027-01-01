@@ -211,6 +211,115 @@ main > header {
 .project-view[hidden] {
   display: none;
 }
+.script-editor {
+  --script-focus: light-dark(#175cd3, #8bb8ff);
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding: 12px;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--dim);
+  overflow: hidden;
+}
+.script-editor > :not(.script-words) {
+  flex-shrink: 0;
+}
+.script-editor p {
+  margin: 0;
+}
+.script-actions {
+  display: grid;
+  gap: 8px;
+  max-height: 45%;
+  overflow: auto;
+}
+.script-actions .row {
+  justify-content: flex-start;
+}
+.script-editor h3 {
+  color: var(--strong);
+  font-weight: 650;
+  font-size: 14px;
+}
+.script-words {
+  flex: 1;
+  min-height: 48px;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text);
+}
+.script-time {
+  display: block;
+  font: 11px monospace;
+  color: var(--dim);
+  margin: 10px 0 4px;
+}
+.script-words button[data-word] {
+  position: relative;
+  display: inline;
+  cursor: text;
+  font-weight: 400;
+  border-radius: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.script-words [data-caret="true"]::before,
+.script-caret::before {
+  content: "";
+  display: inline-block;
+  height: 1em;
+  width: 2px;
+  background: var(--script-focus);
+}
+.script-words [data-caret="true"]::before {
+  position: absolute;
+  left: -2px;
+  top: 0.1em;
+}
+.script-caret {
+  vertical-align: text-bottom;
+  min-width: 6px;
+}
+.script-words [aria-current="time"] {
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: 4px;
+}
+.script-words button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--script-focus) 20%, var(--panel));
+  color: var(--strong);
+}
+.script-words :focus-visible {
+  outline: 2px solid var(--script-focus);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+.script-editor input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  padding: 6px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.transcript-range {
+  pointer-events: none;
+  position: absolute;
+  inset-block: 0;
+  z-index: 1;
+  min-width: 2px;
+  background: color-mix(in srgb, var(--focus) 12%, transparent);
+}
+.transcript-range::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: var(--focus);
+  border-radius: 2px;
+}
 .divider {
   z-index: 5;
   position: absolute;

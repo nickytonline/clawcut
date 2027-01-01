@@ -277,6 +277,14 @@ Recheck the URI after switching projects and resubscribe after reconnecting.
 Clients without subscription support should compare both `transcript.revision`
 and `transcript.version` on each state read.
 
+### Review transcript edits (Electron)
+
+For a spelling/name change, use `correct_transcript` with a fresh `revision`, `search: "Meta"`, `replacement: "Moota"` and `scope: "timeline"` for every matching name. This changes **text only**, never audio, video or timing. Matching is case-insensitive and whole-token; surrounding punctuation is preserved. The default scope is selected clips, otherwise the timeline; `clipId` can target one clip. Corrections update all uses of each matched source word in this project. Full timeline transcript coverage and **Local MCP clients** access are required at request and application time. Review mode returns `pending_review`; direct mode returns `applied` or `unchanged` and a source-word `count`. One Undo restores the batch.
+
+Use `review_transcript` after `get_editor_state` on the same connection. Provide its `revision` and wait for full timeline speech coverage. This requires **Local MCP clients** transcript access. With no other arguments it finds recognized fillers, leaving possible “ah” reactions unchecked. Pass `fillers: ["um", "uh", "ah"]` to explicitly include all three families or a subset. Alternatively, pass `search: "let me start again"` for literal whole-word matches. The match runs locally without a language model.
+
+The default scope is the selection or, with no selection, the whole timeline. Supply `scope: "timeline"`, `scope: "selection"` or a single `clipId` to override it. A selection limits the search to that time; a removal closes the gap across every track. `pending_review` means the editor has opened [review](editing.md#edit-by-transcript-in-electron). The person must apply or cancel in Clawcut, including in direct mode. Read the state again before another request. The tool does not return transcript text.
+
 ### Before generating assets for a video
 
 After opening or creating the intended project, call `get_editor_state` once with the following arguments to confirm the format before generating assets, including in direct mode.

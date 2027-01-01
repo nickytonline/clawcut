@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { captionSources, fps, time, uid } from "./model";
 import { Transcript } from "./Transcript";
+import { TranscriptReview } from "./TranscriptReview";
+import { TranscriptCorrection } from "./TranscriptCorrection";
 import { ExportForm } from "./ExportForm";
 import { Modal } from "./ui";
 import { HistoryView } from "./HistoryView";
@@ -143,6 +145,16 @@ export function EditorFeedback(workspace: Workspace) {
 
       <ProjectDialogs {...props} />
       <SettingsDialogs {...props} />
+      {modal === "correctTranscript" && workspace.correction && (
+        <TranscriptCorrection workspace={workspace} {...workspace.correction} />
+      )}
+      {modal === "reviewTranscript" && workspace.speechReview && (
+        <TranscriptReview
+          workspace={workspace}
+          review={workspace.speechReview}
+          errorBox={errorBox}
+        />
+      )}
       {modal === "reviewCuts" &&
         workspace.id &&
         dialog(
@@ -290,6 +302,7 @@ function ProjectDialogs({
         [FolderOpen, "Open project", "open"],
         [Save, "Save project", "save"],
         [Upload, "Add media", "import"],
+        [FileText, "Edit by transcript", "editTranscript"],
         [FileText, speech.available ? "Background transcript" : "Import transcript", "transcript"],
         [Settings, "Global settings", "settings"],
         [Settings, "Project settings", "projectSettings"],
@@ -316,6 +329,13 @@ function ProjectDialogs({
         dialog(
           "Background transcript",
           <div className="transcript-view grid min-w-0 gap-3">
+            <button
+              type="button"
+              className="soft justify-self-start"
+              onClick={() => command("editTranscript")}
+            >
+              Edit by transcript
+            </button>
             <Transcript
               key={id}
               id={id}
@@ -383,6 +403,7 @@ function ProjectDialogs({
           "Export video",
           <ExportForm
             coverage={speech.status}
+            corrected={!!p.corrections?.length}
             portrait={p.portrait}
             preferredResolution={preferredResolution}
             format={video.format}

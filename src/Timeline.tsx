@@ -116,6 +116,7 @@ function timelineLanes(plan: ReturnType<typeof compile>) {
 }
 
 type TimelineProps = {
+  passage?: { start: number; end: number };
   p: Project;
   plan: ReturnType<typeof compile>;
   proposed?: Project;
@@ -686,6 +687,7 @@ function TimelineTools({
 }
 
 export function Timeline({
+  passage,
   canReviewCuts,
   cuts,
   suggestions,
@@ -920,6 +922,16 @@ export function Timeline({
                   thumb={thumb}
                 />
               ))}
+              {passage && (
+                <div
+                  className="transcript-range"
+                  aria-hidden="true"
+                  style={{
+                    left: (100 * passage.start) / total + "%",
+                    width: (100 * (passage.end - passage.start)) / total + "%",
+                  }}
+                />
+              )}
               <PlayheadLine clock={clock} total={total} zoom={zoom} />
             </ContextMenu.Trigger>
             <ContextMenu.Portal>

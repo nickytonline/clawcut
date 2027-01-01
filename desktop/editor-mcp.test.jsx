@@ -26,6 +26,18 @@ function expectReadRequired(result) {
 const pending = (result) =>
   expect(JSON.parse(result.content[0].text)).toEqual({ status: "pending_review" });
 const click = async (selector) => act(async () => document.querySelector(selector).click());
+const transcriptAction = (text) =>
+  act(async () =>
+    Array.from(document.querySelectorAll(".script-actions button"))
+      .find((b) => b.textContent === text)
+      .click(),
+  );
+const press = (key, modifiers = {}) =>
+  act(async () =>
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }),
+    ),
+  );
 const escapeDialog = async (selector) => {
   const dismiss = new Event("cancel", { cancelable: true });
   await act(async () => document.querySelector(selector).dispatchEvent(dismiss));
@@ -105,6 +117,8 @@ it("publishes tool schemas and annotations before a project opens", async () => 
     "propose_edits",
     "request_action",
     "propose_skill",
+    "correct_transcript",
+    "review_transcript",
     "review_cuts",
     "control_cut_review",
     "propose_clip_edit",
@@ -1217,6 +1231,416 @@ const toggleClip = (id) =>
       .querySelector('[data-clip="' + id + '"]')
       .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
   );
+
+const dialogue = {
+  shared: true,
+  words: ["Um,", "summary", "ahh", "done"].map((text, i) => ({
+    text,
+    asset: "a4",
+    start: 60 + i * 30,
+    end: 75 + i * 30,
+    startMs: 2000 + i * 1000,
+    endMs: 2500 + i * 1000,
+  })),
+};
+it("routes transcript renames locally from Agent and MCP with matching text-only results and undo", async () => {
+  const names = {
+    ...dialogue,
+    words: dialogue.words.map((w, i) => ({ ...w, text: ["Meta,", "metadata", "Meta", "done"][i] })),
+  };
+  const { read, call, send, save } = await openEditor({ dialogue: names });
+  const original = await read();
+  const invoke = window.desktop.invoke;
+  const ask = vi.fn();
+  const ipc = vi
+    .spyOn(window.desktop, "invoke")
+    .mockImplementation((action, args) => (action === "ask" ? ask(args) : invoke(action, args)));
+  await click('[data-clip="c0"]');
+  for (const prompt of [
+    "rename Meta to Moota everywhere in the transcript",
+    'Please replace all occurrences of "Meta" with "Moota" throughout the transcript.',
+  ]) {
+    const before = await read();
+    await enterPrompt(prompt);
+    expect(document.querySelector(".agent").textContent).toContain(
+      "Correct transcript text locally",
+    );
+    await click(".agent .send");
+    await vi.waitFor(() => expect(document.querySelector("dialog .primary")?.disabled).toBe(false));
+    expect(document.querySelector("dialog").textContent).toContain("2 source words");
+    expect((await read()).revision).toBe(before.revision);
+    await click("dialog .primary");
+    await send("save");
+    expect(save.mock.calls.at(-1)[0].corrections.map((c) => c.text)).toEqual(["Moota,", "Moota"]);
+    expect((await read()).clips).toEqual(original.clips);
+    await send("undo");
+  }
+  expect(ask).not.toHaveBeenCalled();
+  const pendingRequest = { search: "Meta", replacement: "Moota", scope: "timeline" };
+  pending(
+    await call("correct_transcript", { revision: (await read()).revision, ...pendingRequest }),
+  );
+  await vi.waitFor(() => expect(document.querySelector("dialog .primary")?.disabled).toBe(false));
+  await click("dialog .primary");
+  await send("save");
+  expect(save.mock.calls.at(-1)[0].corrections.map((c) => c.text)).toEqual(["Moota,", "Moota"]);
+  await send("undo");
+  await access("This session");
+  const result = await call("correct_transcript", {
+    revision: (await read()).revision,
+    ...pendingRequest,
+  });
+  expect(JSON.parse(result.content[0].text)).toEqual({ status: "applied", count: 2 });
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).clips).toEqual(original.clips);
+  await send("undo");
+  await send("save");
+  expect(save.mock.calls.at(-1)[0].corrections ?? []).toEqual([]);
+  ipc.mockRestore();
+});
+
+it("requires transcript access and invalidates a pending text correction when sharing is revoked", async () => {
+  const { read, call, updateSpeech } = await openEditor({
+    dialogue: { ...dialogue, shared: false },
+  });
+  const original = await read();
+  const request = { search: "summary", replacement: "overview" };
+  expect(
+    (await call("correct_transcript", { revision: original.revision, ...request })).isError,
+  ).toBe(true);
+  await act(async () => updateSpeech({ shared: true }));
+  pending(await call("correct_transcript", { revision: (await read()).revision, ...request }));
+  await vi.waitFor(() => expect(document.querySelector("dialog .primary")?.disabled).toBe(false));
+  await act(async () => updateSpeech({ shared: false }));
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(document.querySelector('[role="alert"]').textContent).toContain("access changed");
+  expect((await read()).revision).toBe(original.revision);
+});
+it("offers one-word or explicit whole-token corrections in the transcript with one undo and no media changes", async () => {
+  const names = {
+    ...dialogue,
+    shared: false,
+    words: dialogue.words.map((w, i) => ({ ...w, text: ["Meta,", "metadata", "Meta", "done"][i] })),
+  };
+  const { read, send, save } = await openEditor({ dialogue: names });
+  const original = await read();
+  await click(".script-tab");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(4));
+  for (const all of [false, true]) {
+    await click('[data-word="0"]');
+    await transcriptAction("Correct text");
+    const field = document.querySelector('.script-editor input[name="word"]');
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Meta,");
+    const checkbox = document.querySelector('.script-editor input[type="checkbox"]');
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.closest("label").textContent).toContain("All matches in transcript (2)");
+    // Select-all and Backspace stay ordinary text-field operations here.
+    await press("a", { metaKey: true });
+    expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(1);
+    field.value = "Moota";
+    if (all) {
+      await act(async () => checkbox.click());
+    }
+    await transcriptAction("Save text");
+    await send("save");
+    const corrections = save.mock.calls.at(-1)[0].corrections;
+    expect(corrections.map((c) => c.text)).toEqual(all ? ["Moota,", "Moota"] : ["Moota"]);
+    expect((await read()).clips).toEqual(original.clips);
+    await send("undo");
+    await send("save");
+    expect(save.mock.calls.at(-1)[0].corrections ?? []).toEqual([]);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-word="0"]').textContent).toBe("Meta,"),
+    );
+  }
+});
+
+it("finds fillers within the selected passage or the explicitly chosen whole transcript without deleting the passage", async () => {
+  const { read } = await openEditor({ dialogue });
+  const original = await read();
+  await click(".script-tab");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(4));
+  await click('[data-word="0"]');
+  await press("ArrowRight", { shiftKey: true });
+  const scope = document.querySelector('[aria-label="Filler search scope"]');
+  expect(scope.value).toBe("selection");
+  await transcriptAction("Find fillers");
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('.cut-queue li input[type="checkbox"]')).toHaveLength(1),
+  );
+  expect(document.querySelector("dialog").textContent).toContain("Selected passage");
+  expect(document.querySelector("dialog").textContent).toContain("0.50s");
+  expect((await read()).revision).toBe(original.revision);
+  await escapeDialog("dialog");
+  await click('dialog[aria-label="Leave cut review?"] .soft');
+  await act(async () => {
+    scope.value = "timeline";
+    scope.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await transcriptAction("Find fillers");
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('.cut-queue li input[type="checkbox"]')).toHaveLength(2),
+  );
+  expect(document.querySelector("dialog").textContent).toContain("Whole timeline");
+  expect((await read()).revision).toBe(original.revision);
+});
+it("opens transcript editing for a silent timeline and explains how to add speech without changing the cut", async () => {
+  const { read, send, updateSpeech } = await openEditor({ dialogue: { ...dialogue, words: [] } });
+  const before = await read();
+  await act(async () => updateSpeech({ status: "idle", total: 0, done: 0, sources: 0, ready: 0 }));
+  await click('[aria-label="Collapse Project panel"]');
+  await send("editTranscript");
+  await vi.waitFor(() =>
+    expect(document.querySelector(".script-editor")?.textContent).toContain(
+      "No speech on the timeline yet",
+    ),
+  );
+  expect(document.querySelector('[aria-label="Collapse Project panel"]')).toBeTruthy();
+  expect(document.querySelector(".script-tab span")?.textContent).toBe("Transcript");
+  expect(document.querySelector(".script-editor")?.textContent).toContain(
+    "Add a recording with speech or a voice track",
+  );
+  expect(document.querySelector(".script-editor")?.textContent).not.toContain(
+    "Delete opens a review",
+  );
+  expect(document.querySelector("dialog")).toBeNull();
+  await act(async () =>
+    Array.from(document.querySelectorAll(".script-editor button"))
+      .find((b) => b.textContent === "Show assets")
+      .click(),
+  );
+  expect(document.querySelector(".library-foot")).toBeTruthy();
+  expect((await read()).revision).toBe(before.revision);
+});
+it("reviews the same filler cuts from Agent, transcript and real stdio before one undoable apply", async () => {
+  const { read, send, call } = await openEditor({ dialogue });
+  const before = await read();
+  const pendingCuts = async () => {
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('.cut-queue li input[type="checkbox"]')).toHaveLength(2),
+    );
+    expect((await read()).revision).toBe(before.revision);
+    expect(document.querySelector('dialog input[aria-label^="Include cut 1 at"]').checked).toBe(
+      true,
+    );
+  };
+  await enterPrompt("Remove ums and ahhs.");
+  await click(".agent .send");
+  await pendingCuts();
+  expect(document.querySelector('dialog input[aria-label^="Include cut 2 at"]').checked).toBe(true);
+  await escapeDialog("dialog");
+  await click('dialog[aria-label="Leave cut review?"] .soft');
+  await click(".script-tab");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(4));
+  await click(".script-editor .soft");
+  await pendingCuts();
+  expect(document.querySelector('dialog input[aria-label^="Include cut 2 at"]').checked).toBe(
+    false,
+  );
+  await escapeDialog("dialog");
+  await click('dialog[aria-label="Leave cut review?"] .soft');
+  await access("This session");
+  pending(
+    await call("review_transcript", { revision: (await read()).revision, fillers: ["um", "ah"] }),
+  );
+  await pendingCuts();
+  await click('dialog button[aria-label="Move start one frame later"]');
+  await click('dialog input[aria-label^="Include cut 2 at"]');
+  expect((await read()).revision).toBe(before.revision);
+  await click("dialog .primary");
+  const after = await read();
+  expect(after.duration).toBe(before.duration - 14);
+  expect(after.playhead).toBe(61);
+  await send("undo");
+  expect((await read()).clips).toEqual(before.clips);
+  await send("redo");
+  expect((await read()).clips).toEqual(after.clips);
+});
+it("withdraws a direct transcript review on revocation before the person applies it", async () => {
+  const { call, read, updateSpeech } = await openEditor({ dialogue });
+  await access("This session");
+  const before = await read();
+  pending(await call("review_transcript", { revision: before.revision, search: "summary" }));
+  await vi.waitFor(() => expect(document.querySelector("dialog .primary")).toBeTruthy());
+  await act(async () => updateSpeech({ shared: false }));
+  expect(document.querySelector("dialog .primary")).toBeNull();
+  expect(document.querySelector("dialog").textContent).toContain("access changed");
+  expect((await read()).revision).toBe(before.revision);
+});
+it("keeps transcript cuts private and separates text corrections from editing the timeline", async () => {
+  const { read, call, send, save } = await openEditor({ dialogue: { ...dialogue, shared: false } });
+  const before = await read();
+  expect((await call("review_transcript", { revision: before.revision })).isError).toBe(true);
+  await click(".script-tab");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(4));
+  await click('[data-word="1"]');
+  expect((await read()).playhead).toBe(90);
+  const panel = document.querySelector(".script-editor");
+  const button = (title) =>
+    act(async () =>
+      Array.from(panel.querySelectorAll("button"))
+        .find((b) => b.textContent === title)
+        .click(),
+    );
+  await button("Correct text");
+  const input = document.querySelector(".script-editor input");
+  input.value = "Pulumi";
+  await button("Save text");
+  await send("save");
+  expect(save.mock.calls.at(-1)[0].corrections[0].text).toBe("Pulumi");
+  const current = await read();
+  expect(current.clips).toEqual(before.clips);
+  expect(JSON.stringify(current)).not.toContain("Pulumi");
+  await click('[data-word="1"]');
+  const key = async (key, shiftKey = false) =>
+    act(async () =>
+      panel
+        .querySelector('[data-word="1"]')
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }),
+        ),
+    );
+  await key("ArrowRight", true);
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(2);
+  expect(document.querySelector(".transcript-range")).toBeTruthy();
+  await key("Delete");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).duration).toBe(before.duration - 45);
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(2));
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(0);
+  expect(document.activeElement).toBe(document.querySelector('[data-word="1"]'));
+  await act(async () =>
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).duration).toBe(before.duration - 60);
+  await send("undo");
+  expect((await read()).duration).toBe(before.duration - 45);
+  await send("undo");
+  expect((await read()).clips).toEqual(current.clips);
+  await send("redo");
+  expect((await read()).duration).toBe(before.duration - 45);
+});
+
+it("deletes a dragged transcript passage from panel focus and keeps a cursor for Backspace", async () => {
+  const { read, send } = await openEditor({ dialogue });
+  const before = await read();
+  await click(".script-tab");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(4));
+  await act(async () =>
+    document
+      .querySelector('[data-word="2"]')
+      .dispatchEvent(new MouseEvent("mousedown", { button: 0, buttons: 1, bubbles: true })),
+  );
+  await act(async () =>
+    document
+      .querySelector('[data-word="1"]')
+      .dispatchEvent(new MouseEvent("mouseover", { buttons: 1, bubbles: true })),
+  );
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(2);
+  expect(document.querySelector(".transcript-range")).toBeTruthy();
+  await act(async () => document.querySelector(".script-editor").focus());
+  await press("Delete");
+  expect((await read()).duration).toBe(before.duration - 45);
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(2));
+  expect(document.querySelector("dialog")).toBeNull();
+  await press("Backspace");
+  expect((await read()).duration).toBe(before.duration - 60);
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(1));
+  await press("Backspace");
+  expect((await read()).duration).toBe(before.duration - 60);
+  await press("Delete");
+  expect((await read()).duration).toBe(before.duration - 75);
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(0));
+  expect(document.activeElement.closest(".script-editor")).toBeTruthy();
+  await send("undo");
+  await send("undo");
+  await send("undo");
+  expect((await read()).clips).toEqual(before.clips);
+});
+
+it("selects by rendered line, copies just the selected transcript and scopes select-all beyond the visible page", async () => {
+  const long = {
+    ...dialogue,
+    words: Array.from({ length: 220 }, (_, i) => ({
+      asset: "a4",
+      text: "word" + i,
+      start: i * 4,
+      end: i * 4 + 3,
+      startMs: Math.round((i * 400) / 3),
+      endMs: Math.round(((i * 4 + 3) * 100) / 3),
+    })),
+  };
+  const { read, send } = await openEditor({ dialogue: long });
+  const original = await read();
+  await click(".script-tab");
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll("[data-word]").length).toBeGreaterThan(0),
+  );
+  expect(document.querySelectorAll("[data-word]").length).toBeLessThan(220);
+  const bounds = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function () {
+      const i = Number(this.dataset.word ?? 0);
+      return {
+        x: (i % 2) * 80,
+        y: Math.floor(i / 2) * 24,
+        left: (i % 2) * 80,
+        top: Math.floor(i / 2) * 24,
+        width: 70,
+        height: 20,
+      };
+    });
+  const lines = vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function () {
+    return [this.getBoundingClientRect()];
+  });
+  await click('[data-word="0"]');
+  await press("ArrowDown", { shiftKey: true });
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(3);
+  await press("ArrowDown", { shiftKey: true });
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(5);
+  await press("ArrowUp", { shiftKey: true });
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(3);
+  const copy = new Event("copy", { bubbles: true, cancelable: true });
+  const setData = vi.fn();
+  Object.defineProperty(copy, "clipboardData", { value: { setData } });
+  await act(async () => document.activeElement.dispatchEvent(copy));
+  expect(setData).toHaveBeenCalledWith("text/plain", "word0 word1 word2");
+  expect(copy.defaultPrevented).toBe(true);
+  await press("a", { metaKey: true });
+  expect(document.activeElement).toBe(document.querySelector('[data-word="219"]'));
+  await press("a", { metaKey: true });
+  expect(document.activeElement).toBe(document.querySelector('[data-word="219"]'));
+  await press("ArrowRight", { shiftKey: true });
+  expect(document.activeElement).toBe(document.querySelector('[data-word="219"]'));
+  expect(document.querySelector(".script-editor [role=status]").textContent).toContain(
+    "00:00:29:09",
+  );
+  expect((await read()).revision).toBe(original.revision);
+  await press("Delete");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect((await read()).duration).toBe(original.duration - 879);
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-word]")).toHaveLength(0));
+  await send("undo");
+  expect((await read()).clips).toEqual(original.clips);
+  await vi.waitFor(() => expect(document.querySelector('[data-word="0"]')).toBeTruthy());
+  await click('[data-word="0"]');
+  await press("a", { ctrlKey: true });
+  expect(document.activeElement).toBe(document.querySelector('[data-word="219"]'));
+  await press("Home", { ctrlKey: true });
+  expect(document.activeElement).toBe(document.querySelector('[data-word="0"]'));
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(0);
+  await press("ArrowRight", { shiftKey: true });
+  expect(document.querySelectorAll('[data-word][aria-pressed="true"]')).toHaveLength(1);
+  await press("End", { ctrlKey: true });
+  expect(document.activeElement.classList.contains("script-caret")).toBe(true);
+  expect((await read()).clips).toEqual(original.clips);
+  lines.mockRestore();
+  bounds.mockRestore();
+});
 
 it("gives Agent and MCP the same review scope when selection changes during drafting", async () => {
   const { read, project } = await openEditor();

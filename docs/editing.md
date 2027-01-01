@@ -166,7 +166,27 @@ Keep the other project files together when moving a project.
 
 ## Captions and transcripts
 
-In a saved desktop project, choose **Transcript** in Assets or **Background
+### Edit by transcript in Electron
+
+Choose the **Transcript** tab beside Assets and Notes, or **Edit by transcript** in the project menu. Save your project in a folder, then add a recording with speech or a voice track to the timeline. Silent videos, muted audio and Music tracks do not supply editable words. The panel explains what is needed when no words are available. Drag the panel divider or focus it and use the arrow keys to widen the reader; it can grow to 720 pixels where the window has room.
+
+This panel follows the audible timeline. Choose **Search & settings** to search a recording, check progress, resume Whisper or change sharing permissions. Imported timestamped phrases remain separate.
+
+Click a word to seek. Drag or Shift-click to select a passage. Left/Right move between words; Up/Down follow the displayed lines. Hold Shift to extend the selection. Command/Ctrl+A selects this transcript, including words beyond the visible page. Home/End navigate the line; Ctrl+Home/End or Command+Up/Down navigate the transcript. Copy copies only your selected words. Cut copies the words as text and removes their time from the timeline; pasting text does not insert media.
+
+**Correct text** changes a single timed word by default. For repeated words, optionally check **All matches in transcript (count)**. Matching uses whole words, so correcting “Meta” does not change “metadata”. Corrections affect every use of each matched source word in the project and are saved for cached captions. Audio, video and timing are unchanged; one Undo restores the correction. Imported captions and a new transcription of the finished mix can have different text.
+
+You can also ask the built-in Agent, “Rename Meta to Moota everywhere in the transcript.” Explicit whole-word renames run locally and open text-only approval. Local MCP offers the same operation as `correct_transcript`, with its normal review/direct access rules.
+
+After timeline dialogue has finished processing, press Delete or Backspace on the selected words or choose **Remove from timeline**. This applies the selection immediately as one undoable cut, without interrupting you with a modal. The cut includes any intervening gaps and closes time on all tracks, including Music. The reader keeps a cursor at the join: Delete removes the next word and Backspace removes the previous word. Undo restores each deletion.
+
+Choose **Preview cut** if you want to check a selection first. **Find fillers** and Agent/MCP suggestions also open the shared cut-review workspace: the same player, After cuts / Original / Removed only comparisons, navigation and selection queue as pause review. Adjust transcript boundaries a frame at a time, then apply or cancel. An accepted batch is one undoable edit. The transcript selection appears as a shaded timeline band behind the playhead.
+
+**Find fillers** shows its scope beside the button: the selected passage, selected clips, or the whole transcript. You can choose **Whole transcript** even with words selected. It matches recognized English hesitations such as “um”, “uh” and “ah”; it does not remove the whole passage. Reactions like “ah” start unchecked. The built-in Agent can also open review with “Remove ums and ahhs”, “Cut out the filler words from the whole timeline” or `Remove "let me start again"`. Agent/MCP requests default to selected clips or the whole timeline, and honor an explicit whole-timeline scope. These commands run locally with local transcript access. Check the words and listen for clipped syllables. Missing text alone does not mean the recording was silent.
+
+### Search and export
+
+In a saved desktop project, choose **Transcript → Search & settings** or **Background
 transcript** in the project menu. Search the current cut and choose a phrase
 to jump to the matching words. The browser sample opens the importer directly.
 Choose an original recording to find unused takes. The percentage measures

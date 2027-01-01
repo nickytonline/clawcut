@@ -92,6 +92,7 @@ export function useTranscript(
   }, [desktop, id, revision, project, busy, mutate]);
   return {
     available: Boolean(id && desktop?.onTranscript),
+    current: () => client.getQueryData<TranscriptStatus>(queryKey),
     status: data?.revision === revision ? data : undefined,
     send: mutate,
     isPending,
@@ -99,7 +100,7 @@ export function useTranscript(
   };
 }
 
-const labels = {
+export const labels = {
   idle: "No dialogue sources",
   checking: "Checking recordings",
   queued: "Waiting for idle time",

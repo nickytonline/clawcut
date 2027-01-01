@@ -122,6 +122,7 @@ it("navigates project tabs with the keyboard without seeking or editing the time
       "Assets",
       "Global assets",
       "Notes",
+      "Transcript",
     ]);
     expect(list.querySelector("svg")).toBeNull();
     expect(list.querySelector("[data-slot=sidebar-trigger]")).toBeNull();
@@ -130,9 +131,10 @@ it("navigates project tabs with the keyboard without seeking or editing the time
     await act(async () => tabs[0].focus());
     for (const [key, index] of [
       ["ArrowRight", 1],
-      ["End", 2],
+      ["ArrowRight", 2],
+      ["End", 3],
       ["ArrowRight", 0],
-      ["ArrowLeft", 2],
+      ["ArrowLeft", 3],
       ["Home", 0],
       ["Enter", 0],
       [" ", 0],
@@ -465,19 +467,22 @@ it("confirms deleting even hidden assets and restores them and their clips in on
 // Flush pending promises and the React updates they cause. No timers involved.
 const settle = () => act(async () => {});
 
-it.each([true, false])(
-  "opens the Assets transcript with background support set to %s",
-  async (supported) => {
+it.each(["saved", "unsaved", "unsupported"] as const)(
+  "opens transcript editing from its tab and the project menu in a %s project",
+  async (mode) => {
     const { sample } = await import("./sample");
     const project = sample();
     project.markers = [];
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let command: (action: string) => void;
     vi.stubGlobal("desktop", {
-      listen: vi.fn(),
-      onTranscript: supported ? vi.fn(() => () => {}) : undefined,
+      listen: (fn: typeof command) => {
+        command = fn;
+      },
+      onTranscript: mode !== "unsupported" ? vi.fn(() => () => {}) : undefined,
       invoke: async (action: string) => {
         if (action === "bootstrap") {
-          return { id: "demo", project };
+          return { id: mode === "unsaved" ? undefined : "demo", project };
         }
         return action === "changed" ? false : [];
       },
@@ -502,13 +507,30 @@ it.each([true, false])(
         ),
       );
       await settle();
-      await click(".library-foot button", "Transcript");
-      if (supported) {
+      await click(".script-tab", "Transcript");
+      expect(el.querySelector("dialog")).toBeNull();
+      expect(el.querySelector('.script-tab[aria-selected="true"]')).toBeTruthy();
+      await act(async () => command("file"));
+      await click("dialog button", "Edit by transcript");
+      expect(el.querySelector("dialog")).toBeNull();
+      expect(el.querySelector(".script-editor")).toBeTruthy();
+      if (mode === "unsaved") {
+        expect(el.querySelector(".script-editor")?.textContent).toContain(
+          "Save your project in a folder",
+        );
+        await click(".script-editor button", "Save project…");
+        expect(el.querySelector("dialog")).toBeTruthy();
+        return;
+      }
+      if (mode === "saved") {
+        await click(".script-editor button", "Search & settings");
         expect(el.querySelector('dialog[aria-label="Background transcript"]')).toBeTruthy();
         expect(
           el.querySelector('input[type="file"][aria-label="Load timestamped text"]'),
         ).toBeNull();
         await click("dialog button", "Import transcript");
+      } else {
+        await click(".script-editor button", "Import transcript");
       }
       expect(el.querySelector('dialog[aria-label="Import transcript"] textarea')).toBeTruthy();
       expect(el.querySelector('dialog input[aria-label="Load timestamped text"]')).toBeTruthy();

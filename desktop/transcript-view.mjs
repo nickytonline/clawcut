@@ -64,6 +64,24 @@ export function progress(plan, cache) {
   return coverage(audible(plan), cache);
 }
 
+export function correctedSpeech(plan, corrections = []) {
+  if (!corrections.length) {
+    return plan;
+  }
+  const byAsset = new Map();
+  for (const { asset, startMs, endMs, text } of corrections) {
+    if (!byAsset.has(asset)) {
+      byAsset.set(asset, new Map());
+    }
+    byAsset.get(asset).set(`${startMs}:${endMs}`, text);
+  }
+  return {
+    ...plan,
+    clips: plan.clips.map((c) => ({ ...c, spelling: byAsset.get(c.asset) })),
+    byAsset,
+  };
+}
+
 function wordsFor(clip, cache) {
   const chunks = cache.get(clip.asset)?.chunks;
   const words = [];
@@ -87,11 +105,37 @@ function wordsFor(clip, cache) {
       if (end > start) {
         // Map integer source times once. Rounded milliseconds can cross a frame boundary.
         const frame = clip.start + Math.max(0, Math.floor((word.start * 30) / 1000) - clip.offset);
-        words.push({ start, end, frame, text: word.text });
+        const correction = clip.spelling?.get(`${word.start}:${word.end}`);
+        const text = correction ? word.text.replace(word.text.trim(), () => correction) : word.text;
+        words.push({ start, end, frame, text, source: word });
       }
     }
   }
   return words;
+}
+
+// Editor only. Keep source timestamps and individual words out of status and
+// the paginated Agent/MCP phrase response. Match the source midpoint rule
+// above, rounding shared edges once so adjacent words don't lose a frame.
+export function dialogueWords(plan, cache) {
+  const words = [];
+  for (const clip of audible(plan)) {
+    const frame = (ms) => clip.start + Math.round((ms * 30) / 1000) - clip.offset;
+    for (const { source, text } of wordsFor(clip, cache)) {
+      if (!text.trim()) {
+        continue;
+      }
+      const { start: startMs, end: endMs } = source;
+      const center = clip.start + Math.floor(((startMs + endMs) * 30) / 2000) - clip.offset;
+      const start = Math.max(clip.start, Math.min(center, frame(startMs)));
+      const end = Math.min(clip.start + clip.frames, Math.max(center + 1, frame(endMs)));
+      words.push({ asset: clip.asset, text: text.trim(), start, end, startMs, endMs });
+      if (words.length > 120_000) {
+        throw Error("Transcript too long for editing.");
+      }
+    }
+  }
+  return words.sort((a, b) => a.start - b.start);
 }
 
 export function exportSpeech(plan, cache) {
@@ -169,7 +213,15 @@ export function readSpeech(plan, assets, cache, input) {
     throw Error("Unavailable transcript source.");
   }
   const clips = asset
-    ? [{ asset: assetId, offset: 0, start: 0, frames: asset.frames }]
+    ? [
+        {
+          asset: assetId,
+          offset: 0,
+          start: 0,
+          frames: asset.frames,
+          spelling: plan.byAsset?.get(assetId),
+        },
+      ]
     : audible(plan);
   if (start >= end) {
     return { coverage: coverage(clips, cache), untrusted: true, phrases: [] };

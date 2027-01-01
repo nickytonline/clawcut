@@ -12,7 +12,14 @@ import {
 import { startTranscription, transcriptionMachine } from "./transcription.mjs";
 import { transcriptStore } from "./transcript-store.mjs";
 import { studioTranscriptStore } from "./studio-transcripts.mjs";
-import { readSpeech, exportSpeech, progress, locateSpeech } from "./transcript-view.mjs";
+import {
+  readSpeech,
+  exportSpeech,
+  progress,
+  locateSpeech,
+  correctedSpeech,
+  dialogueWords,
+} from "./transcript-view.mjs";
 import { compile, transcriptSearch } from "../out/model.js";
 const asset = { id: "a", frames: 120, audio: true, path: "media/a.wav", kind: "audio" };
 const voice = {
@@ -49,6 +56,26 @@ const words = [
   { start: 1500, end: 1900, text: " second" },
 ];
 const wait = (actor, value) => waitFor(actor, (s) => s.matches(value), { timeout: 2000 });
+it("uses project spelling for timed words, navigation and cached sidecars without changing recognition", () => {
+  const cache = new Map([["a", { chunks: new Map([[0, words]]) }]]);
+  const plan = compile({
+    ...project,
+    clips: [project.clips[0], { ...voice, start: 10, offset: 15, frames: 90 }],
+  });
+  const corrected = correctedSpeech(plan, [
+    { asset: "a", startMs: 1500, endMs: 1900, text: "Pulumi" },
+  ]);
+  // The first word's midpoint (450 ms) is before the 500 ms in-point.
+  expect(dialogueWords(corrected, cache)).toEqual([
+    { asset: "a", text: "Pulumi", start: 40, end: 52, startMs: 1500, endMs: 1900 },
+  ]);
+  expect(locateSpeech(corrected, cache, "Pulumi").frames).toEqual([40]);
+  expect(exportSpeech(corrected, cache)[0].words[0].word).toBe(" Pulumi");
+  expect(readSpeech(corrected, [asset], cache, { assetId: "a" }).phrases[0].text).toBe(
+    "First Pulumi",
+  );
+  expect(dialogueWords(plan, cache)[0].text).toBe("second");
+});
 it("keeps old local grants without granting speech to new providers", () => {
   const key = "a".repeat(64);
   const transcriptPermissions = permissions.parse({

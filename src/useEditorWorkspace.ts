@@ -8,11 +8,16 @@ import {
   cardDurationWarning,
   compile,
   noteFrame,
+  reviewScope,
   releaseUnusedSources,
   removeClips,
   split,
 } from "./model";
-import type { CutControls } from "./editor-tools";
+import type { CutControls, TranscriptRequest, TranscriptCorrection } from "./editor-tools";
+import type { InputFrom } from "xstate";
+import type { textCorrection } from "./transcript-edit";
+import type { Passage, SpeechReview, Word } from "./transcript-edit";
+import { canReviewSpeech, deleteDialogue } from "./transcript-edit";
 import type { LimitFormGuard } from "./ProjectRenderLimits";
 import type { Project, EditorAction, PauseReview } from "./model";
 import { useSidebar } from "./components/ui/sidebar";
@@ -201,7 +206,7 @@ export function useEditorWorkspace() {
     fail: reportError,
   });
   const { resetSave, save, pendingSave, busy, streams, operations, runFileCommand } = files;
-  const [dialogs, sendDialog] = useMachine(editorDialog);
+  const [dialogs, sendDialog, dialogActor] = useMachine(editorDialog);
   const openDialog = dialogs.context.dialog;
   const assetId = openDialog?.type === "ASSET" ? openDialog.id : undefined;
   const modal = streams ? "audioStreams" : configuring ? "export" : (openDialog?.name ?? "");
@@ -371,7 +376,7 @@ export function useEditorWorkspace() {
   });
   const { openProjectWindow, handleFileCommand } = folders;
   function command(action: string, target?: string, source?: PauseSource) {
-    if (modal === "reviewCuts" || modal === "timelineCuts") {
+    if (modal === "reviewCuts" || modal === "timelineCuts" || modal === "reviewTranscript") {
       return;
     }
     if (action === "timelineCuts" && (!id || !cuts.length || preview.agentRequest || exporting)) {
@@ -449,6 +454,11 @@ export function useEditorWorkspace() {
         assets.showNotes();
         return;
       }
+      if (action === "editTranscript") {
+        show("");
+        assets.showTranscript();
+        return;
+      }
       if (action === "export" && !id) {
         show(desktop ? "folder" : "desktop");
         return;
@@ -478,9 +488,148 @@ export function useEditorWorkspace() {
       !!files.busy ||
       exporting ||
       modal === "reviewCuts" ||
-      modal === "timelineCuts",
+      modal === "timelineCuts" ||
+      modal === "reviewTranscript" ||
+      modal === "correctTranscript",
   );
+  function speechCurrent() {
+    const agent = preview.review.getSnapshot();
+    return {
+      revision: projectStore.getState().revision,
+      status: speech.current(),
+      blocked:
+        !operations.getSnapshot().matches("idle") ||
+        video.actor.getSnapshot().hasTag("busy") ||
+        !!agent.context.request ||
+        agent.matches({ review: "preview" }),
+    };
+  }
+  function removeTranscript(
+    words: Array<Word>,
+    selection: Passage,
+    expected: { revision: string; version: number },
+  ) {
+    const result = deleteDialogue(
+      {
+        project: p,
+        review: { ...expected, origin: "editor", request: {}, selection },
+        read: () => {
+          const current = speechCurrent();
+          return {
+            ...current,
+            blocked:
+              current.blocked ||
+              !id ||
+              !dialogActor.getSnapshot().matches("closed") ||
+              video.actor.getSnapshot().matches("configuring"),
+          };
+        },
+        commit: (next, frame) => {
+          if (!edit(next)) {
+            return false;
+          }
+          setAt(frame);
+          return true;
+        },
+        cancel: () => {},
+      },
+      words,
+    );
+    if (!result.applied) {
+      fail(result.error);
+    }
+    return result.applied;
+  }
+  function speechTarget(
+    origin: SpeechReview["origin"],
+    request: TranscriptRequest,
+    selection?: Passage,
+  ) {
+    const status = speech.current();
+    if (
+      !id ||
+      !isCurrent() ||
+      busy ||
+      modal ||
+      exporting ||
+      preview.agentRequest ||
+      reviewing ||
+      status?.revision !== revision ||
+      status.version !== speech.status?.version ||
+      !canReviewSpeech(origin, status)
+    ) {
+      return;
+    }
+    const scope = reviewScope(selected, batch);
+    const targets = request.clipId
+      ? [request.clipId]
+      : selection || request.scope === "timeline"
+        ? undefined
+        : scope.kind === "selection"
+          ? scope.clipIds
+          : undefined;
+    if (
+      (!targets && request.scope === "selection") ||
+      targets?.some((key) => !p.clips.some((c) => c.id === key))
+    ) {
+      return;
+    }
+    return { origin, targets, revision, version: status.version };
+  }
+  function reviewTranscript(
+    origin: SpeechReview["origin"],
+    request: TranscriptRequest,
+    selection?: Passage,
+    within?: Passage,
+  ) {
+    const target = speechTarget(origin, request, selection ?? within);
+    if (!target) {
+      return false;
+    }
+    stop();
+    sendDialog({
+      type: "DIALOGUE",
+      name: "reviewTranscript",
+      review: { ...target, request, selection, within },
+    });
+    return true;
+  }
+  function correctTranscript(
+    origin: "agent" | "mcp",
+    request: TranscriptCorrection,
+    direct = false,
+    complete?: InputFrom<typeof textCorrection>["complete"],
+  ) {
+    const target = speechTarget(origin, request);
+    if (!target) {
+      return false;
+    }
+    stop();
+    sendDialog({
+      type: "CORRECTION",
+      name: "correctTranscript",
+      direct,
+      review: { ...target, request },
+      complete: (status, count, error) => {
+        show("");
+        if (error) {
+          fail(error);
+        }
+        if (status === "unchanged") {
+          fail("No matching transcript words need correction.");
+        }
+        complete?.(status, count, error);
+      },
+    });
+    return true;
+  }
   return {
+    correctTranscript,
+    correction: openDialog?.type === "CORRECTION" ? openDialog : undefined,
+    removeTranscript,
+    speechCurrent,
+    reviewTranscript,
+    speechReview: openDialog?.type === "DIALOGUE" ? openDialog.review : undefined,
     speech,
     desktop,
     p,

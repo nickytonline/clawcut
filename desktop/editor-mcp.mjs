@@ -54,6 +54,8 @@ import {
   editorTools,
   proposeClipEdit,
   reviewCuts,
+  reviewTranscript,
+  correctTranscript,
   controlCutReview,
   cutResult,
   cutReviewStatus,
@@ -112,6 +114,8 @@ const limitInput = openRenderLimits.shape.arguments.extend({
 const localCall = z.discriminatedUnion("name", [
   editorCall,
   reviewCuts,
+  reviewTranscript,
+  correctTranscript,
   controlCutReview,
   z.strictObject({ name: z.literal("get_transcript"), arguments: transcriptQuery }),
   z.strictObject({ name: z.literal("seek_to_speech"), arguments: speechTarget }),
@@ -164,6 +168,22 @@ export function catalog(local = false) {
         description:
           "Replay a shared deterministic skill on one visual clip. Use the SKILL.md URI and resources[0].digest from skills/list or skills/get, a clipId and the current editor revision. Direct mode applies immediately, otherwise review in Clawcut. Instructions alone cannot be replayed.",
         inputSchema: z.toJSONSchema(replay.shape.arguments.extend({ revision }), {
+          target: "draft-7",
+        }),
+      },
+      {
+        name: "correct_transcript",
+        description:
+          "Correct transcript text only: replace a whole word or name with replacement, case-insensitively, preserving surrounding punctuation. Audio, video and timing never change. Defaults to selected clips or the timeline; use scope timeline for everywhere. Corrections affect all uses of matched source words in this project. Requires shared transcript access and a fresh revision. Direct mode applies one undoable correction; Review mode waits for human Apply. Use this for renaming words, not audio replacement.",
+        inputSchema: z.toJSONSchema(correctTranscript.shape.arguments.safeExtend({ revision }), {
+          target: "draft-7",
+        }),
+      },
+      {
+        name: "review_transcript",
+        description:
+          "Review removal of spoken words locally. Omit search to find fillers (um, uh, ah), or pass a literal whole phrase. Choose fillers or search, never both. Default to selected clips or the timeline; override with scope or clipId. Requires shared transcript access and a fresh revision. Opens human review of all-track cuts even in direct mode. Wait for Apply in Clawcut.",
+        inputSchema: z.toJSONSchema(reviewTranscript.shape.arguments.safeExtend({ revision }), {
           target: "draft-7",
         }),
       },
@@ -391,6 +411,24 @@ export function editorBridge(active, send, inspect, web, scan) {
       }
       if (pending.size >= 8) {
         throw new EditorError("Editor busy. Try again.");
+      }
+      if (call.name === "review_transcript" || call.name === "correct_transcript") {
+        const status = session.speech?.status();
+        if (
+          !status ||
+          status.revision !== version ||
+          !status.total ||
+          status.done !== status.total
+        ) {
+          throw new EditorError(
+            "Wait for timeline transcription to finish, then refresh the editor state.",
+          );
+        }
+        if (!status.shared) {
+          throw new TranscriptAccessError(
+            "Allow Local MCP clients in Transcript access to review spoken words.",
+          );
+        }
       }
       if (call.name === "get_transcript" || call.name === "seek_to_speech") {
         const state = await bridge.call(
@@ -696,10 +734,22 @@ export function editorBridge(active, send, inspect, web, scan) {
         if (call.name === "review_cuts") {
           return z.strictObject({ status: z.enum(["applied", "pending_review"]) }).parse(response);
         }
+        if (call.name === "correct_transcript") {
+          return z
+            .union([
+              z.strictObject({ status: z.literal("pending_review") }),
+              z.strictObject({
+                status: z.enum(["applied", "unchanged"]),
+                count: z.int().nonnegative(),
+              }),
+            ])
+            .parse(response);
+        }
         if (
           call.name === "propose_clip_edit" ||
           call.name === "propose_composition" ||
-          call.name === "propose_sequence"
+          call.name === "propose_sequence" ||
+          call.name === "review_transcript"
         ) {
           return z.strictObject({ status: z.literal("pending_review") }).parse(response);
         }

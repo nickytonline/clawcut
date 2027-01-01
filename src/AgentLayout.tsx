@@ -28,10 +28,12 @@ function subscribeWidth(update: () => void) {
   return () => window.removeEventListener("resize", update);
 }
 
-export function useAgentLayout(libraryWidth: number) {
+export function useAgentLayout(requestedLibraryWidth: number) {
   const [layout, setLayout] = useState(initialLayout);
   const sidebar = useSidebar(360);
   const width = useSyncExternalStore(subscribeWidth, () => window.innerWidth);
+  const libraryMax = Math.min(720, Math.max(1000, width) - 350 - (sidebar.open ? 264 : 0));
+  const libraryWidth = Math.min(requestedLibraryWidth, libraryMax);
   // Reserve room for transport controls, even when both sidebars are open.
   const max = Math.min(560, Math.max(1000, width) - libraryWidth - 350);
   const agent = { ...sidebar, width: Math.min(sidebar.width, max) };
@@ -43,7 +45,7 @@ export function useAgentLayout(libraryWidth: number) {
       // Keep the choice for this window.
     }
   }
-  return { layout, change, agent, max };
+  return { layout, change, agent, max, libraryWidth, libraryMax };
 }
 
 export function AgentLayoutMenu({

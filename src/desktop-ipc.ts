@@ -91,7 +91,10 @@ export type DesktopCommands = {
     void
   >;
   transcriptPage: Command<
-    Session & { revision: string; query: { search?: string; offset?: number; assetId?: string } },
+    Session & { revision: string } & (
+        | { query: { search?: string; offset?: number; assetId?: string } }
+        | { words: true }
+      ),
     unknown
   >;
   settings: Command<void, DeviceSettings>;

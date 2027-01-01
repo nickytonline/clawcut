@@ -57,7 +57,7 @@ const elapsed = (frames: number) =>
   frames < 60 * fps
     ? seconds(frames)
     : Math.floor(frames / (60 * fps)) + "m " + seconds(frames % (60 * fps));
-const duration = (range: Range) => seconds(range.end - range.start);
+const duration = (range: { start: number; end: number }) => seconds(range.end - range.start);
 const padding = (range: Range, shorten: boolean) =>
   seconds((range.edge ? 3 : 6) * (shorten ? 2 : 1));
 const modes = ["Proposed", "Original", "Removed only"] as const;
@@ -178,10 +178,6 @@ function CutList({
   const clip = clips.find((c) => c.id === clipId);
   const targets = new Set(cuts.clipIds);
   const frames = clips.reduce((sum, c) => sum + (targets.has(c.id) ? c.frames : 0), 0);
-  const region = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    region.current?.querySelector<HTMLButtonElement>(".cut-play")?.focus({ preventScroll: true });
-  }, []);
   const asset = p.assets.find((a) => a.id === clip?.asset);
   const included = useMemo(() => chosenRanges(ranges, { choices }), [ranges, choices]);
   const removed = included.reduce((total, r) => total + r.end - r.start, 0);
@@ -264,136 +260,222 @@ function CutList({
     }
     return true;
   }
-  function shortcuts(event: KeyboardEvent) {
-    if (!state.matches("transport") || event.metaKey || event.ctrlKey || event.altKey) {
-      return;
-    }
-    if (isElement(event.target) && event.target.closest(".cut-jump")) {
-      return;
-    }
-    const focused = navigateCuts(event, index, ranges.length, send);
-    if (event.defaultPrevented) {
-      return;
-    }
-    switch (event.key.toLowerCase()) {
-      case "k":
-        send({ type: "DECIDE", index: focused, choice: "Keep" });
-        break;
-      case "c":
-        send({ type: "DECIDE", index: focused, choice: "Cut" });
-        break;
-      case "o": {
-        const compare = mode === "Original" && focused === index ? "Proposed" : "Original";
-        send(
-          focused === index
-            ? { type: "MODE", mode: compare }
-            : { type: "GO", index: focused, mode: compare },
-        );
-        break;
-      }
-      case " ":
-        if (isElement(event.target) && event.target.closest("button, input")) {
-          return;
-        }
-        send({ type: "TOGGLE" });
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-  }
   const next = ranges[index + 1];
   const shorter = padding(current, true);
   const normal = padding(current, false);
+  return (
+    <CutReviewLayout
+      state={state}
+      send={send}
+      queue={
+        <CutQueue
+          rows={ranges.map((range, i) => {
+            const choice = decisionFor(choices[i]);
+            return {
+              ...adjusted(range, choice),
+              included: choice !== "Keep",
+              description:
+                choice === "Keep" ? "Kept" : "Leave " + padding(range, choice === "Shorten"),
+            };
+          })}
+          frames={frames}
+          context={state.context}
+          {...{ send, removed }}
+          apply={!busy && included.length && withinLimit ? apply : undefined}
+          cancel={requestClose}
+        >
+          {busy && (
+            <div role="status">Waiting for the file operation to finish before applying cuts.</div>
+          )}
+          {independent && (
+            <div className="text-xs text-(--warning)">
+              Independent audio stays in place and may go out of sync.
+            </div>
+          )}
+          {!withinLimit && (
+            <div role="alert" className="text-(--warning)">
+              These cuts would exceed the 500-clip limit. Uncheck some cuts
+              {ranges.some(
+                (range, i) => decisionFor(choices[i]) !== "Keep" && cost(range) <= limit,
+              ) && (
+                <>
+                  {" "}
+                  or{" "}
+                  <button
+                    type="button"
+                    className="cut-restore"
+                    onClick={(event) => {
+                      send({ type: "FIT", ranges, limit, costs: ranges.map(cost) });
+                      event.currentTarget
+                        .closest(".cut-queue")
+                        ?.querySelector<HTMLInputElement>(".cut-heading input")
+                        ?.focus();
+                    }}
+                  >
+                    select the longest checked cuts that fit
+                  </button>
+                </>
+              )}
+              .
+            </div>
+          )}
+        </CutQueue>
+      }
+      confirmation={
+        state.matches("confirmingExit") && (
+          <LeaveReview
+            changed={choices.some((choice) => choice && (!choice.included || choice.shorten))}
+            send={send}
+          />
+        )
+      }
+    >
+      <div className="row">
+        <div className="min-w-0 truncate text-(--dim)">
+          {pauseSource?.kind === "mcp"
+            ? "MCP proposal · "
+            : request
+              ? "Agent proposal · "
+              : "Proposed · "}
+          {asset?.name} · {ranges.length} {ranges.length === 1 ? "pause" : "pauses"} found
+          {cuts.skipped > 0 && " · " + cuts.skipped + " skipped"}
+        </div>
+        <PlaySequence {...{ auto, send }} />
+      </div>
+      <div className="row">
+        <strong className="text-[15px]" aria-live="polite">
+          Cut {index + 1} of {ranges.length}
+        </strong>
+        <span className="font-mono text-(--dim)">
+          {time(current.start)} – {time(current.end)} · {duration(current)}
+        </span>
+      </div>
+      <Example
+        {...{ session, mode, state, send, example, p, kept }}
+        muted={preview.muted}
+        mute={preview.mute}
+      />
+      <NavigateCuts index={index} next={!!next} send={send}>
+        <div className="cut-options" role="group" aria-label="Decision for this cut">
+          {(["Keep", "Shorten", "Cut"] as const).map((choice) => (
+            <button
+              key={choice}
+              type="button"
+              title={
+                choice === "Keep"
+                  ? "Keep the entire pause (K)"
+                  : choice === "Shorten"
+                    ? "Leave " + shorter + " of the pause"
+                    : "Leave " + normal + " of the pause (C)"
+              }
+              aria-keyshortcuts={choice === "Keep" ? "K" : choice === "Cut" ? "C" : undefined}
+              aria-pressed={(decisionFor(choices[index]) ?? "Cut") === choice}
+              onClick={() => send({ type: "DECIDE", choice })}
+            >
+              {choice === "Keep"
+                ? "Keep footage"
+                : choice === "Shorten"
+                  ? "Leave " + shorter
+                  : "Leave " + normal}
+            </button>
+          ))}
+        </div>
+      </NavigateCuts>
+      <div className="row text-xs text-(--dim)">
+        <span>← → Navigate · K Keep · C Cut · O Compare</span>
+        <span>{next ? "Up next · " + time(next.start) : "Last cut"}</span>
+      </div>
+    </CutReviewLayout>
+  );
+}
+
+export function CutReviewLayout({
+  state,
+  send,
+  queue,
+  confirmation,
+  children,
+}: {
+  state: SnapshotFrom<typeof cutReview>;
+  send: Send;
+  queue: ReactNode;
+  confirmation?: ReactNode;
+  children: ReactNode;
+}) {
+  const region = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    region.current?.querySelector<HTMLButtonElement>(".cut-play")?.focus({ preventScroll: true });
+  }, []);
   return (
     <div
       className="cut-review"
       role="group"
       aria-label="Cut review controls"
       ref={region}
-      onKeyDown={shortcuts}
+      onKeyDown={(event) => cutShortcuts(event, state, send)}
     >
       <div className="cut-body">
-        <div className="cut-viewer flex min-w-0 flex-col gap-3">
-          <div className="row">
-            <div className="min-w-0 truncate text-(--dim)">
-              {pauseSource?.kind === "mcp"
-                ? "MCP proposal · "
-                : request
-                  ? "Agent proposal · "
-                  : "Proposed · "}
-              {asset?.name} · {ranges.length} {ranges.length === 1 ? "pause" : "pauses"} found
-              {cuts.skipped > 0 && " · " + cuts.skipped + " skipped"}
-            </div>
-            <PlaySequence {...{ auto, send }} />
-          </div>
-          <div className="row">
-            <strong className="text-[15px]" aria-live="polite">
-              Cut {index + 1} of {ranges.length}
-            </strong>
-            <span className="font-mono text-(--dim)">
-              {time(current.start)} – {time(current.end)} · {duration(current)}
-            </span>
-          </div>
-          <Example
-            {...{ session, mode, state, send, example, p, kept }}
-            muted={preview.muted}
-            mute={preview.mute}
-          />
-          <NavigateCuts index={index} next={!!next} send={send}>
-            <div className="cut-options" role="group" aria-label="Decision for this cut">
-              {(["Keep", "Shorten", "Cut"] as const).map((choice) => (
-                <button
-                  key={choice}
-                  type="button"
-                  title={
-                    choice === "Keep"
-                      ? "Keep the entire pause (K)"
-                      : choice === "Shorten"
-                        ? "Leave " + shorter + " of the pause"
-                        : "Leave " + normal + " of the pause (C)"
-                  }
-                  aria-keyshortcuts={choice === "Keep" ? "K" : choice === "Cut" ? "C" : undefined}
-                  aria-pressed={(decisionFor(choices[index]) ?? "Cut") === choice}
-                  onClick={() => send({ type: "DECIDE", choice })}
-                >
-                  {choice === "Keep"
-                    ? "Keep footage"
-                    : choice === "Shorten"
-                      ? "Leave " + shorter
-                      : "Leave " + normal}
-                </button>
-              ))}
-            </div>
-          </NavigateCuts>
-          <div className="row text-xs text-(--dim)">
-            <span>← → Navigate · K Keep · C Cut · O Compare</span>
-            <span>{next ? "Up next · " + time(next.start) : "Last cut"}</span>
-          </div>
-        </div>
-        <CutSelection
-          ranges={ranges}
-          frames={frames}
-          cost={cost}
-          withinLimit={withinLimit}
-          selected={included.length}
-          context={state.context}
-          {...{ send, removed, limit, independent, apply, busy }}
-          cancel={requestClose}
-        />
+        <div className="cut-viewer flex min-w-0 flex-col gap-3">{children}</div>
+        {queue}
       </div>
-      {state.matches("confirmingExit") && (
-        <LeaveReview
-          changed={choices.some((choice) => choice && (!choice.included || choice.shorten))}
-          send={send}
-        />
-      )}
+      {confirmation}
     </div>
   );
 }
 
-function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
+function cutShortcuts(event: KeyboardEvent, state: SnapshotFrom<typeof cutReview>, send: Send) {
+  if (
+    !state.matches("transport") ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    (isElement(event.target) && event.target.closest(".cut-jump"))
+  ) {
+    return;
+  }
+  const { index, mode, count } = state.context;
+  const focused = navigateCuts(event, index, count, send);
+  if (event.defaultPrevented) {
+    return;
+  }
+  switch (event.key.toLowerCase()) {
+    case "k":
+      send({ type: "DECIDE", index: focused, choice: "Keep" });
+      break;
+    case "c":
+      send({ type: "DECIDE", index: focused, choice: "Cut" });
+      break;
+    case "o": {
+      const compare = mode === "Original" && focused === index ? "Proposed" : "Original";
+      send(
+        focused === index
+          ? { type: "MODE", mode: compare }
+          : { type: "GO", index: focused, mode: compare },
+      );
+      break;
+    }
+    case " ":
+      if (isElement(event.target) && event.target.closest("button,input")) {
+        return;
+      }
+      send({ type: "TOGGLE" });
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+export function LeaveReview({
+  changed,
+  send,
+  cached = true,
+}: {
+  changed: boolean;
+  send: Send;
+  cached?: boolean;
+}) {
   const description = useId();
   const keep = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -404,7 +486,10 @@ function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
     <Modal guardEscape title="Leave cut review?" descriptionId={description} close={stay}>
       <p id={description}>
         {changed && "Leaving discards your cut choices. "}
-        Your timeline will stay unchanged. Reopen these suggestions from the same selection.
+        Your timeline will stay unchanged.{" "}
+        {cached
+          ? "Reopen these suggestions from the same selection."
+          : "You can start a new transcript review later."}
       </p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button type="button" className="primary" ref={keep} onClick={stay}>
@@ -426,36 +511,30 @@ function LeaveReview({ changed, send }: { changed: boolean; send: Send }) {
   );
 }
 
-function CutSelection({
-  ranges,
-  cost,
-  withinLimit,
+export function CutQueue({
+  rows,
   frames,
-  selected,
   context,
   send,
   removed,
-  limit,
-  independent,
-  busy,
   apply,
   cancel,
+  children,
 }: {
-  ranges: Array<Range>;
-  cost: (range: Range) => number;
-  withinLimit: boolean;
+  rows: Array<{ start: number; end: number; included: boolean; description: ReactNode }>;
   frames: number;
-  selected: number;
   context: SnapshotFrom<typeof cutReview>["context"];
   send: Send;
   removed: number;
-  limit: number;
-  independent: boolean;
-  busy: boolean;
-  apply: () => void;
+  apply?: () => void;
   cancel: () => void;
+  children?: ReactNode;
 }) {
-  const { index, choices, previous } = context;
+  const { index, previous } = context;
+  const page = Math.floor(index / 100) * 100;
+  const first = Math.max(0, page - 10),
+    end = Math.min(rows.length, page + 110);
+  const selected = rows.filter((r) => r.included).length;
   const all = useRef<HTMLInputElement>(null);
   const active = useActiveCutRow(index);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -463,9 +542,9 @@ function CutSelection({
   const summary = useId();
   useLayoutEffect(() => {
     if (all.current) {
-      all.current.indeterminate = selected > 0 && selected < ranges.length;
+      all.current.indeterminate = selected > 0 && selected < rows.length;
     }
-  }, [selected, ranges.length]);
+  }, [selected, rows.length]);
   return (
     <section className="cut-queue" aria-label="Cut selection">
       <div className="cut-heading">
@@ -474,7 +553,7 @@ function CutSelection({
             <input
               ref={all}
               type="checkbox"
-              checked={selected === ranges.length}
+              checked={selected === rows.length}
               aria-describedby={help}
               onChange={(e) => send({ type: "SELECT_ALL", included: e.currentTarget.checked })}
             />
@@ -494,7 +573,7 @@ function CutSelection({
             </button>
           ) : (
             <span className="text-xs font-semibold text-(--dim)">
-              {selected} of {ranges.length}
+              {selected} of {rows.length}
             </span>
           )}
         </div>
@@ -506,18 +585,37 @@ function CutSelection({
         >
           Skip to batch actions
         </button>
-        <JumpToCut count={ranges.length} send={send} />
+        <JumpToCut count={rows.length} send={send} />
       </div>
-      <ol aria-label="Proposed cuts on the original timeline">
-        {ranges.map((range, i) => {
-          const choice = decisionFor(choices[i]);
-          const keep = choice === "Keep";
-          const removal = adjusted(range, choice);
+      {rows.length > 110 && (
+        <div className="row px-3 text-xs">
+          <button
+            type="button"
+            disabled={!page}
+            onClick={() => send({ type: "GO", index: Math.max(0, page - 100) })}
+          >
+            Previous cuts
+          </button>
+          <span>
+            {first + 1}–{end} of {rows.length}
+          </span>
+          <button
+            type="button"
+            disabled={end === rows.length}
+            onClick={() => send({ type: "GO", index: page + 100 })}
+          >
+            Next cuts
+          </button>
+        </div>
+      )}
+      <ol tabIndex={-1} aria-label="Proposed cuts on the original timeline">
+        {rows.slice(first, end).map((removal, row) => {
+          const i = first + row;
+          const keep = !removal.included;
           const at = time(removal.start);
           const name = "cut " + (i + 1) + " at " + at;
-          const decision = keep ? "Kept" : "Leave " + padding(range, choice === "Shorten");
           return (
-            <li key={range.start} value={i + 1} data-current={i === index} data-kept={keep}>
+            <li key={i} value={i + 1} data-current={i === index} data-kept={keep}>
               <label
                 className="cut-toggle"
                 title={keep ? "Check to include this cut" : "Uncheck to keep this footage"}
@@ -546,7 +644,7 @@ function CutSelection({
                 <span>{i + 1} </span>
                 <span>
                   <b>{at} </b>
-                  <small>{decision} </small>
+                  <small>{removal.description} </small>
                 </span>
                 <span className="font-mono text-xs" title={keep ? "Time kept" : "Time removed"}>
                   {!keep && "−"}
@@ -566,44 +664,13 @@ function CutSelection({
           </strong>
           <div className="mt-1 text-(--dim)">
             <span className="sr-only">
-              {selected} of {ranges.length} cuts selected. Video length changes from{" "}
+              {selected} of {rows.length} cuts selected. Video length changes from{" "}
             </span>
             {elapsed(frames)} <span aria-hidden="true">→</span>
             <span className="sr-only">to</span> {elapsed(frames - removed)}
           </div>
         </div>
-        {busy && (
-          <div role="status">Waiting for the file operation to finish before applying cuts.</div>
-        )}
-        {independent && (
-          <div className="text-xs text-(--warning)">
-            Independent audio stays in place and may go out of sync.
-          </div>
-        )}
-        {!withinLimit && (
-          <div role="alert" className="text-(--warning)">
-            These cuts would exceed the 500-clip limit. Uncheck some cuts
-            {ranges.some(
-              (range, i) => decisionFor(choices[i]) !== "Keep" && cost(range) <= limit,
-            ) && (
-              <>
-                {" "}
-                or{" "}
-                <button
-                  type="button"
-                  className="cut-restore"
-                  onClick={() => {
-                    send({ type: "FIT", ranges, limit, costs: ranges.map(cost) });
-                    all.current?.focus();
-                  }}
-                >
-                  select the longest checked cuts that fit
-                </button>
-              </>
-            )}
-            .
-          </div>
-        )}
+        {children}
         <div className="flex gap-2">
           <button ref={cancelButton} type="button" className="soft" onClick={cancel}>
             Cancel
@@ -611,7 +678,7 @@ function CutSelection({
           <button
             type="button"
             className="primary flex-1"
-            disabled={busy || !selected || !withinLimit}
+            disabled={!apply}
             aria-describedby={summary}
             onClick={apply}
           >
@@ -724,6 +791,7 @@ export function Example({
   send,
   muted,
   mute,
+  keptLabel,
 }: {
   session: string;
   p: Project;
@@ -736,6 +804,7 @@ export function Example({
   send: Send;
   muted: boolean;
   mute: (value: boolean) => void;
+  keptLabel?: string;
 }) {
   const { playback } = state.context;
   const playing = state.matches({ transport: "playing" });
@@ -757,6 +826,7 @@ export function Example({
           <Button
             className="cut-play"
             label={playing || between ? "Pause review" : finished ? "Replay cut" : "Play cut"}
+            disabled={!state.can({ type: "TOGGLE" })}
             onClick={() => send({ type: "TOGGLE" })}
           >
             {playing || between ? <Pause /> : finished ? <RotateCcw /> : <Play />}
@@ -774,7 +844,12 @@ export function Example({
             </Button>
           )}
         </div>
-        {mode && <PlaybackComparison {...{ timeline, mode, send, kept, blocked }} />}
+        {mode && (
+          <PlaybackComparison
+            {...{ timeline, mode, send, kept, blocked, keptLabel }}
+            canCompare={(mode) => state.can({ type: "MODE", mode })}
+          />
+        )}
         <span className="min-w-16 text-right font-mono text-xs">
           {seconds(example.plan.duration - example.start)}
         </span>
@@ -789,17 +864,21 @@ function PlaybackComparison({
   timeline,
   mode,
   send,
+  keptLabel = "Pause only",
+  canCompare,
 }: {
   blocked: boolean;
   kept: boolean;
   timeline: boolean;
   mode: (typeof modes)[number];
   send: Send;
+  keptLabel?: string;
+  canCompare: (mode: (typeof modes)[number]) => boolean;
 }) {
   const labels = {
     Proposed: timeline ? "Timeline" : "After cuts",
     Original: timeline ? "With footage" : "Original",
-    "Removed only": kept ? "Pause only" : "Removed only",
+    "Removed only": kept ? keptLabel : "Removed only",
   };
   return (
     <div className="cut-options" role="group" aria-label="Playback comparison">
@@ -808,6 +887,7 @@ function PlaybackComparison({
           <button
             key={item}
             type="button"
+            disabled={!canCompare(item)}
             aria-pressed={item === mode}
             onClick={() => send({ type: "MODE", mode: item })}
           >

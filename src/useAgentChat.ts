@@ -20,6 +20,9 @@ import {
   uid,
 } from "./model";
 import { localExtraction } from "./audio";
+import { transcriptIntent, correctionIntent } from "./transcript-edit";
+import type { TranscriptCorrection } from "./editor-tools";
+import type { TranscriptRequest } from "./editor-tools";
 import { webIntent } from "./domains";
 import { sequenceIntent } from "./composition";
 import type { Asset, Project, EditorAction, EditorReply, compile } from "./model";
@@ -66,6 +69,8 @@ export type AgentProps = {
   review: AgentReview;
   togglePreview: () => void;
   reviewCuts?: () => void;
+  reviewTranscript?: (request: TranscriptRequest) => boolean;
+  correctTranscript?: (request: TranscriptCorrection) => boolean;
   reviewTimelineCuts?: { open: () => void; reason?: never } | { reason: string; open?: never };
   pausePlayback: () => void;
   save: () => void;
@@ -128,9 +133,13 @@ function requestRoute(
   const webChoice = web && web.name === "choose_web_tool" ? web.prompt : undefined;
   const plain = !reference && !explicit && !activeSkill;
   const findPauses = plain && findPausesIntent(question);
+  const transcriptEdit = plain && transcriptIntent(question);
+  const transcriptCorrection = plain && correctionIntent(question);
   const timelineCuts =
     plain && /^(?:please )?review (?:the |my )?(?:timeline )?cuts[.!]?$/i.test(question);
   const localOnly =
+    !!transcriptCorrection ||
+    !!transcriptEdit ||
     timelineCuts ||
     !!findPauses ||
     !!search ||
@@ -140,6 +149,8 @@ function requestRoute(
     !!activeSkill?.recipe;
   const customEdit = !search && !web && videoEditIntent(question);
   return {
+    transcriptCorrection,
+    transcriptEdit,
     timelineCuts,
     findPauses,
     search,
@@ -576,6 +587,28 @@ export function useAgentChat(panel: AgentProps) {
       return;
     }
     if (!text.trim() || waiting) {
+      return;
+    }
+    if (intent.transcriptEdit) {
+      if (panel.reviewTranscript?.(intent.transcriptEdit)) {
+        setError("");
+        changeDraft("");
+      } else {
+        setError(
+          "Finish the current edit and check timeline transcription, local transcript access and selection.",
+        );
+      }
+      return;
+    }
+    if (intent.transcriptCorrection) {
+      if (panel.correctTranscript?.(intent.transcriptCorrection)) {
+        setError("");
+        changeDraft("");
+      } else {
+        setError(
+          "Finish the current edit and check timeline transcription, local transcript access and selection.",
+        );
+      }
       return;
     }
     if (intent.timelineCuts) {

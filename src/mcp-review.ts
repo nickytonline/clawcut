@@ -20,6 +20,8 @@ import {
   proposeClipEdit,
   openRenderLimits,
   reviewCuts,
+  reviewTranscript,
+  correctTranscript,
   controlCutReview,
 } from "./editor-tools";
 export const packet = z.strictObject({
@@ -28,6 +30,8 @@ export const packet = z.strictObject({
   revision: z.uuid().optional(),
   call: z.union([
     editorCall,
+    reviewTranscript,
+    correctTranscript,
     proposeComposition,
     proposeSequence,
     proposeClipEdit,
@@ -79,6 +83,8 @@ export type Review = {
         | "open_project"
         | "open_render_limits"
         | "review_cuts"
+        | "review_transcript"
+        | "correct_transcript"
         | "control_cut_review";
     }
   >;

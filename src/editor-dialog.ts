@@ -1,5 +1,7 @@
 import { assign, setup } from "xstate";
 import type { PauseReview } from "./model";
+import type { SpeechReview, SpeechCorrection, textCorrection } from "./transcript-edit";
+import type { InputFrom } from "xstate";
 import { z } from "zod";
 
 // Desktop commands share the same dispatch path as buttons. An unknown
@@ -29,6 +31,14 @@ export type PauseSource =
   | { kind: "agent" }
   | { kind: "mcp"; clipId?: string; includeEdges?: boolean; prepared?: PauseReview };
 type Open =
+  | {
+      type: "CORRECTION";
+      name: "correctTranscript";
+      review: SpeechCorrection;
+      direct: boolean;
+      complete: InputFrom<typeof textCorrection>["complete"];
+    }
+  | { type: "DIALOGUE"; name: "reviewTranscript"; review: SpeechReview }
   | { type: "CUTS"; name: "reviewCuts"; source?: PauseSource }
   | { type: "OPEN"; name: z.infer<typeof standard> }
   | { type: "ASSET"; name: z.infer<typeof asset>; id: string };
@@ -55,6 +65,8 @@ export const editorDialog = setup<{ dialog?: Open }, Open | { type: "CLOSE" }>({
   },
   on: {
     CLOSE: ".closed",
+    DIALOGUE: { target: ".standard", actions: assign({ dialog: ({ event }) => event }) },
+    CORRECTION: { target: ".standard", actions: assign({ dialog: ({ event }) => event }) },
     CUTS: { target: ".standard", actions: assign({ dialog: ({ event }) => event }) },
     OPEN: { target: ".standard", actions: assign({ dialog: ({ event }) => event }) },
     ASSET: { target: ".asset", actions: assign({ dialog: ({ event }) => event }) },

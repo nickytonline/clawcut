@@ -1400,7 +1400,7 @@ async function exportVideo(s, project, plan, options, destination) {
     scratch = await fs.mkdtemp(path.join(await inside(s.root, ".clawcut/tmp"), "export-"));
     const speech =
       options.formats.length && options.source === "audio"
-        ? await s.speech?.export(plan).catch(() => undefined)
+        ? await s.speech?.export(plan, project.corrections).catch(() => undefined)
         : undefined;
     const report = reportSchema.parse(
       await worker(
@@ -1678,6 +1678,9 @@ async function request(event, action, data) {
     case "transcriptPage":
       if (!s.speech) {
         throw Error("Transcription not started.");
+      }
+      if (data.words === true) {
+        return s.speech.editorWords(z.uuid().parse(data.revision));
       }
       return s.speech.read(data.query, "editor", z.uuid().parse(data.revision));
     case "openProjectPath":

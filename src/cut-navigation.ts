@@ -22,9 +22,14 @@ export function navigateCuts(event: KeyboardEvent, index: number, count: number,
   event.stopPropagation();
   const target = boundary ?? focused + step;
   if (row && target >= 0 && target < count) {
-    const sibling = row.parentElement?.children[target];
+    const list = row.parentElement;
+    const sibling = list?.querySelector(`li[value="${target + 1}"]`);
     const selector = isElement(event.target) && event.target.matches("input") ? "input" : "button";
-    sibling?.querySelector<HTMLElement>(selector)?.focus();
+    if (sibling) {
+      sibling.querySelector<HTMLElement>(selector)?.focus();
+    } else {
+      list?.focus();
+    }
   }
   send({ type: "GO", index: target });
   return focused;

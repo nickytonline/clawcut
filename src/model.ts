@@ -127,6 +127,19 @@ const marker = z.strictObject({
   kind: z.enum(["beat", "phrase"]),
 });
 const manifest = z.strictObject({
+  corrections: z
+    .array(
+      z
+        .strictObject({
+          asset: id,
+          startMs: z.int().nonnegative(),
+          endMs: z.int().positive(),
+          text: z.string().trim().min(1).max(160),
+        })
+        .refine((c) => c.startMs < c.endMs),
+    )
+    .max(5000)
+    .optional(),
   version: z.literal(1),
   name: z.string().trim().min(1).max(100),
   portrait: z.boolean(),
@@ -330,6 +343,13 @@ export function moveToGlobal(p: Project, assetId: string): Project {
 
 export function releaseUnusedSources(p: Project): Project {
   const assets = p.assets.filter((a) => !a.timelineOnly || p.clips.some((c) => c.asset === a.id));
+  if (p.corrections?.length) {
+    const ids = new Set(assets.map((a) => a.id));
+    const corrections = p.corrections.filter((c) => ids.has(c.asset));
+    if (corrections.length !== p.corrections.length) {
+      return { ...p, assets, corrections };
+    }
+  }
   return assets.length === p.assets.length ? p : { ...p, assets };
 }
 
@@ -1062,6 +1082,9 @@ export const reportSchema = z.object({
 export type Report = z.infer<typeof reportSchema>;
 export function changes(old: Project, p: Project) {
   const result: Array<string> = [];
+  if (JSON.stringify(old.corrections) !== JSON.stringify(p.corrections)) {
+    result.push("Transcript corrected");
+  }
   if (old.portrait !== p.portrait) {
     result.push("Aspect ratio changed");
   }

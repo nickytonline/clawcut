@@ -225,6 +225,7 @@ export function useVideoExport(
     });
   }
   return {
+    actor,
     reports,
     revealExport: reveal.mutate,
     resolution,

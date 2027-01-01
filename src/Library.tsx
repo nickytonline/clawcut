@@ -31,7 +31,6 @@ import {
   Image,
   Upload,
   Type,
-  FileText,
   Trash2,
 } from "lucide-react";
 import { compile, time, noteFrame, friendlyName, libraryAssets } from "./model";
@@ -278,6 +277,7 @@ export function RenameAssetForm({
 }
 
 export function Library({
+  transcript,
   side = "left",
   sidebarTrigger,
   p,
@@ -302,8 +302,10 @@ export function Library({
   seek,
   left,
   resize,
+  maxWidth = 370,
 }: {
   side?: "left" | "right";
+  transcript?: ReactNode;
   sidebarTrigger?: ReactNode;
   p: Project;
   tab: string;
@@ -330,6 +332,7 @@ export function Library({
   edit: (p: Project) => boolean;
   seek: (frame: number) => void;
   left: number;
+  maxWidth?: number;
   resize: (width: number) => void;
 }) {
   const plan = useMemo(() => (p.notes.length ? compile(p) : undefined), [p]);
@@ -377,6 +380,11 @@ export function Library({
             <span>Notes</span>
             {openNotes > 0 && <b aria-hidden="true">{openNotes}</b>}
           </Tabs.Tab>
+          {transcript && (
+            <Tabs.Tab value="Transcript" className="script-tab" title="Edit by transcript">
+              <span>Transcript</span>
+            </Tabs.Tab>
+          )}
         </Tabs.List>
         {sidebarTrigger}
       </div>
@@ -399,6 +407,11 @@ export function Library({
           />
         </Tabs.Panel>
       ))}
+      {transcript && (
+        <Tabs.Panel value="Transcript" className="project-view" tabIndex={-1}>
+          {transcript}
+        </Tabs.Panel>
+      )}
       <Tabs.Panel value="Notes" className="project-view" keepMounted tabIndex={-1}>
         <Activity mode={tab === "Notes" ? "visible" : "hidden"}>
           <div className="grow overflow-auto p-3">
@@ -443,7 +456,7 @@ export function Library({
         label="Project panel width"
         value={left}
         min={222}
-        max={370}
+        max={maxWidth}
         change={resize}
       />
     </Tabs.Root>
@@ -900,10 +913,6 @@ function LibraryFooter({
       <button type="button" onClick={() => command("card")}>
         <Type />
         Add card
-      </button>
-      <button type="button" onClick={() => command("transcript")}>
-        <FileText />
-        Transcript
       </button>
       <Button
         className="col-span-2"

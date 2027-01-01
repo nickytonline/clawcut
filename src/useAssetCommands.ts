@@ -173,6 +173,10 @@ export function useAssetCommands({
       openLibrary();
       changeTab("Notes");
     },
+    showTranscript() {
+      openLibrary();
+      changeTab("Transcript");
+    },
     library: {
       tab,
       changeTab,
