@@ -63,6 +63,30 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     setup_focus(previous, s.popup, mut cmds)
 }
 
+// Screenshots read the last presented surface. Dismissing a private
+// dialog can update the editor before that surface has been replaced.
+priv enum CaptureFrame { Private, Redraw, Public }
+
+priv fn private_surface(popup: Popup) -> bool {
+    popup is .Settings { .. } | .Context
+}
+
+priv fn capture_frame(private_before: bool, popup: Popup) -> CaptureFrame {
+    if private_surface(popup) { return .Private }
+    if private_before { return .Redraw }
+    .Public
+}
+
+test "diagnostic capture waits for a public frame after private dialogs close" {
+    let settings = Popup.Settings { page: .Agent { tab: .Skills } }
+    assert capture_frame(false, .Context) is .Private
+    assert capture_frame(true, .Context) is .Private
+    assert capture_frame(true, settings) is .Private
+    assert capture_frame(private_surface(settings), .Closed) is .Redraw
+    assert capture_frame(private_surface(.Context), .Closed) is .Redraw
+    assert capture_frame(private_surface(.Closed), .Closed) is .Public
+}
+
 priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.ImageId>,
     count: u64, prefix: str) needs { std.sys.Fs, ui.WindowHost } {
     if items.len() >= count { return }
@@ -235,6 +259,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
     }
     loop {
+        let private_before = private_surface(s.popup)
         let (runner, editor, running) = FrameDriver.step(move r, move s, home, file.path)
         r = move runner
         s = move editor
@@ -274,6 +299,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         schedule_save(mut s, now)
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
+        if composer_io(mut s, session, now) { r.invalidate_all() }
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
         // A late decode error belongs to the preview that requested it.
         // Process it before a pending advance can start the next example.
@@ -328,11 +354,23 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             r.invalidate_all()
             last = move view
         }
-        // Setup can display local paths and the private stdio command.
-        if !capture.is_empty() && !(s.popup is .Settings { .. }) && record.elapsed_ms() >= 90 {
-            let path = "$capture/${std.sys.Clock.now()}.png"
-            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
-            record = std.time.Timer.start()
+        if !capture.is_empty() {
+            match capture_frame(private_before, s.popup) {
+                .Private => {},
+                .Redraw => {
+                    r.invalidate_all()
+                    record = std.time.Timer.start()
+                },
+                .Public => {
+                    if record.elapsed_ms() >= 90 {
+                        let path = "$capture/${std.sys.Clock.now()}.png"
+                        let _ = r.with_window(ui.app.MAIN) { mut w =>
+                            if !w.has_pending_submit() { let _ = w.screenshot(path) }
+                        }
+                        record = std.time.Timer.start()
+                    }
+                },
+            }
         }
         if std.sys.Fs.exists("$session/quit") ?? false { break }
     }

@@ -60,13 +60,11 @@ priv fn workspace_skills(items: Vec<std.json.Value>) -> str {
     "{\"skills\":${std.json.encode(skills)}}"
 }
 
-priv fn agent_catalog(root: str, home: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Process } {
-    if home.is_empty() { return [] }
-    let key = project_identity(root) ?? return []
-    let bundled = json(resource("skills.json", 262144) ?? return [])
-    let items = installed_skills(root, home, key, bundled)
-    if project_identity(root) != .Some(key) { return [] }
-    move items
+priv fn agent_catalog(root: str, home: str) -> Option<SkillCatalog> needs { std.sys.Fs, std.sys.Process } {
+    if home.is_empty() { return .None }
+    let key = project_identity(root) ?? return .None
+    let bundled = json(resource("skills.json", 262144) ?? return .None)
+    skill_catalog(root, home, key, bundled)
 }
 
 priv fn skill_replay(ctx: AgentContext, item: std.json.Value) -> str {
@@ -91,24 +89,24 @@ priv enum ResolvedRequest {
     Plan { p: Project, ctx: AgentContext }
 }
 
-priv fn resolve_request(raw: str, items: Vec<std.json.Value>) -> Option<ResolvedRequest> {
+priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>) -> Option<ResolvedRequest> {
     let input = json(raw)
-    if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project"], ["selected"]) { return .None }
+    if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], ["selected"]) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
+    if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
+    // Bind even a plain request. A newly enabled match must never add
+    // instructions the person didn't see, or turn a question into a replay.
+    let .Some(catalog) = fresh else { return .Some(.Reply { raw: SKILLS_CHANGED }) }
+    if q.skillStamp != catalog.stamp { return .Some(.Reply { raw: SKILLS_CHANGED }) }
     let doc = document(prop(input, "project").encode()) ?? return .None
     let p = project(doc) ?? return .None
-    let ctx = agent_context(p, q) ?? return .None
-    let guidance = match_skill(items, q.question)
-    if guidance is .Some(item) {
-        if q.question.starts_with("/") {
-            let offset = value(item, "name").len()+1
-            ctx.question = q.question[offset..q.question.len()].trim().clone()
-            ctx.namedClipIds = named_clips(p, ctx.question)
-        }
-        if prop(item, "recipe").is_object() { return .Some(.Reply { raw: skill_replay(ctx, item) }) }
-        ctx.skill = .Some(value(item, "instructions"))
-    } else if q.question.starts_with("/") {
+    let guidance = match_skill(catalog.items, q.question)
+    if guidance.is_none() && q.question.starts_with("/") {
         return .Some(.Reply { raw: r#"{"answer":"Unknown skill. Check Agent Settings.","edits":[]}"# })
+    }
+    let ctx = agent_context(p, q.question, q.frame, q.selected, q.batch, guidance) ?? return .None
+    if guidance is .Some(item) && prop(item, "recipe").is_object() {
+        return .Some(.Reply { raw: skill_replay(ctx, item) })
     }
     .Some(.Plan { p: move p, ctx: move ctx })
 }
@@ -120,8 +118,8 @@ priv fn offline_skill(b: Broker, command: str) needs { std.sys.Fs, std.sys.Env, 
     let file = "${b.session}/ask-$id"
     let raw = bounded_file(file, 33554432) ?? ""
     discard(file)
-    let items = agent_catalog(b.root, studio_home() ?? "")
-    let answer = match move resolve_request(raw, items) {
+    let catalog = agent_catalog(b.root, studio_home() ?? "")
+    let answer = match move resolve_request(raw, catalog) {
         .Some(.Reply { raw: reply }) => move reply,
         .Some(.Plan { .. }) => r#"{"answer":"This skill needs a model. Launch with --openclaw MODEL.","edits":[]}"#,
         .None => r#"{"answer":"Could not review this skill. Check the current project.","edits":[]}"#,

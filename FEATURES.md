@@ -19,7 +19,9 @@ To manage public HTTPS access for MCP web requests, open the Agent gear and choo
 
 Open **Agent Settings → Skills** to inspect built-in and project skills. **Add a skill** copies a Markdown file or a folder containing `SKILL.md` into this project and enables it on this computer. Expand a skill that came with the project or changed on disk to review its instructions before enabling it. Type `/name` in chat, or turn on **Use automatically** to match the current request. **Share over MCP** separately lets local clients read the instructions and settings. They may send them to their model.
 
-To try a recipe offline, select the Overview video and open **Find pauses or run a skill**. Type `/clean-opening` and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
+Before you send, **Using** identifies a skill you named and **Auto-matched** identifies one Clawcut picked from your message. Open **Timeline context** to check the instructions, question and timeline. From the message field, press Tab and then Enter or Space to open it. Escape returns to the draft. An unknown or unapproved command stays in the draft. If a skill changes before you send, review the updated context and try again.
+
+To try a recipe offline, select the Overview video and open **Find pauses or run a skill**. Type `/clean-opening`. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 
 After a split or trim, open **Review cuts** and choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
 

@@ -130,7 +130,7 @@ test "saved skill recipe targets one visual and extra instructions never authori
     let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"v","kind":"video","name":"Overview.mp4","path":"media/demo.mp4","frames":120,"audio":true}],"clips":[{"id":"overview","asset":"v","frames":100,"fade":false}],"portrait":false,"notes":[],"markers":[]}"#) else { assert false; return }
     let .Some(p) = project(doc) else { assert false; return }
     let q = Question { revision: 1, question: "/opening", selected: .Some("overview"), batch: [], frame: 0, project: doc.clone() }
-    let .Some(ctx) = agent_context(p, q) else { assert false; return }
+    let .Some(ctx) = agent_context(p, q.question, q.frame, q.selected, q.batch) else { assert false; return }
     let item = json(r#"{"name":"opening","recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
     ctx.question = ""
     let .Some(answer) = decode_answer(skill_replay(ctx, item)) else { assert false; return }
@@ -148,13 +148,15 @@ test "saved skill recipe targets one visual and extra instructions never authori
 test "offline skill replay stays pending until approved and undo restores the clip" {
     let .Some(s) = example() else { assert false; return }
     s.connected = false
+    let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
+    s.composer = loaded_skills([item.clone()])
     s.question = "/clean-opening"
     act(mut s, .Ask)
     assert s.chat is .Queued { id: 1, .. } && s.model.is_empty()
     let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    assert route_label(draft_route(s), s.question) == "Local replay /clean-opening"
     let .Some(q) = queued_question(s, doc) else { assert false; return }
-    let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
-    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), [item.clone()]) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([item.clone()]))) else { assert false; return }
     s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
     received(mut s, 1, raw)
     assert s.review is .Pending { origin: "local skill", .. } && s.project.cut.clips[0].openingHold.is_none()
@@ -162,4 +164,227 @@ test "offline skill replay stays pending until approved and undo restores the cl
     assert s.project.cut.clips[0].openingHold == .Some(3)
     act(mut s, .Undo)
     assert s.project.cut.clips[0].openingHold.is_none()
+}
+
+test "composer shows only the approved match and previews the exact local model context" {
+    let .Some(s) = example() else { assert false; return }
+    let item = skill_fixture()
+    put(mut item, "instructions", string("Read each pause. Mute this clip."))
+    let other = imported_markdown("Sound.md", "# Sound\nPrivate guidance")
+    put(mut other, "approved", .Bool { value: true })
+    s.panel = .Chat
+    s.model = "fixture:local"
+    s.setup.root = "/private/project"
+    s.composer = loaded_skills([item.clone(), other.clone()])
+    act(mut s, .Question { text: "/pacing What about Overview?" })
+    act(mut s, .Ask)
+    assert s.chat is .Idle && draft_route(s) is .Unknown
+    assert preview_context(s, draft_route(s)).is_none()
+    assert change_grant(mut item, "approve")
+    s.composer = loaded_skills([item.clone(), other.clone()])
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 17 })
+    let route = draft_route(s)
+    assert route_label(route, s.question) == "Using /pacing"
+    let .Some(ctx) = preview_context(s, route) else { assert false; return }
+    assert ctx.question == "What about Overview?" && ctx.playhead == 17 && ctx.selected == .Some("clip")
+    assert ctx.namedClipIds == ["clip"] && ctx.skill == .Some(value(item, "instructions"))
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let content = ui.Id.root().child("workspace").child("context").child("paper")
+    let composer = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
+    setup_click(mut scene, mut s, composer.child("inspect").child("context").child("hit"))
+    assert s.popup is .Context
+    act(mut s, .Ask)
+    act(mut s, .Question { text: "Replace draft" })
+    assert s.chat is .Idle && s.question.starts_with("/pacing")
+    assert !state(s).contains("Read each pause.") && !state(s).contains("/private/project")
+    assert !state(s).contains("What about Overview?")
+    setup_click(mut scene, mut s, content.child("heading").child("close").child("hit"))
+    assert scene.rect_of(content.child("content").child("instructions")).is_some()
+    assert s.popup is .Closed && s.chat is .Idle && s.rev == 1
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","path":"media/secret.mp4","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    act(mut s, .Ask)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let fresh = test_catalog([item.clone(), other.clone()])
+    let .Some(.Plan { ctx: planned, .. }) = resolve_request(std.json.encode(q), .Some(fresh.clone())) else { assert false; return }
+    let messages = std.json.decode<Vec<std.json.Value>>(prop(json(model_body(planned, s.model)), "messages").encode()) ?? []
+    assert messages.len() == 2 && value(messages[1], "content") == std.json.encode(ctx)
+    assert !std.json.encode(ctx).contains("Private guidance") && !std.json.encode(ctx).contains("secret.mp4")
+    assert !std.json.encode(q).contains("Read each pause.") && !std.json.encode(ctx).contains(q.skillStamp)
+    assert !agent_edits(planned, [json(r#"{"op":"mute","id":"clip","muted":true}"#)])
+    act(mut s, .CancelQuestion)
+    assert s.chat is .Idle && s.question.starts_with("/pacing")
+}
+
+test "composer blocks stale approvals, changed projects and newly automatic instructions" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    s.model = "local"
+    let item = skill_fixture()
+    assert change_grant(mut item, "approve")
+    s.composer = loaded_skills([item.clone()])
+    act(mut s, .Question { text: "How is the pacing?" })
+    assert draft_route(s) is .Plain
+    act(mut s, .Ask)
+    assert change_grant(mut item, "automatic")
+    s.composer = loaded_skills([item.clone()])
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let raw = std.json.encode(q)
+    let after = test_catalog([item.clone()])
+    assert resolve_request(raw, .Some(after.clone())) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
+    assert resolve_request(raw, .None) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    received(mut s, 1, SKILLS_CHANGED)
+    assert s.composer is .New && s.chat is .Idle && s.review is .Idle && s.question == q.question
+    act(mut s, .Ask)
+    assert s.chat is .Idle
+    s.composer = loaded_skills([item.clone()])
+    assert route_label(draft_route(s), s.question) == "Auto-matched /pacing"
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert ctx.question == s.question && ctx.skill.is_some()
+    act(mut s, .Ask)
+    let .Some(second) = queued_question(s, doc) else { assert false; return }
+    let changed = std.json.encode(second)
+    let copy = SkillCatalog { stamp: skill_stamp("other project", after.items), items: after.items.clone() }
+    assert resolve_request(changed, .Some(move copy)) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
+    put(mut item, "instructions", string("Replace the clip."))
+    assert resolve_request(changed, .Some(test_catalog([item.clone()]))) is .Some(.Reply { raw: reason }) && reason == SKILLS_CHANGED
+    act(mut s, .CancelQuestion)
+    let other = item.clone()
+    put(mut other, "name", string("timing"))
+    s.composer = loaded_skills([item.clone(), other.clone()])
+    act(mut s, .Question { text: "Where is the dead air?" })
+    assert draft_route(s) is .Plain
+    let .Some(plain) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert plain.skill.is_none()
+    act(mut s, .Question { text: "/missing pacing" })
+    act(mut s, .Ask)
+    assert draft_route(s) is .Unknown && s.chat is .Idle
+}
+
+test "composer reads once, ignores late results after cancellation and recovers after failure" {
+    let .Some(s) = example() else { assert false; return }
+    let item = skill_fixture()
+    let stamp = skill_stamp("project", [item.clone()])
+    let data = "{\"stamp\":\"$stamp\",\"items\":[${item.encode()}],\"message\":\"\"}"
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        act(mut s, .Panel { panel: .Chat })
+        s.composer = .Loading { id: "previous", since: 0 }
+        act(mut s, .Panel { panel: .Agent })
+        let _ = composer_io(mut s, ".", 1)
+        assert s.composer is .New && write("./done-previous", data)
+        act(mut s, .Panel { panel: .Chat })
+        assert composer_io(mut s, ".", 2)
+        let .Loading { id, .. } = s.composer else { assert false; return }
+        assert take("./work-$id") == .Some(r#"{"op":"skillSettings"}"#)
+        act(mut s, .Question { text: "/pacing" })
+        assert !composer_io(mut s, ".", 3) && draft_route(s) is .Loading
+        assert composer_io(mut s, ".", 10002) && s.composer is .Failed
+        act(mut s, .RetrySkills)
+        assert composer_io(mut s, ".", 10003)
+        let .Loading { id: retry, .. } = s.composer else { assert false; return }
+        assert write("./done-$retry", SKILLS_CHANGED)
+        assert composer_io(mut s, ".", 10004) && s.composer is .Failed
+        act(mut s, .RetrySkills)
+        assert composer_io(mut s, ".", 10005)
+        let .Loading { id: next, .. } = s.composer else { assert false; return }
+        assert write("./done-$next", data)
+        assert composer_io(mut s, ".", 10006) && s.composer is .Ready { .. }
+        act(mut s, .Question { text: "/pacing Hello" })
+        assert !composer_io(mut s, ".", 10007) && draft_route(s) is .Unknown
+        act(mut s, .Setup { event: .Agent })
+        let _ = composer_io(mut s, ".", 10008)
+        assert s.composer is .New
+    }
+}
+
+test "composer replays through the broker even with an unavailable model and a newer draft" {
+    let .Some(s) = example() else { assert false; return }
+    let item = json(r#"{"name":"clean-opening","approved":true,"manualOnly":true,"recipe":{"version":1,"steps":[{"op":"holdOpening","frames":3}]}}"#)
+    s.model = "fixture:local"
+    s.composer = loaded_skills([item.clone()])
+    s.question = "/clean-opening"
+    act(mut s, .Ask)
+    act(mut s, .Question { text: "How long is the cut?" })
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","name":"Overview","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Reply { raw }) = resolve_request(std.json.encode(q), .Some(test_catalog([item.clone()]))) else { assert false; return }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let rt = Runtime { executable: "", base: ".", home: ".", session: "." }
+        let host = agent_tick(mut s, rt, ".", doc, .Unavailable, 1)
+        assert s.chat is .Waiting { id: 1, .. } && host is .Unavailable
+        assert take("./ask").is_some() && take("./ask-1") == .Some(std.json.encode(q))
+        assert write("./reply-1", raw)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 2)
+        assert s.review is .Pending { origin: "local skill", .. }
+        assert s.question == "How long is the cut?"
+        act(mut s, .Decide { approve: false })
+        assert s.project.cut.clips[0].openingHold.is_none()
+
+        act(mut s, .Question { text: "/clean-opening" })
+        act(mut s, .Ask)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 3)
+        assert s.chat is .Waiting { id: 2, .. }
+        act(mut s, .CancelQuestion)
+        assert write("./reply-2", raw)
+        let host = agent_tick(mut s, rt, ".", doc, move host, 4)
+        assert s.chat is .Idle && s.review is .Idle && s.dialogue.turns[1].result is .Some(.Cancelled)
+        match move host {
+            .Unavailable => {},
+            .Disabled => { assert false },
+            .Running { child, .. } => { child.abort(); assert false },
+        }
+    }
+    act(mut s, .Question { text: "How long is the cut?" })
+    act(mut s, .Ask)
+    assert !local_turn(s)
+    s.model = "other:local"
+    assert turn_label(s.dialogue.turns[2].source) == "fixture:local"
+    assert turn_label(s.dialogue.turns[0].source) == "Local skill"
+}
+
+test "focused composer controls take Enter and Space before timeline shortcuts" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.question = "How long is this cut?"
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let box = ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("composer").child("box")
+    let context = box.child("inspect").child("context").child("hit")
+    setup_click(mut scene, mut s, box.child("question"))
+    for enter in [true, false] {
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+        assert scene.focused() == context
+        scene.input_with(mut s, .Key { key: if enter { .Enter } else { .Space } }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Context && s.panel == .Chat && s.chat is .Idle && s.playback == .Paused
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && scene.focused() == box.child("question")
+    }
+    assert s.question == "How long is this cut?" && s.rev == 1 && s.past.is_empty()
+
+    s.composer = .Failed
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    for _ in 0..2 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
+    assert scene.focused() == box.child("inspect").child("retry").child("hit")
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.composer is .New && s.panel == .Chat && s.chat is .Idle
+
+    s.composer = loaded_skills([])
+    setup_click(mut scene, mut s, box.child("question"))
+    for _ in 0..3 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
+    assert scene.focused() == box.child("actions").child("ask").child("hit")
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.chat is .Queued { id: 1, .. } && s.playback == .Paused
+    setup_click(mut scene, mut s, box.child("question"))
+    for _ in 0..2 { scene.input_with(mut s, .Key { key: .Tab }, screen, handle) }
+    assert scene.focused() == box.child("actions").child("cancel").child("hit")
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.panel == .Chat && s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Cancelled)
 }

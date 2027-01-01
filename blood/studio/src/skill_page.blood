@@ -59,17 +59,27 @@ priv fn skill_action(mut s: Editor, event: SkillAction) {
     s.status = if action == "add" { "Choose a skill…" } else { "Updating project skills…" }
 }
 
+priv fn decode_catalog(data: std.json.Value) -> Option<SkillCatalog> {
+    let stamp = value(data, "stamp")
+    if stamp.len() != 64 || !unique_keys(data) || !shape(data, ["stamp","items","message"], []) { return .None }
+    let items = std.json.decode<Vec<std.json.Value>>(prop(data, "items").encode()) ?? return .None
+    if items.len() > 24 { return .None }
+    for item in items {
+        if !unique_keys(item) || !skill_name(value(item, "name")) || value(item, "instructions").is_empty() ||
+            prop(item, "approved").as_bool().is_none() || prop(item, "automatic").as_bool().is_none() ||
+            prop(item, "manualOnly").as_bool().is_none() { return .None }
+    }
+    .Some(SkillCatalog { stamp, items: move items })
+}
+
 priv fn finish_skills(mut s: Editor, raw: str) {
     let data = json(raw)
-    let stamp = value(data, "stamp")
     let expanded = match s.setup.skills { .Ready { expanded, .. } => expanded.clone(), _ => "" }
     s.work = .Idle
-    if stamp.len() == 64 && shape(data, ["stamp","items","message"], []) {
-        if (try std.json.decode<Vec<std.json.Value>>(prop(data, "items").encode())) is .Ok(items) && items.len() <= 24 {
-            s.setup.skills = .Ready { stamp, items: move items, expanded, message: value(data, "message") }
-            s.status = "Project skills loaded"
-            return
-        }
+    if move decode_catalog(data) is .Some(catalog) {
+        s.setup.skills = .Ready { stamp: move catalog.stamp, items: move catalog.items, expanded, message: value(data, "message") }
+        s.status = "Project skills loaded"
+        return
     }
     let error = value(data, "error")
     s.setup.skills = .Failed { message: if error.is_empty() { "Could not confirm the skill list. Reload to check." } else { move error } }

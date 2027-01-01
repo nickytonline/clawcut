@@ -199,6 +199,7 @@ test "MCP setup keeps the built-in Agent under review and disabled MCP cannot gr
     s.connected = true
     s.access = .Always
     s.model = "local"
+    s.composer = loaded_skills([])
     s.question = "Split at frame 45"
     act(mut s, .Ask)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }

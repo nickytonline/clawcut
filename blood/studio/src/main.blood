@@ -53,6 +53,8 @@ pub enum Action {
     Question { text: str }
     Ask
     CancelQuestion
+    InspectContext
+    RetrySkills
     NewChat
     ChatHistory
     OpenChat { id: u64 }
@@ -122,6 +124,7 @@ pub struct Editor {
     joins: JoinReview = JoinReview {}
     model: str = ""
     question: str = ""
+    composer: ComposerSkills = .New
     dialogue: Dialogue = Dialogue {}
     // Local follow-ups from the current Agent pause scan.
     messages: Vec<str> = []
@@ -338,6 +341,10 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(s.work is .Idle) { return }
     if s.storage is .ChoosingFolder { .. } | .Closing | .Saving { .. } { return }
+    if s.popup is .Context {
+        if msg is .Dismiss { s.popup = .Closed }
+        return
+    }
     if s.popup is .Settings { page } {
         // Global settings reuses the device preferences from Project settings.
         if page != .Global || !(msg is .ToggleAutosave | .Appearance { .. }) {
@@ -382,6 +389,13 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Preview | .Limit { .. } | .WorkerStopped => {}
         .Setup { event } => open_setup(mut s, move event)
         .Question { text } => s.question = move text
+        .InspectContext => {
+            if chat_ready(s) && s.panel == .Chat && s.dialogue.page == .Conversation {
+                s.playback = .Paused
+                s.popup = .Context
+            }
+        }
+        .RetrySkills => { if s.composer is .Failed { s.composer = .New } }
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
         .NewChat => switch_chat(mut s, .None)

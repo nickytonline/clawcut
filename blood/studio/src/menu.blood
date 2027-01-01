@@ -15,6 +15,7 @@ pub enum Task { Rename, Delete, Move, Extract, Retitle }
 
 @derive(Copy)
 pub enum Popup {
+    Context
     Closed
     Settings { page: SetupPage }
     Menu { target: Target, x: f32, y: f32, focus: u64 }
@@ -207,6 +208,7 @@ pub fn shortcuts(mut v: ui.View<Action>) {
 
 pub fn popup(s: Editor, mut v: ui.View<Action>) {
     if s.popup is .Closed { return }
+    if s.popup is .Context { context_dialog(mut v, s); return }
     if s.popup is .Settings { page } {
         setup_dialog(mut v, s, page)
         return

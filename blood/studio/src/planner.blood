@@ -57,15 +57,25 @@ priv fn named_clips(p: Project, question: str) -> Vec<str> {
     move ids
 }
 
-priv fn agent_context(p: Project, q: Question) -> Option<AgentContext> {
-    if q.revision < 1 || q.frame < 0 || q.frame > 648000 || q.batch.len() > 500 ||
-        q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
+priv fn agent_context(p: Project, text: str, frame: i64, selected: Option<str>, batch: Vec<str>,
+    guidance: Option<std.json.Value> = .None) -> Option<AgentContext> {
+    if frame < 0 || frame > 648000 || batch.len() > 500 || text.len() > 2000 { return .None }
+    let question = text.clone()
+    let skill: Option<str> = .None
+    if guidance is .Some(item) {
+        if text.starts_with("/") {
+            let offset = value(item, "name").len()+1
+            if offset > text.len() { return .None }
+            question = text[offset..text.len()].trim().clone()
+        }
+        if !prop(item, "recipe").is_object() { skill = .Some(value(item, "instructions")) }
+    }
     let timeline = clawcut.compile(p.cut.clips, p.assets)
     let starts = Map.new<str,i64>()
     let scope = ReviewScope { kind: "timeline", clipIds: .None }
     let ids = Vec.new<str>()
-    if q.selected is .Some(id) {
-        if q.batch.contains(id) { ids = q.batch.clone() } else { ids.push(id.clone()) }
+    if selected is .Some(id) {
+        if batch.contains(id) { ids = batch.clone() } else { ids.push(id.clone()) }
         scope = ReviewScope { kind: "selection", clipIds: .Some(ids.clone()) }
     }
     let clips = Vec.new<AgentClip>()
@@ -83,7 +93,7 @@ priv fn agent_context(p: Project, q: Question) -> Option<AgentContext> {
     for a in p.assets {
         if !identifier(a.id) || !(a.kind is "image" | "audio" | "video" | "card") { return .None }
     }
-    for id in q.batch { if !starts.contains(id) { return .None } }
+    for id in batch { if !starts.contains(id) { return .None } }
     for id in ids { if !starts.contains(id) { return .None } }
     let notes = p.cut.notes.clone()
     for n in mut notes {
@@ -92,8 +102,8 @@ priv fn agent_context(p: Project, q: Question) -> Option<AgentContext> {
     }
     let beats = Vec.new<i64>()
     for marker in p.cut.markers { if marker.kind == "beat" { beats.push(marker.at) } }
-    .Some(AgentContext { question: q.question.clone(), playhead: q.frame, selected: q.selected.clone(),
-        reviewScope: move scope, namedClipIds: named_clips(p, q.question), clips: move clips, notes: move notes,
+    .Some(AgentContext { skill, question: question.clone(), playhead: frame, selected: selected.clone(),
+        reviewScope: move scope, namedClipIds: named_clips(p, question), clips: move clips, notes: move notes,
         beats: move beats, duration: timeline.duration, portrait: p.cut.portrait, mediaCount: p.assets.len() })
 }
 
@@ -290,7 +300,7 @@ test "Blood planner projects timing only and resolves names and explicit selecti
     let .Some(doc) = document(r#"{"version":1,"name":"Private project","assets":[{"id":"v","kind":"video","name":"Overview.mp4","path":"media/secret.mp4","frames":120,"audio":true}],"clips":[{"id":"first","asset":"v","frames":100,"fade":false},{"id":"last","card":"Private card","frames":45,"fade":true}],"portrait":false,"notes":[],"markers":[]}"#) else { assert false; return }
     let .Some(p) = project(doc) else { assert false; return }
     let q = Question { revision: 1, question: "Check Overview for awkward silences", selected: .Some("last"), batch: [], frame: 103, project: doc.clone() }
-    let .Some(ctx) = agent_context(p, q) else { assert false; return }
+    let .Some(ctx) = agent_context(p, q.question, q.frame, q.selected, q.batch) else { assert false; return }
     let raw = std.json.encode(ctx)
     assert !raw.contains("secret") && !raw.contains("Private") && !raw.contains(".mp4")
     assert ctx.duration == 145 && ctx.namedClipIds == ["first"]
@@ -315,5 +325,5 @@ test "Blood planner projects timing only and resolves names and explicit selecti
     assert !requested_operation("please don't switch to portrait", "portrait")
     assert !requested_operation("trim to the first spoken word", "trim")
     q.selected = .Some("gone")
-    assert agent_context(p, q).is_none()
+    assert agent_context(p, q.question, q.frame, q.selected, q.batch).is_none()
 }

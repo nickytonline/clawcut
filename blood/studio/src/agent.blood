@@ -4,7 +4,7 @@ namespace studio
 // submit a question, review edits or commit a proposed cut.
 pub enum Chat {
     Idle
-    Queued { id: u64, revision: i64, frame: i64, selected: Option<str>, batch: Vec<str> }
+    Queued { id: u64, revision: i64, stamp: str, frame: i64, selected: Option<str>, batch: Vec<str> }
     Waiting { id: u64, revision: i64, since: u64 }
     Cancelling { id: u64 }
 }
@@ -27,7 +27,16 @@ pub enum TurnResult {
     Failed { reason: str }
 }
 
+// Freeze attribution with the submitted text. Neither a new draft nor
+// the currently configured model determines where an earlier turn ran.
+pub enum TurnSource {
+    Model { name: str }
+    Skill
+    Pauses
+}
+
 pub struct ChatTurn {
+    source: TurnSource
     id: u64
     question: str
     result: Option<TurnResult> = .None
@@ -45,6 +54,7 @@ pub struct Dialogue {
 
 @derive(std.Json)
 priv struct Question {
+    skillStamp: str = ""
     revision: i64
     question: str
     frame: i64
@@ -113,21 +123,50 @@ priv fn switch_chat(mut s: Editor, id: Option<u64>) {
     s.status = if id.is_some() { "Chat reopened" } else { "New chat" }
 }
 
+priv fn turn_label(source: TurnSource) -> str {
+    match source {
+        .Model { name } => name.clone(),
+        .Skill => "Local skill",
+        .Pauses => "Local pause scan",
+    }
+}
+
+priv fn local_turn(s: Editor) -> bool {
+    let n = s.dialogue.turns.len()
+    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. })
+}
+
+priv fn pending_label(source: TurnSource, queued: bool) -> str {
+    match source {
+        .Skill => "Checking project skills…",
+        .Pauses => "Checking for pauses…",
+        .Model { .. } => if queued { "Contacting OpenClaw…" } else { "Waiting for OpenClaw…" },
+    }
+}
+
 pub fn ask(mut s: Editor) {
     if !chat_ready(s) || s.dialogue.page != .Conversation { return }
     let text = s.question.trim()
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
-    if s.model.is_empty() && !text.starts_with("/") && pauses_intent(text).is_none() {
-        s.status = "Launch with --openclaw MODEL for other questions. Find pauses works locally."
+    let route = draft_route(s)
+    if !can_submit(s, route) {
+        s.status = match route {
+            .Loading | .Failed | .Unknown => route_label(route, text.clone()),
+            _ => "Launch with --openclaw MODEL for other questions. Find pauses works locally.",
+        }
         return
     }
+    let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
     let question = text.clone()
     keep_notices(mut s)
     s.sequence += 1
-    s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question })
+    let source = if route is .Pauses { TurnSource.Pauses }
+        else if route is .Skill { item } && prop(item, "recipe").is_object() { TurnSource.Skill }
+        else { TurnSource.Model { name: s.model.clone() } }
+    s.status = pending_label(source, true)
+    s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question, source: move source })
     if s.dialogue.turns.len() > MAX_TURNS { let _ = s.dialogue.turns.remove(0) ?? return }
-    s.chat = .Queued { id: s.sequence, revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
-    s.status = if s.model.is_empty() { "Checking this request…" } else { "Contacting OpenClaw…" }
+    s.chat = .Queued { id: s.sequence, stamp, revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
 }
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
@@ -167,11 +206,16 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         failed_turn(mut s, "The cut changed. Ask again with the current timeline.")
         return
     }
+    if raw == SKILLS_CHANGED {
+        s.composer = .New
+        failed_turn(mut s, "Project skills changed. Check the updated context before sending again.")
+        return
+    }
     let .Some(response) = decode_answer(raw) else { failed_turn(mut s, "Invalid OpenClaw reply"); return }
     let n = s.dialogue.turns.len()
     if n > 0 && s.question.trim() == s.dialogue.turns[n-1].question { s.question = "" }
     finish_turn(mut s, .Answer { text: response.answer.clone() })
-    s.status = if s.model.is_empty() { "Local request complete" } else { "OpenClaw replied" }
+    s.status = if local_turn(s) { "Local request complete" } else { "OpenClaw replied" }
     if response.edits.is_empty() && response.pauseScan.is_none() { return }
     let error = if !(s.work is .Idle) || !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
         "Finish the current action and ask for the edits again."
@@ -189,7 +233,8 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     let value = "{\"revision\":\"$revision\",\"edits\":${std.json.encode(edits)}}"
     let args = std.json.decode<Params>(value) ?? return "Invalid OpenClaw proposal"
     let data = std.json.decode<std.json.Value>(value) ?? return "Invalid OpenClaw proposal"
-    propose(mut s, "openclaw", data, args)
+    let origin = if local_turn(s) { "local skill" } else { "OpenClaw" }
+    propose(mut s, "openclaw", data, args, origin)
 }
 
 priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.Process } {
@@ -203,10 +248,10 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
 // Freeze the submitted text, playhead and selection on Ask. Read the cut
 // only after confirming its revision, and leave later draft edits alone.
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
-    let .Queued { id, revision, frame, selected, batch } = s.chat else { return .None }
+    let .Queued { id, revision, stamp, frame, selected, batch } = s.chat else { return .None }
     let n = s.dialogue.turns.len()
     if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
-    .Some(Question { revision, frame, selected: selected.clone(), batch: batch.clone(),
+    .Some(Question { revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -319,19 +364,27 @@ priv fn expire_question(mut s: Editor, now: u64) {
     let .Waiting { id, revision, since } = s.chat else { return }
     if revision == s.rev && now-since < 185000 { return }
     s.chat = .Cancelling { id }
-    failed_turn(mut s, if revision != s.rev { "Cut changed. Ask again." } else { "OpenClaw timed out." })
+    let reason = if revision != s.rev { "Cut changed. Ask again." }
+        else if local_turn(s) { "Local request timed out." } else { "OpenClaw timed out." }
+    failed_turn(mut s, reason)
 }
 
 // Never block the UI waiting for sandbox deletion. Queue a retry until the
 // old worker exits, then recreate its private directory and both tokens.
 priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
-    let dir = if s.model.is_empty() { rt.session.clone() } else { "${rt.session}/agent" }
+    let local = !(s.chat is .Idle) && local_turn(s)
+    let dir = if local { rt.session.clone() } else { "${rt.session}/agent" }
     expire_question(mut s, now)
     if s.chat is .Waiting { id, .. } {
         if move take("$dir/reply-$id") is .Some(raw) { received(mut s, id, raw) }
     }
-    if move host is .Running { child, phase } {
+    // A replay belongs to the broker even if the configured model is
+    // unavailable. Cancelling it must not tear down the unrelated Gateway.
+    if local {
+        if s.chat is .Cancelling { .. } { s.chat = .Idle }
+        if !(s.chat is .Queued { .. }) { return move host }
+    } else if move host is .Running { child, phase } {
         let exit = child.try_wait() ?? .Some(.Unknown)
         if phase is .Retiring { since } {
             if exit.is_none() && now-since < 22000 { return .Running { child: move child, phase } }
@@ -363,22 +416,25 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         failed_turn(mut s, "The cut changed. Ask again.")
         return move host
     }
-    if finish_local_pause(mut s, request, id, revision, now) { return move host }
-    host = match move host {
-        .Unavailable => agent_host(rt, root, s.model),
-        .Disabled => AgentRuntime.Disabled,
-        .Running { child, phase } => AgentRuntime.Running { child: move child, phase },
+    if local {
+        if finish_local_pause(mut s, request, id, revision, now) { return move host }
+    } else {
+        host = match move host {
+            .Unavailable => agent_host(rt, root, s.model),
+            .Disabled => AgentRuntime.Disabled,
+            .Running { child, phase } => AgentRuntime.Running { child: move child, phase },
+        }
     }
     let raw = std.json.encode(request)
     let end = std.sys.Clock.now()+180_000_000_000
-    if (!s.model.is_empty() && !(host is .Running { .. })) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
+    if (!local && !(host is .Running { .. })) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
         !write("$dir/ask", "{\"id\":$id,\"end\":$end}") {
         discard("$dir/ask-$id")
         s.chat = .Idle
-        failed_turn(mut s, if s.model.is_empty() { "Could not check project skills." } else { "Could not submit the question. Check OpenClaw and retry." })
+        failed_turn(mut s, if local { "Could not check project skills." } else { "Could not submit the question. Check OpenClaw and retry." })
     } else {
         s.chat = .Waiting { id, revision, since: now }
-        s.status = if s.model.is_empty() { "Checking project skills…" } else { "Waiting for OpenClaw…" }
+        s.status = pending_label(s.dialogue.turns[s.dialogue.turns.len()-1].source, false)
     }
     move host
 }
@@ -393,13 +449,13 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
                 v.row("reply", ui.Box { gap: 8.0 }) { mut v =>
                     label(mut v, s, "Agent", 12.0, 2)
                     let style = v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM), text_align: .Some(.Right) })
-                    v.text_box("model", s.model, .Fill, .Hug, style)
+                    v.text_box("model", turn_label(turn.source), .Fill, .Hug, style)
                 }
                 v.text_box("answer", text, .Fill, .Hug, body)
             },
             .Some(.Cancelled) => label(mut v, s, "Question cancelled", 12.0, 1, DIM),
             .Some(.Failed { reason }) => label(mut v, s, reason, 12.0, 1, DIM),
-            .None => label(mut v, s, if s.chat is .Queued { .. } { "Contacting OpenClaw…" } else { "Waiting for OpenClaw…" }, 12.0, 1, DIM),
+            .None => label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. }), 12.0, 1, DIM),
         }
         for notice in turn.notices { label(mut v, s, notice, 12.0, 1, DIM) }
         if latest { for notice in s.messages { label(mut v, s, notice, 12.0, 1, DIM) } }
@@ -432,7 +488,7 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         return
     }
     label(mut v, s, if s.model.is_empty() { "OpenClaw is not running" } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
-    label(mut v, s, if s.model.is_empty() { "Find pauses and saved recipes run locally. Try /clean-opening on a selected video. Launch with --openclaw MODEL for other questions." } else { "The local model receives this question, timeline context and any matching skill instructions. Review edits before applying." }, 12.0, 0, DIM)
+    label(mut v, s, if s.model.is_empty() { "Find pauses and saved recipes run locally. Try /clean-opening on a selected video. Launch with --openclaw MODEL for other questions." } else { "For model requests, Ollama receives your question, timeline context and matching skill instructions. Saved recipes and Find pauses run without a model." }, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
@@ -445,23 +501,40 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
 
 pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let idle = s.chat is .Idle
-    v.col("composer", ui.Box { h: fixed(140.0), pad: ui.Insets.all(12.0) }) { mut v =>
+    let route = draft_route(s)
+    v.col("composer", ui.Box { h: fixed(187.0), pad: ui.Insets.all(12.0) }) { mut v =>
         v.col("box", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), style: paint(mut v, s, 0xf1f3f7, 11.0, OUTLINE) }) { mut v =>
             let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(13.0, 0) })
             let spec = ui.FieldSpec { w: .Fill, h: fixed(37.0), font: .Some(face(13.0, 0)), style }
             v.field("question", "Ask about this cut…", s.question, spec) { move value => Action.Question { text: move value } }
+            if s.dialogue.page == .Conversation && idle {
+                v.text_box("match", route_label(route, s.question), .Fill, .Hug,
+                    v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+            }
             v.rect("space", ui.Box { h: .Fill })
+            if s.dialogue.page == .Conversation && idle {
+                v.row("inspect", ui.Box { align: .Center, gap: 8.0, h: fixed(34.0) }) { mut v =>
+                    button(mut v, s, "context", "Timeline context", "ListVideo", .InspectContext,
+                        124.0, 30.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0, chat_ready(s))
+                    if route is .Failed && s.worker == .Running {
+                        button(mut v, s, "retry", "Retry loading skills", "RefreshCw", .RetrySkills, 72.0, 29.0, "Retry", WHITE, LINE)
+                    } else if route is .Skill { item } && s.model.is_empty() && !prop(item, "recipe").is_object() {
+                        label(mut v, s, "Needs a model", 12.0, 1, DIM)
+                    }
+                }
+            }
             v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 button(mut v, s, "back", "Timeline tools", "", .Panel { panel: .Agent }, 101.0, 32.0, "Timeline tools", WHITE, LINE)
                 v.rect("space", ui.Box { w: .Fill })
                 if s.dialogue.page == .History {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
-                    let local = pauses_intent(s.question).is_some()
-                    let slash = s.question.trim().starts_with("/")
-                    let caption = if slash { "Use skill" } else if local || s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" }
-                    button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0,
-                        !s.question.trim().is_empty() && chat_ready(s) && (!s.model.is_empty() || local || slash))
+                    let caption = match route {
+                        .Pauses => "Find pauses",
+                        .Skill { .. } | .Unknown => "Use skill",
+                        _ => if s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" },
+                    }
+                    button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0, can_submit(s, route))
                 } else {
                     button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
                 }
@@ -470,9 +543,18 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     }
 }
 
+priv fn test_catalog(items: Vec<std.json.Value>) -> SkillCatalog {
+    SkillCatalog { stamp: skill_stamp("project", items), items: items.clone() }
+}
+
+priv fn loaded_skills(items: Vec<std.json.Value>) -> ComposerSkills {
+    .Ready { catalog: test_catalog(items) }
+}
+
 test "OpenClaw keeps a previous answer and a cancelled follow-up in view" {
     let .Some(s) = example() else { assert false; return }
     s.model = "local"
+    s.composer = loaded_skills([])
     act(mut s, .Question { text: "How long is this?" })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
@@ -505,7 +587,7 @@ test "OpenClaw keeps a previous answer and a cancelled follow-up in view" {
 test "OpenClaw freezes the submitted question and selection and never shares chat history" {
     let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true}],"clips":[{"id":"clip","asset":"source","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
     let .Some(p) = project(doc) else { assert false; return }
-    let s = Editor { project: move p, model: "local" }
+    let s = Editor { project: move p, model: "local", composer: loaded_skills([]) }
     act(mut s, .Question { text: "Private prompt" })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
@@ -532,6 +614,7 @@ test "OpenClaw freezes the submitted question and selection and never shares cha
 test "OpenClaw keeps scan notices on their turn and evicts only whole conversations and turns" {
     let .Some(s) = example() else { assert false; return }
     s.model = "local"
+    s.composer = loaded_skills([])
     act(mut s, .Question { text: "Find pauses" })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
@@ -564,6 +647,7 @@ test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a can
     act(mut s, .Ask)
     assert s.chat is .Idle
     s.model = "local"
+    s.composer = loaded_skills([])
     act(mut s, .Ask)
     assert s.chat is .Queued { id: 1, .. }
     let raw = r#"{"answer":"Review this split.","edits":[{"op":"split","id":"clip","at":45}]}"#
@@ -587,7 +671,7 @@ test "OpenClaw answers cannot apply edits, overwrite a newer cut or revive a can
     received(mut s, 3, raw)
     act(mut s, .NewChat)
     assert s.dialogue.turns.len() == 3
-    assert s.review is .Pending { .. } && s.rev == 2 && s.project.cut.clips.len() == 1
+    assert s.review is .Pending { origin: "OpenClaw", .. } && s.rev == 2 && s.project.cut.clips.len() == 1
     act(mut s, .Decide { approve: true })
     assert s.rev == 3 && s.project.cut.clips[0].frames == 45
     act(mut s, .NewChat)
@@ -602,6 +686,7 @@ test "native composer sends only an explicit click and the cancel button stops t
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
+    s.composer = loaded_skills([])
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
@@ -650,6 +735,7 @@ test "native chat shows both turns and reopens them through New chat and History
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
+    s.composer = loaded_skills([])
     act(mut s, .Question { text: "How long is this?" })
     act(mut s, .Ask)
     s.chat = .Waiting { id: 1, revision: 1, since: 0 }
@@ -692,6 +778,7 @@ test "native chat keeps the newest reply above older long answers after hiding t
     let .Some(s) = example() else { assert false; return }
     s.panel = .Chat
     s.model = "local"
+    s.composer = loaded_skills([])
     let answer = std.text.repeat("A long answer. ", 260)
     for i in 0..MAX_TURNS {
         act(mut s, .Question { text: "Question $i" })
@@ -752,8 +839,10 @@ test "native local pause routing uses the frozen playhead, selection and linked 
     assert finish_local_pause(mut s, queued, 1, s.rev, 0)
     assert s.chat is .Idle && s.work is .Queued { call: Call { name: "review_cuts", .. } }
     assert s.dialogue.turns[0].result is .Some(.Answer { text: "Finding pauses locally." })
+    assert turn_label(s.dialogue.turns[0].source) == "Local pause scan"
 
     let .Some(no_model) = example() else { assert false; return }
+    no_model.composer = loaded_skills([])
     act(mut no_model, .Question { text: "Summarize the cut" })
     act(mut no_model, .Ask)
     assert no_model.chat is .Idle && no_model.dialogue.turns.is_empty()
