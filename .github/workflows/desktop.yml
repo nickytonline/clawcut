@@ -34,7 +34,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y apparmor dbus-daemon ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+          sudo apt-get install -y apparmor dbus-daemon ffmpeg xvfb xauth libgtk-3-dev libjson-c-dev pkg-config libnss3 libasound2t64
       - name: Allow Chromium's user namespace sandbox for these two executables
         if: runner.os == 'Linux'
         run: |

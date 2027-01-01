@@ -191,14 +191,4 @@ writeFileSync(
     request: readFileSync(path.join(root, "desktop/sandbox/web-request.cjs"), "utf8"),
   }),
 );
-if (process.platform === "darwin") {
-  execFileSync("clang", [
-    "-Os",
-    "-fobjc-arc",
-    "-framework",
-    "AppKit",
-    path.join(root, "desktop/blood-macos/panels.m"),
-    "-o",
-    path.join(out, "clawcut-panels"),
-  ]);
-}
+await import("./build-panels.mjs");

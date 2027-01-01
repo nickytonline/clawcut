@@ -49,8 +49,15 @@ priv fn project_file(input: str, create: bool, manifest_ok: bool) -> Option<str>
     .Some(move file)
 }
 
+// Parse a UTF-8 signature only at the file boundary. Keep the exact bytes
+// (including the signature) for the next save's baseline comparison.
+priv fn manifest_json(raw: str) -> str {
+    if raw.starts_with("\u{feff}") { return raw[3..raw.len()].clone() }
+    raw.clone()
+}
+
 priv fn checked_doc(root: str, raw: str) -> Option<Document> needs { std.sys.Fs } {
-    let .Some(doc) = document(raw) else { return .None }
+    let .Some(doc) = document(manifest_json(raw)) else { return .None }
     for asset in doc.assets { if media_path(root, asset).is_none() { return .None } }
     if project(doc).is_none() { return .None }
     .Some(move doc)
@@ -201,15 +208,11 @@ priv fn platform_call(session: str, data: std.json.Value) -> Option<str>
     let path = native_path(session, "panel.json")
     if !write(path, data.encode()) { return .None }
     defer discard(path)
-    let cmd = if std.os.target() == .MacOs {
-        std.sys.command(std.sys.Fs.resolve("out/clawcut-panels") ?? return .None)
-    } else {
-        let cmd = std.sys.command(python_path(std.sys.Fs.resolve(".") ?? return .None))
-        add_args(mut cmd, ["-E", "-s", "-B", "-m", "backend.studio_panels"])
-        move cmd
-    }
+    let helper = if std.os.target() == .Windows { "out/clawcut-panels.exe" } else { "out/clawcut-panels" }
+    let cmd = std.sys.command(std.sys.Fs.resolve(helper) ?? return .None)
     std.sys.arg(mut cmd, path)
     let out = std.sys.Process.run(cmd) ?? return .None
+    if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
     if value(data, "op") == "card" { return .Some("") }
     .Some(std.json.decode<str>(out.stdout) ?? return .None)
 }
@@ -231,7 +234,7 @@ priv fn choose_project(session: str, job: std.json.Value) -> Option<str> needs {
     let root = std.path.parent_in(std.path.host_flavor(), file) ?? return .None
     let raw = bounded_file(file, 33554432) ?? return .None
     if checked_doc(root, raw).is_none() { return .None }
-    .Some("{\"status\":\"ready\",\"folder\":${std.json.encode(root)},\"project\":$raw}")
+    .Some("{\"status\":\"ready\",\"folder\":${std.json.encode(root)},\"project\":${manifest_json(raw)}}")
 }
 
 priv fn picked_file(mut b: Broker) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {

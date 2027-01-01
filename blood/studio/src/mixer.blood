@@ -14,9 +14,16 @@ priv fn audio_mix(mut cmd: std.sys.Command, sounds: Vec<Sound>, frames: i64, fir
     for i in 0..sounds.len() {
         let s = sounds[i]
         safe_input(mut cmd, "", CONTAINERS)
+        // Match the reference monitor's two-second preroll for indexed
+        // sources. Rebase the sample grid by precisely the input seek.
+        let seek = match suffix(s.path) {
+            "mp4" | "m4a" | "mov" | "wav" | "flac" => std.num.max(0, s.offset/30-2),
+            _ => 0i64,
+        }
+        if seek > 0 { add_args(mut cmd, ["-ss", "$seek"]) }
         add_args(mut cmd, ["-i", s.path.clone()])
         let gain = if s.music { "0.18" } else { "1" }
-        let range = clawcut.audio_range(s.offset, s.frames)
+        let range = clawcut.audio_range(s.offset-seek*30, s.frames)
         graph.push("[${first+i}:a:0]$range,asetpts=PTS-STARTPTS,volume=$gain,adelay=${s.start*1600}S:all=1[a$i];")
         labels.push("[a$i]")
     }
