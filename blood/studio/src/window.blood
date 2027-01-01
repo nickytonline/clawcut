@@ -180,9 +180,9 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         s.field_selection = .Some(FieldSelection { id: draft_id(), range: .All })
     }
     stream_focus(previous, s, mut cmds)
-    if s.popup is .Tool { tool } && (!(previous is .Tool { .. }) || form_point) {
+    if s.popup is .Tool { tool } && (!(previous is .Tool { .. }) || form_point || (previous is .Tool { tool: .Speech } && tool == .Phrases)) {
         let paper = ui.Id.root().child("workspace").child("tool").child("paper")
-        if tool == .Note || tool == .Beat { cmds.focus(paper.child("entry").child("text")) }
+        if tool == .Note || tool == .Beat || tool == .Phrases { cmds.focus(paper.child("entry").child("text")) }
         else if annotation(tool) { cmds.focus(paper.child("entry")) }
         else { cmds.focus(paper.child("heading").child("done").child("hit")) }
     }
@@ -493,6 +493,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         if export_log_io(mut s, session) { r.invalidate_all() }
         let speech_changed = sync(mut s, rt, mut previous)
         if transcript_io(mut s, session) || speech_changed { r.invalidate_all() }
+        if text_import_io(mut s, session) { r.invalidate_all() }
         if s.setup.effect is .Copying { part } && (mcp || part == .Logs) {
             let text = match part {
                 .Config => active_guide(s).snippet,
@@ -657,7 +658,7 @@ pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> b
             if s.dialogue.paste.is_some() { complete_paste(mut s, slot.session.scene.clipboard) }
             if pending_note(s.notes).is_some() { paste_note(mut s, slot.session.scene.clipboard) }
             if s.notes.form.body.paste.is_some() {
-                if s.popup is .Tool { tool: .Note | .Beat } { paste_into_note(mut s.notes.form.body, slot.session.scene.clipboard, mut s.status) }
+                if s.popup is .Tool { tool: .Note | .Beat | .Phrases } { paste_into_note(mut s.notes.form.body, slot.session.scene.clipboard, mut s.status) }
                 else { s.notes.form.body.paste = .None }
             }
             select_text(mut slot.session.scene, mut s, slot.sh.host_handle())

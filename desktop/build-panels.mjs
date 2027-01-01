@@ -15,6 +15,8 @@ if (process.platform === "darwin") {
     "-fobjc-arc",
     "-framework",
     "AppKit",
+    "-framework",
+    "UniformTypeIdentifiers",
     "blood-macos/panels.m",
     "-o",
     binary,

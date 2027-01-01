@@ -1,0 +1,174 @@
+namespace studio
+
+priv const NEW_PHRASES: str = ":phrases"
+priv const TEXT_LIMIT: u64 = 8388608
+priv const TEXT_ERROR: str = "Choose a UTF-8 text file up to 8 MiB."
+
+// Only a local Load action can request a picker. Dismiss retires its ticket.
+// A matching reply replaces the draft, never the project. Add validates the
+// entire list and commits once. Errors leave the draft available for repair.
+pub enum TextImport {
+    Editing
+    Requested { id: u64, revision: i64 }
+    Waiting { id: u64, revision: i64, expires: u64 }
+    Error { message: str }
+}
+
+priv fn loading_text(state: TextImport) -> bool { state is .Requested { .. } | .Waiting { .. } }
+
+priv fn choose_text(mut s: Editor) {
+    if !(s.popup is .Tool { tool: .Phrases }) || loading_text(s.text_import) || s.worker != .Running ||
+        s.notes.form.body.paste.is_some() || !s.notes.form.body.field.marked_line.is_empty() { return }
+    s.sequence += 1
+    s.text_import = .Requested { id: s.sequence, revision: s.rev }
+}
+
+priv fn pick_text(dir: str, id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let ticket = std.num.parse_u64(id) ?? return
+    let path = ask_panel(dir, "transcript")
+    let result = "null"
+    if path is .Some(file) {
+        if file.is_empty() {
+            let _ = write("$dir/text-picked", "{\"id\":$ticket,\"cancelled\":true}")
+            return
+        }
+        else if bounded_file(file, TEXT_LIMIT) is .Some(text) && !text.contains("\0") {
+            result = std.json.encode(text)
+        }
+    }
+    let _ = write("$dir/text-picked", "{\"id\":$ticket,\"text\":$result}")
+}
+
+priv fn text_import_io(mut s: Editor, dir: str) -> bool needs { std.sys.Fs } {
+    if !(s.popup is .Tool { tool: .Phrases }) || !loading_text(s.text_import) { return false }
+    if s.worker != .Running {
+        s.text_import = .Error { message: "The file picker is unavailable. Paste the transcript below." }
+        return true
+    }
+    match s.text_import {
+        .Requested { id, revision } => {
+            s.text_import = if write("$dir/text-pick", "$id") {
+                .Waiting { id, revision, expires: s.diagnostics.now+245000 }
+            } else { .Error { message: "Couldn’t open the file picker. Try again." } }
+        },
+        .Waiting { id, revision, expires } => {
+            if s.diagnostics.now >= expires || s.rev != revision {
+                s.text_import = .Error { message: "The request expired. Choose the file again." }
+                return true
+            }
+            let reply = json(take("$dir/text-picked") ?? return false)
+            if prop(reply, "id").as_u64() != .Some(id) { return false }
+            s.text_import = .Editing
+            if prop(reply, "cancelled").as_bool() == .Some(true) { return true }
+            let text = value(reply, "text")
+            if !prop(reply, "text").is_str() || text.len() > TEXT_LIMIT {
+                s.text_import = .Error { message: TEXT_ERROR }
+            } else {
+                set_question(mut s.notes.form.body.field, without_bom(text))
+                s.notes.form.body.field.select(0, 0)
+                s.notes.form.body.viewport = .Caret
+            }
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn without_bom(text: str) -> str {
+    let start = if text.starts_with("\u{feff}") { 3u64 } else { 0u64 }
+    text[start..text.len()].clone()
+}
+
+priv fn append_phrases(mut next: clawcut.Cut, assets: Vec<clawcut.Source>, text: str, revision: i64) -> str {
+    // File.text() and the reference editor both ignore a UTF-8 signature.
+    let input = without_bom(text).trim()
+    let count = next.markers.len()+1
+    for i in 0..input.len() {
+        if input.byte(i) == 10 { count += 1 }
+        if count > 5000 { return "A project can contain up to 5,000 markers." }
+    }
+    let lines = input.split("\n")
+    let used = clawcut.ids(next, assets)
+    let salt = revision
+    for i in 0..lines.len() {
+        let words = std.text.split_whitespace(lines[i])
+        let invalid = "Line ${i+1}: start with seconds, followed by a phrase."
+        if words.len() < 2 { return invalid }
+        let seconds = std.num.parse_f64(words[0]) ?? return invalid
+        let frames = seconds*30.0
+        if !frames.is_finite() || frames < -0.5 || frames >= 648000.5 {
+            return "Line ${i+1}: enter a time from 0 to 21,600 seconds."
+        }
+        let phrase = std.text.join(words.slice(1, words.len()), " ")
+        if utf16_units(phrase) > 500 { return "Line ${i+1}: enter up to 500 characters." }
+        while used.contains("native-$salt-a") { salt += 1 }
+        let at = if frames <= 0.0 { 0i64 } else { frames.round().to_i64() }
+        next.markers.push(clawcut.Marker { id: "native-$salt-a", at, kind: "phrase", text: move phrase })
+        salt += 1
+    }
+    ""
+}
+
+// A native history stack drops values over 1 MiB. Retain one bounded
+// snapshot for a large draft, including when undo needs a redo snapshot.
+priv fn large_snapshot(field: ui.TextField) -> Option<ui.FieldUndo> {
+    if field.value.len() <= ui.FIELD_HISTORY_BYTES || field.value.len() > TEXT_LIMIT { return .None }
+    .Some(ui.FieldUndo { value: field.value.clone(), selection: field.selection })
+}
+
+priv fn retain_snapshot(mut history: ui.FieldStack, move snapshot: Option<ui.FieldUndo>) {
+    if !history.entries.is_empty() { return }
+    if move snapshot is .Some(item) {
+        history.bytes = item.value.len()
+        history.entries.push_back(move item)
+    }
+}
+
+priv fn submit_phrases(mut s: Editor) {
+    let d = s.notes.form.body
+    if d.paste.is_some() || !d.field.marked_line.is_empty() || d.field.value.trim().is_empty() { return }
+    let next = s.project.cut.clone()
+    let error = append_phrases(mut next, s.project.assets, d.field.value, s.rev)
+    if !error.is_empty() { s.text_import = .Error { message: move error }; return }
+    let errors = clawcut.validate(next, s.project.assets)
+    if !errors.is_empty() { s.text_import = .Error { message: errors[0].clone() }; return }
+    remember(mut s)
+    changed(mut s, move next, "Imported transcript")
+    s.notes.form = NoteForm {}
+    s.text_import = .Editing
+    s.full = false
+    s.left = true
+    act(mut s, .Library { tab: .Notes })
+}
+
+// The wrapped rows own painting and pointer hits. Keep all the original
+// bytes and selection in the native edit route for IME, navigation and
+// clipboard, but don't shape the hidden single-line copy of the transcript.
+priv fn transcript_field(mut v: ui.View<Action>, title: str, field: ui.TextField, spec: ui.FieldSpec) {
+    let binding = ui.TextField { value: field.value.clone(), rev: field.rev, selection: field.selection }
+    binding.line.dirty = false
+    binding.line.bytes = [0u64, field.value.len()]
+    binding.line.x = [0.0, 0.0]
+    v.text_field("text", title, binding, spec) { move change =>
+        Action.Note { id: NEW_PHRASES, event: .Edit { change: move change } }
+    }
+    let node = v.fields[v.fields.len()-1].node.to_u64()
+    v.decl.text_len[node] = 0
+}
+
+priv fn phrase_form(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let busy = loading_text(s.text_import)
+    label(mut v, s, "One phrase per line, starting with seconds", 14.0, 1)
+    v.row("file", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        button(mut v, s, "load", "Load timestamped text", "FileText", .Transcript { event: .Load },
+            182.0, 32.0, "Load timestamped text", CONTROL, LINE, 15.0, !busy && s.worker == .Running)
+        label(mut v, s, if busy { "Choosing a file…" } else { "Example: 4.5 Open the dashboard" }, 12.0, 0, DIM)
+    }
+    note_field(mut v, s, s.notes.form.body, width, "Timestamped transcript")
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        if s.text_import is .Error { message } { label(mut v, s, message, 12.0, 1) }
+        v.rect("gap", ui.Box { w: .Fill })
+        button(mut v, s, "add", "Add transcript phrases", "Plus", .Note { id: NEW_PHRASES, event: .Save },
+            90.0, 32.0, "Add", SELECTED, OUTLINE, 15.0, !busy && !s.notes.form.body.field.value.trim().is_empty())
+    }
+}

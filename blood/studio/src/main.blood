@@ -237,6 +237,7 @@ pub struct Editor {
     speech: std.json.Value = .Null
     transcription: Transcription = .Ready { ticket: 0, paused: false }
     transcript: TranscriptPanel = TranscriptPanel {}
+    text_import: TextImport = .Editing
     scope: str = ""
     history: Vec<str> = []
 }
@@ -482,9 +483,10 @@ pub fn act(mut s: Editor, move msg: Action) {
         if move msg is .Reference { event } { reference_event(mut s, move event) }
         return
     }
-    if s.popup is .Tool { tool: .Note | .Beat } {
+    if s.popup is .Tool { tool: .Note | .Beat | .Phrases } {
         match move msg {
             .Note { id, event } => { if id == s.notes.form.body.id { form_event(mut s, move event) } },
+            .Transcript { event: .Load } => choose_text(mut s),
             .Dismiss => form_event(mut s, .Cancel),
             _ => {},
         }

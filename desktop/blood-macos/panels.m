@@ -1,6 +1,7 @@
 // Platform bridge only. The Blood worker chooses the operation, validates
 // the result and owns all project and export destinations.
 #import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -114,6 +115,11 @@ int main(int argc, char **argv) {
             NSURL *folder = [NSURL fileURLWithPath:data[@"message"] isDirectory:YES];
             if ([NSFileManager.defaultManager trashItemAtURL:folder resultingItemURL:nil error:nil])
                 result = @"yes";
+        } else if ([op isEqual:@"transcript"]) {
+            NSOpenPanel *panel = NSOpenPanel.openPanel;
+            panel.allowedContentTypes = @[UTTypePlainText];
+            panel.message = @"Load timestamped text";
+            if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
         } else if ([op isEqual:@"skill"]) {
             NSOpenPanel *panel = NSOpenPanel.openPanel;
             panel.canChooseFiles = YES;

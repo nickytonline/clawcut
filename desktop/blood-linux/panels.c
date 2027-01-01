@@ -112,17 +112,26 @@ static int run(json_object *job) {
         if (gtk_dialog_run(GTK_DIALOG(alert)) == GTK_RESPONSE_ACCEPT) answer = g_strdup("yes");
         gtk_widget_destroy(alert);
     } else {
-        gboolean save = !strcmp(op, "save"), file = !strcmp(op, "file"), create = !strcmp(op, "new");
+        gboolean transcript = !strcmp(op, "transcript");
+        gboolean save = !strcmp(op, "save"), file = !strcmp(op, "file") || transcript, create = !strcmp(op, "new");
         gboolean projects = !strcmp(op, "projects"), library = !strcmp(op, "library");
         gboolean logs = !strcmp(op, "logs");
         if (!save && !file && !create && !projects && !library && !logs && strcmp(op, "folder")) return 2;
-        GtkFileChooserNative *panel = gtk_file_chooser_native_new(save ? "Export video" : file ? "Add media" :
+        GtkFileChooserNative *panel = gtk_file_chooser_native_new(transcript ? "Load timestamped text" :
+            save ? "Export video" : file ? "Add media" :
             logs ? "Choose a folder for the log export" :
             library ? "Choose an empty folder or a Clawcut global assets library" :
             projects ? "Choose the Clawcut projects folder" : create ? "Choose an empty project folder" : "Open project folder", NULL,
             save ? GTK_FILE_CHOOSER_ACTION_SAVE : file ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
             save ? "Save" : logs ? "Choose folder" : "Open", "Cancel");
         gtk_file_chooser_set_create_folders(GTK_FILE_CHOOSER(panel), create || save || projects || library || logs);
+        if (transcript) {
+            GtkFileFilter *filter = gtk_file_filter_new();
+            gtk_file_filter_set_name(filter, "Text files");
+            gtk_file_filter_add_pattern(filter, "*.[tT][xX][tT]");
+            gtk_file_filter_add_mime_type(filter, "text/plain");
+            gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(panel), filter);
+        }
         if (!save && !file && *message)
             gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(panel), message);
         if (save) gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(panel), message);

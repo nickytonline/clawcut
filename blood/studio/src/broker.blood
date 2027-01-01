@@ -243,7 +243,7 @@ priv fn platform_call(session: str, data: std.json.Value) -> Option<str>
     let cmd = std.sys.command(std.sys.Fs.resolve(helper) ?? return .None)
     std.sys.arg(mut cmd, path)
     if value(data, "op") == "downloadSkill" { cmd.timeout_ns = 30_000_000_000 }
-    if value(data, "op") == "skill" || value(data, "op") == "logs" { cmd.timeout_ns = 240_000_000_000 }
+    if value(data, "op") == "skill" || value(data, "op") == "logs" || value(data, "op") == "transcript" { cmd.timeout_ns = 240_000_000_000 }
     let out = std.sys.Process.run(cmd) ?? return .None
     if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
     if value(data, "op") == "card" { return .Some("") }
@@ -382,6 +382,7 @@ priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProce
     }
     if take("$dir/ask") is .Some(command) { offline_skill(b, command) }
     if take("$dir/import").is_some() { let _ = write("$dir/import-result", picked_file(mut b)) }
+    if take("$dir/text-pick") is .Some(id) { pick_text(dir, id) }
     if take("$dir/transfer.json") is .Some(raw) {
         let job: Option<LibraryJob> = try std.json.decode<LibraryJob>(raw)
         let result = if job is .Some(op) { (transfer_asset(mut b, op) ?? std.json.Value.Null).encode() } else { "null" }

@@ -2,7 +2,9 @@ namespace studio
 
 // Electron limits notes to 1,500 UTF-16 units. A replacement counts only
 // the resulting text. The field keeps its own undo stack until Save.
-priv fn fits_note(field: ui.TextField, text: str) -> bool {
+priv fn fits_note(d: NoteDraft, text: str) -> bool {
+    let field = d.field
+    if d.id == NEW_PHRASES { return field.value.len()-(field.selection.end()-field.selection.start())+text.len() <= TEXT_LIMIT }
     text.len() <= 6000 && utf16_units(field.value)-utf16_units(field.selected())+utf16_units(text) <= 1500
 }
 
@@ -16,18 +18,22 @@ priv fn edit_note(mut d: NoteDraft, move change: ui.FieldChange) {
         return
     }
     if change.operation is .Type | .Commit {
-        if !fits_note(d.field, change.text) { return }
+        if !fits_note(d, change.text) { return }
         if change.text.contains("\n") {
             d.field.select(change.selection.anchor, change.selection.caret)
             insert_lines(mut d.field, draft_text(change.text))
             return
         }
     }
-    let _ = d.field.apply_change(change)
+    let before: Option<ui.FieldUndo> = if change.operation is .Select { .None } else { large_snapshot(d.field) }
+    if d.field.apply_change(change) == .Changed {
+        if change.operation is .Undo { retain_snapshot(mut d.field.redo_stack, move before) }
+        else { retain_snapshot(mut d.field.undo_stack, move before) }
+    }
 }
 
 priv fn compose_note(mut d: NoteDraft, event: DraftEvent) {
-    if event is .Break && (!fits_note(d.field, "\n") || !d.field.marked_line.is_empty()) { return }
+    if event is .Break && (!fits_note(d, "\n") || !d.field.marked_line.is_empty()) { return }
     compose_field(mut d.field, mut d.focus, mut d.viewport, event)
 }
 
@@ -49,10 +55,10 @@ priv fn paste_note(mut s: Editor, clipboard: str) {
 priv fn paste_into_note(mut d: NoteDraft, clipboard: str, mut status: str) {
     let change = std.mem.replace(mut d.paste, .None) ?? return
     if change.basis != .Some(d.field.rev) { return }
-    if clipboard.len() > 8192 || change.text != ui.field_single_line(clipboard) { return }
+    if clipboard.len() > (if d.id == NEW_PHRASES { TEXT_LIMIT } else { 8192 }) || change.text != ui.field_single_line(clipboard) { return }
     let text = draft_text(clipboard)
     d.field.select(change.selection.anchor, change.selection.caret)
-    if !fits_note(d.field, text) { status = "Enter up to 1,500 characters."; return }
+    if !fits_note(d, text) { status = if d.id == NEW_PHRASES { TEXT_ERROR } else { "Enter up to 1,500 characters." }; return }
     insert_lines(mut d.field, text)
 }
 
@@ -64,21 +70,29 @@ priv fn note_keys(mut v: ui.View<Action>, id: str) {
 }
 
 priv fn note_field(mut v: ui.View<Action>, s: Editor, d: NoteDraft, width: f32, title: str = "Note text") {
-    let rows = draft_rows(mut v, d.field.value, width-12.0)
-    let active = draft_line(rows, d.field.selection.caret)
+    let caret = d.field.selection.caret
+    let anchor = if d.viewport is .Reading { revision, first } && revision == d.field.rev { first } else { caret }
+    let rows = draft_rows(mut v, d.field.value, width-12.0, anchor)
+    let active = if caret < rows[0].lo || caret > rows[rows.len()-1].hi { rows.len() } else { draft_line(rows, caret) }
     let note = Option.Some(d.id.clone())
-    v.stack("entry", ui.Box { h: fixed(73.0), pad: ui.Insets.all(5.0),
+    let visible = if d.id == NEW_PHRASES { 11u64 } else { 3u64 }
+    v.stack("entry", ui.Box { h: fixed(visible.to_f32()*21.0+10.0), pad: ui.Insets.all(5.0),
         style: paint(mut v, s, 0xf1f3f7, 5.0, if d.focus == .Away { LINE } else { OUTLINE }) }) { mut v =>
         let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(14.0, 0), pad: ui.Insets.all(0.0) })
         let spec = ui.FieldSpec { w: .Fill, h: fixed(21.0), font: .Some(face(14.0, 0)), style }
-        v.text_field("text", title, d.field, spec) { move change =>
-            Action.Note { id: d.id.clone(), event: .Edit { change: move change } }
+        if d.id == NEW_PHRASES && d.field.value.len() > 8192 && d.field.marked_line.is_empty() {
+            transcript_field(mut v, title, d.field, spec)
+        } else {
+            v.text_field("text", title, d.field, spec) { move change =>
+                Action.Note { id: d.id.clone(), event: .Edit { change: move change } }
+            }
         }
         v.describe_label(title)
-        v.on_input_masked(ui.InputMask.focus_change()) { move e =>
+        v.on_input_masked(ui.InputMask.focus_change().with(.Key)) { move e =>
             match e.kind {
                 .Focus => .Send(compose_action(note, .Focus)),
                 .Blur => .Send(compose_action(note, .Blur)),
+                .Key { key, .. } => draft_motion(d.field, note, key, e.mods),
                 _ => .Pass,
             }
         }
@@ -86,8 +100,11 @@ priv fn note_field(mut v: ui.View<Action>, s: Editor, d: NoteDraft, width: f32, 
             note_keys(mut v, d.id)
             v.on_key(.Enter, ui.Mods {}, compose_action(note, .Break))
             v.on_key(.Enter, ui.Mods { shift: true }, compose_action(note, .Break))
-            draft_cursor(mut v, d.field, rows, active, note)
-            draft_display(mut v, s, d.field, d.focus, d.viewport, rows, active, 3, note)
+            if anchor != caret && d.field.value.len() > 8192 {
+                let around = draft_rows(mut v, d.field.value, width-12.0, caret)
+                draft_cursor(mut v, d.field, around, draft_line(around, caret), note)
+            } else { draft_cursor(mut v, d.field, rows, active, note) }
+            draft_display(mut v, s, d.field, d.focus, d.viewport, rows, active, visible, note)
         }
     }
 }

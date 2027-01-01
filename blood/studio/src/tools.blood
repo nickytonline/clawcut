@@ -3,9 +3,9 @@ namespace studio
 // The editor owns these dialogs. Opening one pauses playback without
 // navigating the Agent, expanding its dock or submitting its composer.
 @derive(Copy, Eq)
-pub enum EditorTool { Cuts, Clip, Summary, History, Shortcuts, Preferences, Speech, Note, Beat, Card }
+pub enum EditorTool { Cuts, Clip, Summary, History, Shortcuts, Preferences, Speech, Phrases, Note, Beat, Card }
 
-priv fn annotation(tool: EditorTool) -> bool { tool is .Note | .Beat | .Card }
+priv fn annotation(tool: EditorTool) -> bool { tool is .Note | .Beat | .Card | .Phrases }
 
 priv fn open_tool(mut s: Editor, tool: EditorTool) {
     if !chat_ready(s) { return }
@@ -20,9 +20,10 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         let index = current_join(s, joins)
         go_join(mut s, joins[index])
     }
-    if tool == .Note || tool == .Beat {
+    if tool == .Note || tool == .Beat || tool == .Phrases {
         s.notes.form = NoteForm {}
         if tool == .Beat { s.notes.form.body.id = NEW_BEAT }
+        if tool == .Phrases { s.notes.form.body.id = NEW_PHRASES; s.text_import = .Editing }
     } else if tool == .Card { s.input = "" }
     s.playback = .Paused
     s.popup = .Tool { tool }
@@ -74,6 +75,7 @@ priv fn tool_title(tool: EditorTool) -> str {
         .Cuts => "Review timeline cuts", .Summary => "Project summary", .Preferences => "Project settings",
         .Clip => "Clip settings", .History => "Edit history", .Shortcuts => "Keyboard shortcuts",
         .Speech => "Background transcript", .Note => "Add note", .Beat => "Story beat", .Card => "Add title card",
+        .Phrases => "Import transcript",
     }
 }
 
@@ -94,7 +96,7 @@ priv fn card_form(mut v: ui.View<Action>, s: Editor, width: f32) {
 
 priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
-    let width = std.num.min(if tool == .Cuts { 744.0 } else if tool == .Speech { 640.0 } else { 492.0 }, v.width()-24.0)
+    let width = std.num.min(if tool == .Cuts { 744.0 } else if tool == .Speech || tool == .Phrases { 640.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
         .Note => 370.0, .Beat => 246.0, .Card => 210.0, .Summary => 200.0, .Clip => 318.0, .Speech => 750.0,
         .Preferences => 474.0, .Cuts => 578.0, _ => 472.0,
@@ -108,6 +110,10 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 label(mut v, s, tool_title(tool), 18.0, 2)
                 v.rect("space", ui.Box { w: .Fill })
+                if tool == .Speech && s.transcript.view is .Results {
+                    button(mut v, s, "import", "Import transcript", "FileText", .Transcript { event: .Import },
+                        152.0, 32.0, "Import transcript", CONTROL, LINE)
+                }
                 if tool == .Cuts {
                     caption_toggle(mut v, s, .Cuts)
                     tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
@@ -118,6 +124,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             }
             if tool == .Note { note_form(mut v, s, width-44.0); return }
             if tool == .Beat { beat_form(mut v, s, width-44.0); return }
+            if tool == .Phrases { phrase_form(mut v, s, width-44.0); return }
             if tool == .Card { card_form(mut v, s, width-44.0); return }
             if tool == .Speech { transcript_panel(mut v, s, width-44.0); return }
             line(mut v, s, "top")

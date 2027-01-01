@@ -46,6 +46,12 @@ priv fn submit_note(mut s: Editor) {
 }
 
 priv fn form_event(mut s: Editor, move event: NoteEvent) {
+    if s.popup is .Tool { tool: .Phrases } {
+        if event is .Cancel { s.text_import = .Editing }
+        else if loading_text(s.text_import) || event is .TogglePin | .End { .. } { return }
+        else if event is .Save { submit_phrases(mut s); return }
+        else if event is .Edit { .. } | .Compose { event: .Break } { s.text_import = .Editing }
+    }
     if s.popup is .Tool { tool: .Beat } {
         if event is .TogglePin | .End { .. } { return }
         if event is .Save { submit_beat(mut s); return }

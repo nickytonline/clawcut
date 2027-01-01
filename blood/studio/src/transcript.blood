@@ -39,6 +39,7 @@ pub struct TranscriptPanel {
 }
 
 pub enum TranscriptEvent {
+    Import, Load
     Control { pause: bool }
     Access { change: Permission }
     Search { text: str }
@@ -102,6 +103,12 @@ priv fn transcript_event(mut s: Editor, move event: TranscriptEvent) {
         return
     }
     match move event {
+        .Import => {
+            if s.setup.effect is .SaveFailed { .. } { s.setup.effect = .Idle }
+            s.transcript = TranscriptPanel {}
+            s.popup = .Closed
+            open_tool(mut s, .Phrases)
+        },
         .Sources => {
             let choices = transcript_sources(s)
             let focus = 0u64

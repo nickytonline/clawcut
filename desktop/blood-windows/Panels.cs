@@ -111,6 +111,11 @@ static class Panels {
                     if (MessageBox.Show(job.message, "Export video", MessageBoxButtons.YesNo,
                         MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes) answer = "yes";
                     break;
+                case "transcript":
+                    using (var panel = new OpenFileDialog { Title = "Load timestamped text",
+                        DefaultExt = "txt", Filter = "Text files|*.txt" })
+                        if (panel.ShowDialog() == DialogResult.OK) answer = panel.FileName;
+                    break;
                 case "file":
                     using (var panel = new OpenFileDialog { Title = "Add media" })
                         if (panel.ShowDialog() == DialogResult.OK) answer = panel.FileName;

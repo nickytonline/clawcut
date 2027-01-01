@@ -232,7 +232,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
 
 priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     match tool {
-        .Cuts | .Note | .Card | .Beat => {}
+        .Cuts | .Note | .Card | .Beat | .Phrases => {}
         .Summary => {
             label(mut v, s, "${s.project.cut.clips.len()} clips   ·   ${duration(s)} frames   ·   30 fps")
             label(mut v, s, "${s.project.assets.len()-s.removed.len()-s.timeline_only.len()} assets   ·   ${s.project.cut.notes.len()} notes")
