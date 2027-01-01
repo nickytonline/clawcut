@@ -6,8 +6,8 @@ namespace studio
 pub enum LinkState {
     Idle
     Confirm
-    Opening
-    Waiting { since: i64, deadline: u64, next: u64 }
+    Opening { recheck: bool }
+    Waiting { since: i64, deadline: u64, next: u64, recheck: bool }
     Stopped
     TimedOut
     Failed
@@ -37,7 +37,18 @@ priv fn set_link(mut s: Editor, plan: Provider, state: LinkState) {
 }
 
 priv fn linking(state: LinkState) -> bool {
-    state is .Confirm | .Opening | .Waiting { .. } | .ConfirmRemoval | .Removing
+    state is .Confirm | .Opening { .. } | .Waiting { .. } | .ConfirmRemoval | .Removing
+}
+
+priv fn can_sign_out(models: ModelList) -> bool {
+    models is .Ready { .. } | .SaveFailed { .. } | .UnknownAccount
+}
+
+// Rechecking discards the model list immediately. Keep only the ability to
+// remove this account, including when switching back from another provider.
+priv fn pending_catalog(state: LinkState) -> ModelList {
+    if state is .Opening { recheck: true } | .Waiting { recheck: true, .. } { return .UnknownAccount }
+    .Unavailable
 }
 
 priv fn link_action(mut s: Editor, event: LinkEvent) {
@@ -46,7 +57,7 @@ priv fn link_action(mut s: Editor, event: LinkEvent) {
     let current = link_state(s, plan)
     if current == .Removing { return }
     if event is .SignOut | .StopAndSignOut {
-        if !(s.models is .Ready { .. } | .SaveFailed { .. } | .UnknownAccount) { return }
+        if !can_sign_out(s.models) { return }
         let active = provider_for(s.model) == plan && !(s.chat is .Idle) && !local_turn(s)
         if event == .StopAndSignOut {
             if current != .ConfirmRemoval { return }
@@ -63,11 +74,11 @@ priv fn link_action(mut s: Editor, event: LinkEvent) {
     let state: LinkState = match event {
         .Connect => { if linking(current) || s.models is .Checking { .. } { return }; .Confirm },
         .Cancel => { if current != .Confirm { return }; .Idle },
-        .OpenTerminal => { if current != .Confirm { return }; .Opening },
+        .OpenTerminal => { if current != .Confirm { return }; .Opening { recheck: can_sign_out(s.models) } },
         .StopWaiting => { if !(current is .Waiting { .. }) { return }; .Stopped },
         .SignOut | .StopAndSignOut => return,
     }
-    if state == .Opening { s.models = .Unavailable }
+    if state is .Opening { .. } { s.models = pending_catalog(state) }
     set_link(mut s, plan, state)
 }
 
@@ -110,7 +121,7 @@ priv fn open_login(rt: Runtime, root: str, plan: Provider) -> bool needs { std.s
 }
 
 priv fn link_result(state: LinkState, now: u64, modified: i64, result: str) -> LinkState {
-    let .Waiting { since, deadline, .. } = state else { return state }
+    let .Waiting { since, deadline, recheck, .. } = state else { return state }
     if now >= deadline { return .TimedOut }
     if modified >= since {
         match result {
@@ -120,7 +131,7 @@ priv fn link_result(state: LinkState, now: u64, modified: i64, result: str) -> L
             _ => {},
         }
     }
-    .Waiting { since, deadline, next: now+1000 }
+    .Waiting { since, deadline, next: now+1000, recheck }
 }
 
 priv fn poll_login(root: str, plan: Provider, state: LinkState, now: u64) -> LinkState needs { std.sys.Fs, std.sys.Env } {
@@ -140,9 +151,9 @@ priv fn connection_tick(mut s: Editor, rt: Runtime, now: u64) -> bool
     let changed = false
     for plan in [Provider.ChatGPT, Provider.Copilot] {
         let current = link_state(s, plan)
-        let state = if current == .Opening {
+        let state = if current is .Opening { recheck } {
             let since = std.sys.Clock.wall().ns
-            if open_login(rt, s.setup.root, plan) { LinkState.Waiting { since, deadline: now+600000, next: now+1000 } }
+            if open_login(rt, s.setup.root, plan) { LinkState.Waiting { since, deadline: now+600000, next: now+1000, recheck } }
             else { LinkState.Failed }
         } else if current is .Waiting { deadline, next, .. } && (now >= next || now >= deadline) {
             poll_login(s.setup.root, plan, current, now)
@@ -192,7 +203,7 @@ priv fn connection_view(mut v: ui.View<Action>, s: Editor) -> bool {
             }
             return true
         },
-        .Waiting { .. } | .Opening => {
+        .Waiting { .. } | .Opening { .. } => {
             label(mut v, s, "Waiting for $title in Terminal. Stopping these checks leaves Terminal open.")
             login_button(mut v, s, "stop", "Stop waiting", .StopWaiting)
             return true
@@ -216,7 +227,7 @@ priv fn connection_view(mut v: ui.View<Action>, s: Editor) -> bool {
         _ => {},
     }
     if !(s.models is .Checking { .. }) {
-        let saved = s.models is .Ready { .. } | .SaveFailed { .. } | .UnknownAccount
+        let saved = can_sign_out(s.models)
         if saved || s.setup.terminal {
             v.row("account", ui.Box { gap: 8.0 }) { mut v =>
                 if s.setup.terminal {

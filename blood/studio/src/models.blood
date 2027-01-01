@@ -41,7 +41,7 @@ priv fn model_action(mut s: Editor, event: ModelAction) {
             let current = link_state(s, s.provider_tab)
             if current is .ConfirmRemoval | .Confirm { set_link(mut s, s.provider_tab, .Idle) }
             s.provider_tab = plan
-            if linking(link_state(s, plan)) { s.models = .Unavailable }
+            if linking(link_state(s, plan)) { s.models = pending_catalog(link_state(s, plan)) }
             else { refresh_models(mut s) }
         }
         return

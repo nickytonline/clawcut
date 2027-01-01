@@ -1,0 +1,69 @@
+namespace studio
+
+test "subscription recheck failure keeps Sign out available without restoring stale models" {
+    for plan in [Provider.ChatGPT, .Copilot] {
+        let .Some(s) = example() else { assert false; return }
+        s.setup.terminal = true
+        s.provider_tab = plan
+        s.model = "@${subscription_key(plan)}/gpt-5"
+        s.question.set("Please review the timing.")
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let details = ui.Id.root().child("workspace").child("setup").child("paper").child("details")
+        let account = details.child("account")
+        let remove = account.child("removePlan").child("hit")
+        act(mut s, .Setup { event: .Agent })
+        let catalog: Vec<str> = [s.model.clone()]
+        finish_models(mut s, s.sequence, std.json.encode(catalog))
+        assert model_ready(s)
+        setup_click(mut scene, mut s, account.child("connectPlan").child("hit"))
+        assert link_state(s, plan) == .Confirm
+        setup_click(mut scene, mut s, details.child("open").child("terminal").child("hit"))
+        assert link_state(s, plan) == .Opening { recheck: true }
+        // The login CLI failed after a previously verified account. No live sign-in.
+        set_link(mut s, plan, .Failed)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert !model_ready(s) && scene.rect_of(details.child("pair-0")).is_none()
+        assert scene.rect_of(remove).is_some()
+        assert scene.a11y.speak(account.child("connectPlan").child("hit")).starts_with("Check connection,")
+        act(mut s, .Dismiss)
+        act(mut s, .Setup { event: .Agent })
+        finish_models(mut s, s.sequence, "[]")
+        assert !model_ready(s)
+        setup_click(mut scene, mut s, remove)
+        assert link_state(s, plan) == .Removing
+        assert s.question.value == "Please review the timing." && s.rev == 1 && s.chat is .Idle
+    }
+}
+
+test "subscription recheck survives provider changes, timeout and stop without leaking access to another plan" {
+    for stop in [false, true] {
+        let .Some(s) = example() else { assert false; return }
+        s.setup.terminal = true
+        s.provider_tab = .ChatGPT
+        s.model = "@chatgpt/gpt-5"
+        act(mut s, .Setup { event: .Agent })
+        let stale = s.sequence
+        finish_models(mut s, stale, "unknown")
+        models_event(mut s, .Link { event: .Connect })
+        models_event(mut s, .Link { event: .OpenTerminal })
+        let .Opening { recheck } = link_state(s, .ChatGPT) else { assert false; return }
+        let waiting = LinkState.Waiting { since: 100, deadline: 600000, next: 1000, recheck }
+        set_link(mut s, .ChatGPT, link_result(waiting, 1000, 99, "connected"))
+        models_event(mut s, .Browse { plan: .Copilot })
+        finish_models(mut s, s.sequence, "")
+        models_event(mut s, .Link { event: .SignOut })
+        assert link_state(s, .Copilot) == .Idle && !can_sign_out(s.models)
+        models_event(mut s, .Browse { plan: .ChatGPT })
+        models_event(mut s, .Link { event: .SignOut })
+        assert link_state(s, .ChatGPT) is .Waiting { recheck: true, .. }
+        if stop { models_event(mut s, .Link { event: .StopWaiting }) }
+        else { set_link(mut s, .ChatGPT, link_result(link_state(s, .ChatGPT), 600000, 101, "connected")) }
+        finish_models(mut s, stale, r#"["@chatgpt/gpt-5"]"#)
+        assert s.models is .UnknownAccount && !model_ready(s)
+        models_event(mut s, .Link { event: .SignOut })
+        assert link_state(s, .ChatGPT) == .Removing && link_state(s, .Copilot) == .Idle
+    }
+}

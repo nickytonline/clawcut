@@ -78,8 +78,8 @@ test "connection attempts use fresh results, survive provider tabs and stop afte
     assert link_state(s, .ChatGPT) == .Idle
     models_event(mut s, .Link { event: .Connect })
     models_event(mut s, .Link { event: .OpenTerminal })
-    assert link_state(s, .ChatGPT) == .Opening
-    let pending = LinkState.Waiting { since: 100, deadline: 600000, next: 1000 }
+    assert link_state(s, .ChatGPT) == .Opening { recheck: false }
+    let pending = LinkState.Waiting { since: 100, deadline: 600000, next: 1000, recheck: false }
     set_link(mut s, .ChatGPT, pending)
     assert link_result(pending, 1000, 99, "connected") is .Waiting { .. }
     assert link_result(pending, 1000, 100, "connected") == .Connected
@@ -95,6 +95,7 @@ test "connection attempts use fresh results, survive provider tabs and stop afte
     models_event(mut s, .Browse { plan: .ChatGPT })
     models_event(mut s, .Link { event: .StopWaiting })
     assert link_state(s, .ChatGPT) == .Stopped
+    assert !can_sign_out(s.models)
     assert link_result(link_state(s, .ChatGPT), 2000, 150, "connected") == .Stopped
     set_link(mut s, .Copilot, pending)
     act(mut s, .Dismiss)
