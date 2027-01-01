@@ -16,7 +16,7 @@ test "OpenShell logs offer the manual isolation check in the Project view" {
     assert s.diagnostics.isolation == .Idle
     s.diagnostics.source = .Live { sandbox:"clawcut-123456789ab" }
     setup_click(mut scene,mut s,button.child("hit"))
-    assert s.diagnostics.isolation is .Requested { sandbox:"clawcut-123456789ab" }
+    assert s.diagnostics.isolation is .Requested { sandbox:"clawcut-123456789ab", request:.None }
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
     assert scene.rect_of(button.child("hit")).is_none()
     scene.input_with(mut s,.Key { key:.Escape },screen,handle)
@@ -30,7 +30,7 @@ test "OpenShell logs require the current sandbox, target, time and reason to con
     let host = "clawcut-check-abcdef123456.invalid"
     let decision = LOG_DENIAL.replace("example.com",host)
     s.diagnostics.source = .Live { sandbox:name.clone() }
-    s.diagnostics.isolation = .Waiting { sandbox:name.clone(), host:host.clone(), started:1798000001000, expires:8000 }
+    s.diagnostics.isolation = .Waiting { sandbox:name.clone(), host:host.clone(), started:1798000001000, expires:8000, request:.None }
     act(mut s,log_event(.Check))
     assert s.diagnostics.isolation is .Waiting { .. }
     for bad in [LOG_DENIAL,decision.replace(host,"$host.other"),decision.replace(":443 ",":444 "),
@@ -55,9 +55,9 @@ test "OpenShell logs require the current sandbox, target, time and reason to con
     assert s.diagnostics.isolation == .Inconclusive
     act(mut s,log_event(.Check))
     assert s.diagnostics.isolation is .Requested { .. }
-    s.diagnostics.isolation = .Waiting { sandbox:name,host:host.clone(),started:1798000001000,expires:16000 }
+    s.diagnostics.isolation = .Waiting { sandbox:name,host:host.clone(),started:1798000001000,expires:16000,request:.None }
     sandbox_line(mut s.diagnostics,decision)
-    assert s.diagnostics.isolation == .Confirmed && !copy_events(s.diagnostics).contains(host)
+    assert s.diagnostics.isolation is .Confirmed { request:.None } && !copy_events(s.diagnostics).contains(host)
 }
 
 test "OpenShell logs have a separate view and private export in Project logs" {

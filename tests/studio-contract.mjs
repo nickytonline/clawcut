@@ -1125,6 +1125,37 @@ if (args.join(" ") === "network ls --filter driver=bridge --quiet") {
     assert.match(linked.result.error, /OpenShell blocked access/);
     assert.match(linked.result.denial, /node\(42\) -> example\.org:443 /);
     assert.ok(linked.result.started > 0);
+    const host = "https://example.org/";
+    const check = { url: host, approved: true };
+    for (const [url, agent] of [
+      [host, undefined],
+      [host, { ...check, named: host }],
+      [host + "other", check],
+      [address, grantOnce],
+      [host + "?private", { ...check, url: host + "?private" }],
+      ["https://127.0.0.1/", { ...check, url: "https://127.0.0.1/" }],
+    ]) {
+      const rejected = await run("head", url, agent, "agent-head");
+      assert.ok(rejected.result.error);
+      assert.equal(rejected.calls, "");
+    }
+    const ask = await run("head", host, { ...check, approved: false }, "agent-head");
+    assert.equal(ask.result.approval, host);
+    assert.equal(ask.calls, "");
+    const head = (scenario) => run(scenario, host, check, "agent-head");
+    const status = await head("head");
+    assert.deepEqual(status.result, { url: host, httpStatus: 302 });
+    assert.equal(status.calls, "create verify probe head delete ");
+    const broader = await head("head-widened");
+    assert.match(broader.result.error, /policy/);
+    assert.equal(broader.calls, "create verify delete ");
+    assert.match((await head("head-bad")).result.error, /verify/);
+    const denial = await head("head-denied");
+    assert.match(denial.result.denial, /node\(42\) -> example\.org:443 /);
+    assert.equal(denial.calls, "create verify probe head logs delete ");
+    const uncertain = await head("head-unrelated");
+    assert.match(uncertain.result.error, /No matching policy denial/);
+    assert.equal(uncertain.result.denial, undefined);
     const external = await run("denied");
     assert.equal(external.calls, "create verify probe get logs delete ");
     assert.deepEqual(external.result, { error: "OpenShell blocked access to cdn.example.org." });
@@ -1445,6 +1476,8 @@ test("native stdio matches the complete editor tool contract in isolation", asyn
       },
     ],
     ["tools/call", { name: "request_action", arguments: { revision, action: "approve" } }],
+    ["tools/call", { name: "check_network_access", arguments: {} }],
+    ["tools/call", { name: "agent-head", arguments: { url: "https://example.org/" } }],
     ...tools.map(({ name }) => [
       "tools/call",
       { name, arguments: { revision, privateField: "denied" } },
@@ -1476,6 +1509,7 @@ test("native stdio matches the complete editor tool contract in isolation", asyn
   assert.equal(results[1].result.cacheScope, "private");
   assert.deepEqual(results[1].result.supportedVersions, ["2026-07-28"]);
   assert.deepEqual(results[2].result.tools.sort(byName), tools.sort(byName));
+  assert(!tools.some(({ name }) => name === "agent-head" || name === "check_network_access"));
   assert.equal(results[3].error.code, -32_022);
   assert.equal(results[4].result.isError, true);
   assert.match(results[4].result.content[0].text, /Read the current editor state/);

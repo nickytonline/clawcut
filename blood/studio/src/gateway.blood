@@ -31,6 +31,7 @@ priv fn gateway_tools() -> str {
     {"name":"fetch_webpage","description":"Request a read of the page chosen in Clawcut","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"discover_web_assets","description":"Request media discovery on the page chosen in Clawcut","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"import_web_asset","description":"Request one download for review in Clawcut","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"check_network_access","description":"Request a sandbox network check for the current question","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"propose_clip_edit","description":"Preview a picture edit on the inspected clip in offline OpenShell","inputSchema":{"type":"object","properties":{"script":{"type":"string","minLength":1,"maxLength":10500}},"required":["script"],"additionalProperties":false}},
     {"name":"propose_animation","description":"Preview an animation of the chosen still in offline OpenShell","inputSchema":ANIMATION_SCHEMA},
     {"name":"propose_composition","description":"Render new scenes from a creative brief in offline OpenShell","inputSchema":SCENE_SCHEMA},
@@ -216,7 +217,7 @@ priv fn gateway_turn(mut g: Gateway, plan: Option<Planning>, end: u64) -> Option
                     if !approved_subscription(g.root, g.home, job.model) || !names_current(g.root, g.home, job.names) { return .None }
                     subscription_infer(g.root, job.model, job.ctx, end) ?? return .None
                 }
-                planner_decision(job.ctx, job.p, text, job.names.is_some())
+                planner_decision(job.ctx, job.p, text, job.names.is_some(), provider_for(job.model) == .Ollama)
             } else { .Some(Decision { name: "", args: .Null, step: .Finish { reply: DISCOVERED } }) }
             relay_decision(mut phase, id, move choice)
         }

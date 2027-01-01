@@ -46,8 +46,8 @@ priv struct WebRuntime {
 }
 
 // Preserve the order and grouping used by desktop/openshell.mjs. Only
-// the fixed guest program can make a GET; there is no host HTTP client.
-priv fn web_policy(rules: Vec<DomainRule>, destinations: Vec<str>, exact: bool = false) -> std.json.Value {
+// the fixed guest programs can make requests; there is no host HTTP client.
+priv fn web_policy(rules: Vec<DomainRule>, destinations: Vec<str>, exact: bool = false, head: bool = false) -> std.json.Value {
     let hosts = Vec.new<str>()
     let paths = Map.new<str,Vec<str>>()
     for rule in rules {
@@ -64,10 +64,11 @@ priv fn web_policy(rules: Vec<DomainRule>, destinations: Vec<str>, exact: bool =
     }
     let endpoints = Vec.new<std.json.Value>()
     let ips = std.json.encode(destinations)
+    let method = if head { "HEAD" } else { "GET" }
     for host in hosts {
         let allowed = Vec.new<std.json.Value>()
         for path in paths.get(host) ?? [] {
-            allowed.push(json("{\"allow\":{\"method\":\"GET\",\"path\":${std.json.encode(path)}}}"))
+            allowed.push(json("{\"allow\":{\"method\":\"$method\",\"path\":${std.json.encode(path)}}}"))
         }
         endpoints.push(json("{\"host\":\"$host\",\"port\":443,\"allowed_ips\":$ips,\"protocol\":\"rest\",\"enforcement\":\"enforce\",\"rules\":${std.json.encode(allowed)}}"))
     }
@@ -216,11 +217,29 @@ priv fn verified_get(os: OpenShell, name: str, runtime: WebRuntime, task: WebTas
 // A fresh project-scoped sandbox per request makes the approval snapshot
 // immutable. No model, Gateway bridge, project mount or automatic provider.
 // OpenShell's main process also expires if the desktop itself is killed.
+// The check has its own fixed guest program and returns only an HTTP status.
+// A redirect is a response, never permission to make a second request.
+priv fn verified_head(os: OpenShell, name: str, task: WebTask, home: str, url: std.url.Url) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, PipeInput } {
+    if !web_current(task,home) || !owner_alive() { return POLICY_CHANGED }
+    let script = r#"const href=require('node:fs').readFileSync(0,'utf8');fetch(href,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(4000)}).then(r=>console.log(r.status)).catch(()=>{})"#
+    let start = std.sys.Clock.wall().ns.to_f64()/1000000000.0
+    let raw = shell_run(os,["sandbox","exec","-n",name.clone(),"--no-tty","--no-login-shell",
+        "--timeout","6","--","/usr/local/bin/node","-e",script],1024,8000,url.text) ?? ""
+    if !web_current(task,home) || !owner_alive() { return POLICY_CHANGED }
+    if raw.trim().is_empty() { return web_failure(os,name,url.host,start,true) }
+    if !intent(raw.trim(),"^[1-5][0-9][0-9]$") { return web_error("Could not verify the HTTPS response.") }
+    "{\"url\":${std.json.encode(url.text)},\"httpStatus\":${raw.trim()}}"
+}
+
 priv fn run_web(task: WebTask, temp: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput, std.sys.Dns, SiteInterfaces } {
     let review = task.op == "site-review"
-    if !web_operation(task.op) && !review { return BAD_URL }
+    let head = task.op == "agent-head"
+    if !web_operation(task.op) && !review && !head { return BAD_URL }
     let url = task_url(task) ?? return BAD_URL
+    if head && (!(task.agent is .Some(check) && check.named.is_none() && check.pin.is_none()) ||
+        public_url(url.text).is_none() || url.text != "https://${url.host}/") { return BAD_URL }
     if review && !(task.agent is .Some(g) && g.named == .Some(g.url.clone()) && !g.approved &&
         g.pin.is_none() && url.text == "${site_origin(url)}/") { return BAD_URL }
     if task.agent is .Some(grant) && (grant.url != url.text || !literal_path(url.path) ||
@@ -256,7 +275,7 @@ priv fn run_web(task: WebTask, temp: str) -> str
     let network = if site is .Some(access) { pinned_policy(url, access.pin) ?? return BAD_URL }
     else if task.agent.is_some() {
         web_policy([DomainRule { host: url.host.clone(), includeSubdomains: false, pathPrefix: .Some(url.path.clone()) }],
-            runtime.destinations, true)
+            runtime.destinations, true, head)
     } else { web_policy(rules, runtime.destinations) }
     let path = native_path(temp, "policy.yaml")
     let policy = runtime.policy.replace("network_policies: {}", "network_policies: ${network.encode()}")
@@ -276,6 +295,7 @@ priv fn run_web(task: WebTask, temp: str) -> str
     let check = shell_run(os, ["sandbox", "exec", "-n", name.clone(), "--no-tty", "--no-login-shell",
         "--timeout", "6", "--", "/usr/local/bin/node", "-e", probe], 1024, 8000) ?? ""
     if check.trim() != "denied" { return web_error("Could not verify OpenShell filesystem isolation.") }
+    if head { return verified_head(os,name,task,home,url) }
     verified_get(os, name, runtime, task, home, rules, url, site)
 }
 

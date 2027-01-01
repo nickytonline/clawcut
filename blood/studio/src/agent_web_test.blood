@@ -63,7 +63,7 @@ test "Agent web search keeps the original query and rejects unsafe or ambiguous 
         let .Some(target) = web_intent(text) else { assert false; return }
         assert target.tool == .Choose && target.url.starts_with("https://example.org")
     }
-    for text in ["Check network access to example.com", "Don't fetch example.com"] {
+    for text in ["Check network access to 127.0.0.1", "Don't fetch example.com"] {
         assert web_intent(text) is .Some(target) && target.url.is_empty()
     }
     assert web_intent("Import Demo.mp4").is_none()

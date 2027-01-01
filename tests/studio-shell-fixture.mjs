@@ -24,7 +24,7 @@ switch (args[0] === "logs" ? "logs" : args[1]) {
     assert.match(args[1], /^clawcut-[a-f0-9]{8}$/);
     assert.deepEqual(args.slice(2), ["--source", "sandbox", "--tail"]);
     record("logs");
-    const host = scenario === "agent-denied" ? "example.org" : demo.hostname;
+    const host = ["agent-denied", "head-denied"].includes(scenario) ? "example.org" : demo.hostname;
     const decision = (name, at) =>
       `[${at.toFixed(3)}] [sandbox] [OCSF  ] [ocsf] NET:OPEN [LOW] DENIED /usr/local/bin/node(42) -> ${name}:443 [reason:policy_dns_ineligible]\n`;
     const now = Date.now() / 1000;
@@ -55,6 +55,13 @@ switch (args[0] === "logs" ? "logs" : args[1]) {
       assert.deepEqual(exact.rules, [{ allow: { method: "GET", path: "/demo" } }]);
       assert.ok(!text.includes("token=1"));
       if (scenario === "site-widened") exact.allowed_ips = ["192.168.171.0/24"];
+    } else if (scenario.startsWith("head")) {
+      assert.deepEqual(Object.keys(network), ["project_assets"]);
+      assert.equal(network.project_assets.endpoints.length, 1);
+      assert.equal(exact.host, "example.org");
+      assert.equal(exact.port, 443);
+      assert.deepEqual(exact.rules, [{ allow: { method: "HEAD", path: "/" } }]);
+      if (scenario === "head-widened") exact.rules[0].allow.method = "GET";
     } else if (scenario === "agent" || scenario === "agent-denied") {
       assert.equal(network.project_assets.endpoints.length, 1);
       assert.equal(exact.host, "example.org");
@@ -92,6 +99,16 @@ switch (args[0] === "logs" ? "logs" : args[1]) {
       record("probe");
       if (scenario === "site-before") revokeSite();
       process.stdout.write(scenario === "unverified" ? "readable" : "denied");
+      break;
+    }
+    if (scenario.startsWith("head")) {
+      assert.ok(args.every((arg) => !arg.includes("example.org")));
+      assert.equal(fs.readFileSync(0, "utf8"), "https://example.org/");
+      assert.match(args.at(-1), /method:'HEAD'/);
+      assert.match(args.at(-1), /redirect:'manual'/);
+      record("head");
+      if (scenario === "head") process.stdout.write("302\n");
+      if (scenario === "head-bad") process.stdout.write("200\n302\n");
       break;
     }
     record("get");

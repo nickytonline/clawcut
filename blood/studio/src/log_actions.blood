@@ -116,7 +116,7 @@ priv fn log_action(mut s: Editor, move event: SetupAction) {
         .Check => {
             if !can_check(s) { return }
             let .Live { sandbox } = s.diagnostics.source else { return }
-            s.diagnostics.isolation = .Requested { sandbox:sandbox.clone() }
+            s.diagnostics.isolation = .Requested { sandbox:sandbox.clone(), request:.None }
         },
         .Tab { tab } => s.setup.logs = LogPanel { tab },
         .Filter => s.setup.logs = LogPanel { tab: panel.tab, denials: !panel.denials },

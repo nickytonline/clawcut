@@ -3,6 +3,9 @@ namespace studio
 priv const SITE_WARNING: str = "This site is blocked by default because it can reach a private network. Allowing it could expose private data or control a device. Only continue if you trust this site."
 
 priv fn web_notice(s: Editor) -> str {
+    if head_target(s.question.value).is_some() {
+        return "The local model sees your question with the address hidden. It can request an HTTPS check of the site root. No page content or redirects."
+    }
     let detail = if provider_for(s.model) == .Ollama { "A readable page excerpt goes to the local model for a text answer." }
         else { "You’ll review the question and any page excerpt separately, even with Send without asking on." }
     "${model_destination(s.model)} chooses a web action or none from the question with the address hidden. $detail The timeline, Media and chat history stay local."
@@ -23,11 +26,15 @@ priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
     let id = turn.id
     let hop = turn.hops
     let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+    if turn.phase is .Isolation { .. } {
+        v.text_box("check","Checking a reserved .invalid address inside OpenShell…",.Fill,.Hug,body)
+        return
+    }
     let url = agent_url(turn.request.url) ?? return
     if turn.phase is .Share { prompt, .. } && prompt.webSource is .Some(page) {
         let n = s.dialogue.turns.len()
         if n == 0 { return }
-        let .WebChoice { name } = s.dialogue.turns[n-1].source else { return }
+        let .WebChoice { name, .. } = s.dialogue.turns[n-1].source else { return }
         label(mut v, s, "Review the web question", 13.0, 2)
         v.text_box("brief", prompt.question, .Fill, .Hug, body)
         label(mut v, s, "Untrusted website content", 12.0, 2, DIM)
@@ -90,6 +97,7 @@ priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
         return
     }
     let title = match turn.request.tool {
+        .Check => "Allow an HTTPS check?",
         .Import => "Allow a download?", .Search => "Allow a DuckDuckGo search?",
         .Discover => "Allow a media search?", _ => "Allow web access?",
     }
@@ -97,14 +105,19 @@ priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
     if hop > 0 { label(mut v, s, "Redirect to a new address", 12.0, 1, DIM) }
     v.text_box("address", url.text, .Fill, .Hug, body)
     web_scopes(mut v, s, id, hop, scope)
-    let detail = match scope {
+    let check = turn.request.tool == .Check
+    let detail = if check { match scope {
+        .Once => "Check only the site root once (HEAD). No download or redirects.",
+        .Session => "Check the root (HEAD) and allow the Agent to read this entire host until you close this project.",
+        .Project => "Check the root (HEAD) and save access to this entire host for the Agent and MCP.",
+    } } else { match scope {
         .Once => "OpenShell can read only this address once.",
         .Session => "Allow this host for the Agent until you close this project. Leave the path blank for the whole host.",
         .Project => "Save access to this host for the Agent and MCP. Leave the path blank for the whole host.",
-    }
+    } }
     v.text_box("access", detail, .Fill, .Hug, body)
     let valid = scope == .Once || web_rule(url, prefix).is_some()
-    if scope != .Once {
+    if scope != .Once && !check {
         v.field("prefix", "Path prefix, e.g. /images", prefix, network_field(mut v, s)) { move text =>
             Action.Web { id, hop, event: .Prefix { text: move text } }
         }

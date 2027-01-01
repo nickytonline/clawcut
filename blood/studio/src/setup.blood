@@ -157,7 +157,7 @@ priv fn open_setup(mut s: Editor, move event: SetupAction) {
 priv fn close_setup(mut s: Editor) {
     if log_busy(s.setup.logs) { return }
     if !log_confirmation(s.setup.logs).is_empty() { s.setup.logs.task = .Idle; return }
-    s.diagnostics.isolation = .Idle
+    if !(s.chat is .Web { turn } && turn.phase is .Isolation { .. }) { s.diagnostics.isolation = .Idle }
     s.setup.logs = LogPanel {}
     if s.models is .Saving { .. } || link_state(s, s.provider_tab) == .Removing { return }
     if choosing_device_folder(s) || s.setup.effect is .Saving { .. } { return }

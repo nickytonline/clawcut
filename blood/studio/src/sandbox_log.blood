@@ -33,14 +33,18 @@ priv fn sandbox_line(mut log: Diagnostics, raw: str, request: Option<u64> = .Non
     let denied = complete && policy_denial(raw)
     // A background denial alone cannot be attributed to a particular turn.
     if denied {
-        if request.is_none() { isolation_decision(mut log, raw) }
+        let linked = request
+        if request.is_none() && log.isolation is .Waiting { .. } {
+            isolation_decision(mut log, raw)
+            if log.isolation is .Confirmed { request:owner } { linked = owner }
+        }
         let prompt = ""
-        if request.is_some() {
+        if linked.is_some() {
             for row in log.entries {
-                if row.entry.request == request && row.entry.event == "request.started" { prompt = row.detail.clone(); break }
+                if row.entry.request == linked && row.entry.event == "request.started" { prompt = row.detail.clone(); break }
             }
         }
-        record_event(mut log,.Denied,request,.None,prompt)
+        record_event(mut log,.Denied,linked,.None,prompt)
     }
     let line = prefix_chars(raw,8192)
     if line.len() < raw.len() { line.push("… [truncated]") }

@@ -28,7 +28,7 @@ priv fn masked_question(text: str) -> bool {
 
 priv fn web_choice(s: Editor, route: DraftRoute) -> bool {
     route is .Web { request } && request.tool == .Choose && !request.masked.is_empty() &&
-        s.dialogue.reference.is_none() && model_ready(s)
+        s.dialogue.reference.is_none() && model_ready(s) && (!network_question(request.masked) || provider_for(s.model) == .Ollama)
 }
 
 priv fn text_context(question: str) -> AgentContext {
@@ -136,7 +136,8 @@ priv fn research_input(s: Editor, id: u64, revision: i64) -> Option<str> {
     let turn = s.dialogue.turns[n-1]
     let prompt = research_prompt(turn) ?? return .None
     match turn.source {
-        .WebChoice { name } => if name != s.model || id != turn.id || prompt.webChoice != .Some(true) { return .None },
+        .WebChoice { name, question } => if name != s.model || id != turn.id || question != turn.question ||
+            prompt.webChoice != .Some(true) { return .None },
         .WebAnswer { name, prompt: checked } => if name != s.model || id <= turn.id ||
             prompt.webSource.is_none() || prompt != checked { return .None },
         _ => return .None,
@@ -172,6 +173,16 @@ priv fn receive_research(mut s: Editor, id: u64, data: std.json.Value) {
         let name = value(data, "webTool")
         if name == "none" {
             finish_web(mut s, "No web action selected. No site was contacted.")
+            return
+        }
+        if head_target(turn.question) is .Some(target) {
+            if name != CHECK_TOOL || provider_for(s.model) != .Ollama || !model_ready(s) {
+                failed_turn(mut s,"Could not verify the network check. No site was contacted.")
+                return
+            }
+            let check = WebRequest { tool:.Check,url:target.clone() }
+            s.chat = .Web { turn:WebTurn { id:turn.id,revision:s.rev,request:move check,phase:.Submit { approved:false } } }
+            s.status = "Checking HTTPS access in OpenShell…"
             return
         }
         if chosen_tool(name) is .Some(tool) && web_intent(turn.question) is .Some(request) {

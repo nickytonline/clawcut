@@ -15,6 +15,8 @@ The **File** menu also opens projects, saves edits, adds media and starts export
 
 In **Project logs**, choose **Denials only** to investigate a blocked request. Choose **Prompt** on a linked denial to review what you asked. With the Agent ready, **Run isolation check** tests a reserved `.invalid` address inside OpenShell. **Copy logs** and **Export…** include only event metadata. Review [private log exports](docs/desktop.md#project-logs-in-blood) before sharing them.
 
+With a local Ollama model, ask `Check network access` to test isolation, or `Is example.org reachable?` to check a public site. For a site without an existing grant, choose **Allow once** to check only its HTTPS root. The [connectivity check](docs/desktop.md#check-network-access-in-blood) skips the page body and stops at redirects.
+
 Closing the window during export offers **Keep exporting** or **Cancel export and quit**. The latter discards unsaved edits and waits for cleanup before closing. A version already being published finishes first.
 
 Drag the middle of a video clip to move it between clips. The vertical line marks where it will go. Linked audio follows its video. Drag independent audio to a new time or audio track. Press **Escape** to cancel a drag. With the clip focused, **Option+←/→** on macOS or **Alt+←/→** on Windows and Linux moves video one place or audio one frame. Use the end handles to trim.

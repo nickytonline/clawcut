@@ -352,7 +352,7 @@ priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProce
         let raw = bounded_file(path, 67108864) ?? ""
         let job = json(raw)
         let op = value(job, "op")
-        let web = web_operation(op) || op == "site-review"
+        let web = web_operation(op) || op == "site-review" || op == "agent-head"
         if web || op == "scene" || op == "effect" || op == "animation" {
             discard(path)
             if move active is .Running { kind, id: previous, since, checked, sites, child } {

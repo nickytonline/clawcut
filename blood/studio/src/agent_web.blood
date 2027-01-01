@@ -3,12 +3,12 @@ namespace studio
 // Literal commands bypass the model. For prose bind the original token here
 // so the model can choose an operation without supplying any arguments.
 @derive(Copy, Eq)
-pub enum WebTool { Choose, Read, Discover, Import, Search }
+pub enum WebTool { Choose, Read, Discover, Import, Search, Check }
 
 pub struct WebRequest { tool: WebTool, url: str, masked: str = "", named: Option<str> = .None }
 
 priv fn web_op(tool: WebTool) -> str {
-    match tool { .Read => "document", .Discover => "discover", .Search => "search", .Import => "download", .Choose => "" }
+    match tool { .Read => "document", .Discover => "discover", .Search => "search", .Import => "download", .Check => "agent-head", .Choose => "" }
 }
 
 // Match common prose delimiters before testing the hostname. Otherwise a
@@ -88,8 +88,7 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
         _ => WebTool.Choose,
     }
     if tool == .Choose {
-        for phrase in ["do not", "don't", "don’t", "never", "avoid", "what if", "should i", "network access",
-            "connectivity", "reachable", "isolation check", "can you access", "can we access", "can i access"] {
+        for phrase in ["do not", "don't", "don’t", "never", "avoid", "what if", "should i"] {
             if instruction.contains(phrase) { return .Some(move invalid) }
         }
     }
@@ -100,6 +99,7 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
         let media = !web_kind(url.path).is_empty() || suffix(url.path) == "gif"
         masked = text.replace(token, if media { "[media URL]" } else { "[URL]" })
         if !masked_question(masked) { return .Some(move invalid) }
+        if network_question(masked) && public_url(url.text).is_none() { return .Some(move invalid) }
     }
     .Some(WebRequest { tool, url: url.text.clone(), masked: move masked, named: .Some(url.text.clone()) })
 }
@@ -111,6 +111,7 @@ pub enum WebScope { Once, Session, Project }
 // Opening a page or reviewing a result never triggers another navigation.
 pub enum WebPhase {
     Choose
+    Isolation { sandbox: str }
     Share { prompt: WebPrompt, summary: str }
     Submit { approved: bool }
     Fetching { job: str, since: u64 }
@@ -201,7 +202,7 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
         if event is .KeepLocal { finish_web(mut s, summary.clone()); return }
         if !(event is .SendExcerpt) { return }
         let last = s.dialogue.turns[n-1]
-        if !(last.source is .WebChoice { name } && name == s.model) || !model_ready(s) ||
+        if !(last.source is .WebChoice { name, question } && name == s.model && question == last.question) || !model_ready(s) ||
             provider_for(s.model) == .Ollama || research_prompt(last) != .Some(prompt.clone()) {
             fail_web(mut s, "The recipient or excerpt changed. Ask again.")
             return
@@ -211,6 +212,10 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
     }
     let next = turn.clone()
     if event is .Deny && turn.phase is .Choose | .Permission { .. } | .SiteReview { .. } { cancel(mut s); return }
+    if turn.request.tool == .Check && turn.phase is .Permission { .. } && !current_head(s,turn) {
+        fail_web(mut s,"The network check changed. Ask again.")
+        return
+    }
     if turn.phase is .SiteReview { pin, stamp, scope, expires } {
         if s.diagnostics.now >= expires { fail_web(mut s, "Private site permission expired. Ask again."); return }
         if event is .Scope { scope: choice } {
@@ -309,9 +314,15 @@ priv fn web_tick(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.
         s.chat = .Idle
         return
     }
+    if turn.phase is .Isolation { sandbox } { finish_isolation(mut s,sandbox.clone()); return }
     let running = match turn.phase {
         .Fetching { job, .. } | .Saving { job, .. } => job.clone(),
         _ => "",
+    }
+    if turn.request.tool == .Check && !current_head(s,turn) {
+        if !running.is_empty() { let _ = write("$dir/stop-$running", "") }
+        fail_web(mut s,"The network check changed. Ask again.")
+        return
     }
     if s.worker == .Stopped || s.rev != turn.revision {
         if !running.is_empty() { let _ = write("$dir/stop-$running", "") }
@@ -354,6 +365,7 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
     let n = s.dialogue.turns.len()
     if !(turn.phase is .Fetching { job: active, .. } | .Saving { job: active, .. } && active == job) { return }
     if n == 0 || turn.revision != s.rev || s.dialogue.turns[n-1].id != turn.id ||
+        turn.request.tool == .Check && !current_head(s,turn) ||
         !(s.dialogue.turns[n-1].source is .Web | .WebChoice { .. }) {
         fail_web(mut s, "The cut changed. Ask again.")
         return
@@ -386,7 +398,7 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
         s.chat = .Web { turn: move next }
         return
     }
-    if shape(data, ["site","stamp","url"], []) {
+    if turn.request.tool != .Check && shape(data, ["site","stamp","url"], []) {
         let .Ok(pin) = try std.json.decode<SitePin>(prop(data,"site").encode()) else { fail_web(mut s, "Invalid private site."); return }
         let .Some(url) = agent_url(turn.request.url) else { fail_web(mut s, "Invalid private site."); return }
         if !valid_site(pin) || turn.request.named.is_none() || pin.origin != site_origin(url) ||
@@ -407,6 +419,7 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
         s.status = "Review web access in the Agent panel."
         return
     }
+    if turn.request.tool == .Check { head_result(mut s,data,turn.request.url.clone()); return }
     if shape(data, ["redirect"], []) {
         let destination = value(data, "redirect")
         let parsed = if public_url(turn.request.url).is_none() && turn.request.named is .Some(named) && agent_url(named) is .Some(base) { same_site(destination,base) }
@@ -450,7 +463,7 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
             else { "Read $host. Found $media and $links." }
         if turn.request.tool == .Read && page.text.is_empty() { answer.push(" No readable static text was found.") }
         s.dialogue.turns[n-1].page = .Some(page.clone())
-        if turn.request.tool == .Read && s.dialogue.turns[n-1].source is .WebChoice { name } && !page.text.trim().is_empty() {
+        if turn.request.tool == .Read && s.dialogue.turns[n-1].source is .WebChoice { name, .. } && !page.text.trim().is_empty() {
             if name != s.model || !model_ready(s) { fail_web(mut s, "The model changed. Ask again."); return }
             let .Some(prompt) = research_prompt(s.dialogue.turns[n-1]) else {
                 fail_web(mut s, "Could not verify the page excerpt.")

@@ -1,0 +1,286 @@
+namespace studio
+
+priv const CHECK_DECISION: str = r#"{"tool":"media__check_network_access","arguments":{}}"#
+
+test "network checks ask the local model and retain the exact root only for a checked decision" {
+    for text in ["Check network access to example.com", "Is https://docs.example.com/guide?token=private reachable?"] {
+        let .Some(s) = example() else { assert false; return }
+        s.panel = .Chat
+        s.model = "local"
+        s.composer = loaded_skills([])
+        s.question.set(text)
+        let route = draft_route(s)
+        assert web_choice(s,route) && can_submit(s,route)
+        let .Some(ctx) = preview_context(s,route) else { assert false; return }
+        let body = model_body(ctx,s.model)
+        assert body.contains("media__check_network_access") && !body.contains("example.com") && !body.contains("private")
+        act(mut s,.Ask)
+        let .Some(reply) = research_reply(mut s,CHECK_DECISION) else { assert false; return }
+        s.question.set("Check https://wrong.example.org")
+        received(mut s,1,reply)
+        let .Web { turn } = s.chat else { assert false; return }
+        let expected = if text.contains("docs.") { "https://docs.example.com/" } else { "https://example.com/" }
+        assert turn.request.url == expected && turn.phase is .Submit { approved:false }
+        let .Some(job) = agent_web_job(turn,[]) else { assert false; return }
+        assert value(json(job),"op") == "agent-head" && !job.contains("token") && !job.contains("guide")
+        assert s.review is .Idle && s.past.is_empty()
+    }
+}
+
+test "network checks require a model tool call even for a general question" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.question.set("Can you check whether the sandbox has internet access?")
+    let .Some(ctx) = preview_context(s,draft_route(s)) else { assert false; return }
+    assert model_body(ctx,s.model).contains("media__check_network_access")
+    assert !model_body(ctx,s.model).contains("Do not call tools")
+    act(mut s,.Ask)
+    let .Queued { id,revision,.. } = s.chat else { assert false; return }
+    let .Some(Decision { step:.Finish {reply},.. }) = planner_decision(ctx,s.project,r#"{"answer":"Which site?","edits":[]}"#) else { assert false; return }
+    s.chat = .Waiting { id,revision,since:1 }
+    received(mut s,id,reply)
+    assert s.chat is .Idle && s.diagnostics.isolation == .Idle && s.dialogue.turns[0].result is .Some(.Answer { .. })
+}
+
+test "network checks authorize one empty call and never get the target from the model or a subscription" {
+    let .Some(s) = example() else { assert false; return }
+    s.model = "local"
+    s.composer = loaded_skills([])
+    for text in ["Check network access to https://example.org/docs","Is the sandbox online?"] {
+        s.question.set(text)
+        let .Some(ctx) = preview_context(s,draft_route(s)) else { assert false; return }
+        for bad in [CHECK_DECISION.replace("{}",r#"{"domain":"example.org"}"#),
+            CHECK_DECISION.replace("{}",r#"{"url":"https://example.org/"}"#),
+            CHECK_DECISION.replace("{}",r#"{},"arguments":{}"#),CHECK_DECISION.replace("{}","[]")] {
+            assert planner_decision(ctx,s.project,bad).is_none()
+        }
+        assert planner_decision(ctx,s.project,CHECK_DECISION,false,false).is_none()
+        for tool in ["get_editor_state","list_media","fetch_webpage","import_web_asset","discover_web_assets"] {
+            assert planner_decision(ctx,s.project,CHECK_DECISION.replace("check_network_access",tool)).is_none()
+        }
+        let .Some(d) = planner_decision(ctx,s.project,CHECK_DECISION) else { assert false; return }
+        assert d.name == CHECK_TOOL && d.args.encode() == "{}"
+        let phase = Relay.Authorized {decision:move d}
+        let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_network_access","arguments":{}}}"#
+        assert gateway_rpc(mut phase,"1",json(call.replace("{}",r#"{"domain":"other.org"}"#))).is_none()
+        assert gateway_rpc(mut phase,"2",json(call)).is_some()
+        assert gateway_rpc(mut phase,"3",json(call)).is_none()
+    }
+    for text in ["What is on the timeline?", "Don't test internet access", "What if the network is down?", "Do not check network access"] {
+        s.question.set(text)
+        let .Some(ctx) = preview_context(s,draft_route(s)) else { assert false; return }
+        assert planner_decision(ctx,s.project,CHECK_DECISION).is_none()
+    }
+    for text in ["Can you reach https://127.0.0.1/", "Check access to http://example.org",
+        "Is https://example.org:8443 reachable?", "Check network access to example.org and example.com"] {
+        s.question.set(text)
+        assert !can_submit(s,draft_route(s))
+    }
+    s.model = "@chatgpt/gpt-5.6"
+    s.provider_tab = .ChatGPT
+    s.models = .Ready { names:[s.model.clone()] }
+    s.question.set("Is https://example.org/secret reachable?")
+    let route = draft_route(s)
+    assert !can_submit(s,route) && !web_choice(s,route) && preview_context(s,route).is_none()
+    act(mut s,.Ask)
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+}
+
+test "network checks bind the original address before the model replies and respect no action" {
+    for stale in [true,false] {
+        let .Some(s) = example() else { assert false; return }
+        s.model = "local"
+        s.composer = loaded_skills([])
+        s.question.set("Is https://example.org/ reachable?")
+        act(mut s,.Ask)
+        let .Some(reply) = research_reply(mut s,CHECK_DECISION) else { assert false; return }
+        if stale { s.dialogue.turns[0].question = "Is https://other.org/ reachable?" }
+        received(mut s,1,if stale { reply } else { r#"{"webTool":"none"}"# })
+        assert s.chat is .Idle && s.diagnostics.isolation == .Idle && s.session_sites.is_empty()
+        if stale { assert s.dialogue.turns[0].result is .Some(.Failed {..}) }
+        else { assert s.dialogue.turns[0].result is .Some(.Answer {text,..}) && text.contains("No site was contacted") }
+    }
+}
+
+priv fn requested_check() -> Option<Editor> {
+    let s = example() ?? return .None
+    s.panel = .Chat
+    s.model = "local"
+    s.composer = loaded_skills([])
+    s.question.set("Can you reach https://example.org/private?test=1")
+    act(mut s,.Ask)
+    let reply = research_reply(mut s,CHECK_DECISION) ?? return .None
+    received(mut s,1,reply)
+    web_approval(mut s)
+    .Some(move s)
+}
+
+test "network checks require explicit wider grants and retry only the root after saving" {
+    for scope in [WebScope.Session,.Project] {
+        let .Some(s) = requested_check() else { assert false; return }
+        act(mut s,.Web {id:1,hop:1,event:.Allow})
+        act(mut s,.Web {id:2,hop:0,event:.Allow})
+        act(mut s,.Web {id:1,hop:0,event:.Scope {scope}})
+        act(mut s,.Web {id:1,hop:0,event:.Prefix {text:"/private"}})
+        act(mut s,.Web {id:1,hop:0,event:.Allow})
+        assert s.chat is .Web {turn} && turn.phase is .Permission {..} && s.session_sites.is_empty()
+        act(mut s,.Web {id:1,hop:0,event:.Prefix {text:""}})
+        act(mut s,.Web {id:1,hop:0,event:.Allow})
+        if scope == .Project {
+            let .Web {turn:pending} = s.chat else { assert false; return }
+            let save = json(agent_web_job(pending,[]) ?? "")
+            assert value(save,"op") == "agent-grant" && value(save,"stamp") == WEB_STAMP &&
+                value(save,"url") == "https://example.org/" && s.session_sites.is_empty()
+            web_fixture_reply(mut s,r#"{"status":"applied"}"#)
+        } else {
+            assert s.session_sites.len() == 1 && s.session_sites[0].host == "example.org" &&
+                !s.session_sites[0].includeSubdomains
+        }
+        let .Web {turn:approved} = s.chat else { assert false; return }
+        let request = json(agent_web_job(approved,s.session_sites) ?? "")
+        assert value(request,"op") == "agent-head" && value(prop(request,"input"),"url") == "https://example.org/"
+        assert prop(prop(request,"agent"),"approved").as_bool() == .Some(scope == .Session)
+        assert !request.encode().contains("private") && s.session_pins.is_empty()
+    }
+}
+
+test "network checks ignore late named results and correlate only an exact denial" {
+    for outcome in ["cancel","late","denied","unrelated"] {
+        let .Some(s) = requested_check() else { assert false; return }
+        act(mut s,.Web {id:1,hop:0,event:.Allow})
+        let .Web {turn} = s.chat else { assert false; return }
+        let next = turn.clone()
+        next.phase = .Fetching { job:"active",since:0 }
+        s.chat = .Web {turn:move next}
+        let line = LOG_DENIAL.replace("example.com","example.org")
+        let error = web_denial(line,"example.org",1798000001.0,true)
+        web_reply(mut s,"wrong",error)
+        assert s.chat is .Web {..}
+        if outcome == "cancel" { act(mut s,.CancelQuestion) }
+        if outcome == "late" { s.rev += 1 }
+        web_reply(mut s,"active",if outcome == "unrelated" { error.replace("example.org","other.org") } else { error })
+        if outcome == "cancel" {
+            assert s.dialogue.turns.is_empty() && s.chat is .Web {turn:stopped} && stopped.phase is .Stopping {..}
+        } else {
+            assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed {..})
+        }
+        let linked = false
+        for row in s.diagnostics.entries {
+            if row.entry.event == "policy.denied" && row.entry.request == .Some(1) &&
+                row.detail.contains("example.org/private") { linked = true }
+        }
+        assert linked == (outcome == "denied") && !copy_events(s.diagnostics).contains("example.org")
+    }
+}
+
+test "network checks handle deny and allow once and keep redirects inert" {
+    for theme in ["light", "dark"] {
+        let .Some(s) = requested_check() else { assert false; return }
+        s.theme = theme.clone()
+        let frame = s.frame
+        let question = s.question.value.clone()
+        let scene = ui.Scene.open<Action>(4096,1120.0,720.0)
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let row = chat_details_id().child("turn-1").child("decision")
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        let _ = follow_chat(mut scene,mut s)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+        if theme == "light" {
+            setup_click(mut scene,mut s,row.child("deny").child("hit"))
+            assert s.chat is .Idle && s.dialogue.turns.is_empty() && s.question.value == question
+        } else {
+            let allow = row.child("allow").child("hit")
+            for _ in 0..140 {
+                if scene.focused() == allow { break }
+                scene.input_with(mut s,.Key { key:.Tab },screen,handle)
+                let _ = scene.step_with(s,mut sh,ui.OutlineText {},screen)
+            }
+            assert scene.focused() == allow
+            scene.input_with(mut s,.Key { key:.Space },screen,handle)
+            let .Web { turn } = s.chat else { assert false; return }
+            assert turn.phase is .Submit { approved:true } && turn.request.tool == .Check
+            let job = json(agent_web_job(turn,[]) ?? "")
+            assert value(job,"op") == "agent-head" && value(prop(job,"input"),"url") == "https://example.org/"
+            assert prop(prop(job,"agent"),"approved").as_bool() == .Some(true)
+            s.question.set("Keep my next message")
+            web_fixture_reply(mut s,r#"{"url":"https://example.org/","httpStatus":302}"#)
+            assert s.dialogue.turns[0].result is .Some(.Answer {text,..}) && text.contains("HTTP 302")
+            assert s.chat is .Idle && s.question.value == "Keep my next message"
+        }
+        assert s.session_sites.is_empty() && s.session_pins.is_empty() && s.frame == frame && s.past.is_empty()
+    }
+    for bad in [r#"{"redirect":"https://example.org/other"}"#,r#"{"url":"https://other.org/","httpStatus":200}"#,
+        r#"{"url":"https://example.org/","httpStatus":600}"#,RESEARCH_PAGE] {
+        let .Some(s) = requested_check() else { assert false; return }
+        act(mut s,.Web {id:1,hop:0,event:.Allow})
+        web_fixture_reply(mut s,bad)
+        assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed {..})
+    }
+}
+
+test "network checks reject a changed model and question before writing a worker request" {
+    for action in ["model","question","rev"] {
+        let .Some(s) = requested_check() else { assert false; return }
+        if action == "model" { s.model = "other" }
+        if action == "question" { s.dialogue.turns[0].question = "Check access to https://other.org" }
+        if action == "rev" { s.rev += 1 }
+        act(mut s,.Web {id:1,hop:0,event:.Allow})
+        provide { std.sys.MemFs,std.sys.Random.Fixed } {
+            web_tick(mut s,".",50)
+            assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed {..})
+        }
+    }
+}
+
+test "network checks stop on cancellation, sandbox replacement and timeout and link only a current denial" {
+    for outcome in ["confirmed","cancel","changed","expired","late","manual","other turn","stale request","stale worker"] {
+        let .Some(s) = example() else { assert false; return }
+        s.panel = .Chat
+        s.model = "local"
+        s.composer = loaded_skills([])
+        let sandbox = "clawcut-123456789ab"
+        let host = "clawcut-check-123456789abc.invalid"
+        let line = LOG_DENIAL.replace("example.com",host)
+        s.diagnostics.source = .Live {sandbox:sandbox.clone()}
+        s.question.set("Can you check network isolation?")
+        act(mut s,.Ask)
+        let .Queued { id,revision,.. } = s.chat else { assert false; return }
+        s.chat = .Waiting {id,revision,since:0}
+        received(mut s,id,CHECK_REPLY)
+        assert s.diagnostics.isolation is .Requested { request:.Some(pending), .. } && pending == id && active_check(s,sandbox) == .Some(id)
+        if outcome == "stale request" || outcome == "stale worker" {
+            s.diagnostics.isolation = if outcome == "stale request" { .Requested { sandbox:sandbox.clone(),request:.None } }
+                else { .Waiting { sandbox:sandbox.clone(),host,started:1798000001000,expires:8000,request:.Some(id+1) } }
+            provide { std.sys.MemFs,std.sys.Random.Fixed } { web_tick(mut s,".",60) }
+            assert s.chat is .Idle && s.dialogue.turns[0].result is .Some(.Failed {..})
+            continue
+        }
+        let owner: Option<u64> = if outcome == "manual" { .None } else if outcome == "other turn" { .Some(id+1) } else { .Some(id) }
+        s.diagnostics.isolation = .Waiting { sandbox:sandbox.clone(),host,started:1798000001000,expires:8000,request:owner }
+        sandbox_line(mut s.diagnostics,LOG_DENIAL)
+        assert checking_isolation(s.diagnostics)
+        if outcome == "cancel" {
+            act(mut s,.CancelQuestion)
+            sandbox_line(mut s.diagnostics,line)
+            assert s.chat is .Idle && s.dialogue.turns.is_empty() && s.diagnostics.isolation == .Idle
+            continue
+        }
+        if outcome == "expired" { s.diagnostics.isolation = .Inconclusive }
+        sandbox_line(mut s.diagnostics,line)
+        if outcome == "changed" { s.diagnostics.source = .Live {sandbox:"clawcut-123456789ac"} }
+        if outcome == "late" { s.rev += 1 }
+        provide { std.sys.MemFs,std.sys.Random.Fixed } { web_tick(mut s,".",60) }
+        assert s.chat is .Idle && s.diagnostics.isolation == .Idle
+        if outcome == "confirmed" {
+            assert s.dialogue.turns[0].result is .Some(.Answer {text,..}) && text.contains("blocked")
+            let linked = false
+            for row in s.diagnostics.entries {
+                if row.entry.request == .Some(id) && row.detail == "Can you check network isolation?" && row.entry.event != "request.started" { linked = true }
+            }
+            assert linked
+        } else { assert s.dialogue.turns[0].result is .Some(.Failed {..}) }
+        assert s.review is .Idle && s.past.is_empty()
+    }
+}

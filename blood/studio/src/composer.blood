@@ -113,6 +113,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
     match route {
         .DraftSkill => "Draft a skill for review",
         .Web { request } => if request.url.is_empty() { "Use one public HTTPS address, a private site or a short search." }
+            else if network_question(request.masked) { "HTTPS check · Requires a local model" }
             else if request.tool == .Choose { "Choose a web action" }
             else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
         .Inspection => "Inspect clip locally · No model request",
@@ -142,7 +143,8 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     if text.is_empty() || text.len() > 2000 || !chat_ready(s) || s.dialogue.page != .Conversation { return false }
     if remote_request(s, route) && !(s.sharing is .Ready { .. }) { return false }
     match route {
-        .Web { request } => !request.url.is_empty() && s.worker != .Stopped && s.dialogue.reference.is_none(),
+        .Web { request } => !request.url.is_empty() && s.worker != .Stopped && s.dialogue.reference.is_none() &&
+            (!network_question(request.masked) || model_ready(s) && provider_for(s.model) == .Ollama),
         .Transcript { valid } => valid,
         .Credit { .. } | .Inspection | .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),

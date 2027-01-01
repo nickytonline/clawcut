@@ -37,7 +37,7 @@ pub enum TurnResult {
 pub enum TurnSource {
     Drafting { name: str, prompt: DraftPrompt }
     Web
-    WebChoice { name: str }
+    WebChoice { name: str, question: str }
     WebAnswer { name: str, prompt: WebPrompt }
     Inspection
     Visual { name: str, clip: str }
@@ -180,7 +180,7 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Web => "OpenShell",
         .Inspection => "Local inspection",
-        .WebChoice { name } | .WebAnswer { name, .. } | .Visual { name, .. } | .Animation { name, .. } | .Scenes { name, .. } => model_destination(name),
+        .WebChoice { name, .. } | .WebAnswer { name, .. } | .Visual { name, .. } | .Animation { name, .. } | .Scenes { name, .. } => model_destination(name),
         .Credit => "Local title",
         .Transcript { .. } => "Local transcript search",
         .Model { name } | .Drafting { name, .. } => model_destination(name),
@@ -234,7 +234,8 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     if !can_submit(s, route) {
         s.status = match route {
             .Transcript { .. } | .Removed | .Loading | .Failed | .Unknown => route_label(route, text.clone()),
-            .Web { .. } => "Use one public HTTPS address, a private site or a short search without an asset reference. Check the media worker.",
+            .Web { request } => if network_question(request.masked) { "Choose a local Ollama model to check HTTPS access. Remove any attached asset." }
+                else { "Use one public HTTPS address, a private site or a short search without an asset reference. Check the media worker." },
             .ReviewCuts => "Split or trim a video first, or ask to find pauses.",
             _ => "Choose a model in Agent Settings for other questions. Find pauses works locally.",
         }
@@ -286,7 +287,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
         else if move drafting is .Some(prompt) { TurnSource.Drafting { name: s.model.clone(), prompt: move prompt } }
-        else if choosing { TurnSource.WebChoice { name: s.model.clone() } }
+        else if choosing { TurnSource.WebChoice { name: s.model.clone(), question: question.clone() } }
         else if route is .Web { .. } { TurnSource.Web }
         else if route is .Inspection { TurnSource.Inspection }
         else if route is .Credit { .. } { TurnSource.Credit }
@@ -350,6 +351,7 @@ pub fn cancel(mut s: Editor) {
         .Idle | .Cancelling { .. } => return,
         .Web { turn } => {
             if turn.phase is .Stopping { .. } | .Saving { .. } { return }
+            if turn.phase is .Isolation { .. } { s.diagnostics.isolation = .Idle }
             if turn.phase is .Fetching { job, .. } {
                 let next = turn.clone()
                 next.phase = .Stopping { job: job.clone() }
@@ -412,6 +414,10 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         return
     }
     let envelope = json(raw)
+    if raw == CHECK_REPLY && n > 0 && s.dialogue.turns[n-1].source is .Model { .. } {
+        start_isolation(mut s,id)
+        return
+    }
     if n > 0 && s.dialogue.turns[n-1].source is .WebChoice { .. } | .WebAnswer { .. } {
         receive_research(mut s, id, envelope)
         return
@@ -958,9 +964,10 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
             question_field(mut v, s, rows, visible, attached)
             if s.dialogue.page == .Conversation && idle {
                 if choosing && route is .Web { request } {
-                    let hint = if remote { "Address hidden. Review before sharing page text." }
+                    let hint = if network_question(request.masked) { "Address hidden. Check the HTTPS root only. No page content or redirects." }
+                        else if remote { "Address hidden. Review before sharing page text." }
                         else { "Address hidden. Ollama can read a page excerpt." }
-                    if scene_intent(request.masked) is .Some(mode) { hint.push(" ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}") }
+                    if !network_question(request.masked) && scene_intent(request.masked) is .Some(mode) { hint.push(" ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}") }
                     v.text_box("web", hint, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 } else if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,

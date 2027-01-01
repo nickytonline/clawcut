@@ -252,6 +252,14 @@ A storyboard request ends with a text reply. Send “Build it” next with the s
 
 For public HTTPS, **Once** covers only that request, including its exact query. **Session** and **Project** cover the host and optionally a matching path prefix such as `/images`. Session access belongs only to the built-in Agent. Public project grants also apply to MCP and require approval on each device. Change the list in **Agent Settings → Network**. Only saved public rules can include subdomains. Returned links and media require a separate request. Downloads up to 8 MiB need review before import, even if MCP has direct access.
 
+#### Check network access in Blood
+
+With Ollama selected, try `Can you check whether the sandbox has internet access?` The local model can request the [isolation check](#project-logs-in-blood) or answer without running a tool. A confirmed denial applies to that reserved address. It tells you nothing about availability of an approved site.
+
+To check a specific site, ask `Is https://example.org/guide reachable?` The model sees `Is [URL] reachable?` The editor keeps the hostname from this question and drops the path, query and fragment. The check uses a single `HEAD` request to `https://example.org/` in OpenShell. It reports the HTTP status, including redirects and errors. It never follows a redirect, downloads a page or imports an asset.
+
+Without an existing grant for the root, choose **Deny** or **Allow once**. Choosing **Session** or **Project** can also allow future reads and downloads across the host. Project access extends to external MCP clients. The check itself is available only to the built-in Agent with a local model. Use **Project logs → Denials only → Prompt** to inspect a linked denial. A timeout alone cannot establish that OpenShell blocked a site.
+
 #### Private sites in Blood
 
 Use a server you trust on another computer. For example, replace the address in `Read http://studio.lan:3000/demo` with your server’s URL. The desktop checks the hostname you supplied. A private site can expose data or control a device. HTTP sends data without encryption. Check the URL, port and resolved IP in the warning. **Deny** keeps your draft. An unanswered warning expires after two minutes.
