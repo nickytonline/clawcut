@@ -27,7 +27,7 @@ For production projects, use the packaged Electron editor. It remains the refere
 
 ## Desktop setup
 
-Install [mise](https://mise.jdx.dev/), FFmpeg, [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and [LLVM with WebAssembly support](docs/desktop.md#toolchain). Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
+Install [mise](https://mise.jdx.dev/), FFmpeg, [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and [LLVM with WebAssembly support](docs/desktop.md#toolchain). Use a normal desktop session and a native shell. On Windows, use PowerShell without WSL.
 
 | Platform | Prerequisites |
 | --- | --- |

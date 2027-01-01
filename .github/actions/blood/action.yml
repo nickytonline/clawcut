@@ -8,13 +8,13 @@ runs:
       run: |
         set -euo pipefail
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          Linux-X64) platform=linux-x86_64; digest=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
-          Linux-ARM64) platform=linux-arm64; digest=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
-          macOS-ARM64) platform=macos-arm64; digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+          Linux-X64) platform=linux-x86_64; digest=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+          Linux-ARM64) platform=linux-arm64; digest=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
+          macOS-ARM64) platform=macos-arm64; digest=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed ;;
           *) echo "Unsupported Blood host"; exit 1 ;;
         esac
         archive="$RUNNER_TEMP/blood.tar.gz"
-        curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$platform.tar.gz" -o "$archive"
+        curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-$platform.tar.gz" -o "$archive"
         echo "$digest  $archive" | shasum -a 256 -c -
         mkdir "$RUNNER_TEMP/blood"
         tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
@@ -24,8 +24,8 @@ runs:
       run: |
         $archive = Join-Path $env:RUNNER_TEMP blood.zip
         $dest = Join-Path $env:RUNNER_TEMP blood
-        Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip' -OutFile $archive
-        if ((Get-FileHash $archive).Hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') {
+        Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip' -OutFile $archive
+        if ((Get-FileHash $archive).Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') {
           throw 'Blood checksum mismatch'
         }
         Expand-Archive -Path $archive -DestinationPath $dest
