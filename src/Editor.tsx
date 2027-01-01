@@ -527,6 +527,7 @@ function WorkspaceAgent({
       pausePlayback={stop}
       key={id}
       project={p}
+      projectPlan={preview.projectPlan}
       revision={revision}
       run={(action, request) => {
         if (busy || modal || exporting || projectStore.getState().revision !== revision) {

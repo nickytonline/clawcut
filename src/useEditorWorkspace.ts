@@ -68,8 +68,10 @@ function useEditorPlayback(p: Project, id: string | undefined, revision: string)
   const pending = proposal?.revision === revision ? proposal : undefined;
   const reviewing = !!pending && reviewState.matches({ review: "preview" });
   const shown = reviewing ? pending.next : p;
-  const plan = useMemo(() => compile(shown), [shown]),
-    duration = plan.duration;
+  // The Agent always works from the saved or edited project, even during a proposal preview.
+  const projectPlan = useMemo(() => compile(p), [p]);
+  const plan = useMemo(() => (shown === p ? projectPlan : compile(shown)), [shown, p, projectPlan]);
+  const duration = plan.duration;
   function togglePreview() {
     if (!pending) {
       return;
@@ -79,7 +81,7 @@ function useEditorPlayback(p: Project, id: string | undefined, revision: string)
     const target = pending.edits.find(
       (edit) => edit.op === "trim" || edit.op === "card" || edit.op === "insert",
     );
-    const next = compile(reviewing ? p : pending.next);
+    const next = reviewing ? projectPlan : compile(pending.next);
     const item =
       target?.op === "card"
         ? next.clips.find((c) => c.card && !p.clips.some((old) => old.id === c.id))
@@ -150,6 +152,7 @@ function useEditorPlayback(p: Project, id: string | undefined, revision: string)
     pending,
     reviewing,
     shown,
+    projectPlan,
     plan,
     duration,
     togglePreview,

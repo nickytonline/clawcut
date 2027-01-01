@@ -940,6 +940,7 @@ export function context(
   skill?: Skill,
   referenceId?: string,
   batch?: Array<string>,
+  projectPlan?: ReturnType<typeof compile>,
 ) {
   const brief =
     !skill && !referenceId && !videoEditIntent(question) && !inspectClipIntent(question)
@@ -951,7 +952,7 @@ export function context(
   const followUp =
     animationIntent(question, memory) &&
     (!animationIntent(question) || /^(?:make (?:it|that)|give it)\b/i.test(question));
-  const plan = compile(p);
+  const plan = projectPlan ?? compile(p);
   const reference = p.assets.find((item) => item.id === referenceId);
   if (referenceId !== undefined && !reference) {
     throw Error("This asset is no longer in Media. Choose another asset.");
