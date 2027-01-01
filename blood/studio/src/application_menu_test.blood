@@ -1,10 +1,10 @@
 namespace studio
 
 priv fn menu_key_scene(s: Editor, mut v: ui.View<Action>) {
-    windows_shortcuts(mut v, s)
+    control_shortcuts(mut v, s)
 }
 
-test "application menu Windows shortcuts respect the current dialog and active gesture" {
+test "application menu Ctrl shortcuts respect the current dialog and active gesture" {
     let .Some(s) = example() else { assert false; return }
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     scene.prefer(.Instant)

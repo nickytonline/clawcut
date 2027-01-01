@@ -7,6 +7,7 @@ pub enum Target {
     Lane
     MediaTypes
     Project
+    Bar { group: MenuGroup, revision: i64 }
     All
 }
 
@@ -99,28 +100,35 @@ pub fn open_menu(mut s: Editor, target: Target, x: f32, y: f32, frame: i64) {
             if frame >= 0 { seek(mut s, frame) }
             s.selection.clear()
         }
+        .Bar { .. } => {
+            if s.popup is .Menu { target: current, .. } && current == target { s.popup = .Closed; return }
+        }
         .MediaTypes | .Project => {}
         .All => return
     }
-    if target != .MediaTypes { s.playback = .Paused }
+    if !(target is .MediaTypes | .Bar { .. }) { s.playback = .Paused }
     s.popup = .Menu { target, x, y, focus: 0 }
     navigate(mut s, 0)
 }
 
-priv fn commands(s: Editor, target: Target) -> Vec<Item> {
+priv fn project_commands(s: Editor) -> Vec<Item> {
     let items = Vec.new<Item>()
-    if target == .Project {
-        let mod = if std.os.target() == .MacOs { "⌘" } else { "Ctrl+" }
-        let idle = s.storage == .Idle && s.chat is .Idle
-        items.push(Item { title: "New project…", glyph: "Plus", key: "${mod}N", action: .Leave { target: .New }, enabled: idle })
-        items.push(Item { title: "Open project…", glyph: "FolderOpen", key: "${mod}O", action: .Leave { target: .Open }, enabled: idle })
-        items.push(Item { title: "Save", glyph: "Save", key: "${mod}S", action: .Save, enabled: s.storage == .Idle, divider: true })
-        items.push(Item { title: "Save a copy", glyph: "Save", action: .SaveCopy, enabled: s.storage == .Idle })
-        items.push(Item { title: "Project settings", glyph: "Settings", action: .Tool { tool: .Preferences }, divider: true })
-        items.push(Item { title: "Project summary", glyph: "ListChecks", action: .Tool { tool: .Summary } })
-        items.push(Item { title: "Project logs", glyph: "ListVideo", action: .Setup { event: .Logs } })
-        return move items
-    }
+    let mod = if std.os.target() == .MacOs { "⌘" } else { "Ctrl+" }
+    let idle = s.storage == .Idle && s.chat is .Idle
+    items.push(Item { title: "New project…", glyph: "Plus", key: "${mod}N", action: .Leave { target: .New }, enabled: idle })
+    items.push(Item { title: "Open project…", glyph: "FolderOpen", key: "${mod}O", action: .Leave { target: .Open }, enabled: idle })
+    items.push(Item { title: "Save", glyph: "Save", key: "${mod}S", action: .Save, enabled: s.storage == .Idle, divider: true })
+    items.push(Item { title: "Save a copy", glyph: "Save", action: .SaveCopy, enabled: s.storage == .Idle })
+    items.push(Item { title: "Project settings", glyph: "Settings", action: .Tool { tool: .Preferences }, divider: true })
+    items.push(Item { title: "Project summary", glyph: "ListChecks", action: .Tool { tool: .Summary } })
+    items.push(Item { title: "Project logs", glyph: "ListVideo", action: .Setup { event: .Logs } })
+    move items
+}
+
+priv fn commands(s: Editor, target: Target) -> Vec<Item> {
+    if target == .Project { return project_commands(s) }
+    if target is .Bar { group, revision } { return bar_commands(s, group, revision) }
+    let items = Vec.new<Item>()
     if target == .MediaTypes {
         let names: Vec<str> = ["All media", "Video", "Audio", "Images", "Title cards"]
         let kinds: Vec<str> = ["", "video", "audio", "image", "card"]
@@ -182,11 +190,12 @@ priv fn commands(s: Editor, target: Target) -> Vec<Item> {
     move items
 }
 
-pub fn navigate(mut s: Editor, delta: i64) {
+pub fn navigate(mut s: Editor, delta: i64, edge: bool = false) {
     let .Menu { target, x, y, focus } = s.popup else { return }
     let items = commands(s, target)
     let count = items.len().to_i64()
-    let next = (focus.to_i64()+count+delta)%count
+    if count == 0 { return }
+    let next = if !edge { (focus.to_i64()+count+delta)%count } else if delta < 0 { count-1 } else { 0 }
     for _ in 0..items.len() {
         if items[next.to_u64()].enabled {
             s.popup = .Menu { target, x, y, focus: next.to_u64() }
@@ -204,14 +213,27 @@ pub fn choose(mut s: Editor, row: u64) {
     act(mut s, items[row].action.clone())
 }
 
-// Windows displays accelerator captions but delivers Ctrl chords to the scene.
-priv fn windows_shortcuts(mut v: ui.View<Action>, s: Editor) {
+// Windows and Linux deliver Ctrl chords to the scene.
+priv fn control_shortcuts(mut v: ui.View<Action>, s: Editor) {
     if menu_enabled(s, .Setup { event: .Global }) {
         v.key(.Char { ch: 44 }, ui.Mods { cmd: true }, .Setup { event: .Global })
         v.key(.Char { ch: 108 }, ui.Mods { cmd: true, shift: true }, .Setup { event: .Logs })
     }
     if menu_enabled(s, .Tool { tool: .Shortcuts }) {
         v.key(.Char { ch: 47 }, ui.Mods { cmd: true }, .Tool { tool: .Shortcuts })
+    }
+}
+
+priv fn editor_key(s: Editor, key: ui.KeyIn) -> Option<Action> {
+    match key {
+        .Space => .Some(.Toggle),
+        .Escape => if s.disclosure is .Confirming { .. } { .Some(.Sharing { event: .Cancel }) }
+            else { .Some(.ClearSelection { frame: -1 }) },
+        .Left => .Some(.Step { frames: -1 }),
+        .Right => .Some(.Step { frames: 1 }),
+        .Home => .Some(.Seek { frame: 0 }),
+        .Enter => .Some(.Tool { tool: .Clip }),
+        _ => .None,
     }
 }
 
@@ -223,16 +245,14 @@ pub fn shortcuts(mut v: ui.View<Action>, s: Editor) {
     }
     if menu_enabled(s, .Import) { v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import) }
     if menu_enabled(s, .Save) { v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Save) }
-    if std.os.target() == .Windows { windows_shortcuts(mut v, s) }
-    v.key(.Space, ui.Mods {}, .Toggle)
-    if s.disclosure is .Confirming { .. } { v.key(.Escape, ui.Mods {}, .Sharing { event: .Cancel }) }
-    else { v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 }) }
-    v.key(.Left, ui.Mods {}, .Step { frames: -1 })
-    v.key(.Right, ui.Mods {}, .Step { frames: 1 })
-    v.key(.Home, ui.Mods {}, .Seek { frame: 0 })
+    if std.os.target() == .Windows || std.os.target() == .Linux { control_shortcuts(mut v, s) }
+    if std.os.target() != .Linux {
+        for key in [ui.KeyIn.Space, .Escape, .Left, .Right, .Home, .Enter] {
+            if editor_key(s, key) is .Some(action) { v.key(key, ui.Mods {}, move action) }
+        }
+    }
     v.key(.Backspace, ui.Mods {}, .Edit { op: "remove" })
     v.key(.Delete, ui.Mods {}, .Edit { op: "remove" })
-    v.key(.Enter, ui.Mods {}, .Tool { tool: .Clip })
     // Shifted text can arrive as uppercase S or as a modified base key.
     v.key(.Char { ch: 83 }, ui.Mods { shift: true }, .ToggleScrubAudio)
     v.key(.Char { ch: 115 }, ui.Mods { shift: true }, .ToggleScrubAudio)
@@ -256,7 +276,7 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
         setup_dialog(mut v, s, page)
         return
     }
-    v.key(.Escape, ui.Mods {}, .Dismiss)
+    if !(s.popup is .Menu { target: .Bar { .. }, .. }) { v.key(.Escape, ui.Mods {}, .Dismiss) }
     v.button_box("dismiss", "Close menu", .Fill, .Fill,
         v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
     v.on_input(|move e| if e.kind is .Down { button: .Right, .. } { .Send(.Dismiss) } else { .Pass })
@@ -270,19 +290,25 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
         return
     }
     let .Menu { target, x, y, focus } = s.popup else { return }
+    let key = if target is .Bar { group, .. } {
+        linux_bar(mut v, s, .Some(group))
+        group_name(group)
+    } else { "actions" }
     let items = commands(s, target)
     let timeline = target == .Lane || target is .Clip { .. }
     let height: f32 = if timeline { 39.0 } else { 12.0 }
     for item in items { height += if item.divider { 41.0 } else { 32.0 } }
-    let width: f32 = if target == .MediaTypes { 158.0 } else { 232.0 }
+    let width: f32 = if target == .MediaTypes { 158.0 } else if target is .Bar { .. } { 268.0 } else { 232.0 }
     let left = std.num.max(8.0, std.num.min(x, v.width()-width-8.0))
     let top = std.num.max(8.0, std.num.min(y, v.height()-height-8.0))
-    v.key(.Down, ui.Mods {}, .Focus { delta: 1 })
-    v.key(.Up, ui.Mods {}, .Focus { delta: -1 })
-    v.key(.Enter, ui.Mods {}, .Choose { row: focus })
-    v.key(.Space, ui.Mods {}, .Choose { row: focus })
+    if !(target is .Bar { .. }) {
+        v.key(.Down, ui.Mods {}, .Focus { delta: 1 })
+        v.key(.Up, ui.Mods {}, .Focus { delta: -1 })
+        v.key(.Enter, ui.Mods {}, .Choose { row: focus })
+        v.key(.Space, ui.Mods {}, .Choose { row: focus })
+    }
     v.col("anchor", ui.Box { h: .Fill, pad: ui.Insets { top, left } }) { mut v =>
-        v.col("actions", ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(6.0), style: paint(mut v, s, WHITE, 10.0, LINE) }) { mut v =>
+        v.col(key, ui.Box { w: fixed(width), h: fixed(height), pad: ui.Insets.all(6.0), style: paint(mut v, s, WHITE, 10.0, LINE) }) { mut v =>
             if timeline {
                 v.row("clock", ui.Box { h: fixed(27.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                     label(mut v, s, timecode(s.frame), 12.0, 4, 0x285211)
@@ -296,15 +322,15 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
                 let bg = if focus == i && item.enabled { CONTROL } else { WHITE }
                 v.stack_ix(i, ui.Box { h: fixed(32.0), style: paint(mut v, s, bg, 5.0) }) { mut v =>
                     v.row("label", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                        icon(mut v, s, item.glyph, 15.0)
+                        if !item.glyph.is_empty() { icon(mut v, s, item.glyph, 15.0) }
                         label(mut v, s, item.title, 13.0, 1, if item.enabled { TEXT } else { OUTLINE })
                         v.rect("fill", ui.Box { w: .Fill })
                         if !item.key.is_empty() { label(mut v, s, item.key, 11.0, 4, DIM) }
                     }
-                    hit(mut v, item.title, .Choose { row: i })
+                    if item.enabled { hit(mut v, item.title, .Choose { row: i }) }
                 }
             }
         }
-        v.on_input(|move _e| .Take)
+        v.on_input_masked(ui.InputMask.pointer(), |move _e| .Take)
     }
 }

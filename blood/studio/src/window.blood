@@ -68,6 +68,7 @@ priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
     let spec = ui.app.WindowSpec.standard(1400.0, 900.0)
     spec.theme = if dark_appearance(s) { .Dark } else { .Light }
     sh.window_with(ui.app.MAIN, "Clawcut", spec)
+    if std.os.target() == .Linux { sh.on_change(|info| .BarWindow { focused: info.focused }) }
     sh.on_close(.Leave { target: .Close })
     sh.on_quit(.Leave { target: .Close })
 }
@@ -87,6 +88,11 @@ priv fn question_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .BarKey { from_menu: false, key } && s.popup is .Closed {
+        if editor_key(s, key) is .Some(action) { update(mut s, move action, mut cmds) }
+        return
+    }
+    if msg is .BarWindow { .. } && !(s.popup is .Menu { target: .Bar { .. }, .. }) { return }
     if s.popup is .ModelPicker && msg is .Setup { event: .Models { event: .Highlight { index } } } {
         model_focus(mut cmds, s, .Some(index))
         return
@@ -128,6 +134,12 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     }
     if previous is .Menu { target: .Project, .. } && s.popup is .Closed {
         cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("project").child("hit"))
+    }
+    if previous is .Menu { target: .Bar { group, .. }, .. } && s.popup is .Closed && s.storage == .Idle {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("menubar").child(group_name(group)).child("hit"))
+    }
+    if s.popup is .Menu { target: .Bar { group, .. }, focus, .. } {
+        cmds.focus(ui.Id.root().child("workspace").child("anchor").child(group_name(group)).index(focus).child("hit"))
     }
     if previous is .Closed && s.popup is .Prompts { prompt_focus(mut cmds, s, 0, 0) }
     if previous is .Closed && s.popup is .ModelPicker { model_focus(mut cmds, s, .None) }
@@ -641,7 +653,7 @@ test "the toolbar clears native window controls and keeps the project menu below
     let .Some(project) = scene.rect_of(toolbar.child("project")) else { assert false; return }
     let .Some(export) = scene.rect_of(toolbar.child("export")) else { assert false; return }
     let .Some(workspace) = scene.rect_of(editor.child("workspace")) else { assert false; return }
-    assert row.y == (if std.os.target() == .MacOs { 32.0 } else { 0.0 })
+    assert row.y == titlebar_height()
     if std.os.target() == .MacOs {
         let .Some(title) = scene.rect_of(editor.child("titlebar")) else { assert false; return }
         assert title.y+title.h < row.y

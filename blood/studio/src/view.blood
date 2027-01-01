@@ -134,7 +134,9 @@ pub fn name(p: Project, clip: clawcut.Clip) -> str {
 
 // Blood's macOS content view extends behind the native window buttons.
 // Other desktop hosts already place their title bar outside the content view.
-priv fn titlebar_height() -> f32 { if std.os.target() == .MacOs { 32.0 } else { 0.0 } }
+priv fn titlebar_height() -> f32 {
+    match std.os.target() { .MacOs => 32.0, .Linux => MENU_HEIGHT, _ => 0.0 }
+}
 priv const TOOLBAR_HEIGHT: f32 = 64.0
 
 // Keep the chevron and neighboring controls reachable for long project names.
@@ -155,7 +157,7 @@ priv fn toolbar_name(mut v: ui.View<Action>, name: str) -> str {
 
 priv fn project_button(mut v: ui.View<Action>, s: Editor, top: f32) {
     let title = toolbar_name(mut v, s.project.name)
-    let x: f32 = if top > 0.0 { 15.0 } else { 158.0 }
+    let x: f32 = if std.os.target() == .MacOs { 15.0 } else { 158.0 }
     let open = Action.Context { target: .Project, x, y: top+54.0, frame: -1 }
     v.stack("project", ui.Box { w: .Hug, h: fixed(31.0) }) { mut v =>
         v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
@@ -173,7 +175,9 @@ priv fn project_button(mut v: ui.View<Action>, s: Editor, top: f32) {
 
 priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
     let top = titlebar_height()
-    if top > 0.0 {
+    if std.os.target() == .Linux {
+        linux_bar(mut v, s, .None)
+    } else if top > 0.0 {
         v.row("titlebar", ui.Box { h: fixed(top-1.0), align: .Center, pad: ui.Insets { left: 82.0 } }) { mut v =>
             label(mut v, s, "Clawcut", 13.0, 2, DIM)
         }
@@ -181,7 +185,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
     }
     v.row("toolbar", ui.Box { h: fixed(TOOLBAR_HEIGHT-1.0), style: paint(mut v, s, TOOLBAR), align: .Center,
         pad: ui.Insets.xy(15.0, 0.0), gap: 5.0 }) { mut v =>
-        if top == 0.0 {
+        if std.os.target() != .MacOs {
             icon(mut v, s, "Claw", 31.0)
             label(mut v, s, "Clawcut", 18.0, 3)
             gap(mut v, "a", 8.0)
@@ -250,6 +254,11 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
 
 pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
     v.stack("workspace", ui.Box { h: .Fill }) { mut v =>
+        // Keep the same binding scope across opening and closing the menu.
+        if std.os.target() == .Linux && s.review is .Idle && !(s.storage is .ExportDialog { .. }) && !scanning(s) && !rendering(s) &&
+            s.popup is .Closed | .Menu { target: .Bar { .. }, .. } {
+            bar_keys(mut v, !(s.popup is .Closed))
+        }
         editor(s, mut v)
         if s.storage is .ExportDialog { draft } { export_dialog(mut v, s, draft) }
         else if scanning(s) || rendering(s) {

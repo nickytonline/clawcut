@@ -22,7 +22,7 @@ pub fn prompt(mut s: Editor, task: Task, target: Target) {
             s.draft = s.project.cut.clips[index].card.clone() ?? return
         }
         .All => { if s.project.assets.len() == s.removed.len()+s.timeline_only.len() && (s.project.cut.cards ?? []).is_empty() { return } }
-        .Lane | .MediaTypes | .Project => return
+        .Lane | .MediaTypes | .Project | .Bar { .. } => return
     }
     s.playback = .Paused
     s.popup = .Confirm { task, target }

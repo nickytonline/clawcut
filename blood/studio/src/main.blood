@@ -89,6 +89,8 @@ pub enum Action {
     ToggleClip { index: u64 }
     ClearSelection { frame: i64 }
     Context { target: Target, x: f32, y: f32, frame: i64 }
+    BarWindow { focused: bool }
+    BarKey { key: ui.KeyIn, from_menu: bool }
     Choose { row: u64 }
     Focus { delta: i64 }
     Dismiss
@@ -377,6 +379,18 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .BarWindow { focused } {
+        if !focused && s.popup is .Menu { target: .Bar { .. }, .. } { s.popup = .Closed }
+        return
+    }
+    if msg is .Context { target: .Bar { revision, .. }, .. } && (!bar_available(s) || revision != s.rev) { return }
+    if msg is .BarKey { key, .. } { bar_key(mut s, key); return }
+    if s.popup is .Menu { target: .Bar { .. }, .. } {
+        if msg is .Leave { target: .Close } { s.popup = .Closed }
+        // A shortcut queued before the menu appeared must not edit the cut.
+        if !(msg is .Context { target: .Bar { .. }, .. } | .Choose { .. } | .Focus { .. } | .Dismiss |
+            .WorkerStopped | .Leave { .. } | .Compose { event: .Blur | .Release }) { return }
+    }
     // Wheel input must never cancel a captured drag or a pending disclosure.
     if msg is .PanTimeline { pages } { pan_timeline(mut s, pages); return }
     if msg is .Compose { event } && event is .Focus | .Blur | .Release | .Scroll { .. } {
@@ -530,6 +544,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if frame >= 0 { s.playback = .Paused; seek(mut s, frame) }
         }
         .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
+        .BarWindow { .. } | .BarKey { .. } => {}
         .Dismiss => s.popup = .Closed
         .Choose { row } => choose(mut s, row)
         .Focus { delta } => navigate(mut s, delta)

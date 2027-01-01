@@ -18,7 +18,7 @@ priv fn setup_focus(previous: Popup, current: Popup, dock: Dock, mut cmds: ui.Cm
     if previous is .Settings { page: .Logs } && current is .Closed {
         cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("project").child("hit"))
     }
-    if current is .Settings { page: .Global } && previous is .Closed {
+    if current is .Settings { page: .Global } && previous is .Closed | .Menu { target: .Bar { .. }, .. } {
         cmds.focus(paper.child("heading").child("close").child("hit"))
     }
     if previous is .Settings { page: .Global } && current is .Closed {

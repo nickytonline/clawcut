@@ -1,0 +1,90 @@
+namespace studio
+
+// X11 and Wayland share the same in-window menu. Opening captures the
+// revision in Popup.Menu. Arrows switch groups or move among enabled rows;
+// Escape, outside click and window blur close without selecting a command.
+@derive(Copy, Eq)
+pub enum MenuGroup { File, View, Help }
+
+priv const MENU_HEIGHT: f32 = 29.0
+priv const GROUP_WIDTH: f32 = 56.0
+
+priv fn group_name(group: MenuGroup) -> str {
+    match group { .File => "File", .View => "View", .Help => "Help" }
+}
+
+priv fn show_group(group: MenuGroup, revision: i64) -> Action {
+    let index: f32 = match group { .File => 0.0, .View => 1.0, .Help => 2.0 }
+    .Context { target: .Bar { group, revision }, x: 8.0+index*GROUP_WIDTH, y: MENU_HEIGHT, frame: -1 }
+}
+
+// Blood routes a batch of keys through the last displayed scene. Resolve
+// navigation against the current popup so F10, Up, Enter in one batch
+// selects Export, never the first item from an earlier frame.
+priv fn bar_key(mut s: Editor, key: ui.KeyIn) {
+    let .Menu { target: .Bar { group, revision }, focus, .. } = s.popup else { return }
+    match key {
+        .Escape => s.popup = .Closed,
+        .Enter | .Space => choose(mut s, focus),
+        .Up | .Down => navigate(mut s, if key is .Up { -1 } else { 1 }),
+        .Home | .End => navigate(mut s, if key is .End { -1 } else { 1 }, true),
+        .Left | .Right => {
+            let next: MenuGroup = if key is .Left {
+                match group { .File => .Help, .View => .File, .Help => .View }
+            } else {
+                match group { .File => .View, .View => .Help, .Help => .File }
+            }
+            act(mut s, show_group(next, revision))
+        },
+        _ => {},
+    }
+}
+
+priv fn bar_keys(mut v: ui.View<Action>, open: bool) {
+    for key in [ui.KeyIn.Up, .Down, .Left, .Right, .Home, .End, .Enter, .Space, .Escape] {
+        v.key(key, ui.Mods {}, .BarKey { key, from_menu: open })
+    }
+}
+
+priv fn bar_commands(s: Editor, group: MenuGroup, revision: i64) -> Vec<Item> {
+    let items = Vec.new<Item>()
+    let active = bar_available(s) && revision == s.rev
+    for command in application_items(s) {
+        let label = command.label
+        if label.group != group_name(group) { continue }
+        items.push(Item { title: label.title.clone(), glyph: "", divider: label.divider, key: control_chord(label),
+            action: command.action.clone(), enabled: active && command_enabled(s, command.action) })
+    }
+    move items
+}
+
+priv fn linux_bar(mut v: ui.View<Action>, s: Editor, open: Option<MenuGroup>) {
+    let active = bar_available(s) && (s.popup is .Closed || open.is_some())
+    if active {
+        v.key(.Char { ch: 102 }, ui.Mods { opt: true }, show_group(.File, s.rev))
+        v.key(.Char { ch: 118 }, ui.Mods { opt: true }, show_group(.View, s.rev))
+        v.key(.Char { ch: 104 }, ui.Mods { opt: true }, show_group(.Help, s.rev))
+        if open.is_some() {
+            v.key(.F { n: 10 }, ui.Mods {}, .Dismiss)
+            v.key(.Tab, ui.Mods {}, .Focus { delta: 1 })
+            v.key(.Tab, ui.Mods { shift: true }, .Focus { delta: -1 })
+        } else { v.key(.F { n: 10 }, ui.Mods {}, show_group(.File, s.rev)) }
+    }
+    v.row("menubar", ui.Box { h: fixed(MENU_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center,
+        style: paint(mut v, s, WHITE) }) { mut v =>
+        for group in [MenuGroup.File, MenuGroup.View, MenuGroup.Help] {
+            let name = group_name(group)
+            v.stack(name, ui.Box { w: fixed(GROUP_WIDTH), h: fixed(26.0),
+                style: paint(mut v, s, if open == .Some(group) { CONTROL } else { WHITE }, 5.0) }) { mut v =>
+                v.row("caption", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, s, name, 13.0, 1)
+                }
+                if active {
+                    hit(mut v, "$name menu", show_group(group, s.rev))
+                    v.on_key(.Space, ui.Mods {}, show_group(group, s.rev))
+                    v.on_key(.Enter, ui.Mods {}, show_group(group, s.rev))
+                }
+            }
+        }
+    }
+}

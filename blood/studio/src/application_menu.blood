@@ -16,7 +16,7 @@ priv struct BarItem { label: BarLabel, action: Action }
 
 priv fn application_items(s: Editor) -> Vec<BarItem> {
     let items = Vec.new<BarItem>()
-    for item in commands(s, .Project) {
+    for item in project_commands(s) {
         let label = BarLabel { title: item.title.clone(), divider: item.divider }
         match item.action {
             .Leave { target: .New } => label.key = "n",
@@ -47,10 +47,15 @@ priv fn menu_labels(items: Vec<BarItem>) -> str {
     std.json.encode(labels)
 }
 
+priv fn control_chord(label: BarLabel) -> str {
+    if label.key.is_empty() { return "" }
+    let modifier = if label.shift { "Ctrl+Shift+" } else { "Ctrl+" }
+    "$modifier${std.text.upper(label.key)}"
+}
+
 priv fn windows_caption(label: BarLabel) -> str {
     if label.key.is_empty() { return label.title.clone() }
-    let modifier = if label.shift { "Ctrl+Shift+" } else { "Ctrl+" }
-    "${label.title}\t$modifier${std.text.upper(label.key)}"
+    "${label.title}\t${control_chord(label)}"
 }
 
 priv fn windows_menu(host: u64, items: Vec<BarItem>) needs { AppIdentity } {
@@ -71,8 +76,15 @@ priv fn windows_menu(host: u64, items: Vec<BarItem>) needs { AppIdentity } {
 // Compute availability before pumping events and recheck on delivery.
 // Do not compile a timeline plan or allocate a new menu on every frame.
 priv fn menu_enabled(s: Editor, action: Action) -> bool {
-    if s.storage != .Idle || !(s.popup is .Closed) || !(s.work is .Idle) || !(s.review is .Idle) ||
-        !(s.workspace.resize is .Idle) || scrubbing(s) { return false }
+    s.popup is .Closed && bar_available(s) && command_enabled(s, action)
+}
+
+priv fn bar_available(s: Editor) -> bool {
+    s.storage == .Idle && s.popup is .Closed | .Menu { target: .Bar { .. }, .. } && s.work is .Idle &&
+        s.review is .Idle && s.workspace.resize is .Idle && !scrubbing(s)
+}
+
+priv fn command_enabled(s: Editor, action: Action) -> bool {
     match action {
         .Leave { target: .New } | .Leave { target: .Open } | .Tool { .. } => s.chat is .Idle,
         .Save | .SaveCopy | .Setup { event: .Global } | .Setup { event: .Logs } => true,
