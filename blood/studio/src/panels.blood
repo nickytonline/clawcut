@@ -158,14 +158,18 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
             v.scroll("items", ui.Box { h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
                 v.describe_label("Notes")
                 v.describe_pane_title("Notes")
-                if s.project.cut.notes.is_empty() && s.project.cut.markers.is_empty() { label(mut v, s, "No notes or beats yet") }
+                v.row(":review", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                    label(mut v, s, "Review notes", 13.0, 2)
+                    v.rect("gap", ui.Box { w: .Fill })
+                    button(mut v, s, "new", "Add note", "Plus", .Tool { tool: .Note },
+                        92.0, 31.0, "Add note", CONTROL, LINE, 15.0)
+                }
                 let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
                 for n in s.project.cut.notes {
                     note_card(mut v, s, n, note_frame(s.project.cut, plan.starts, n), width-24.0)
                 }
-                for m in s.project.cut.markers {
-                    button(mut v, s, m.id, m.text, "Flag", .Seek { frame: m.at }, width-24.0, 38.0, "${stamp(m.at)}   ${m.text}", CONTROL)
-                }
+                label(mut v, s, "Beats & phrases", 13.0, 2)
+                for m in s.project.cut.markers { marker_row(mut v, s, m) }
             }
         }
         if s.status != "Project opened" {
@@ -173,7 +177,16 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
                 label(mut v, s, s.status, 12.0, 0, DIM)
             }
         }
+        if s.tab == .Notes { return }
         line(mut v, s, "foot-line")
+        if s.tab == .Global {
+            let help = if s.shared.is_empty() { "Promote an item from Assets to reuse it in any project on this device." }
+                else { "Select an asset to copy it, or right-click for more actions." }
+            v.col("foot", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+                v.text_box("help", help, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 0), color: ink(s, DIM) }))
+            }
+            return
+        }
         v.col("foot", ui.Box { h: fixed(84.0), justify: .Center, align: .Center, gap: 3.0 }) { mut v =>
             v.row("new", ui.Box { justify: .Center, gap: if compact { 4.0 } else { 16.0 } }) { mut v =>
                 button(mut v, s, "card", "Add title card", "Type", .Tool { tool: .Card }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)

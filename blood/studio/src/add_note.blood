@@ -46,6 +46,10 @@ priv fn submit_note(mut s: Editor) {
 }
 
 priv fn form_event(mut s: Editor, move event: NoteEvent) {
+    if s.popup is .Tool { tool: .Beat } {
+        if event is .TogglePin | .End { .. } { return }
+        if event is .Save { submit_beat(mut s); return }
+    }
     match move event {
         .Edit { change } => edit_note(mut s.notes.form.body, move change),
         .Compose { event } => compose_note(mut s.notes.form.body, event),

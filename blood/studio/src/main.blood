@@ -120,6 +120,7 @@ pub enum Action {
     Full
     Snap
     Tool { tool: EditorTool }
+    Marker { id: str, event: MarkerEvent }
     InsertText
     NextShot { forward: bool }
     Step { frames: i64 }
@@ -472,9 +473,9 @@ pub fn act(mut s: Editor, move msg: Action) {
         if move msg is .Reference { event } { reference_event(mut s, move event) }
         return
     }
-    if s.popup is .Tool { tool: .Note } {
+    if s.popup is .Tool { tool: .Note | .Beat } {
         match move msg {
-            .Note { id, event } => { if id == NEW_NOTE { form_event(mut s, move event) } },
+            .Note { id, event } => { if id == s.notes.form.body.id { form_event(mut s, move event) } },
             .Dismiss => form_event(mut s, .Cancel),
             _ => {},
         }
@@ -534,6 +535,7 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     match move msg {
         .Note { id, event } => note_action(mut s, id, move event)
+        .Marker { id, event } => marker_action(mut s, id, event)
         .ToggleNoteNotice => {}
         .Preview | .Limit { .. } | .WorkerStopped | .SelectText { .. } => {}
         .Setup { event } => open_setup(mut s, move event)

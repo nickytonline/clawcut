@@ -1,0 +1,144 @@
+namespace studio
+
+priv fn test_marker(id: str) -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline")
+        .child("canvas").child("marker-$id").child("target").child("hit")
+}
+
+test "Timeline markers seek to the exact beat or phrase and keep the selected clip" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.cut.markers = [clawcut.Marker { id: "a", text: "Intro", at: 10, kind: "beat" },
+                             clawcut.Marker { id: "b", text: "Welcome", at: 62, kind: "phrase" }]
+    s.left = false
+    s.selection = ["clip"]
+    s.snap = false
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(test_marker("a")).is_some()
+    assert scene.a11y.speak(test_marker("b")).contains("Welcome")
+    setup_click(mut scene, mut s, test_marker("b"))
+    assert s.frame == 62 && s.playback == .Paused
+    setup_click(mut scene, mut s, test_marker("a"))
+    assert s.frame == 10 && !s.left && s.selection == ["clip"] && s.past.is_empty()
+}
+
+test "Timeline markers can be removed individually from Notes with one undo" {
+    let .Some(s) = example() else { assert false; return }
+    s.tab = .Notes
+    s.workspace.media = 222.0
+    s.project.cut.markers = [clawcut.Marker { id: "a", text: "Intro", at: 10, kind: "beat" },
+                             clawcut.Marker { id: "b", text: "Intro", at: 10, kind: "phrase" }]
+    s.question.set("Keep this draft")
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let row = note_list().child(":marker-b")
+    let remove = row.child("remove").child("hit")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(remove).is_some()
+    setup_click(mut scene, mut s, row.child("seek").child("hit"))
+    assert s.frame == 10 && s.past.is_empty()
+    setup_click(mut scene, mut s, remove)
+    assert s.project.cut.markers.len() == 1 && s.project.cut.markers[0].id == "a"
+    assert s.frame == 10 && s.question.value == "Keep this draft" && s.past.len() == 1
+    act(mut s, .Undo)
+    assert s.project.cut.markers.len() == 2 && s.project.cut.markers[1].id == "b"
+    act(mut s, .Redo)
+    assert s.project.cut.markers.len() == 1 && s.project.cut.markers[0].id == "a"
+    act(mut s, .Marker { id: "b", event: .Remove })
+    act(mut s, .Tool { tool: .History })
+    act(mut s, .Marker { id: "a", event: .Remove })
+    act(mut s, .Dismiss)
+    act(mut s, .Library { tab: .Global })
+    act(mut s, .Marker { id: "a", event: .Remove })
+    assert s.project.cut.markers.len() == 1 && s.past.len() == 1
+}
+
+test "Timeline markers use the multiline beat form and validate the saved UTF-16 length" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+    act(mut s, .Position { index: 0, frame: 36 })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == paper.child("entry").child("text")
+    assert s.popup is .Tool { tool: .Beat } && private_surface(s.popup)
+    enter_note(mut s, std.text.repeat("🎬", 250))
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    enter_note(mut s, "End")
+    act(mut s, .Note { id: NEW_BEAT, event: .Save })
+    assert s.project.cut.markers.is_empty() && s.rev == 1
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.notes.form.body.field.value.is_empty()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let start = std.text.repeat("🎬", 248)
+    enter_note(mut s, start)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    enter_note(mut s, "End")
+    act(mut s, .Note { id: NEW_NOTE, event: .Save })
+    assert s.project.cut.markers.is_empty()
+    setup_click(mut scene, mut s, paper.child("actions").child("add").child("hit"))
+    assert s.popup is .Closed && s.project.cut.markers.len() == 1
+    let m = s.project.cut.markers[0]
+    assert m.kind == "beat" && m.at == 36 && m.text == "$start\nEnd"
+    act(mut s, .Undo)
+    assert s.project.cut.markers.is_empty() && s.frame == 36
+}
+
+test "Timeline markers remain keyboard accessible under note flags and disappear when panned out" {
+    let .Some(s) = move_example() else { assert false; return }
+    s.project.cut.markers = [clawcut.Marker { id: "intro", text: "Title", at: 15, kind: "beat" }]
+    s.project.cut.notes = [clawcut.Note { id: "feedback", text: "Logo", at: 15 }]
+    act(mut s, .SetZoom { quarters: 12 })
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let id = test_marker("intro")
+    setup_click(mut scene, mut s, test_pin("feedback"))
+    assert editing_note(s.notes, "feedback")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    act(mut s, .Seek { frame: 0 })
+    for i in 0..120 {
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        if scene.focused() == id { break }
+        scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    }
+    assert scene.focused() == id
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.frame == 15 && s.playback == .Paused && s.past.is_empty()
+    act(mut s, .PanTimeline { pages: 1.0 })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(id).is_none()
+}
+
+test "Timeline markers remain reachable at the project limit" {
+    let .Some(s) = example() else { assert false; return }
+    s.tab = .Notes
+    for i in 0..5000 {
+        s.project.cut.markers.push(clawcut.Marker { id: "m$i", text: "Phrase $i", kind: "phrase", at: i.to_i64()%120 })
+    }
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let list = note_list()
+    let id = list.child(":marker-m4999").child("remove").child("hit")
+    let .Some(range) = scene.scroll_range_of(list) else { assert false; return }
+    assert scene.eph.scroll_by(list, range.most, range.most, scene.now_ns)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(id).is_some()
+    setup_click(mut scene, mut s, id)
+    assert s.project.cut.markers.len() == 4999 && s.project.cut.markers[4998].id == "m4998"
+    act(mut s, .Undo)
+    assert s.project.cut.markers.len() == 5000
+}

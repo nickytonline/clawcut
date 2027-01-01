@@ -63,7 +63,7 @@ priv fn note_keys(mut v: ui.View<Action>, id: str) {
     }
 }
 
-priv fn note_field(mut v: ui.View<Action>, s: Editor, d: NoteDraft, width: f32) {
+priv fn note_field(mut v: ui.View<Action>, s: Editor, d: NoteDraft, width: f32, title: str = "Note text") {
     let rows = draft_rows(mut v, d.field.value, width-12.0)
     let active = draft_line(rows, d.field.selection.caret)
     let note = Option.Some(d.id.clone())
@@ -71,10 +71,10 @@ priv fn note_field(mut v: ui.View<Action>, s: Editor, d: NoteDraft, width: f32) 
         style: paint(mut v, s, 0xf1f3f7, 5.0, if d.focus == .Away { LINE } else { OUTLINE }) }) { mut v =>
         let style = v.style(ui.Style { color: ink(s, TEXT), bg: color(TRANSPARENT), font: face(14.0, 0), pad: ui.Insets.all(0.0) })
         let spec = ui.FieldSpec { w: .Fill, h: fixed(21.0), font: .Some(face(14.0, 0)), style }
-        v.text_field("text", "Note text", d.field, spec) { move change =>
+        v.text_field("text", title, d.field, spec) { move change =>
             Action.Note { id: d.id.clone(), event: .Edit { change: move change } }
         }
-        v.describe_label("Note text")
+        v.describe_label(title)
         v.on_input_masked(ui.InputMask.focus_change()) { move e =>
             match e.kind {
                 .Focus => .Send(compose_action(note, .Focus)),

@@ -11,6 +11,17 @@ The current trial is [#165](https://github.com/nickytonline/clawcut/pull/165) on
 5. Check [private sites](desktop.md#private-sites-in-blood) with a disposable server. Verify no GET before approval, a fresh decision for a one-shot redirect, revocation and isolation in both MCP modes. The [address checks](../blood/studio/src/site_check.blood), [device permissions](../blood/studio/src/site_grants.blood) and [OpenShell policy](../blood/studio/src/site_policy.blood) are separate from public domain rules. See the [scene tests](../blood/studio/src/agent_site_test.blood) and [worker contracts](../tests/studio-contract.mjs).
 6. Verify [project diagnostics](#project-diagnostics), [connectivity checks](desktop.md#check-network-access-in-blood) and [skill drafting](desktop.md#draft-a-project-skill) with a disposable project. Provider testing and Metal camera rendering still need parity work.
 
+### Comparing the workspace
+
+Use the [migration criteria](PRD.md#native-migration) for each workflow. Record the Electron `main` revision, Blood build, platform, project, state and test method. Keep evidence from simulated input, assistive technology, packaged builds and hands-on use separate. Recheck the same state after cancel, undo, reopening and a project switch where applicable.
+
+The January 1 comparison used Electron `57d69aa` and a native development build on macOS arm64. The disposable version 1 project had a 45-frame still, a 30-frame title and three notes, including a range and a clip link. The initial 1400 × 900 captures exposed differences in the Assets footer and the initial Agent composer. The native capture included a 32-point title bar, used a 2× surface and still showed **Preparing preview**. Use it for control discovery only. For a visual comparison, wait for the same picture and thumbnails, exclude system chrome and match the content area at the same scale.
+
+- Preserve the host window controls. Count missing commands, incorrect active states and extra navigation as defects even when the same edit is possible elsewhere.
+- Project views use checked radio semantics because Blood 0.0.30 lacks tab roles. Verify the selected view, open-note count, arrow navigation and focus return. Keep the role difference open for screen-reader testing.
+- Check **Transcript** from Assets and the project menu, search and jump, loading timestamped text, marker editing, preview captions and caption export independently. Successful speech indexing or MCP search covers only part of this workflow.
+- Compare the initial Agent view with the same model and connection state. Check typing, history, context, prompts, attachments, suggestions and the model picker without a preliminary navigation step.
+
 ### Earlier checkpoints through #137
 
 The base `feat/blood-port` includes `origin/main` through `38ebfc2`, [pause review #131](https://github.com/nickytonline/clawcut/pull/131) and the [SQLite cache #132](https://github.com/nickytonline/clawcut/pull/132). The following PRs build on each other in order. The last row includes all five changes.

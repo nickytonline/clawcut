@@ -13,6 +13,10 @@ During the trial, offer both editors from the same revision. Keep Electron as th
 
 The requirements below describe the behavior the port must match. The packaged Electron app remains the compatibility reference. See the [port handoff](blood-handoff.md) for implementation status and the [Blood feature tour](../FEATURES.md#try-the-blood-editor) for a working example.
 
+Port every user workflow available in Electron on `main`. Record the reference commit for each comparison and recheck affected workflows when `main` changes. Match the actions available at each step, their defaults, keyboard and pointer access, feedback, saved results, undo and recovery. A feature that works only through MCP still needs its editor controls. Keep untested cases open.
+
+Compare the same project, playhead, layout, theme, display scale and usable window size. Match the visual hierarchy, density, legibility and placement of controls. Native fonts, platform dialogs, title bars and focus indicators may render differently. Document any accepted difference and how the equivalent interaction was verified. Clipping, hidden actions, extra steps or lost context are gaps. These allowances apply only to the editor UI; verify media timing, framing, captions, audio and export separately.
+
 Before switching the packaged app to Blood, compare the same sample projects in both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.
 
 ## Background

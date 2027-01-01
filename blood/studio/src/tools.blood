@@ -15,8 +15,10 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         let index = current_join(s, joins)
         go_join(mut s, joins[index])
     }
-    if tool == .Note { s.notes.form = NoteForm {} }
-    else if annotation(tool) { s.input = "" }
+    if tool == .Note || tool == .Beat {
+        s.notes.form = NoteForm {}
+        if tool == .Beat { s.notes.form.body.id = NEW_BEAT }
+    } else if tool == .Card { s.input = "" }
     s.playback = .Paused
     s.popup = .Tool { tool }
 }
@@ -30,11 +32,10 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
         s.popup = .Closed
         return false
     }
-    if tool == .Beat || tool == .Card {
+    if tool == .Card {
         if msg is .Input { value } { s.input = value.clone() }
         if msg is .InsertText && !s.input.trim().is_empty() {
-            let op = if tool == .Beat { "beat" } else { "card" }
-            let error = operate(mut s, op)
+            let error = operate(mut s, "card")
             if !error.is_empty() { s.status = move error; return false }
             s.input = ""
         }
@@ -65,19 +66,17 @@ priv fn tool_title(tool: EditorTool) -> str {
     }
 }
 
-priv fn annotation_form(mut v: ui.View<Action>, s: Editor, tool: EditorTool, width: f32) {
-    let text = if tool == .Card { "Title text" } else { "Story beat" }
-    let hint = if tool == .Card { "Title card   ·   3 seconds" } else { "At ${timecode(s.frame)}" }
-    label(mut v, s, hint, 13.0, 1, DIM)
+priv fn card_form(mut v: ui.View<Action>, s: Editor, width: f32) {
+    label(mut v, s, "Title card   ·   3 seconds", 13.0, 1, DIM)
     let spec = ui.FieldSpec { w: fixed(width), h: fixed(36.0), font: .Some(face(14.0, 0)),
         style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, LINE), border_w: 1.0, radius: 6.0 }) }
-    v.field("entry", text, s.input, spec) { move value => Action.Input { value: move value } }
+    v.field("entry", "Title text", s.input, spec) { move value => Action.Input { value: move value } }
     selectable_text(mut v)
     v.on_key(.Enter, ui.Mods {}, .InsertText)
     v.row("actions", ui.Box { align: .Center }) { mut v =>
         if s.input.len() > 160 { label(mut v, s, "Enter up to 160 bytes of text.", 12.0, 1, DIM) }
         v.rect("space", ui.Box { w: .Fill })
-        button(mut v, s, "add", tool_title(tool), "Plus", .InsertText, 90.0, 32.0, "Add", SELECTED, OUTLINE,
+        button(mut v, s, "add", tool_title(.Card), "Plus", .InsertText, 90.0, 32.0, "Add", SELECTED, OUTLINE,
             15.0, !s.input.trim().is_empty() && s.input.len() <= 160)
     }
 }
@@ -86,7 +85,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(if tool == .Cuts { 744.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
-        .Note => 370.0, .Beat | .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
+        .Note => 370.0, .Beat => 246.0, .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
         .Preferences => 474.0, .Cuts => 578.0, _ => 472.0,
     }
     let height = std.num.min(preferred, v.height()-24.0)
@@ -106,7 +105,8 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                 button(mut v, s, "done", close, "", .Dismiss, 72.0, 32.0, close, CONTROL, LINE)
             }
             if tool == .Note { note_form(mut v, s, width-44.0); return }
-            if annotation(tool) { annotation_form(mut v, s, tool, width-44.0); return }
+            if tool == .Beat { beat_form(mut v, s, width-44.0); return }
+            if tool == .Card { card_form(mut v, s, width-44.0); return }
             line(mut v, s, "top")
             if tool == .Cuts {
                 v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)

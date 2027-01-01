@@ -94,7 +94,7 @@ test "manual editor dialogs never navigate the Agent or replace its draft" {
             assert s.popup is .Tool { tool: current } && current == tool
             act(mut s, .Panel { panel: .Agent })
             act(mut s, .Question { text: "Replace draft" })
-            if tool == .Note { enter_note(mut s, "Discard this") }
+            if tool == .Note || tool == .Beat { enter_note(mut s, "Discard this") }
             else { act(mut s, .Input { value: "Discard this" }) }
             act(mut s, .Dismiss)
             assert s.popup is .Closed && s.panel == .Chat && s.right == right
@@ -106,12 +106,12 @@ test "manual editor dialogs never navigate the Agent or replace its draft" {
         assert s.popup is .Closed && duration(s) == 119
         for tool in [EditorTool.Note, .Beat, .Card] {
             act(mut s, .Tool { tool })
-            if tool == .Note { act(mut s, .Note { id: NEW_NOTE, event: .Save }) }
+            if tool == .Note || tool == .Beat { act(mut s, .Note { id: s.notes.form.body.id.clone(), event: .Save }) }
             else { act(mut s, .InsertText) }
             assert s.popup is .Tool { .. }
-            if tool == .Note {
+            if tool == .Note || tool == .Beat {
                 enter_note(mut s, "Overview")
-                act(mut s, .Note { id: NEW_NOTE, event: .Save })
+                act(mut s, .Note { id: s.notes.form.body.id.clone(), event: .Save })
             } else {
                 act(mut s, .Input { value: "Overview" })
                 act(mut s, .InsertText)

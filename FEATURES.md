@@ -11,6 +11,8 @@
 3. Use <kbd>←</kbd> and <kbd>→</kbd> to step through the join. Press <kbd>N</kbd>, type a note and choose **Add**. Press <kbd>M</kbd> to name and add a story beat.
 4. Choose **Save** or wait two seconds for autosave. Reopen the folder from the menu beside the project name to resume the edit. **Save a copy** makes a separate snapshot. **Export** writes a numbered version under `exports/`.
 
+Purple diamonds on the ruler mark story beats and transcript phrases. Click a diamond to jump to its frame. In **Notes → Beats & phrases**, choose a timestamp to jump or use the trash button to remove just that marker. **Undo** restores it. Gold flags open review notes.
+
 The **File** menu also opens projects, saves edits, adds media and starts export. Choose **View → Project logs** or **Help → Keyboard shortcuts** from the menu bar. On Windows and Linux, press **Alt+F** to open File or **F10** to navigate the menu bar.
 
 In **Project logs**, choose **Denials only** to investigate a blocked request. Choose **Prompt** on a linked denial to review what you asked. With the Agent ready, **Run isolation check** tests a reserved `.invalid` address inside OpenShell. **Copy logs** and **Export…** include only event metadata. Review [private log exports](docs/desktop.md#project-logs-in-blood) before sharing them.

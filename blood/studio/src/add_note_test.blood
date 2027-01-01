@@ -1,7 +1,7 @@
 namespace studio
 
 priv fn enter_note(mut s: Editor, text: str) {
-    act(mut s, .Note { id: NEW_NOTE, event: .Edit { change: ui.FieldChange { operation: .Type,
+    act(mut s, .Note { id: s.notes.form.body.id.clone(), event: .Edit { change: ui.FieldChange { operation: .Type,
         text: text.clone(), selection: s.notes.form.body.field.selection } } })
 }
 
