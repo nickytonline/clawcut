@@ -20,7 +20,7 @@ pub enum SkillAction {
 
 priv fn load_skills(mut s: Editor) {
     s.setup.skills = .New
-    s.work = .SkillsQueued { job: r#"{"op":"skillSettings"}"# }
+    s.work = .SkillsQueued { job: r#"{"op":"skillSettings"}"#, turn: .None }
     s.status = "Loading project skills…"
 }
 
@@ -55,7 +55,7 @@ priv fn skill_action(mut s: Editor, event: SkillAction) {
         return
     }
     let job = "{\"op\":\"skillSettings\",\"stamp\":\"$stamp\",\"name\":${std.json.encode(name)},\"action\":\"$action\"}"
-    s.work = .SkillsQueued { job: move job }
+    s.work = .SkillsQueued { job: move job, turn: .None }
     s.status = if action == "add" { "Choose a skill…" } else { "Updating project skills…" }
 }
 
@@ -73,6 +73,11 @@ priv fn decode_catalog(data: std.json.Value) -> Option<SkillCatalog> {
 }
 
 priv fn finish_skills(mut s: Editor, raw: str) {
+    if saving_turn(s.work) is .Some(id) {
+        s.work = .Idle
+        finish_install(mut s, id, raw)
+        return
+    }
     let data = json(raw)
     let expanded = match s.setup.skills { .Ready { expanded, .. } => expanded.clone(), _ => "" }
     s.work = .Idle
@@ -88,16 +93,16 @@ priv fn finish_skills(mut s: Editor, raw: str) {
 
 priv fn skills_io(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
     if s.worker == .Stopped { finish_skills(mut s, ""); return }
-    if s.work is .SkillsQueued { job } {
+    if s.work is .SkillsQueued { job, turn } {
         if (try std.Uuid.v4()) is .Ok(uid) {
             let id = uid.text()
             if write("$dir/work-$id", job) {
-                s.work = .SkillsPending { id: move id, since: now }
+                s.work = .SkillsPending { id: move id, since: now, turn }
                 return
             }
         }
         finish_skills(mut s, "")
-    } else if s.work is .SkillsPending { id, since } {
+    } else if s.work is .SkillsPending { id, since, .. } {
         if take("$dir/done-$id") is .Some(text) { finish_skills(mut s, text) }
         else if now-since >= 300_000_000_000 {
             let _ = write("$dir/stop-$id", "")

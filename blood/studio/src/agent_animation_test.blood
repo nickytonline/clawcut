@@ -74,6 +74,10 @@ test "still animation keeps the selected source and timeline through playback, i
     assert s.status == "Added animation to Media"
     assert std.json.encode(s.project.cut) == cut && selected_id(s) == .Some("title")
     assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Applied, .. })
+    s.question.set("Save that as a skill.")
+    let input = std.json.encode(draft_prompt(s))
+    assert input.contains(ANIMATE) && input.contains("camera") && !input.contains("Private art") && !input.contains("\"script\"")
+    assert resolve_request(input,.None).is_some()
     s.question.set("Make it slower.")
     assert animation_request(s, draft_route(s)) is .Some(AnimationBrief { source: "art", prior: .Some(prior) }) && prior == ANIMATE
     let .Some(context) = preview_context(s, draft_route(s)) else { assert false; return }
@@ -81,6 +85,7 @@ test "still animation keeps the selected source and timeline through playback, i
     assert planner_system(context).contains("(0.15+0.6*t, -t, 0, 0)")
     act(mut s, .Undo)
     assert animation_request(s, draft_route(s)).is_none()
+    assert draft_prompt(s).animationContext.is_none()
     assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Undone, .. })
     assert std.json.encode(snapshot_document(s, doc).assets) == originals && std.json.encode(s.project.cut) == cut
     act(mut s, .Redo)

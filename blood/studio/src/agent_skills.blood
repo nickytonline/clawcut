@@ -95,6 +95,7 @@ priv enum RequestTarget { Broker, Ollama, Subscription }
 
 priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTarget = .Ollama) -> Option<ResolvedRequest> {
     let input = json(raw)
+    if target != .Broker && prop(input, "skillDraft").as_bool().is_some() { return draft_request(input) }
     if target != .Broker && (prop(input, "webChoice").as_bool().is_some() || prop(input, "webSource").is_object()) {
         return research_request(input)
     }
@@ -106,7 +107,7 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
     if q.memory is .Some(m) && !valid_chat_context(m) { return .None }
-    if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 { return .None }
+    if q.revision < 1 || q.question.trim().is_empty() || q.question.len() > 2000 || requests_skill(q.question) { return .None }
     // Bind even a plain request. A newly enabled match must never add
     // instructions the person didn't see, or turn a question into a replay.
     let .Some(catalog) = fresh else { return .Some(.Reply { raw: SKILLS_CHANGED }) }

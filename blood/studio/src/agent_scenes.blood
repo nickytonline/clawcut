@@ -106,6 +106,7 @@ priv fn scene_context(question: str, portrait: bool, brief: SceneBrief) -> Agent
 }
 
 priv fn provider_context(ctx: AgentContext) -> str {
+    if ctx.drafting is .Some(prompt) { return std.json.encode(prompt) }
     if ctx.web is .Some(prompt) { return std.json.encode(prompt) }
     let .Some(brief) = ctx.composition else { return std.json.encode(ctx) }
     let prior = if brief.plan is .Some(plan) { std.json.encode(plan) } else { "{}" }

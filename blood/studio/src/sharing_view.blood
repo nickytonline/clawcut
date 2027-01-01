@@ -4,7 +4,8 @@ priv fn sharing_button(mut v: ui.View<Action>, s: Editor, included: bool, scenes
     let provider = if provider_for(s.model) == .ChatGPT { "ChatGPT" } else { "Copilot" }
     let summary = match s.sharing {
         .Failed { .. } => "Check sharing settings",
-        .Ready { .. } => if web { "Web question" } else if scenes { "Brief & canvas" } else { "Message & timeline" },
+        .Ready { .. } => if web { "Web question" } else if scenes { "Brief & canvas" }
+            else if draft_route(s) is .DraftSkill { "Skill draft" } else { "Message & timeline" },
         _ => "Checking sharing…",
     }
     let caption = "$provider (plan) · $summary"
@@ -40,6 +41,8 @@ priv fn sharing_dialog(mut v: ui.View<Action>, s: Editor) {
                 if web_choice(s, route) && route is .Web { request } {
                     v.text_box("request", web_notice(s), .Fill, .Hug, body)
                     v.text_box("question", request.masked, .Fill, .Hug, body)
+                } else if route is .DraftSkill {
+                    v.text_box("request", "The model receives your request, recent discussion, edit outcomes and available animation settings. Review the exact text in Timeline context. No tools run.", .Fill, .Hug, body)
                 } else if scenes is .Some(request) {
                     v.text_box("request", scene_notice(request), .Fill, .Hug, body)
                     v.text_box("tools", "Only your brief and canvas settings are shared. Review the exact text in Timeline context. Media names and timeline data stay local.", .Fill, .Hug, body)
@@ -60,7 +63,7 @@ priv fn sharing_dialog(mut v: ui.View<Action>, s: Editor) {
                     }
                     return
                 }
-                if web_choice(s, route) { return }
+                if web_choice(s, route) || route is .DraftSkill { return }
                 let .Ready { prefs } = s.sharing else {
                     label(mut v, s, "Checking sharing preferences…", 13.0, 0, DIM)
                     return

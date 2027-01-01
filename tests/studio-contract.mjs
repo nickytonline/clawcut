@@ -847,6 +847,63 @@ test("Agent Skills binds approval and sharing to reviewed content and the origin
   assert.equal((await read()).items[0].approved, false);
 });
 
+test("Agent saves only reviewed manual Markdown and keeps MCP sharing separate", async (t) => {
+  const { run, project, home } = await settingsBroker(t);
+  const read = () => run({ op: "skillSettings" });
+  const name = "short-stinger";
+  const draft = {
+    name,
+    description: 'Review a short intro: "Keep it brief".',
+    instructions: "1. Choose a still.\n2. Ask for timing.\n3. Preview before adding it.",
+  };
+  const save = ({ stamp }, changes = {}) =>
+    run({ op: "skillSettings", action: "saveDraft", name, stamp, draft, ...changes });
+  const first = await read();
+  for (const changes of [
+    { name: "other" },
+    { name: "../other" },
+    { stamp: "stale" },
+    { path: project },
+    { draft: { ...draft, recipe: {} } },
+    { draft: { ...draft, instructions: "```python\nprint(1)\n```" } },
+    { draft: { ...draft, description: "x".repeat(513) } },
+    { draft: { ...draft, instructions: "x".repeat(6001) } },
+    { name: "clean-opening", draft: { ...draft, name: "clean-opening" } },
+  ]) {
+    assert.ok((await save(first, changes)).error);
+  }
+  assert.equal((await read()).stamp, first.stamp);
+  const saved = await save(first);
+  const item = saved.items.find((row) => row.name === name);
+  assert.deepEqual(item, {
+    ...draft,
+    approved: true,
+    automatic: false,
+    manualOnly: true,
+    shared: false,
+  });
+  const folder = path.join(project, "skills", name);
+  const file = path.join(folder, "SKILL.md");
+  assert.deepEqual(await fs.readdir(folder), ["SKILL.md"]);
+  const bytes = await fs.readFile(file, "utf8");
+  assert.ok(bytes.includes("disable-model-invocation: true\n---\n" + draft.instructions));
+  assert.ok((await save(first)).error);
+  assert.ok((await save(saved, { draft: { ...draft, instructions: "Other" } })).error);
+  assert.equal(await fs.readFile(file, "utf8"), bytes);
+  const change = (action) => run({ op: "skillSettings", action, name, stamp: saved.stamp });
+  assert.ok((await change("automatic")).error);
+  const shared = async () => (await run({ op: "skills" })).items.some((row) => row.name === name);
+  assert.equal(await shared(), false);
+  const copy = await settingsBroker(t, 15000, { project, home });
+  const copied = await copy.run({ op: "skillSettings" });
+  assert.equal(copied.items.find((row) => row.name === name).approved, false);
+  await change("shared");
+  assert.equal(await shared(), true);
+  await fs.appendFile(file, "Changed instructions");
+  assert.equal(await shared(), false);
+  assert.equal((await read()).items.find((row) => row.name === name).approved, false);
+});
+
 test("Agent Network reviews the exact project and device files before granting access", async (t) => {
   const { run, project, home } = await settingsBroker(t);
   const read = () => run({ op: "network" });

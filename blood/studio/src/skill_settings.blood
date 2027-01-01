@@ -58,8 +58,10 @@ priv fn skill_settings(b: Broker, job: std.json.Value, stop: str) -> str
     let home = studio_home() ?? return SKILLS_FAILED
     let bundled = json(resource("skills.json", 262144) ?? return SKILLS_FAILED)
     if shape(job, ["op"], []) { return skill_snapshot(root, home, key, bundled, "") }
-    if !shape(job, ["op", "action", "name", "stamp"], []) { return SKILLS_FAILED }
     let action = value(job, "action")
+    let drafting = action == "saveDraft"
+    if !unique_keys(job) || !shape(job, ["op", "action", "name", "stamp"], if drafting { ["draft"] } else { [] }) ||
+        drafting && !prop(job, "draft").is_object() { return SKILLS_FAILED }
     let name = value(job, "name")
     let picked = ""
     if action == "add" {
@@ -80,7 +82,18 @@ priv fn skill_settings(b: Broker, job: std.json.Value, stop: str) -> str
     let dir = native_path(root, "skills")
     let grants = Vec.new<std.json.Value>()
     let changed = false
-    if action == "add" {
+    if drafting {
+        let draft = parse_draft(prop(job,"draft")) ?? return SKILLS_FAILED
+        if draft.name != name { return SKILLS_FAILED }
+        if items.len() >= 24 { return web_error("A project can have up to 24 skills.") }
+        for item in items {
+            if value(item,"name") == name { return web_error("This skill already exists. Ask for a different name.") }
+        }
+        let added = install_draft(dir, draft, stop)
+        if value(added,"name") != name { return added.encode() }
+        grants.push(skill_grant(added))
+        changed = true
+    } else if action == "add" {
         if items.len() >= 24 { return web_error("A project can have up to 24 skills.") }
         let added = import_skill(dir, picked, stop)
         if std.os.target() == .MacOs && value(added, "error") == CLOUD_SKILL &&

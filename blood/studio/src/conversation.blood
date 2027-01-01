@@ -79,13 +79,13 @@ priv fn excerpt(text: str, limit: u64) -> str {
 }
 
 priv fn chat_context(s: Editor, route: DraftRoute) -> Option<ChatContext> {
-    if !(route is .Plain | .Skill { .. }) { return .None }
+    if !(route is .Plain | .Skill { .. } | .DraftSkill) { return .None }
     if route is .Skill { item } && prop(item, "recipe").is_object() { return .None }
     let turns = s.dialogue.turns
     let answered = Vec.new<u64>()
     for i in 0..turns.len() {
         // A provider may echo approved names. Keep that response in the UI only.
-        if !(turns[i].source is .Web | .WebChoice { .. } | .WebAnswer { .. }) && turns[i].page.is_none() &&
+        if !(turns[i].source is .Web | .WebChoice { .. } | .WebAnswer { .. } | .Drafting { .. }) && turns[i].page.is_none() &&
             !turns[i].shared_names && turns[i].result is .Some(.Answer { .. }) { answered.push(i) }
     }
     let start = answered.len()-std.num.min(3u64, answered.len())

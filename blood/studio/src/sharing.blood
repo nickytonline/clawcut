@@ -39,6 +39,7 @@ pub enum Disclosure { Editing, Confirming { draft: SendReview } }
 
 @derive(Eq)
 pub struct SendReview {
+    skill_prompt: str = ""
     names: Option<NameApproval>, reference: Option<str>,
     animation: Option<AnimationBrief>,
     scenes: Option<SceneRequest>,
@@ -52,7 +53,7 @@ pub struct NameApproval { key: str, remembered: bool, names: Vec<str> }
 priv fn remote_request(s: Editor, route: DraftRoute) -> bool {
     if !model_ready(s) || provider_for(s.model) == .Ollama { return false }
     match route {
-        .Plain => true,
+        .Plain | .DraftSkill => true,
         .Web { .. } => web_choice(s, route),
         .Skill { item } => !prop(item, "recipe").is_object(),
         _ => false,

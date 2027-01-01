@@ -35,6 +35,7 @@ priv fn run_planner(mut g: Gateway, raw: str, model: str, catalog: Option<SkillC
             .Finish { reply } => return .Some(move reply),
             .Read { observation } => plan.ctx.observations.push(move observation),
             .Invalid => {
+                if plan.ctx.drafting.is_some() { return .Some("{}") }
                 if plan.ctx.web.is_some() { return .Some(INVALID_WEB) }
                 if plan.ctx.composition.is_some() && !plan.ctx.observations.is_empty() {
                     // Never treat a failed plan as a storyboard for "Build it".

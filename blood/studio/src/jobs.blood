@@ -9,8 +9,8 @@ pub struct JobTurn { id: u64, revision: i64 }
 
 pub enum Work {
     Idle
-    SkillsQueued { job: str }
-    SkillsPending { id: str, since: u64 }
+    SkillsQueued { job: str, turn: Option<u64> }
+    SkillsPending { id: str, since: u64, turn: Option<u64> }
     NetworkQueued { job: str }
     NetworkPending { id: str, since: u64 }
     Queued { call: Call, job_turn: Option<JobTurn> }

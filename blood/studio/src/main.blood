@@ -61,6 +61,7 @@ pub enum Action {
     Reference { event: ReferenceEvent }
     Ask
     CancelQuestion
+    DecideSkill { id: u64, decision: SkillDecision }
     Web { id: u64, hop: u64, event: WebEvent }
     Sharing { event: SharingAction }
     InspectContext
@@ -527,6 +528,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .RetrySkills => { if s.composer is .Failed { s.composer = .New } }
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
+        .DecideSkill { id, decision } => decide_skill(mut s, id, decision)
         .Web { id, hop, event } => web_action(mut s, id, hop, move event)
         .NewChat => switch_chat(mut s, .None)
         .ChatHistory => chat_history(mut s)

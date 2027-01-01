@@ -300,6 +300,16 @@ The [chat context](../blood/studio/src/conversation.blood) uses the last three a
 
 Check **Timeline context** after switching providers. Discussion can include text you typed or a model returned earlier. **New chat** clears this context. Opening an earlier chat restores its context.
 
+#### Draft a project skill
+
+In a chat with a selected model, describe an editing workflow or apply an animation. Ask `Save that as a stinger skill.` Check **Timeline context** to see what the model will receive. This request includes your question, available discussion excerpts, edit summaries and settings from the last applicable animation. It omits the project snapshot, media list and render code. Text you typed can still include private details. For ChatGPT and Copilot, check the recipient and text before confirming, even if you normally send directly.
+
+Review the proposed name, description and steps in the same chat. Choose **Dismiss** or **Save skill**. Only saving writes `skills/<name>/SKILL.md` and approves it on this computer. Existing skills cannot be overwritten. If the list changes, check **Agent Settings → Skills** before retrying. Unsaved drafts last only in this project window.
+
+Use the new skill with `/name` in a request. Drafted skills are manual only. The usual edit review still applies. To let local MCP clients read the instructions, separately enable **Share over MCP**. Changed instructions and copies in another project need fresh review.
+
+#### Agent requests and review
+
 The [Gateway bridge](../blood/studio/src/gateway.blood) accepts one decision per turn. Only after authenticated discovery does Blood send the [current question and limited context](../blood/studio/src/planner.blood) to the selected model. Ollama runs at `127.0.0.1:11434`. This includes clip timing, selection, notes, beat positions, requested media metadata and the instructions of a selected skill. Only the current request can select an approved skill. Manual visual recipes run through the local broker even when the selected model is unavailable. Chat labels these replies **Local skill**. Review the proposed edits before applying them. The host resolves names locally. Clawcut omits media files, source paths, gateway messages and credentials from the prompt. The model supports cut questions, pause reviews and proposed timeline and picture edits. Web requests and offline renders run in separate disposable OpenShell sandboxes. The model has no access to files or the global library. Each question allows eight decisions and three minutes. Cancelling, switching models or switching projects retires the sandbox.
 
 For an offline review, choose **Find pauses or run a skill** in the Agent panel. Type `Find pauses in the selected clip` or `Find pauses across the whole timeline` and choose **Find pauses**. With no target, Blood uses the selection or, if nothing is selected, the whole timeline. These commands work without `--openclaw`, Node, Ollama or OpenShell. Review the proposed cuts before applying them. Undo restores the whole batch.

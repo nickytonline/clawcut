@@ -54,6 +54,7 @@ priv fn composer_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.F
 }
 
 priv enum DraftRoute {
+    DraftSkill
     Credit { index: u64 }
     Web { request: WebRequest }
     Inspection
@@ -75,6 +76,7 @@ priv enum DraftRoute {
 
 priv fn draft_route(s: Editor) -> DraftRoute {
     let text = s.question.value.trim().clone()
+    if requests_skill(text) { return .DraftSkill }
     if spoken_phrase(text) is .Some(phrase) { return .Transcript { valid: valid_phrase(phrase) } }
     if s.dialogue.reference is .Some(id) && reference_index(s, id).is_none() { return .Removed }
     if move web_intent(text) is .Some(request) { return .Web { request: move request } }
@@ -109,6 +111,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
 
 priv fn route_label(route: DraftRoute, text: str) -> str {
     match route {
+        .DraftSkill => "Draft a skill for review",
         .Web { request } => if request.url.is_empty() { "Use one public HTTPS address, a private site or a short search." }
             else if request.tool == .Choose { "Choose a web action" }
             else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
@@ -144,7 +147,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
         .Credit { .. } | .Inspection | .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),
         .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
-        .Plain => model_ready(s),
+        .Plain | .DraftSkill => model_ready(s),
         _ => false,
     }
 }
@@ -152,6 +155,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
 // Use the same projection as the host, including the live, retained assets.
 // The skill stamp, file paths and unselected instructions stay out of it.
 priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
+    if route is .DraftSkill { return .Some(draft_context(draft_prompt(s))) }
     if web_choice(s, route) && route is .Web { request } {
         return .Some(web_context(WebPrompt { question: request.masked.clone(), webChoice: .Some(true) }))
     }
@@ -209,6 +213,11 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                     return
                 }
                 if route is .Credit { .. } { return }
+                if route is .DraftSkill {
+                    v.text_box("recipient", "${model_destination(s.model)} receives this text to draft instructions. No workflow runs. Review the draft in chat before saving.", .Fill, .Hug, body)
+                    v.text_box("json", std.json.encode_pretty(json(std.json.encode(draft_prompt(s)))), .Fill, .Hug, body)
+                    return
+                }
                 if scene_request(s, route) is .Some(request) {
                     let ctx = scene_context(s.question.value.trim().clone(), s.project.cut.portrait, request.brief)
                     v.text_box("scenes", scene_notice(request), .Fill, .Hug, body)

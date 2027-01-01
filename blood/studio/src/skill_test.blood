@@ -77,12 +77,12 @@ test "Skills review gates edits, ignores late replies and reloads after stale ch
     act(mut s, skill_event(.Share { name: "pacing" }))
     assert s.work is .Idle && !state(s).contains("Read each pause.")
     setup_click(mut scene, mut s, row.child("approve"))
-    let .SkillsQueued { job } = s.work else { assert false; return }
+    let .SkillsQueued { job, turn: .None } = s.work else { assert false; return }
     assert value(json(job), "action") == "approve" && value(json(job), "stamp") == stamp
     act(mut s, .Dismiss)
     assert s.popup is .Settings { page: .Agent { tab: .Skills } }
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
-        s.work = .SkillsPending { id: "old", since: 0 }
+        s.work = .SkillsPending { id: "old", since: 0, turn: .None }
         skills_io(mut s, ".", 300_000_000_000)
         assert s.setup.skills is .Failed && s.work is .Idle
         assert write("./done-old", data)

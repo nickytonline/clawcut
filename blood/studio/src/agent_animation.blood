@@ -191,6 +191,8 @@ priv fn receive_animation(mut s: Editor, id: u64, data: std.json.Value) {
     if s.question.value.trim() == turn.question { s.question.set("") }
     s.dialogue.reference = .None
     let change = ChangeSummary { description: "Add an animated video to Media" }
+    s.dialogue.turns[n-1].render = .Some(RenderBrief { brief: animation_text(brief, turn.question),
+        frames: prop(spec,"frames").as_i64() ?? 0, audio: prop(spec,"audio").as_bool() ?? false, mode: value(spec,"mode") })
     s.dialogue.turns[n-1].record = .Some(EditRecord { changes: [change.description.clone()], summary: [move change] })
     finish_turn(mut s, .Answer { text: "Review the animation before adding it to Media. The timeline stays unchanged.", kind: .Operation })
     let _ = queue_job(mut s, Call { name: "preview_animation", arguments: .Some(move args) }, .Some(JobTurn { id, revision }))

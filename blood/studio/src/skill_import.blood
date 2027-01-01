@@ -69,10 +69,15 @@ priv fn import_skill(dir: str, source: str, stop: str) -> std.json.Value needs {
     let raw = bounded_file(file, 65536) ?? return skill_error(unreadable)
     let text = normalized_skill(raw)
     let item = imported_markdown(file, text)
+    install_markdown(dir, text, item, stop, if folder { .Some(source.clone()) } else { .None })
+}
+
+priv fn install_markdown(dir: str, text: str, item: std.json.Value, stop: str, folder: Option<str>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Random } {
     let name = value(item, "name")
-    if name.is_empty() { return move item }
+    if !skill_name(name) { return item.clone() }
     let failed = skill_error("Could not install this skill. Check access to the project skills directory.")
-    if folder && (source == dir || dir.starts_with(source) &&
+    if folder is .Some(source) && (source == dir || dir.starts_with(source) &&
         (dir.byte(source.len()) == 47 || dir.byte(source.len()) == 92)) {
         return skill_error("Choose a skill folder outside the destination directory.")
     }
@@ -83,9 +88,11 @@ priv fn import_skill(dir: str, source: str, stop: str) -> std.json.Value needs {
     let stage = native_path(dir, ".import-${uid.text()}")
     if !private_dir(stage) { return move failed }
     defer cleanup_tree(stage)
-    if folder && !copy_support(source, stage, stop, 0) { return skill_error(unreadable) }
+    if folder is .Some(source) && !copy_support(source, stage, stop, 0) {
+        return skill_error(if std.os.target() == .MacOs { CLOUD_SKILL } else { "Could not read this skill. Check file access and UTF-8 encoding." })
+    }
     if !replace_permission(native_path(stage, "SKILL.md"), text) || (std.sys.Fs.exists(stop) ?? true) ||
         (std.sys.Fs.resolve(dir) ?? "") != dir || (try std.sys.Fs.lstat(target)).is_ok() { return move failed }
     std.sys.Fs.rename(stage, target) catch { std.sys.IoError { .. } => return move failed }
-    move item
+    item.clone()
 }
