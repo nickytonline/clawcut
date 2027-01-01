@@ -230,9 +230,10 @@ priv fn schema(op: str, key: str) -> str {
     }
 }
 
-pub fn edits_schema() -> str {
+pub fn edits_schema(agent_only: bool = false) -> str {
     let out = r#"{"type":"array","minItems":1,"maxItems":10,"items":{"oneOf":["#
     for op in operations() {
+        if agent_only && (op == "place" || op == "holdOpening") { continue }
         if op != "card" { out.push(",") }
         let keys = fields(op)
         out.push("{\"type\":\"object\",\"required\":${std.json.encode(keys)},\"additionalProperties\":false,\"properties\":{")

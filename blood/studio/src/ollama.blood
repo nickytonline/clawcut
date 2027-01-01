@@ -1,0 +1,106 @@
+namespace studio
+
+// Only local tags and completions are reachable. HTTP/1.0 with Connection:
+// close keeps the response framing simple. Never use a proxy, follow a
+// redirect or pass through guest headers, credentials or a guest request.
+priv fn installed_model(name: str, tags: std.json.Value) -> bool {
+    if !local_model(name) || !unique_keys(tags) { return false }
+    let .List { items } = prop(tags, "models") else { return false }
+    let found = false
+    for i in 0..items.len() {
+        let item = items[i]
+        if value(item, "name") != name { continue }
+        if found { return false }
+        for key in ["remote_host", "remote_model"] {
+            if (try item.get(key)) is .Ok(field) && field.as_str() != .Some("") { return false }
+        }
+        found = true
+    }
+    found
+}
+
+priv fn local_model(name: str) -> bool {
+    if name.is_empty() || name.len() > 150 || name.contains("://") || std.text.lower(name).contains("cloud") { return false }
+    for c in name.chars() {
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 ||
+             c == 95 || c == 46 || c == 58 || c == 47 || c == 45) { return false }
+    }
+    true
+}
+
+pub fn valid_local_model(name: str) -> bool {
+    local_model(name)
+}
+
+pub fn local_model_probe(name: str, deadline: u64) -> u8
+    needs { std.sys.Clock, std.sys.Net, std.os.Libc, PipeInput } {
+    if !local_model(name) { return 2 }
+    let .Some(tags) = ollama("", deadline, false) else { return 1 }
+    if installed_model(name, tags) { 0 } else { 2 }
+}
+
+priv fn ollama_response(raw: str) -> Option<std.json.Value> {
+    let end = raw.find_from("\r\n\r\n", 0) ?? return .None
+    if end > 16384 || !(raw.starts_with("HTTP/1.0 200 ") || raw.starts_with("HTTP/1.1 200 ")) { return .None }
+    let body = raw[end+4..raw.len()].clone()
+    let sized = false
+    for line in std.text.lower(raw[0..end].clone()).lines() {
+        if line.starts_with("transfer-encoding:") || line.starts_with("content-encoding:") { return .None }
+        if line.starts_with("content-length:") {
+            if sized || line[15..line.len()].trim() != "${body.len()}" { return .None }
+            sized = true
+        }
+    }
+    let data = json(body)
+    if !data.is_object() || !unique_keys(data) { return .None }
+    .Some(move data)
+}
+
+priv fn ollama(body: str, deadline: u64, owned: bool = true) -> Option<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net, std.os.Libc, PipeInput } {
+    if (owned && !owner_alive()) || std.sys.Clock.now() >= deadline || body.len() > 262144 { return .None }
+    let address = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 11434 }
+    let fd = std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 2, nsec: 0 })) ?? return .None
+    defer std.sys.Net.close(move fd) catch { std.sys.IoError { .. } => {} }
+    std.sys.Net.set_nonblocking(fd, true) catch { std.sys.IoError { .. } => return .None }
+    let request = std.bytes.Bytes.new()
+    let route = if body.is_empty() { "GET /api/tags" } else { "POST /v1/chat/completions" }
+    request.push_str("$route HTTP/1.0\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")
+    request.push_str(body)
+    let sent = 0u64
+    let response = std.bytes.Bytes.new()
+    while (!owned || owner_alive()) && std.sys.Clock.now() < deadline && response.len() <= 2097152 {
+        if sent < request.len() {
+            let n = std.sys.Net.send_from(fd, request, sent) catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .WouldBlock { return .None }
+                    std.sys.Clock.sleep(std.time.millis(5))
+                    continue
+                }
+            }
+            if n == 0 { return .None }
+            sent += n
+            continue
+        }
+        let n = std.sys.Net.recv_upto(fd, mut response, 65536) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { return .None }
+                std.sys.Clock.sleep(std.time.millis(15))
+                continue
+            }
+        }
+        if n == 0 { return ollama_response(response.into_str() ?? return .None) }
+    }
+    .None
+}
+
+test "local model discovery rejects remote aliases, ambiguous tags and redirected or truncated replies" {
+    let tags = json(r#"{"models":[{"name":"qwen3:8b"},{"name":"alias","remote_host":"https://example.org"},{"name":"other","remote_model":"abc"},{"name":"mixed","remote_host":false},{"name":"one"},{"name":"one"}]}"#)
+    assert installed_model("qwen3:8b", tags)
+    for name in ["alias", "other", "mixed", "one", "unknown"] { assert !installed_model(name, tags) }
+    for name in ["", "a:Cloud", "hello world", "a\nb"] { assert !local_model(name) }
+    assert ollama_response("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}").is_some()
+    assert ollama_response("HTTP/1.0 302 Found\r\nLocation: https://example.org\r\n\r\n{}").is_none()
+    assert ollama_response("HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\n{}").is_none()
+    assert ollama_response("HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}").is_none()
+}

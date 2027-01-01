@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { build } from "vite-plus";
 import manifest from "../package.json" with { type: "json" };
 import { audit, bundleMedia } from "./blood-macos/macho.mjs";
 
@@ -17,7 +16,6 @@ const image = path.join(scratch, "image");
 const app = path.join(image, `${name}.app`);
 const contents = path.join(app, "Contents");
 const resources = path.join(contents, "Resources");
-const root = path.join(resources, "app");
 const launcher = path.join(contents, "MacOS", name);
 
 function copy(source, relative) {
@@ -26,31 +24,7 @@ function copy(source, relative) {
   fs.copyFileSync(source, dest);
 }
 
-async function bundleEditor() {
-  // The remaining optional OpenClaw host runs only on demand, with Node
-  // supplied by the developer. Keep import.meta.dirname relative to desktop/.
-  await build({
-    configFile: false,
-    envDir: false,
-    logLevel: "warn",
-    publicDir: false,
-    ssr: { noExternal: true },
-    build: {
-      ssr: true,
-      target: "node26",
-      minify: true,
-      outDir: path.join(root, "desktop"),
-      emptyOutDir: false,
-      license: { fileName: "Licenses/npm.md" },
-      rolldownOptions: {
-        input: ["desktop/studio-agent.mjs"],
-        external: ["./python.mjs"],
-        preserveEntrySignatures: "strict",
-        output: { entryFileNames: "[name].mjs", chunkFileNames: "[hash].mjs" },
-      },
-    },
-  });
-  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
+function bundleEditor() {
   for (const file of [
     "LICENSE",
     "blood/studio/LUCIDE-LICENSE",
@@ -65,9 +39,6 @@ async function bundleEditor() {
     "out/clawcut-panels",
     "out/clawcut-preview",
     "out/clawcut-transcripts",
-    "desktop/python.mjs",
-    "desktop/sandbox/web-request.cjs",
-    "desktop/sandbox/policy.yaml",
   ]) {
     copy(file, `app/${file}`);
   }
@@ -149,7 +120,7 @@ try {
       },
     );
   }
-  await bundleEditor();
+  bundleEditor();
   bundleMedia(resources);
   signBundle();
   fs.symlinkSync("/Applications", path.join(image, "Applications"));

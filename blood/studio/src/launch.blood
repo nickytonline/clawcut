@@ -69,7 +69,10 @@ priv fn launch_options(args: Vec<str>, cwd: str) -> Option<Launch> {
             "--global-assets" | "--import" | "--capture" | "--openclaw" => {
                 if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") { return .None }
                 let path = std.path.join_in(std.path.host_flavor(), cwd, args[i])
-                if arg == "--openclaw" { options.model = args[i].clone() }
+                if arg == "--openclaw" {
+                    if !valid_local_model(args[i]) { return .None }
+                    options.model = args[i].clone()
+                }
                 else if arg == "--capture" { options.capture = move path }
                 else if arg == "--import" { options.first.imports.push(move path) }
                 else { options.first.library = move path }
@@ -158,20 +161,25 @@ priv fn host_env() -> Vec<str> needs { std.sys.Env } {
     move env
 }
 
-priv fn agent_host(rt: Runtime, root: str, model: str) -> Option<std.sys.PipeChild>
-    needs { std.sys.Env, std.sys.Process } {
+priv fn agent_host(rt: Runtime, root: str, model: str) -> AgentRuntime
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if model.is_empty() { return .Disabled }
+    let dir = "${rt.session}/agent"
+    cleanup_tree(dir)
+    if !private_dir(dir) { return .Unavailable }
     let env = host_env()
-    env.push("CLAWCUT_SESSION=${rt.session}")
+    env.push("CLAWCUT_SESSION=$dir")
     env.push("CLAWCUT_PROJECT=$root")
     env.push("CLAWCUT_STUDIO_HOME=${rt.home}")
     env.push("CLAWCUT_AGENT_MODEL=$model")
     std.sys.Process.ignore_sigpipe()
-    let cmd = std.sys.command("node")
+    let cmd = std.sys.command(rt.executable)
+    cmd.cwd = rt.base.clone()
     cmd.env = .Some(move env)
-    cmd.stdout = .Null
-    cmd.stderr = .Inherit
-    std.sys.arg(mut cmd, "${rt.base}/desktop/studio-agent.mjs")
-    .Some(std.sys.spawn_stdin(cmd) ?? return .None)
+    std.sys.arg(mut cmd, "--agent-host")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .Unavailable
+    .Running { child: move child, phase: .Starting }
 }
 
 // A single request and reply precede file-based media work. Keep stdin open
@@ -248,6 +256,9 @@ test "native launch rejects malformed options and keeps MCP and OpenClaw opt-in"
     assert launch_options(["--capture"], ".").is_none()
     assert launch_options(["first", "second"], ".").is_none()
     assert launch_options(["--worker"], ".").is_none()
+    for model in ["", "qwen3 cloud", "qwen3:8b cloud", "qwen3?query", "qwen3:8b\n--direct"] {
+        assert launch_options(["--openclaw", model.clone()], ".").is_none()
+    }
 }
 
 test "native launch applies creation and imports once and keeps the library on switch" {

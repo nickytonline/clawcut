@@ -135,7 +135,7 @@ priv fn same_policy(actual: std.json.Value, expected: std.json.Value) -> bool {
     actual == expected
 }
 
-priv fn effective_policy(raw: str, expected: std.json.Value, offline: bool = false) -> bool {
+priv fn effective_policy(raw: str, expected: std.json.Value, offline: bool = false, agent: bool = false) -> bool {
     let reply = json(raw)
     if !unique_keys(reply) || value(reply, "scope") != "sandbox" || value(reply, "policy_source") != "sandbox" ||
         value(reply, "status") != "effective" { return false }
@@ -164,7 +164,7 @@ priv fn effective_policy(raw: str, expected: std.json.Value, offline: bool = fal
             }
         }
     }
-    if offline { return (try policy.get("network_policies")).is_err() || same_policy(prop(policy, "network_policies"), json("{}")) }
+    if offline || agent { return (try policy.get("network_policies")).is_err() || same_policy(prop(policy, "network_policies"), json("{}")) }
     same_policy(prop(policy, "network_policies"), expected)
 }
 

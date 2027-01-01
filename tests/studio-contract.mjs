@@ -8,6 +8,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,6 +22,130 @@ const executable = path.resolve(
   process.platform === "win32" ? "clawcut-native.exe" : "clawcut-native",
 );
 const byName = (a, b) => a.name.localeCompare(b.name);
+
+test(
+  "native Agent verifies OpenShell before discovery, reuses a Gateway and retires on hangup",
+  {
+    skip: process.platform === "win32" || /\s/.test(process.execPath),
+    timeout: 30000,
+  },
+  async (t) => {
+    const requests = [];
+    const tags = { models: [{ name: "fixture:local" }] };
+    const server = createServer(async (req, res) => {
+      if (req.url === "/api/tags") return res.end(JSON.stringify(tags));
+      let data = "";
+      for await (const chunk of req) data += chunk;
+      requests.push({ path: req.url, body: JSON.parse(data) });
+      if (requests.length === 3) return; // Cancellation must interrupt the socket read.
+      const content = JSON.stringify({
+        answer: "Review",
+        edits: [{ op: "portrait", portrait: true }],
+      });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+    server.listen(11434, "127.0.0.1");
+    try {
+      await once(server, "listening");
+    } catch (e) {
+      if (e.code === "EADDRINUSE") return t.skip("Local Ollama already running");
+      throw e;
+    }
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood Agent ")));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const root = path.join(dir, "project");
+    await fs.mkdir(root);
+    const cli = path.join(dir, "openshell.mjs");
+    await fs.writeFile(
+      cli,
+      `#!${process.execPath}\n` +
+        (await fs.readFile(new URL("./studio-agent-fixture.mjs", import.meta.url), "utf8")),
+      { mode: 0o700 },
+    );
+    for (const mode of ["open", "probe", "missing", "ok"]) {
+      await fs.writeFile(path.join(dir, "mode"), mode);
+      await fs.writeFile(path.join(dir, "calls"), "");
+      const worker = spawn(executable, ["--agent-host"], {
+        cwd: dir,
+        stdio: ["pipe", "ignore", "inherit"],
+        timeout: 6500,
+        env: {
+          HOME: dir,
+          PATH: "",
+          CLAWCUT_OPENSHELL: cli,
+          CLAWCUT_SESSION: dir,
+          CLAWCUT_PROJECT: root,
+          CLAWCUT_AGENT_MODEL: "fixture:local",
+        },
+      });
+      const exit = once(worker, "exit");
+      try {
+        if (mode === "ok") {
+          for (const id of [1, 2]) {
+            const project = {
+              version: 1,
+              name: "Private name",
+              portrait: false,
+              assets: [],
+              clips: [],
+              notes: [],
+              markers: [],
+            };
+            const question = id === 2 ? "What if I switch to portrait?" : "Switch to portrait";
+            await fs.writeFile(
+              path.join(dir, `ask-${id}`),
+              JSON.stringify({ project, question, revision: 1, batch: [], frame: 0 }),
+            );
+            await fs.writeFile(
+              path.join(dir, "next"),
+              `{"id":${id},"end":9000000000000000000}`,
+            );
+            await fs.rename(path.join(dir, "next"), path.join(dir, "ask"));
+            if (id === 2) break;
+            const file = path.join(dir, `reply-${id}`);
+            while (
+              !(await fs.stat(file).catch(() => null)) &&
+              worker.exitCode === null &&
+              !worker.signalCode
+            )
+              await delay(20);
+            const result = JSON.parse(await fs.readFile(file));
+            assert.deepEqual(result.edits, [{ op: "portrait", portrait: true }]);
+            assert.doesNotMatch(JSON.stringify(result), /untrusted/);
+          }
+          while (requests.length < 3 && worker.exitCode === null && !worker.signalCode)
+            await delay(20);
+          worker.stdin.end();
+        }
+        const [status] = await exit;
+        const calls = await fs.readFile(path.join(dir, "calls"), "utf8");
+        assert.equal(
+          calls,
+          mode === "open"
+            ? "create get delete "
+            : mode === "probe"
+              ? "create get exec delete "
+              : "create get exec setup delete ",
+        );
+        if (mode !== "ok") {
+          assert.ok(status > 0);
+          assert.equal(requests.length, 0);
+        } else {
+          assert.equal(requests.length, 3);
+          assert.equal(requests[0].path, "/v1/chat/completions");
+          assert.doesNotMatch(JSON.stringify(requests), /Private name|untrusted guest text/);
+          assert.equal((await fs.readdir(dir)).includes("reply-2"), false);
+        }
+      } finally {
+        worker.stdin.end();
+      }
+    }
+  },
+);
 
 test("native media worker validates project scope and exits when the owner closes stdin", async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood worker ")));

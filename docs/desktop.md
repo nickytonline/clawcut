@@ -62,7 +62,7 @@ Blood handles MCP domain approvals and web tools without a host Node installatio
 
 Blood also handles offline MCP previews without host Node or Python. [OpenShell setup](openclaw.md#openshell-setup) builds the media image that runs the proposed program. The editor invokes `docker` on the same local engine as the OpenShell gateway. On macOS, OrbStack can supply that command. Check `docker context show` if the renderer cannot find the workload. Clawcut stops the render if it cannot verify the sandbox or its limits.
 
-The optional OpenClaw panel still requires **Node 26 on the launcher's PATH**. To use the checkout's pinned Node with the disposable sample below, run `mise exec -- "/Applications/Clawcut Blood.app/Contents/MacOS/Clawcut Blood" "$demo" --global-assets "$sample/library" --connect --openclaw MODEL`. Models and Whisper are separate installations.
+The optional built-in Agent also works without host Node. Install [OpenShell and the agent image](openclaw.md#openshell-setup) and a local Ollama model separately. With the disposable sample below, run `"/Applications/Clawcut Blood.app/Contents/MacOS/Clawcut Blood" "$demo" --global-assets "$sample/library" --openclaw MODEL`. OpenClaw and its JavaScript bridge run inside the external image.
 
 **Verification:** [Desktop CI](../.github/workflows/desktop.yml) runs [the installer check](../tests/blood-dmg.mjs) on macOS arm64. It verifies and mounts the DMG, copies the app to a path with spaces, ejects the image, checks signatures and library paths, exercises the bundled runtimes with a system-only `PATH` and compares the installed stdio contract with Electron. It uploads the DMG and checksum together in a separate artifact.
 
@@ -85,7 +85,7 @@ cd ..
 Rebuild `studio.main` after changing `blood/studio/`. Rebuild both the model and window after changing `blood/src/`. For changes confined to `blood/transcripts/`, run `mise exec -- npm run build:blood`.
 
 <details>
-<summary>Build the native editor and MCP server without the OpenClaw host</summary>
+<summary>Build the native editor, Agent and MCP server without the TypeScript model</summary>
 
 To skip the TypeScript model, build the workers, AppKit helper and resources from the repository root, then build the window:
 
@@ -96,7 +96,7 @@ blood --frozen build studio.main --release --opt s -o ../out/clawcut-native
 cd ..
 ```
 
-Use the full build above for OpenClaw and the verification commands that compare against Electron.
+Use the full build above for verification commands that compare against Electron.
 
 </details>
 
@@ -163,7 +163,11 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- out/clawcut-native \
   "$demo" --global-assets "$sample/library" --openclaw qwen2.5:7b
 ```
 
-In the Agent panel, enter a question about the timeline and choose **Ask OpenClaw**. The [Blood panel](../blood/studio/src/agent.blood) sends the current question and project snapshot to a local [Node host](../desktop/studio-agent.mjs). That host validates the snapshot and uses the desktop's context builder, project agent and OpenShell sandbox. The local model receives text context such as clip timing, selection and notes. The native panel offers no remote provider, file commands or web access. If OpenShell or Ollama is unavailable, editing remains available offline.
+In the Agent panel, try `How long is this cut?` or `Switch to portrait` and choose **Ask OpenClaw**. The [Blood host](../blood/studio/src/agent_host.blood) checks the local model, starts one project Gateway in OpenShell and waits for MCP discovery. You can ask while it starts. If startup fails, check the model and sandbox, then ask again. Editing remains available offline.
+
+The [Gateway bridge](../blood/studio/src/gateway.blood) accepts one decision per turn. Only after authenticated discovery does Blood send the [current question and limited context](../blood/studio/src/planner.blood) to Ollama at `127.0.0.1:11434`. This includes clip timing, selection, notes, beat positions and requested media metadata. The host resolves names locally. Chat history, media files, paths, gateway messages and credentials stay out of the prompt. The panel supports cut questions, pause reviews and proposed timeline edits. It has no remote model, web, file, global library or rendering tools. Each question allows eight decisions and three minutes. Cancelling or switching projects retires the sandbox.
+
+For an offline review, choose **Find pauses in chat** in the Agent panel. Type `Find pauses in the selected clip` or `Find pauses across the whole timeline` and choose **Find pauses**. With no target, Blood uses the selection or, if nothing is selected, the whole timeline. These commands work without `--openclaw`, Node, Ollama or OpenShell. Review the proposed cuts before applying them. Undo restores the whole batch.
 
 A response can suggest timeline edits. Only **Apply changes** commits those suggestions. Cancel a question or change the cut to discard a late reply. Each question uses a fresh snapshot. **History** reopens recent chats in this window. Choose **Timeline tools** to add notes and cards. The gear opens **Agent Settings** with the launch model and read-only folder paths. The separate `--connect` flag controls external MCP clients.
 

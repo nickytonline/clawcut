@@ -9,6 +9,13 @@ pub enum Chat {
     Cancelling { id: u64 }
 }
 
+priv enum AgentPhase { Starting, Ready, Retiring { since: u64 } }
+priv enum AgentRuntime {
+    Disabled
+    Running { child: std.sys.IoChild, phase: AgentPhase }
+    Unavailable
+}
+
 // Only the window owns this bounded transcript. Never serialize it into a
 // project, MCP snapshot or Question, or retain executable edits here.
 priv const MAX_TURNS: u64 = 20
@@ -60,8 +67,11 @@ priv struct Answer {
     pauseScan: Option<AgentScan>
 }
 
+@derive(Copy, Eq)
+priv enum PauseScope { Default, Timeline, Selection, Playhead }
+
 priv fn chat_ready(s: Editor) -> bool {
-    !s.model.is_empty() && s.chat is .Idle && s.storage == .Idle && s.popup is .Closed &&
+    s.chat is .Idle && s.storage == .Idle && s.popup is .Closed &&
         s.work is .Idle && s.review is .Idle
 }
 
@@ -107,6 +117,10 @@ pub fn ask(mut s: Editor) {
     if !chat_ready(s) || s.dialogue.page != .Conversation { return }
     let text = s.question.trim()
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
+    if s.model.is_empty() && pauses_intent(text).is_none() {
+        s.status = "Launch with --openclaw MODEL for other questions. Find pauses works locally."
+        return
+    }
     let question = text.clone()
     keep_notices(mut s)
     s.sequence += 1
@@ -196,6 +210,110 @@ priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
+priv fn command_text(question: str) -> str {
+    let text = std.text.lower(question.trim().clone())
+    for prefix in ["can you ", "could you ", "would you ", "will you "] {
+        if text.starts_with(prefix) { text = text[prefix.len()..text.len()].clone(); break }
+    }
+    if text.starts_with("please ") { text = text[7..text.len()].clone() }
+    if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") {
+        text = text[0..text.len()-1].clone()
+    }
+    move text
+}
+
+// Match the small, explicit Find pauses command without sending the cut to a
+// model. Broader natural-language requests remain in the OpenClaw planner.
+priv fn pauses_intent(question: str) -> Option<PauseScope> {
+    let text = command_text(question)
+    let command = false
+    for prefix in ["review ", "remove ", "find ", "cut out ", "cut "] {
+        if text.starts_with(prefix) { text = text[prefix.len()..text.len()].clone(); command = true; break }
+    }
+    if !command { return .None }
+    for article in ["all the ", "all ", "the "] {
+        if text.starts_with(article) { text = text[article.len()..text.len()].clone(); break }
+    }
+    let matched = false
+    let tail = ""
+    for subject in ["internal pauses", "silent gaps", "interior pauses", "pauses"] {
+        if text == subject { matched = true; break }
+        if text.starts_with("$subject ") {
+            tail = text[subject.len()..text.len()].trim().clone()
+            matched = true
+            break
+        }
+    }
+    if !matched { return .None }
+    if tail.is_empty() { return .Some(.Default) }
+    let scope = ""
+    for preposition in ["in ", "from ", "across "] {
+        if tail.starts_with(preposition) { scope = tail[preposition.len()..tail.len()].clone(); break }
+    }
+    if scope.is_empty() { return .None }
+    match scope {
+        "this clip" | "this video clip" | "this clips" | "this video clips" |
+        "the selected clip" | "the selected video clip" | "the selected clips" | "the selected video clips" |
+        "the clip" | "the video clip" | "the clips" | "the video clips" |
+        "my clip" | "my video clip" | "my clips" | "my video clips" => .Some(.Selection),
+        "the video clip at the playhead" => .Some(.Playhead),
+        "video" | "this video" | "my video" | "the video" => .Some(.Default),
+        "timeline" | "the timeline" | "my timeline" |
+        "whole timeline" | "the whole timeline" | "my whole timeline" |
+        "entire timeline" | "the entire timeline" | "my entire timeline" |
+        "whole video" | "the whole video" | "my whole video" |
+        "entire video" | "the entire video" | "my entire video" => .Some(.Timeline),
+        _ => .None,
+    }
+}
+
+priv fn pause_targets(project: Project, selected: Option<str>, move batch: Vec<str>, frame: i64,
+    scope: PauseScope) -> Vec<str> {
+    let timeline = clawcut.compile(project.cut.clips, project.assets)
+    if scope == .Playhead {
+        for item in timeline.clips {
+            if (item.kind ?? "") == "video" && item.clip.start <= frame && frame < item.clip.start+item.clip.frames {
+                return [item.clip.id.clone()]
+            }
+        }
+        return []
+    }
+    let chosen = Set.new<str>()
+    if scope == .Selection || scope == .Default && selected.is_some() {
+        let .Some(id) = selected else { return [] }
+        if !batch.contains(id) { batch = [id.clone()] }
+        for item in timeline.clips {
+            if batch.contains(item.clip.id) { chosen.insert((item.clip.linkedTo ?? item.clip.id).clone()) }
+        }
+        if scope == .Selection && chosen.is_empty() { return [] }
+    }
+    let result = Vec.new<str>()
+    for item in timeline.clips {
+        if (item.kind ?? "") != "video" { continue }
+        if scope != .Timeline && !(scope == .Default && selected.is_none()) && !chosen.contains(item.clip.id) { continue }
+        result.push(item.clip.id.clone())
+    }
+    move result
+}
+
+priv fn local_pause_reply(question: Question) -> Option<str> {
+    let .Some(scope) = pauses_intent(question.question) else { return .None }
+    let .Some(project) = project(question.project) else { return .None }
+    let ids = pause_targets(project, question.selected.clone(), question.batch.clone(), question.frame, scope)
+    if ids.is_empty() { return .Some(r#"{"answer":"Which video clips should I review?","edits":[]}"#) }
+    .Some(std.json.encode(Answer { answer: "Finding pauses locally.", edits: [],
+        pauseScan: .Some(AgentScan { clipIds: move ids, includeEdges: false }) }))
+}
+
+priv fn finish_local_pause(mut s: Editor, request: Question, id: u64, revision: i64, now: u64) -> bool {
+    if move local_pause_reply(request) is .Some(raw) {
+        s.chat = .Waiting { id, revision, since: now }
+        received(mut s, id, raw)
+        return true
+    }
+    false
+}
+
 priv fn expire_question(mut s: Editor, now: u64) {
     let .Waiting { id, revision, since } = s.chat else { return }
     if revision == s.rev && now-since < 185000 { return }
@@ -203,38 +321,65 @@ priv fn expire_question(mut s: Editor, now: u64) {
     failed_turn(mut s, if revision != s.rev { "Cut changed. Ask again." } else { "OpenClaw timed out." })
 }
 
-pub fn chat_io(mut s: Editor, doc: Document, session: str, mut host: std.sys.PipeChild, now: u64) needs { std.sys.Fs, std.sys.Process } {
-    // Drain a timeout or stale request in this tick so the composer returns
-    // to idle on the same redraw that presents the failure.
+// Never block the UI waiting for sandbox deletion. Queue a retry until the
+// old worker exits, then recreate its private directory and both tokens.
+priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let dir = "${rt.session}/agent"
     expire_question(mut s, now)
-    match s.chat {
-        .Idle => {},
-        .Queued { id, revision, .. } => {
-            let .Some(request) = queued_question(s, doc) else {
-                s.chat = .Idle
-                failed_turn(mut s, "The cut changed. Ask again.")
-                return
-            }
-            if !write("$session/ask-$id", std.json.encode(request)) || !signal(mut host, "ask $id") {
-                std.sys.Fs.remove("$session/ask-$id") catch { std.sys.IoError { .. } => {} }
-                s.chat = .Idle
-                failed_turn(mut s, "OpenClaw host unavailable. Check the desktop model build.")
-                return
-            }
-            s.chat = .Waiting { id, revision, since: now }
-            s.status = "Waiting for OpenClaw…"
-        },
-        .Waiting { id, .. } => {
-            if move take("$session/reply-$id") is .Some(raw) {
-                received(mut s, id, raw)
-            }
-        },
-        .Cancelling { id } => {
-            let _ = signal(mut host, "cancel $id")
-            let _ = take("$session/reply-$id")
-            s.chat = .Idle
-        },
+    if s.chat is .Waiting { id, .. } {
+        if move take("$dir/reply-$id") is .Some(raw) { received(mut s, id, raw) }
     }
+    if move host is .Running { child, phase } {
+        let exit = child.try_wait() ?? .Some(.Unknown)
+        if phase is .Retiring { since } {
+            if exit.is_none() && now-since < 22000 { return .Running { child: move child, phase } }
+            child.abort()
+            host = .Unavailable
+        } else if exit.is_some() {
+            child.abort()
+            host = .Unavailable
+            let reason = if exit is .Some(.Code { code: 3 }) { "Local Ollama model unavailable. Ask to retry." }
+                else { "Check OpenShell and Docker. Ask to retry." }
+            if s.chat is .Waiting { .. } { s.chat = .Idle; failed_turn(mut s, reason) }
+            else if s.chat is .Idle { s.status = reason.clone() }
+        } else if s.chat is .Cancelling { .. } {
+            child.close_stdin()
+            s.chat = .Idle
+            return .Running { child: move child, phase: .Retiring { since: now } }
+        } else {
+            if phase is .Starting && take("$dir/ready").is_some() {
+                phase = .Ready
+                if s.chat is .Idle { s.status = "OpenClaw ready" }
+            }
+            host = .Running { child: move child, phase }
+        }
+    } else { host = if s.model.is_empty() { .Disabled } else { .Unavailable } }
+    if s.chat is .Cancelling { .. } { s.chat = .Idle }
+    let .Queued { id, revision, .. } = s.chat else { return move host }
+    let .Some(request) = queued_question(s, doc) else {
+        s.chat = .Idle
+        failed_turn(mut s, "The cut changed. Ask again.")
+        return move host
+    }
+    if finish_local_pause(mut s, request, id, revision, now) { return move host }
+    host = match move host {
+        .Unavailable => agent_host(rt, root, s.model),
+        .Disabled => AgentRuntime.Disabled,
+        .Running { child, phase } => AgentRuntime.Running { child: move child, phase },
+    }
+    let raw = std.json.encode(request)
+    let end = std.sys.Clock.now()+180_000_000_000
+    if !(host is .Running { .. }) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
+        !write("$dir/ask", "{\"id\":$id,\"end\":$end}") {
+        discard("$dir/ask-$id")
+        s.chat = .Idle
+        failed_turn(mut s, "Could not submit the question. Check OpenClaw and retry.")
+    } else {
+        s.chat = .Waiting { id, revision, since: now }
+        s.status = "Waiting for OpenClaw…"
+    }
+    move host
 }
 
 priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: bool) {
@@ -285,8 +430,8 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         }
         return
     }
-    label(mut v, s, "Ollama   ·   ${s.model}", 12.0, 1, DIM)
-    label(mut v, s, "Only this question and timeline context go to the local model. Chat history stays in this window. Review edits before applying.", 12.0, 0, DIM)
+    label(mut v, s, if s.model.is_empty() { "OpenClaw is not running" } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
+    label(mut v, s, if s.model.is_empty() { "Find pauses runs locally without a model. Launch with --openclaw MODEL for other questions. Chat history stays in this window." } else { "Only this question and timeline context go to the local model. Chat history stays in this window. Review edits before applying." }, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
@@ -311,8 +456,10 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                 if s.dialogue.page == .History {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
-                    button(mut v, s, "ask", "Ask OpenClaw", "ArrowUp", .Ask, 112.0, 32.0, "Ask OpenClaw", SELECTED, OUTLINE, 14.0,
-                        !s.question.trim().is_empty() && chat_ready(s))
+                    let local = pauses_intent(s.question).is_some()
+                    let caption = if local || s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" }
+                    button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0,
+                        !s.question.trim().is_empty() && chat_ready(s) && (!s.model.is_empty() || local))
                 } else {
                     button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
                 }
@@ -471,6 +618,28 @@ test "native composer sends only an explicit click and the cancel button stops t
     assert s.chat is .Cancelling { id: 1 } && s.rev == 1
 }
 
+test "the chat composer enables only exact local pause commands when no model is configured" {
+    let .Some(s) = example() else { assert false; return }
+    s.panel = .Agent
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(entry) = scene.rect_of(chat_details_id().child("Find pauses in chat").child("hit")) else { assert false; return }
+    click(mut scene, mut s, entry.x+5.0, entry.y+5.0)
+    assert s.panel == .Chat
+    act(mut s, .Question { text: "Summarize the cut" })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1310.0, 861.0)
+    assert s.chat is .Idle
+    act(mut s, .Question { text: "Find pauses" })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    click(mut scene, mut s, 1310.0, 861.0)
+    assert s.chat is .Queued { id: 1, .. }
+}
+
 priv fn chat_details_id() -> ui.Id {
     ui.Id.root().child("workspace").child("editor").child("workspace").child("agent").child("details")
 }
@@ -540,4 +709,51 @@ test "native chat keeps the newest reply above older long answers after hiding t
     let .Some(latest) = scene.rect_of(details.child("turn-$MAX_TURNS").child("answer")) else { assert false; return }
     let .Some(first) = scene.rect_of(details.child("turn-1").child("answer")) else { assert false; return }
     assert latest.y < first.y && latest.y >= viewport.y && latest.y < viewport.y+viewport.h
+}
+
+test "explicit pause commands are local and keep the supported target grammar narrow" {
+    assert pauses_intent("Find pauses").is_some()
+    assert pauses_intent("Could you cut out all the pauses across the whole timeline?") == .Some(.Timeline)
+    assert pauses_intent("Please review the silent gaps in the selected video clips.") == .Some(.Selection)
+    assert pauses_intent("Please find all internal pauses in the selected video clip") == .Some(.Selection)
+    assert pauses_intent("Remove interior pauses from the video clip at the playhead") == .Some(.Playhead)
+    assert pauses_intent("Review pauses in this video") == .Some(.Default)
+    assert pauses_intent("How long are the pauses?").is_none()
+    assert pauses_intent("Find quiet gaps across the entire timeline").is_none()
+    assert pauses_intent("Find pauses in Overview") == .None
+    assert pauses_intent("Find pauses in Café").is_none()
+    assert pauses_intent("Find pauses in the clip at the playhead") == .None
+    assert pauses_intent("Do not find pauses").is_none()
+}
+
+test "native local pause routing uses the frozen playhead, selection and linked video targets" {
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[{"id":"source","kind":"video","frames":120,"audio":true},{"id":"audio","kind":"audio","frames":120,"audio":true,"extractedFrom":{"asset":"source","stream":0}},{"id":"source2","kind":"video","frames":120,"audio":false}],"clips":[{"id":"title","card":"Title","frames":30,"fade":false},{"id":"video-a","asset":"source","frames":120,"fade":false,"muted":true},{"id":"audio-a","asset":"audio","track":"clipAudio","linkedTo":"video-a","frames":120,"fade":false},{"id":"video-b","asset":"source2","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(p) = project(doc.clone()) else { assert false; return }
+    assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 8, .Default) == ["video-a"]
+    assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 8, .Selection) == ["video-a"]
+    assert pause_targets(p.clone(), .Some("video-a"), ["video-a", "video-b"], 8, .Selection) == ["video-a", "video-b"]
+    assert pause_targets(p.clone(), .None, [], 8, .Selection).is_empty()
+    assert pause_targets(p, .None, ["video-b"], 8, .Selection).is_empty()
+    assert pause_targets(p, .Some("video-a"), ["video-b"], 8, .Selection) == ["video-a"]
+    assert pause_targets(p.clone(), .Some("audio-a"), ["audio-a"], 160, .Playhead) == ["video-b"]
+    assert pause_targets(p, .Some("audio-a"), ["audio-a"], 8, .Timeline) == ["video-a", "video-b"]
+    let request = Question { revision: 1, question: "Find pauses", frame: 8, selected: .Some("audio-a"), batch: ["audio-a"], project: doc.clone() }
+    let .Some(raw) = local_pause_reply(request) else { assert false; return }
+    assert raw.contains("Finding pauses locally") && raw.contains("video-a") && !raw.contains("audio-a")
+
+    let .Some(project_for_turn) = project(doc.clone()) else { assert false; return }
+    let s = Editor { project: move project_for_turn }
+    act(mut s, .Select { index: 2 })
+    act(mut s, .Question { text: "Find pauses in this video clip" })
+    act(mut s, .Ask)
+    let .Some(queued) = queued_question(s, doc) else { assert false; return }
+    assert finish_local_pause(mut s, queued, 1, s.rev, 0)
+    assert s.chat is .Idle && s.work is .Queued { call: Call { name: "review_cuts", .. } }
+    assert s.dialogue.turns[0].result is .Some(.Answer { text: "Finding pauses locally." })
+
+    let .Some(no_model) = example() else { assert false; return }
+    act(mut no_model, .Question { text: "Summarize the cut" })
+    act(mut no_model, .Ask)
+    assert no_model.chat is .Idle && no_model.dialogue.turns.is_empty()
+    assert no_model.status.contains("Find pauses works locally")
 }
