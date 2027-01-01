@@ -13,7 +13,7 @@ priv fn tab(mut v: ui.View<Action>, s: Editor, title: str, which: Library, width
     }
 }
 
-priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
+priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64, size: f32) {
     let shared = s.tab == .Global
     let title = ""
     let frames = 0i64
@@ -32,15 +32,16 @@ priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
     }
     let target = Target.Asset { index: i, shared }
     let pic = if shared { s.shared_thumbs.get(i) ?? ui.ImageId.none() } else { s.thumbs.get(i) ?? ui.ImageId.none() }
-    v.col_ix(i, ui.Box { w: fixed(119.0), gap: 7.0, style: paint(mut v, s, WHITE) }) { mut v =>
+    let thumb_height = size*150.0/240.0
+    v.col_ix(i, ui.Box { w: fixed(size), gap: 7.0, style: paint(mut v, s, WHITE) }) { mut v =>
         let border = if (s.picked ?? 1001) == i { ACTIVE } else { LINE }
-        v.stack("thumb", ui.Box { w: fixed(119.0), h: fixed(75.0), style: paint(mut v, s, 0x101114, 6.0, border) }) { mut v =>
+        v.stack("thumb", ui.Box { w: fixed(size), h: fixed(thumb_height), style: paint(mut v, s, 0x101114, 6.0, border) }) { mut v =>
             if kind == "card" {
                 v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     label(mut v, s, card_text, 10.0, 2, WHITE)
                 }
             } else if !pic.is_none() {
-                v.image_styled("image", ui.Size { w: 119.0, h: 75.0 }, pic, paint(mut v, s, 0x101114, 6.0))
+                v.image_styled("image", ui.Size { w: size, h: thumb_height }, pic, paint(mut v, s, 0x101114, 6.0))
             }
             v.col("time", ui.Box { h: .Fill, pad: ui.Insets.all(4.0), align: .End, justify: .End }) { mut v =>
                 v.row("duration", ui.Box { w: .Hug, style: paint(mut v, s, 0x08090c, 3.0), pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
@@ -53,7 +54,7 @@ priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
             if !shared { v.on_drag(|e| drop_asset(s, i, width, height, e)) }
             v.on_key(.Delete, ui.Mods {}, .Prompt { task: .Delete, target })
             v.on_key(.Backspace, ui.Mods {}, .Prompt { task: .Delete, target })
-            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: 90.0, y: 240.0, frame: -1 })
+            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target, x: if s.workspace.dock == .Left { width-230.0 } else { 90.0 }, y: 240.0, frame: -1 })
             v.on_key(.F { n: 2 }, ui.Mods {}, .Prompt { task: .Rename, target })
             v.row("tools", ui.Box { pad: ui.Insets.all(4.0), justify: .SpaceBetween }) { mut v =>
                 if shared {
@@ -82,7 +83,10 @@ priv fn tile(mut v: ui.View<Action>, s: Editor, i: u64) {
     v.on_input(|move e| context_event(target, 0, 0, move e))
 }
 
-priv fn grid(mut v: ui.View<Action>, s: Editor) {
+priv fn grid(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let content = width-24.0
+    let size = (content-9.0)/2.0
+    let filter_x = if s.workspace.dock == .Left { v.width()-180.0 } else { width-238.0 }
     let shared = s.tab == .Global
     let items = Vec.new<u64>()
     let query = std.text.lower(s.query)
@@ -104,13 +108,13 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
         }
     }
     v.row("search", ui.Box { h: fixed(54.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        v.row("query", ui.Box { w: fixed(141.0), h: fixed(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0),
+        v.row("query", ui.Box { w: fixed(width-130.0), h: fixed(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0),
             style: paint(mut v, s, WHITE, 6.0, OUTLINE), gap: 5.0 }) { mut v =>
             icon(mut v, s, "Search", 15.0)
-            field(mut v, s, "search", if s.filter.is_empty() { "Search" } else { s.filter.clone() }, s.query, 105.0, true)
+            field(mut v, s, "search", if s.filter.is_empty() { "Search" } else { s.filter.clone() }, s.query, width-166.0, true)
         }
         button(mut v, s, "filter", "Filter by media type", "Funnel",
-            .Context { target: .MediaTypes, x: 33.0, y: 160.0, frame: -1 }, 32.0, 32.0, "",
+            .Context { target: .MediaTypes, x: filter_x, y: 160.0, frame: -1 }, 32.0, 32.0, "",
             if s.filter.is_empty() { CONTROL } else { SELECTED }, OUTLINE, 15.0)
         let index = s.picked ?? items_source.len()
         if shared {
@@ -126,16 +130,16 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, "Check folder access and reopen Clawcut.", 12.0, 0, DIM)
         } else if items.is_empty() {
             if !shared && query.is_empty() && s.filter.is_empty() {
-                button(mut v, s, "import", "Add media", "Plus", .Import, 245.0, 60.0, "Add recordings, audio or images", CONTROL)
+                button(mut v, s, "import", "Add media", "Plus", .Import, content, 60.0, if content < 230.0 { "Add media" } else { "Add recordings, audio or images" }, CONTROL)
             } else {
                 label(mut v, s, "No matching media", 12.0, 0, DIM)
-                button(mut v, s, "reset", "Show all media", "", .ResetSearch, 245.0, 32.0, "Show all media", CONTROL, LINE)
+                button(mut v, s, "reset", "Show all media", "", .ResetSearch, content, 32.0, "Show all media", CONTROL, LINE)
             }
         }
         for row in 0..((items.len()+1)/2) {
             v.row_ix(row, ui.Box { gap: 9.0 }) { mut v =>
-                tile(mut v, s, items[row*2])
-                if row*2+1 < items.len() { tile(mut v, s, items[row*2+1]) }
+                tile(mut v, s, items[row*2], size)
+                if row*2+1 < items.len() { tile(mut v, s, items[row*2+1], size) }
             }
         }
     }
@@ -143,36 +147,38 @@ priv fn grid(mut v: ui.View<Action>, s: Editor) {
         if items.contains(index) {
             v.row("append", ui.Box { h: fixed(48.0), justify: .Center, align: .Center }) { mut v =>
                 if shared {
-                    button(mut v, s, "copy", "Copy to project", "Plus", .Transfer { index, promote: false }, 245.0, 32.0, "Copy to project", CONTROL, LINE)
+                    button(mut v, s, "copy", "Copy to project", "Plus", .Transfer { index, promote: false }, content, 32.0, "Copy to project", CONTROL, LINE)
                 } else {
                     let voice = index < CARD_BASE && s.project.assets[index].kind == "audio"
                     let text = if voice { "Append to Voice" } else { "Append to timeline" }
-                    button(mut v, s, "append", text, "Plus", .Add { index }, 245.0, 32.0, text, CONTROL, LINE)
+                    button(mut v, s, "append", text, "Plus", .Add { index }, content, 32.0, text, CONTROL, LINE)
                 }
             }
         }
     }
 }
 
-pub fn library(mut v: ui.View<Action>, s: Editor) {
-    v.col("library", ui.Box { w: fixed(271.0), h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
-        v.row("tabs", ui.Box { h: fixed(47.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let compact = width < 252.0
+    v.col("library", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
+        v.row("tabs", ui.Box { h: fixed(47.0), gap: if compact { 3.0 } else { 10.0 }, align: .Center,
+            pad: ui.Insets.xy(if compact { 6.0 } else { 12.0 }, 0.0) }) { mut v =>
             tab(mut v, s, "Assets", .Assets, 40.0)
             tab(mut v, s, "Global assets", .Global, 78.0)
             tab(mut v, s, "Notes", .Notes, 38.0)
             v.rect("space", ui.Box { w: .Fill })
-            button(mut v, s, "hide", "Collapse library", "PanelLeftClose", .Sidebar { left: true })
+            workspace_button(mut v, s, "hide", "Collapse library", if s.workspace.dock == .Left { "PanelRightClose" } else { "PanelLeftClose" }, .Sidebar { left: true })
         }
         line(mut v, s, "tabs-edge")
-        if s.tab != .Notes { grid(mut v, s) }
+        if s.tab != .Notes { grid(mut v, s, width) }
         else {
             v.scroll("items", ui.Box { h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
                 if s.project.cut.notes.is_empty() && s.project.cut.markers.is_empty() { label(mut v, s, "No notes or beats yet") }
                 for n in s.project.cut.notes {
-                    button(mut v, s, n.id, n.text, "MessageSquarePlus", .Seek { frame: n.at }, 246.0, 38.0, "${stamp(n.at)}   ${n.text}", CONTROL)
+                    button(mut v, s, n.id, n.text, "MessageSquarePlus", .Seek { frame: n.at }, width-24.0, 38.0, "${stamp(n.at)}   ${n.text}", CONTROL)
                 }
                 for m in s.project.cut.markers {
-                    button(mut v, s, m.id, m.text, "Flag", .Seek { frame: m.at }, 246.0, 38.0, "${stamp(m.at)}   ${m.text}", CONTROL)
+                    button(mut v, s, m.id, m.text, "Flag", .Seek { frame: m.at }, width-24.0, 38.0, "${stamp(m.at)}   ${m.text}", CONTROL)
                 }
             }
         }
@@ -183,7 +189,7 @@ pub fn library(mut v: ui.View<Action>, s: Editor) {
         }
         line(mut v, s, "foot-line")
         v.col("foot", ui.Box { h: fixed(84.0), justify: .Center, align: .Center, gap: 3.0 }) { mut v =>
-            v.row("new", ui.Box { justify: .Center, gap: 16.0 }) { mut v =>
+            v.row("new", ui.Box { justify: .Center, gap: if compact { 4.0 } else { 16.0 } }) { mut v =>
                 button(mut v, s, "card", "Add title card", "Type", .Describe { title: true }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)
                 button(mut v, s, "note", "New timeline note", "MessageSquarePlus", .Describe { title: false }, 102.0, 31.0, "Add note", TRANSPARENT, TRANSPARENT, 15.0)
             }
@@ -249,12 +255,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             let scope = if s.selection.is_empty() { "whole timeline" } else { "${s.selection.len()} selected" }
             button(mut v, s, "pauses", "Find pauses in the $scope", "Scissors", .FindPauses, 266.0, 32.0, "Find pauses • $scope", CONTROL, LINE)
             label(mut v, s, "Shift-click videos to select several.", 12.0, 0, DIM)
-            let joins = boundaries(s)
-            for i in 0..joins.len() {
-                let item = joins[i]
-                let label = "${timecode(item.at)}    ${item.label}"
-                button(mut v, s, "join-$i", label, "", .Seek { frame: item.at }, 266.0, 30.0, label, CONTROL, LINE)
-            }
+            join_panel(mut v, s)
         }
         .Preferences => {
             label(mut v, s, "Project settings", 16.0, 2)
@@ -307,6 +308,9 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             label(mut v, s, "Space     Play or pause")
             label(mut v, s, "←  →       Step one frame")
             label(mut v, s, "Home     Return to start")
+            label(mut v, s, "Panel dividers: arrows resize")
+            label(mut v, s, "Home / End    Smallest / largest")
+            label(mut v, s, "Enter / Space    Reset divider")
             label(mut v, s, "Shift F10    Show actions")
             label(mut v, s, "F2    Rename selected media")
             label(mut v, s, "S    Split at playhead")
@@ -320,13 +324,14 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
 
 pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
     v.col("agent", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
-        v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            button(mut v, s, "hide", "Collapse agent", "PanelRightClose", .Sidebar { left: false })
+        v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            workspace_button(mut v, s, "hide", "Collapse agent", if s.workspace.dock == .Left { "PanelLeftClose" } else { "PanelRightClose" }, .Sidebar { left: false })
             label(mut v, s, "Agent", 14.0, 2)
             label(mut v, s, if s.panel == .Chat { "Local Ollama" } else if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
             v.rect("space", ui.Box { w: .Fill })
             button(mut v, s, "history", "History", "History", .Panel { panel: .History })
             button(mut v, s, "write", "Add a note", "SquarePen", .Describe { title: false })
+            dock_button(mut v, s)
             button(mut v, s, "settings", "MCP connection", "Settings", .Panel { panel: .Connection })
         }
         line(mut v, s, "line")
@@ -348,7 +353,8 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
                     button(mut v, s, "context", "View timeline context", "ListVideo", .Panel { panel: .Summary }, 124.0, 31.0, "Timeline context", TRANSPARENT, TRANSPARENT, 15.0)
                     button(mut v, s, "new", "Switch entry type", if s.title { "MessageSquarePlus" } else { "Type" },
                         .Describe { title: !s.title }, 75.0, 31.0, if s.title { "Note" } else { "Title" }, TRANSPARENT, TRANSPARENT, 15.0)
-                    if width > 325.0 { button(mut v, s, "beat", "Add story beat", "Flag", .Edit { op: "beat" }, 80.0, 31.0, "Beat", TRANSPARENT, TRANSPARENT, 15.0) }
+                    if width >= 329.0 { button(mut v, s, "beat", "Add story beat", "Flag", .Edit { op: "beat" }, 80.0, 31.0, "Beat", TRANSPARENT, TRANSPARENT, 15.0) }
+                    else { button(mut v, s, "beat", "Add story beat", "Flag", .Edit { op: "beat" }) }
                 }
                 line(mut v, s, "edge")
                 v.row("send", ui.Box { h: fixed(38.0), align: .End, gap: 8.0 }) { mut v =>

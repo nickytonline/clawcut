@@ -172,6 +172,9 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     if s.library_enabled {
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
     }
+    let home = std.sys.Env.var("CLAWCUT_STUDIO_HOME") ?? return 3
+    s.workspace.dock = read_dock(home)
+    let previous_dock = s.workspace.dock
     let r = ui.app.Runner.open<ui.app.Main, Action>()
     defer r.close()
     r.set_idle_wait_ms(16)
@@ -191,7 +194,6 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
         }
     }
     let model = std.sys.Env.var("CLAWCUT_AGENT_MODEL") ?? ""
-    let home = std.sys.Env.var("CLAWCUT_STUDIO_HOME") ?? return 3
     let prefs = preferences(mut s, home)
     let services = service_start()
     s.services = services.is_some()
@@ -210,6 +212,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
     let next_request = 0u64
     let record = std.time.Timer.start()
     while r.next(mut s, shell, draw, update) {
+        remember_dock(home, s.workspace.dock, mut previous_dock)
         if mcp {
             if move take("$session/opened") is .Some(client) {
                 if !client.is_empty() { let _ = write("$session/answer-$client", std.json.encode(result(r#"{"status":"opened"}"#))) }

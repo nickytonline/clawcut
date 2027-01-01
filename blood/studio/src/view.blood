@@ -145,13 +145,13 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
     let w = std.num.max(80.0, std.num.min(width-40.0, (height-110.0)*16.0/9.0))
     v.col("preview", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, VIEWER) }) { mut v =>
         v.row("bar", ui.Box { h: fixed(48.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 7.0 }) { mut v =>
-            if !s.left { button(mut v, s, "open", "Show media", "PanelLeftOpen", .Sidebar { left: true }) }
+            restore_button(mut v, s, true)
             label(mut v, s, "Preview", 14.0, 2)
             v.rect("gap", ui.Box { w: .Fill })
             let ratio = if s.project.cut.portrait { "9:16" } else { "16:9" }
             button(mut v, s, "ratio", "Switch aspect ratio", "Monitor", .Edit { op: "portrait" }, 84.0, 25.0, "$ratio  ⌄", WHITE, TRANSPARENT, 16.0)
             button(mut v, s, "expand", "Expand preview", "Expand", .Full)
-            if !s.right { button(mut v, s, "right", "Show agent", "PanelRightOpen", .Sidebar { left: false }) }
+            restore_button(mut v, s, false)
         }
         v.col("stage", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
             let size = ui.Size { w, h: w*9.0/16.0 }
@@ -201,26 +201,9 @@ pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
 }
 
 priv fn editor(s: Editor, mut v: ui.View<Action>) {
-    let width = std.num.max(1000.0, v.width())
-    let height = std.num.max(680.0, v.height())
-    let right = if s.right && !s.full { std.num.min(360.0, width*0.27) } else { 0.0 }
-    let left: f32 = if s.left && !s.full { 272.0 } else { 0.0 }
-    let bottom: f32 = if s.full { 0.0 } else { 298.0 }
     v.col("editor", ui.Box { h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
         if s.popup is .Closed && s.review is .Idle && !scanning(s) { shortcuts(mut v) }
         toolbar(mut v, s)
-        v.row("workspace", ui.Box { h: .Fill }) { mut v =>
-            v.col("desk", ui.Box { w: fixed(width-right), h: .Fill }) { mut v =>
-                v.row("deck", ui.Box { h: .Fill }) { mut v =>
-                    if left > 0.0 { library(mut v, s); divider(mut v, s, "left", height-64.0-bottom) }
-                    viewer(mut v, s, width-left-right, height-64.0-bottom)
-                }
-                if !s.full { timeline(mut v, s, width-right) }
-            }
-            if right > 0.0 {
-                divider(mut v, s, "edge", height-64.0)
-                agent(mut v, s, right-1.0)
-            }
-        }
+        workspace(mut v, s)
     }
 }

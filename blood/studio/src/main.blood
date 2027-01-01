@@ -47,8 +47,13 @@ pub enum Action {
     Question { text: str }
     Ask
     CancelQuestion
+    NewChat
+    ChatHistory
+    OpenChat { id: u64 }
     Decide { approve: bool }
     PauseReview { event: PauseAction }
+    JoinReview { revision: i64, key: str, event: JoinAction }
+    JoinNumber { value: str }
     FindPauses
     CancelScan
     Import
@@ -75,6 +80,7 @@ pub enum Action {
     Transfer { promote: bool, index: u64 }
     Pick { index: u64 }
     Zoom { delta: i64 }
+    Workspace { event: WorkspaceAction }
     Sidebar { left: bool }
     Full
     Snap
@@ -104,8 +110,11 @@ pub struct Editor {
     project: Project
     popup: Popup = .Closed
     review: Review = .Idle
+    joins: JoinReview = JoinReview {}
     model: str = ""
     question: str = ""
+    dialogue: Dialogue = Dialogue {}
+    // Local follow-ups from the current Agent pause scan.
     messages: Vec<str> = []
     sequence: u64 = 0
     chat: Chat = .Idle
@@ -137,6 +146,8 @@ pub struct Editor {
     filter: str = ""
     picked: Option<u64> = .None
     zoom_quarters: i64 = 4
+    workspace: Workspace = Workspace {}
+    // Logical visibility (Media, Agent), independent of their dock positions.
     left: bool = true
     right: bool = true
     full: bool = false
@@ -229,6 +240,7 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     for c in next.clips { remaining.insert(c.id.clone()) }
     s.selection.retain { key => remaining.contains(key) }
     s.project.cut = move next
+    refresh_joins(mut s)
     s.rev += 1
     s.status = message.clone()
     s.history.push("r${s.rev}    $message")
@@ -330,6 +342,13 @@ pub fn act(mut s: Editor, move msg: Action) {
         if msg is .PauseReview { event } { pause_action(mut s, event) }
         return
     }
+    // The non-modal Cuts panel borrows the preview transport. Return it
+    // before another command can start playback or change the target.
+    if s.panel == .Cuts && !(s.audition is .Idle) && !(msg is .JoinReview { .. } | .JoinNumber { .. } | .Monitor) {
+        let stop = msg is .Toggle && s.playback == .Playing
+        stop_join(mut s)
+        if stop { return }
+    }
     match move msg {
         .Preview | .Limit { .. } => {}
         .ToggleDirect => s.direct = !s.direct
@@ -337,7 +356,12 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Question { text } => s.question = move text
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
+        .NewChat => switch_chat(mut s, .None)
+        .ChatHistory => chat_history(mut s)
+        .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .CancelScan => {}
+        .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
+        .JoinNumber { value } => { if s.panel == .Cuts { s.joins.number = move value } }
         .FindPauses => find_pauses(mut s, .None)
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)
@@ -386,6 +410,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
         .Pick { index } => { s.picked = .Some(index); s.selection.clear() }
         .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
+        .Workspace { event } => workspace_action(mut s, event)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap
