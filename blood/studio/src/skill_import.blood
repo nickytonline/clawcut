@@ -1,0 +1,91 @@
+namespace studio
+
+priv fn skill_error(message: str) -> std.json.Value {
+    let out = json("{}")
+    put(mut out, "error", string(message))
+    move out
+}
+
+// Plain Markdown uses the file stem, or the enclosing directory for SKILL.md.
+// A header declares its own name, checked again by the installed-file parser.
+priv fn skill_slug(file: str) -> str {
+    let base = leaf_name(file)
+    let lower = std.text.lower(base)
+    let suffix = if lower.ends_with(".markdown") { 9u64 } else { 3u64 }
+    if base.len() <= suffix { return "" }
+    let label = base[0..base.len()-suffix].clone()
+    if std.text.lower(label) == "skill" { label = leaf_name(std.path.parent_in(std.path.host_flavor(), file) ?? return "") }
+    let name = ""
+    let gap = false
+    for c in std.text.lower(label).chars() {
+        if c >= 97 && c <= 122 || c >= 48 && c <= 57 {
+            if gap { name.push("-") }
+            std.text.push_char(mut name, c)
+            gap = false
+        } else { gap = !name.is_empty() }
+    }
+    move name
+}
+
+priv fn imported_markdown(file: str, text: str) -> std.json.Value {
+    parse_skill(skill_slug(file), text)
+}
+
+// Copy supporting documents only into the project's private staging directory.
+// Never follow links, recurse into the destination or expose these files to a model.
+priv fn copy_support(source: str, dest: str, stop: str, depth: u64) -> bool needs { std.sys.Fs } {
+    if depth > 64 || (std.sys.Fs.resolve(source) ?? "") != source { return false }
+    for entry in std.sys.Fs.list(source) ?? return false {
+        if entry.name.starts_with(".") || (depth == 0 && std.text.lower(entry.name) == "skill.md") { continue }
+        let from = native_path(source, entry.name)
+        let to = native_path(dest, entry.name)
+        let info = std.sys.Fs.lstat(from) ?? return false
+        if std.sys.Fs.exists(stop) ?? true { return false }
+        if info.kind == .Dir {
+            if !private_dir(to) || !copy_support(from, to, stop, depth+1) { return false }
+        } else if info.kind == .File {
+            if (std.sys.Fs.resolve(from) ?? "") != from { return false }
+            let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { overwrite: .FailIfExists }) ?? return false
+        }
+    }
+    true
+}
+
+priv const CLOUD_SKILL: str = "Could not read this skill. In Finder choose Download Now, then add it again."
+
+priv fn import_skill(dir: str, source: str, stop: str) -> std.json.Value needs { std.sys.Fs, std.sys.Random } {
+    let invalid = skill_error("Choose a Markdown file or a folder containing a regular SKILL.md file.")
+    if !absolute(source) || (std.sys.Fs.resolve(source) ?? "") != source { return move invalid }
+    let info = std.sys.Fs.lstat(source) ?? return move invalid
+    let folder = info.kind == .Dir
+    let file = if folder { native_path(source, "SKILL.md") } else { source.clone() }
+    let lower = std.text.lower(file)
+    if (!lower.ends_with(".md") && !lower.ends_with(".markdown")) || (std.sys.Fs.resolve(file) ?? "") != file { return move invalid }
+    let stat = std.sys.Fs.lstat(file) ?? return move invalid
+    if stat.kind != .File { return move invalid }
+    if stat.len > 65536 { return skill_error("The Markdown file exceeds 64 KiB (65,536 bytes).") }
+    let unreadable = if std.os.target() == .MacOs { CLOUD_SKILL }
+        else { "Could not read this skill. Check file access and UTF-8 encoding." }
+    let raw = bounded_file(file, 65536) ?? return skill_error(unreadable)
+    let text = normalized_skill(raw)
+    let item = imported_markdown(file, text)
+    let name = value(item, "name")
+    if name.is_empty() { return move item }
+    let failed = skill_error("Could not install this skill. Check access to the project skills directory.")
+    if folder && (source == dir || dir.starts_with(source) &&
+        (dir.byte(source.len()) == 47 || dir.byte(source.len()) == 92)) {
+        return skill_error("Choose a skill folder outside the destination directory.")
+    }
+    if !subdir(dir) { return move failed }
+    let target = native_path(dir, name)
+    if (try std.sys.Fs.lstat(target)).is_ok() { return skill_error("This skill already exists. Remove it first to replace it.") }
+    let uid = std.Uuid.v4() ?? return move failed
+    let stage = native_path(dir, ".import-${uid.text()}")
+    if !private_dir(stage) { return move failed }
+    defer cleanup_tree(stage)
+    if folder && !copy_support(source, stage, stop, 0) { return skill_error(unreadable) }
+    if !replace_permission(native_path(stage, "SKILL.md"), text) || (std.sys.Fs.exists(stop) ?? true) ||
+        (std.sys.Fs.resolve(dir) ?? "") != dir || (try std.sys.Fs.lstat(target)).is_ok() { return move failed }
+    std.sys.Fs.rename(stage, target) catch { std.sys.IoError { .. } => return move failed }
+    move item
+}

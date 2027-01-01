@@ -8,7 +8,7 @@ export function changeKind(file) {
     return;
   }
   if (
-    /^studio\/src\/(view|panels|workspace|menu|export_view|setup_view|scrubber|tracks)\.blood$/.test(
+    /^studio\/src\/(view|panels|workspace|menu|export_view|setup_view|skill_view|scrubber|tracks)\.blood$/.test(
       name,
     )
   ) {

@@ -7,6 +7,7 @@ using System.Drawing.Text;
 using System.IO;
 using System.Runtime.Serialization.Json;
 using System.Windows.Forms;
+using Microsoft.VisualBasic.FileIO;
 
 public sealed class Style {
     public string family, weight, background, color, subtitleColor;
@@ -88,6 +89,24 @@ static class Panels {
             Application.EnableVisualStyles();
             string answer = "";
             switch (job.op) {
+                case "trashSkill":
+                    FileSystem.DeleteDirectory(job.message, UIOption.OnlyErrorDialogs,
+                        RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+                    answer = "yes";
+                    break;
+                case "skill":
+                    const string currentFolder = "Use this skill folder";
+                    using (var panel = new OpenFileDialog {
+                        Title = "Choose Markdown or open a folder and use this skill folder",
+                        Filter = "Markdown|*.md;*.markdown", FileName = currentFolder,
+                        CheckFileExists = false, AddExtension = false, ValidateNames = false,
+                        DereferenceLinks = false
+                    }) {
+                        if (panel.ShowDialog() == DialogResult.OK)
+                            answer = Path.GetFileName(panel.FileName) == currentFolder
+                                ? Path.GetDirectoryName(panel.FileName) : panel.FileName;
+                    }
+                    break;
                 case "confirm":
                     if (MessageBox.Show(job.message, "Export video", MessageBoxButtons.YesNo,
                         MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes) answer = "yes";

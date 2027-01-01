@@ -221,9 +221,11 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
     v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
         setup_tab(mut v, s, "Models", "Cpu", .AgentTab { tab: .Models }, tab == .Models)
         setup_tab(mut v, s, "Network", "Globe", .AgentTab { tab: .Network }, tab == .Network)
+        setup_tab(mut v, s, "Skills", "BookOpen", .AgentTab { tab: .Skills }, tab == .Skills)
         setup_tab(mut v, s, "File access", "FolderLock", .AgentTab { tab: .Files }, tab == .Files)
     }
     if tab == .Network { network_page(mut v, s) }
+    else if tab == .Skills { skills_page(mut v, s) }
     else {
         v.scroll("details", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
             if tab == .Models {
@@ -248,7 +250,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let preferred: f32 = match page { .Agent { tab: .Network } => 536.0, .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
+    let preferred: f32 = match page { .Agent { tab: .Skills } => 598.0, .Agent { tab: .Network } => 536.0, .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)

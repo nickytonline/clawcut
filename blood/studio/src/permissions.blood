@@ -6,8 +6,15 @@ priv fn project_identity(root: str) -> Option<str> needs { std.sys.Fs } {
     let dir = native_path(root, ".clawcut")
     let info = std.sys.Fs.lstat(dir) ?? return .None
     if info.kind != .Dir || info.inode_hi != 0 || info.inode == 0 || (std.sys.Fs.resolve(dir) ?? "") != dir { return .None }
-    let parts: Vec<str> = [root.clone(), "${info.dev}", "${info.inode}"]
-    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode(parts))))
+    .Some(project_key(root, info.dev, info.inode, std.os.target()))
+}
+
+priv fn project_key(root: str, dev: u64, inode: u64, os: std.os.Os) -> str {
+    // libuv exposes VolumeSerialNumber.LowPart as st_dev. Blood reads
+    // the full FILE_ID_INFO serial. Keep the full directory index on both.
+    let device = if os == .Windows { dev & 0xffffffffu64 } else { dev }
+    let parts: Vec<str> = [root.clone(), "$device", "$inode"]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(parts)))
 }
 
 priv fn public_host(host: str) -> bool {
@@ -274,4 +281,13 @@ test "project network rules reject public suffixes, unsafe paths, duplicate and 
     let raw = "{\"allowedDomains\":[${std.json.encode(rule)}]}"
     assert approved_domains(Permissions { key: "k", settings: raw.clone(), approval: "" }, table).is_none()
     assert approved_domains(Permissions { key: "k", settings: raw.clone(), approval: raw }, table).is_some()
+}
+
+test "project approvals use Node device numbers and preserve large file IDs" {
+    // SHA-256 of Node JSON.stringify([root, String(stat.dev), String(stat.ino)]).
+    let root = r#"C:\Flight analytics\Demo"#
+    let dev = 0x12345678fedcba98u64
+    let inode = 9007199254740993u64
+    assert project_key(root, dev, inode, .Windows) == "f942e8db98c15df9f6baeb858c66a1f6222cfb69eb56b6bd0d339694ddef606b"
+    assert project_key(root, dev, inode, .Linux) == "fbd2301acad9391eba338b96e520cd459d03594b9f85392a702a1b104d9b3556"
 }

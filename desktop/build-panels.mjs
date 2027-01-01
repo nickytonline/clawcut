@@ -52,6 +52,7 @@ if (process.platform === "darwin") {
     `/out:${binary}.exe`,
     "/reference:System.Drawing.dll",
     "/reference:System.Windows.Forms.dll",
+    "/reference:Microsoft.VisualBasic.dll",
     "/reference:System.Runtime.Serialization.dll",
     path.join("blood-windows", "Panels.cs"),
   ]);

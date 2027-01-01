@@ -117,7 +117,7 @@ pub fn ask(mut s: Editor) {
     if !chat_ready(s) || s.dialogue.page != .Conversation { return }
     let text = s.question.trim()
     if text.is_empty() || text.len() > 2000 { s.status = "Enter up to 2,000 bytes of text."; return }
-    if s.model.is_empty() && pauses_intent(text).is_none() {
+    if s.model.is_empty() && !text.starts_with("/") && pauses_intent(text).is_none() {
         s.status = "Launch with --openclaw MODEL for other questions. Find pauses works locally."
         return
     }
@@ -127,7 +127,7 @@ pub fn ask(mut s: Editor) {
     s.dialogue.turns.push(ChatTurn { id: s.sequence, question: move question })
     if s.dialogue.turns.len() > MAX_TURNS { let _ = s.dialogue.turns.remove(0) ?? return }
     s.chat = .Queued { id: s.sequence, revision: s.rev, frame: s.frame, selected: selected_id(s), batch: s.selection.clone() }
-    s.status = "Contacting OpenClaw…"
+    s.status = if s.model.is_empty() { "Checking this request…" } else { "Contacting OpenClaw…" }
 }
 
 priv fn finish_turn(mut s: Editor, move result: TurnResult) {
@@ -171,7 +171,7 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
     let n = s.dialogue.turns.len()
     if n > 0 && s.question.trim() == s.dialogue.turns[n-1].question { s.question = "" }
     finish_turn(mut s, .Answer { text: response.answer.clone() })
-    s.status = "OpenClaw replied"
+    s.status = if s.model.is_empty() { "Local request complete" } else { "OpenClaw replied" }
     if response.edits.is_empty() && response.pauseScan.is_none() { return }
     let error = if !(s.work is .Idle) || !(s.review is .Idle) || !(s.popup is .Closed) || s.storage != .Idle {
         "Finish the current action and ask for the edits again."
@@ -297,6 +297,7 @@ priv fn pause_targets(project: Project, selected: Option<str>, move batch: Vec<s
 }
 
 priv fn local_pause_reply(question: Question) -> Option<str> {
+    if question.question.starts_with("/") { return .None }
     let .Some(scope) = pauses_intent(question.question) else { return .None }
     let .Some(project) = project(question.project) else { return .None }
     let ids = pause_targets(project, question.selected.clone(), question.batch.clone(), question.frame, scope)
@@ -325,7 +326,7 @@ priv fn expire_question(mut s: Editor, now: u64) {
 // old worker exits, then recreate its private directory and both tokens.
 priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
-    let dir = "${rt.session}/agent"
+    let dir = if s.model.is_empty() { rt.session.clone() } else { "${rt.session}/agent" }
     expire_question(mut s, now)
     if s.chat is .Waiting { id, .. } {
         if move take("$dir/reply-$id") is .Some(raw) { received(mut s, id, raw) }
@@ -370,14 +371,14 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
     }
     let raw = std.json.encode(request)
     let end = std.sys.Clock.now()+180_000_000_000
-    if !(host is .Running { .. }) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
+    if (!s.model.is_empty() && !(host is .Running { .. })) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
         !write("$dir/ask", "{\"id\":$id,\"end\":$end}") {
         discard("$dir/ask-$id")
         s.chat = .Idle
-        failed_turn(mut s, "Could not submit the question. Check OpenClaw and retry.")
+        failed_turn(mut s, if s.model.is_empty() { "Could not check project skills." } else { "Could not submit the question. Check OpenClaw and retry." })
     } else {
         s.chat = .Waiting { id, revision, since: now }
-        s.status = "Waiting for OpenClaw…"
+        s.status = if s.model.is_empty() { "Checking project skills…" } else { "Waiting for OpenClaw…" }
     }
     move host
 }
@@ -431,7 +432,7 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         return
     }
     label(mut v, s, if s.model.is_empty() { "OpenClaw is not running" } else { "Ollama   ·   ${s.model}" }, 12.0, 1, DIM)
-    label(mut v, s, if s.model.is_empty() { "Find pauses runs locally without a model. Launch with --openclaw MODEL for other questions. Chat history stays in this window." } else { "Only this question and timeline context go to the local model. Chat history stays in this window. Review edits before applying." }, 12.0, 0, DIM)
+    label(mut v, s, if s.model.is_empty() { "Find pauses and saved recipes run locally. Try /clean-opening on a selected video. Launch with --openclaw MODEL for other questions." } else { "The local model receives this question, timeline context and any matching skill instructions. Review edits before applying." }, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
     if count == 0 { suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect }) }
     if count > 1 { label(mut v, s, "Last $count turns   ·   Newest first", 12.0, 1, DIM) }
@@ -457,9 +458,10 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     button(mut v, s, "return", "Back to chat", "", .ChatHistory, 100.0, 32.0, "Back to chat", SELECTED, OUTLINE, 14.0, chat_ready(s))
                 } else if idle {
                     let local = pauses_intent(s.question).is_some()
-                    let caption = if local || s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" }
+                    let slash = s.question.trim().starts_with("/")
+                    let caption = if slash { "Use skill" } else if local || s.model.is_empty() { "Find pauses" } else { "Ask OpenClaw" }
                     button(mut v, s, "ask", caption, "ArrowUp", .Ask, 112.0, 32.0, caption, SELECTED, OUTLINE, 14.0,
-                        !s.question.trim().is_empty() && chat_ready(s) && (!s.model.is_empty() || local))
+                        !s.question.trim().is_empty() && chat_ready(s) && (!s.model.is_empty() || local || slash))
                 } else {
                     button(mut v, s, "cancel", "Cancel question", "", .CancelQuestion, 80.0, 32.0, "Cancel", WHITE, OUTLINE)
                 }
@@ -618,14 +620,14 @@ test "native composer sends only an explicit click and the cancel button stops t
     assert s.chat is .Cancelling { id: 1 } && s.rev == 1
 }
 
-test "the chat composer enables only exact local pause commands when no model is configured" {
+test "the offline chat composer distinguishes local pause commands from model questions" {
     let .Some(s) = example() else { assert false; return }
     s.panel = .Agent
     let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    let .Some(entry) = scene.rect_of(chat_details_id().child("Find pauses in chat").child("hit")) else { assert false; return }
+    let .Some(entry) = scene.rect_of(chat_details_id().child("Find pauses or run a skill").child("hit")) else { assert false; return }
     click(mut scene, mut s, entry.x+5.0, entry.y+5.0)
     assert s.panel == .Chat
     act(mut s, .Question { text: "Summarize the cut" })

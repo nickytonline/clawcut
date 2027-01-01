@@ -53,8 +53,26 @@ switch (args[1]) {
     const model = `Bearer ${config.models.providers.clawcut.apiKey}`;
     assert.ok(media !== model);
     send({ ready: true });
+    let updates = 0;
     for (;;) {
-      const { turn } = await read();
+      const message = await read();
+      if (message.skills) {
+        updates++;
+        if (updates === 1) {
+          assert.deepEqual(message.skills, [
+            {
+              name: "framing",
+              description: "Framing",
+              instructions: "# Framing\nKeep the chart visible.",
+              automatic: false,
+            },
+          ]);
+        } else {
+          assert.deepEqual(message.skills, []);
+        }
+        continue;
+      }
+      const { turn } = message;
       const post = async (route, body, auth = media) => {
         const id = randomUUID();
         send({ turn, id, path: route, auth, body: JSON.stringify(body) });

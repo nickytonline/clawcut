@@ -1,0 +1,98 @@
+namespace studio
+
+// Work serializes New -> loading -> Ready/Failed and edits -> refreshed
+// Ready/Failed. A failed edit invalidates the entire reviewed snapshot.
+pub enum SkillPage {
+    New
+    Failed { message: str }
+    Ready { stamp: str, items: Vec<std.json.Value>, expanded: str, message: str }
+}
+
+pub enum SkillAction {
+    Reload
+    Add
+    Expand { name: str }
+    Approve { name: str }
+    Automatic { name: str }
+    Share { name: str }
+    Remove { name: str }
+}
+
+priv fn load_skills(mut s: Editor) {
+    s.setup.skills = .New
+    s.work = .SkillsQueued { job: r#"{"op":"skillSettings"}"# }
+    s.status = "Loading project skills…"
+}
+
+priv fn skill_action(mut s: Editor, event: SkillAction) {
+    if event is .Reload { load_skills(mut s); return }
+    let .Ready { stamp, items, expanded, .. } = s.setup.skills else { return }
+    let name = match event {
+        .Expand { name } => name.clone(), .Approve { name } => name.clone(), .Automatic { name } => name.clone(),
+        .Share { name } => name.clone(), .Remove { name } => name.clone(), _ => "",
+    }
+    let action = ""
+    if event is .Add && items.len() < 24 { action = "add" }
+    for item in items {
+        if name != value(item, "name") { continue }
+        if event is .Expand { .. } {
+            s.setup.skills = .Ready { stamp: stamp.clone(), items: items.clone(),
+                expanded: if expanded == name { "" } else { name.clone() }, message: "" }
+            return
+        }
+        let builtin = skill_flag(item, "builtIn")
+        let approved = skill_flag(item, "approved")
+        if event is .Approve { .. } && !approved && !builtin && expanded == name { action = "approve" }
+        if event is .Share { .. } && approved && !builtin && expanded == name { action = "shared" }
+        if event is .Automatic { .. } && approved && !skill_flag(item, "manualOnly") { action = "automatic" }
+        if event is .Remove { .. } && !builtin { action = "remove" }
+        break
+    }
+    if action.is_empty() { return }
+    if !(s.chat is .Idle) || !(s.review is .Idle) {
+        s.setup.skills = .Ready { stamp: stamp.clone(), items: items.clone(), expanded: expanded.clone(),
+            message: "Finish the current Agent request or review first." }
+        return
+    }
+    let job = "{\"op\":\"skillSettings\",\"stamp\":\"$stamp\",\"name\":${std.json.encode(name)},\"action\":\"$action\"}"
+    s.work = .SkillsQueued { job: move job }
+    s.status = if action == "add" { "Choose a skill…" } else { "Updating project skills…" }
+}
+
+priv fn finish_skills(mut s: Editor, raw: str) {
+    let data = json(raw)
+    let stamp = value(data, "stamp")
+    let expanded = match s.setup.skills { .Ready { expanded, .. } => expanded.clone(), _ => "" }
+    s.work = .Idle
+    if stamp.len() == 64 && shape(data, ["stamp","items","message"], []) {
+        if (try std.json.decode<Vec<std.json.Value>>(prop(data, "items").encode())) is .Ok(items) && items.len() <= 24 {
+            s.setup.skills = .Ready { stamp, items: move items, expanded, message: value(data, "message") }
+            s.status = "Project skills loaded"
+            return
+        }
+    }
+    let error = value(data, "error")
+    s.setup.skills = .Failed { message: if error.is_empty() { "Could not confirm the skill list. Reload to check." } else { move error } }
+    s.status = "Check project skills"
+}
+
+priv fn skills_io(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    if s.worker == .Stopped { finish_skills(mut s, ""); return }
+    if s.work is .SkillsQueued { job } {
+        if (try std.Uuid.v4()) is .Ok(uid) {
+            let id = uid.text()
+            if write("$dir/work-$id", job) {
+                s.work = .SkillsPending { id: move id, since: now }
+                return
+            }
+        }
+        finish_skills(mut s, "")
+    } else if s.work is .SkillsPending { id, since } {
+        if take("$dir/done-$id") is .Some(text) { finish_skills(mut s, text) }
+        else if now-since >= 300_000_000_000 {
+            let _ = write("$dir/stop-$id", "")
+            discard("$dir/work-$id")
+            finish_skills(mut s, "")
+        }
+    }
+}

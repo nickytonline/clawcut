@@ -219,7 +219,7 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
             v.rect("space", ui.Box { h: fixed(14.0) })
             label(mut v, s, "What would you like to edit?", 16.0, 2)
             v.rect("gap", ui.Box { h: fixed(4.0) })
-            suggestion(mut v, s, "SquarePen", if s.model.is_empty() { "Find pauses in chat" } else { "Ask OpenClaw" }, .Panel { panel: .Chat })
+            suggestion(mut v, s, "SquarePen", if s.model.is_empty() { "Find pauses or run a skill" } else { "Ask OpenClaw" }, .Panel { panel: .Chat })
             suggestion(mut v, s, "ListVideo", "Summarize this cut", .Panel { panel: .Summary })
             suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Panel { panel: .Clip })
             suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })

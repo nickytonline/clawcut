@@ -1,6 +1,28 @@
 // Platform bridge only. The Blood worker chooses the operation, validates
 // the result and owns all project and export destinations.
 #import <AppKit/AppKit.h>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// Ask File Provider to materialize only the selected skill. Keep this
+// opt-in local to the short-lived picker, away from the editor and Agent.
+static void downloadSkill(NSURL *url) {
+    struct stat info;
+    if (lstat(url.fileSystemRepresentation, &info)) return;
+    if (S_ISDIR(info.st_mode)) {
+        NSArray *children = [NSFileManager.defaultManager contentsOfDirectoryAtURL:url
+            includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+        for (NSURL *child in children) downloadSkill(child);
+    } else if (S_ISREG(info.st_mode) && (info.st_flags & SF_DATALESS)) {
+        int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY);
+        if (fd < 0) return;
+        char first;
+        (void)read(fd, &first, 1);
+        close(fd);
+    }
+}
 
 static NSColor *color(NSString *hex, NSColor *fallback) {
     unsigned rgb;
@@ -83,7 +105,23 @@ int main(int argc, char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp activate];
         NSString *result = @"";
-        if ([op isEqual:@"confirm"]) {
+        if ([op isEqual:@"downloadSkill"]) {
+            if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS,
+                              IOPOL_MATERIALIZE_DATALESS_FILES_ON)) return 1;
+            downloadSkill([NSURL fileURLWithPath:data[@"message"]]);
+            result = @"yes";
+        } else if ([op isEqual:@"trashSkill"]) {
+            NSURL *folder = [NSURL fileURLWithPath:data[@"message"] isDirectory:YES];
+            if ([NSFileManager.defaultManager trashItemAtURL:folder resultingItemURL:nil error:nil])
+                result = @"yes";
+        } else if ([op isEqual:@"skill"]) {
+            NSOpenPanel *panel = NSOpenPanel.openPanel;
+            panel.canChooseFiles = YES;
+            panel.canChooseDirectories = YES;
+            panel.resolvesAliases = NO;
+            panel.message = @"Choose a folder containing SKILL.md or a Markdown file";
+            if ([panel runModal] == NSModalResponseOK) result = panel.URL.path;
+        } else if ([op isEqual:@"confirm"]) {
             NSAlert *alert = [NSAlert new];
             alert.messageText = @"Export video";
             alert.informativeText = data[@"message"];

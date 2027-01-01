@@ -32,12 +32,15 @@ test("the native editor ships visible settings tab icons for both themes", async
   const names = JSON.parse(await fs.readFile(path.join(out, "icons.json"), "utf8"));
   const atlas = await fs.readFile(path.join(out, "icons.rgba"));
   const size = 64 * 64 * 4;
-  for (const glyph of ["Cpu", "Globe", "FolderLock", "Plug", "Wrench", "ShieldCheck"]) {
+  for (const glyph of ["Cpu", "Globe", "BookOpen", "FolderLock", "Plug", "Wrench", "ShieldCheck"]) {
     for (const name of [glyph, `${glyph}-white`]) {
       const index = names.indexOf(name);
       assert.ok(index >= 0, `Missing icon ${name}`);
       const pixels = atlas.subarray(index * size, (index + 1) * size);
-      assert.ok(pixels.some((value, i) => i % 4 === 3 && value > 0), `Empty icon ${name}`);
+      assert.ok(
+        pixels.some((value, i) => i % 4 === 3 && value > 0),
+        `Empty icon ${name}`,
+      );
     }
   }
 });
@@ -136,7 +139,22 @@ test(
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood Agent ")));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const root = path.join(dir, "project");
-    await fs.mkdir(root);
+    await fs.mkdir(path.join(root, ".clawcut"), { recursive: true });
+    const { key } = await projectIdentity(root);
+    const folder = path.join(root, "skills", "framing");
+    await fs.mkdir(folder, { recursive: true });
+    const skill = path.join(folder, "SKILL.md");
+    const text = "# Framing\nKeep the chart visible.";
+    await fs.writeFile(skill, text);
+    const grants = path.join(dir, "project-skills");
+    await fs.mkdir(grants);
+    const digest = createHash("sha256")
+      .update(JSON.stringify(["framing", "Framing", text, false]))
+      .digest("hex");
+    await fs.writeFile(
+      path.join(grants, key + ".json"),
+      JSON.stringify([{ name: "framing", digest, automatic: false }]),
+    );
     const cli = path.join(dir, "openshell.mjs");
     await fs.writeFile(
       cli,
@@ -157,6 +175,7 @@ test(
           CLAWCUT_OPENSHELL: cli,
           CLAWCUT_SESSION: dir,
           CLAWCUT_PROJECT: root,
+          CLAWCUT_STUDIO_HOME: dir,
           CLAWCUT_AGENT_MODEL: "fixture:local",
         },
       });
@@ -173,7 +192,8 @@ test(
               notes: [],
               markers: [],
             };
-            const question = id === 2 ? "What if I switch to portrait?" : "Switch to portrait";
+            const question =
+              id === 2 ? "What if I switch to portrait?" : "/framing Switch to portrait";
             await fs.writeFile(
               path.join(dir, `ask-${id}`),
               JSON.stringify({ project, question, revision: 1, batch: [], frame: 0 }),
@@ -191,6 +211,10 @@ test(
             const result = JSON.parse(await fs.readFile(file));
             assert.deepEqual(result.edits, [{ op: "portrait", portrait: true }]);
             assert.doesNotMatch(JSON.stringify(result), /untrusted/);
+            const context = JSON.parse(requests[0].body.messages[1].content);
+            assert.equal(context.skill, text);
+            assert.equal(context.question, "Switch to portrait");
+            await fs.appendFile(skill, "Changed instructions");
           }
           while (requests.length < 3 && worker.exitCode === null && !worker.signalCode)
             await delay(20);
@@ -211,6 +235,10 @@ test(
           assert.equal(requests.length, 0);
         } else {
           assert.equal(requests.length, 3);
+          assert.doesNotMatch(
+            JSON.stringify(requests.slice(1)),
+            /Keep the chart|Changed instructions/,
+          );
           assert.equal(requests[0].path, "/v1/chat/completions");
           assert.doesNotMatch(JSON.stringify(requests), /Private name|untrusted guest text/);
           assert.equal((await fs.readdir(dir)).includes("reply-2"), false);
@@ -344,7 +372,7 @@ test("native web extraction is offline, bounded and independent of the current d
   assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
 });
 
-test("Agent Network reviews the exact project and device files before granting access", async (t) => {
+async function settingsBroker(t) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "Blood policy ")));
   const [session, project, library, home] = ["session", "project", "library", "user"].map((p) =>
     path.join(dir, p),
@@ -378,8 +406,64 @@ test("Agent Network reviews the exact project and device files before granting a
         await delay(15);
       }
     }
-    assert.fail("No network response");
+    assert.fail("No settings response");
   }
+  return { run, project, home };
+}
+
+test("Agent Skills binds approval and sharing to reviewed content and the original project", async (t) => {
+  const { run, project, home } = await settingsBroker(t);
+  const folder = path.join(project, "skills", "pacing");
+  await fs.mkdir(folder, { recursive: true });
+  const file = path.join(folder, "SKILL.md");
+  await fs.writeFile(file, "# Pacing\nFind pauses.");
+  const read = () => run({ op: "skillSettings" });
+  const change = ({ stamp }, action, name = "pacing") =>
+    run({ op: "skillSettings", action, name, stamp });
+  const shared = async () =>
+    (await run({ op: "skills" })).items.some((item) => item.name === "pacing");
+  const first = await read();
+  assert.equal(first.items[0].approved, false);
+  assert.equal(await shared(), false);
+  assert.ok((await change(first, "shared")).error);
+  assert.ok((await change(first, "remove", "assemble-video")).error);
+  assert.ok((await change(first, "automatic", "clean-opening")).error);
+  assert.ok(
+    (await run({ op: "skillSettings", action: "add", name: "", stamp: first.stamp, path: file }))
+      .error,
+  );
+  await fs.appendFile(file, " Check titles.");
+  assert.ok((await change(first, "approve")).error);
+  const approved = await change(await read(), "approve");
+  assert.equal(approved.items[0].approved, true);
+  assert.equal(await shared(), false);
+  const automatic = await change(approved, "automatic");
+  assert.equal(automatic.items[0].automatic, true);
+  assert.ok((await change(approved, "shared")).error);
+  const enabled = await change(automatic, "shared");
+  assert.equal(await shared(), true);
+  const { key } = await projectIdentity(project);
+  const grants = JSON.parse(
+    await fs.readFile(path.join(home, "project-skills", key + ".json"), "utf8"),
+  );
+  assert.deepEqual(grants[0], {
+    name: "pacing",
+    automatic: true,
+    shared: true,
+    digest: createHash("sha256")
+      .update(JSON.stringify(["pacing", "Pacing", "# Pacing\nFind pauses. Check titles.", false]))
+      .digest("hex"),
+  });
+  const disabled = await change(enabled, "shared");
+  assert.equal(await shared(), false);
+  await fs.rename(path.join(project, ".clawcut"), path.join(project, "old"));
+  await fs.mkdir(path.join(project, ".clawcut"));
+  assert.ok((await change(disabled, "shared")).error);
+  assert.equal((await read()).items[0].approved, false);
+});
+
+test("Agent Network reviews the exact project and device files before granting access", async (t) => {
+  const { run, project, home } = await settingsBroker(t);
   const read = () => run({ op: "network" });
   const save = ({ stamp }, allowedDomains) =>
     run({ op: "network", stamp, policy: { allowedDomains } });
@@ -411,9 +495,8 @@ test("Agent Network reviews the exact project and device files before granting a
   const saved = await save(review, rules);
   assert.equal(saved.approved, true);
   assert.deepEqual(await read(), saved);
-  const approvals = path.join(home, "project-permissions");
-  const [file] = await fs.readdir(approvals);
-  const approval = path.join(approvals, file);
+  const { key } = await projectIdentity(project);
+  const approval = path.join(home, "project-permissions", key + ".json");
   assert.deepEqual(await fs.readFile(settings), await fs.readFile(approval));
   await fs.unlink(approval);
   assert.ok((await save(saved, rules)).error);
