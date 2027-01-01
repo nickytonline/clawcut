@@ -9,6 +9,10 @@ await packager({
   dir: process.cwd(),
   name: "Clawcut",
   appBundleId: "com.clawcut.editor",
+  icon: path.resolve(
+    import.meta.dirname,
+    "icons/icon" + { darwin: ".icns", win32: ".ico", linux: ".png" }[process.platform],
+  ),
   out: path.dirname(product),
   overwrite: true,
   asar: false,

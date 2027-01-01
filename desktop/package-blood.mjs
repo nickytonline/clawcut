@@ -35,12 +35,7 @@ function signBundle() {
     "-o",
     launcher,
   ]);
-  const png = path.join(scratch, "claw.png");
-  execFileSync("sips", ["-s", "format", "png", "-Z", "880", "public/claw.svg", "--out", png]);
-  const icons = path.join(scratch, "Claw.iconset");
-  fs.mkdirSync(icons);
-  execFileSync(path.resolve("out/clawcut-artwork"), [png, "--iconset", icons]);
-  execFileSync("iconutil", ["-c", "icns", icons, "-o", path.join(resources, "Claw.icns")]);
+  fs.copyFileSync("desktop/icons/icon.icns", path.join(resources, "Claw.icns"));
   const code = audit(app);
   // Target the machine that actually runs the installed smoke checks. Some
   // Homebrew codecs specify a later minor release than the host running them.

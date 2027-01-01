@@ -64,7 +64,7 @@ pub fn icon(mut v: ui.View<Action>, s: Editor, name: str, size: f32 = 17.0, inve
         else if dark && inverse && name == "PauseWhite" { "Pause" }
         else if dark && s.icons.contains("$name-white") { "$name-white" } else { name.clone() }
     let id = s.icons.get(key) ?? ui.ImageId.none()
-    if !id.is_none() { v.image(name, ui.Size { w: if name == "Claw" { 44.0 } else { size }, h: size }, id) }
+    if !id.is_none() { v.image(name, ui.Size { w: size, h: size }, id) }
 }
 
 pub fn gap(mut v: ui.View<Action>, key: str, width: f32) { v.rect(key, ui.Box { w: fixed(width), h: fixed(1.0) }) }
@@ -155,10 +155,11 @@ priv fn toolbar_name(mut v: ui.View<Action>, name: str) -> str {
     excerpt(name, low)
 }
 
+priv const TOOLBAR_PAD: f32 = 15.0
+
 priv fn project_button(mut v: ui.View<Action>, s: Editor, top: f32) {
     let title = toolbar_name(mut v, s.project.name)
-    let x: f32 = if std.os.target() == .MacOs { 15.0 } else { 158.0 }
-    let open = Action.Context { target: .Project, x, y: top+54.0, frame: -1 }
+    let open = Action.Context { target: .Project, x: TOOLBAR_PAD, y: top+54.0, frame: -1 }
     v.stack("project", ui.Box { w: .Hug, h: fixed(31.0) }) { mut v =>
         v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             icon(mut v, s, "FolderOpen")
@@ -184,14 +185,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         line(mut v, s, "titlebar-line")
     }
     v.row("toolbar", ui.Box { h: fixed(TOOLBAR_HEIGHT-1.0), style: paint(mut v, s, TOOLBAR), align: .Center,
-        pad: ui.Insets.xy(15.0, 0.0), gap: 5.0 }) { mut v =>
-        if std.os.target() != .MacOs {
-            icon(mut v, s, "Claw", 31.0)
-            label(mut v, s, "Clawcut", 18.0, 3)
-            gap(mut v, "a", 8.0)
-            divider(mut v, s, "sep", 21.0)
-            gap(mut v, "b", 12.0)
-        }
+        pad: ui.Insets.xy(TOOLBAR_PAD, 0.0), gap: 5.0 }) { mut v =>
         project_button(mut v, s, top)
         button(mut v, s, "settings", "Global settings", "Settings", .Setup { event: .Global })
         let status = if s.rev == s.saved { "Saved" } else { "Save" }

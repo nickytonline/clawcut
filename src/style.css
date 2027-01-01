@@ -66,7 +66,6 @@ button,
 .btn,
 h2,
 .row,
-.brand,
 .provider,
 .search,
 .filename,
@@ -111,25 +110,6 @@ header {
   background: var(--toolbar);
   border-bottom: 1px solid var(--line);
   padding: 15px;
-}
-.brand {
-  gap: 6px;
-  font-size: 19px;
-  font-weight: 720;
-  letter-spacing: -0.8px;
-}
-.brand-icon {
-  width: 44px;
-  height: 31px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-.brand-icon img {
-  display: block;
-  width: 44px;
-  height: auto;
 }
 i {
   display: block;
@@ -221,6 +201,16 @@ main > header {
   border-right: 1px solid var(--line);
   container-type: inline-size;
 }
+.project-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.project-view[hidden] {
+  display: none;
+}
 .divider {
   z-index: 5;
   position: absolute;
@@ -253,44 +243,54 @@ main > header {
   padding: 0 16px;
 }
 .tabs {
-  gap: 10px;
-  padding: 0 6px 0 12px;
+  height: auto;
+  min-height: 42px;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
   border-bottom: 1px solid var(--line);
+}
+.project-tabs {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 2px;
 }
 .tabs [data-slot="sidebar-trigger"] {
   margin-left: auto;
-  align-self: center;
+  flex: none;
 }
-@container (width < 320px) {
-  .tabs button[aria-pressed] {
-    gap: 4px;
-    font-size: 12px;
-  }
-  .tabs button[aria-pressed] svg {
-    display: none;
-  }
-}
-@container (width < 265px) {
-  .tabs {
-    gap: 7px;
-    padding-left: 8px;
-  }
-  .tabs b {
-    display: none;
-  }
-}
-.tabs button[aria-pressed] {
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+.project-tabs [role="tab"] {
+  flex: none;
+  min-height: 32px;
+  padding: 2px 6px;
+  gap: 4px;
+  border-radius: 5px;
   color: var(--dim);
+  font-size: 12px;
   font-weight: 550;
-  padding-top: 3px;
 }
-.tabs button[aria-pressed="true"] {
-  border-color: var(--focus);
+.project-tabs [role="tab"] > span {
+  position: relative;
+  padding-block: 4px;
+}
+.project-tabs [role="tab"][aria-selected="true"] {
   color: var(--strong);
 }
-.tabs b {
+.project-tabs [role="tab"][aria-selected="true"] > span::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.project-tabs [role="tab"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.project-tabs b {
   background: var(--selected);
   padding: 0 5px;
   border-radius: 6px;
@@ -1410,8 +1410,7 @@ main > .notice {
   .assets {
     gap: 8px;
   }
-  .panel-title,
-  .tabs {
+  .panel-title {
     height: 42px;
   }
   .transport {

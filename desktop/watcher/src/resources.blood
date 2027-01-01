@@ -45,6 +45,7 @@ priv fn tables(root: str, refresh: bool) -> bool needs { std.sys.Fs, std.sys.Std
 }
 
 priv fn resources(root: str, bin: str) -> bool needs { std.sys.Fs } {
+    if std.os.target() == .MacOs && !copy("$root/desktop/icons/icon.png", "$bin/icon.png") { return false }
     let data = "$root/blood/dev/data"
     for name in ["entities.json", "skills.json", "suffixes.txt"] {
         if !copy("$data/$name", "$bin/$name") { return false }

@@ -62,8 +62,7 @@ priv fn plan(s: Session, scope: Scope) -> Option<Vec<Job>>
     let base = "${s.dir}/${s.generation}"
     let bin = "$base/out"
     std.sys.Fs.make_dir_all(bin) ?? return .None
-    std.sys.Fs.make_dir_all("$base/public") ?? return .None
-    if !copy("$root/public/claw.svg", "$base/public/claw.svg") || !resources(root, bin) { return .None }
+    if !resources(root, bin) { return .None }
     if scope == .Resources {
         for worker in ["preview", "transcripts", "artwork"] {
             let name = executable("clawcut-$worker")
