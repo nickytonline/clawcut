@@ -383,7 +383,19 @@ export async function constrainWorkload(name, sandbox, memory, docker) {
   return { id, container };
 }
 
-export async function removeSandbox(remove, remaining, verified) {
+export async function removeSandbox(remove, remaining, verified, creation) {
+  // Deleting while OpenShell is staging the workload can orphan a container
+  // after the gateway forgets its name. Let an in-flight create settle first.
+  if (!verified && creation) {
+    const timer = setTimeout(() => creation.child.kill("SIGKILL"), 5000);
+    try {
+      await creation;
+    } catch {
+      // A failed CLI can still have submitted the request. Verify it below.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   // Deletion can be acknowledged before Docker removes the containers, or
   // complete after a lost reply. If creation was interrupted, reissue the
   // deletion after a grace period even when the first lookup found nothing.
@@ -468,27 +480,36 @@ export async function withOfflineSandbox(
         );
       }
     }
-    creation = run(
-      "sandbox",
-      "create",
-      "--name",
-      name,
-      "--detach",
-      "--no-keep",
-      "--no-auto-providers",
-      "--cpu",
-      "2",
-      "--memory",
-      String(memory),
-      "--from",
-      mediaImage,
-      "--policy",
-      policy,
-      "--",
-      "/usr/bin/sleep",
-      "185",
+    // Only creation may outlive preparation. The cleaning state owns its
+    // cancellation deadline; every subsequent command uses the actor signal.
+    signal.throwIfAborted();
+    creation = execute(
+      cli,
+      [
+        ...args,
+        "sandbox",
+        "create",
+        "--name",
+        name,
+        "--detach",
+        "--no-keep",
+        "--no-auto-providers",
+        "--cpu",
+        "2",
+        "--memory",
+        String(memory),
+        "--from",
+        mediaImage,
+        "--policy",
+        policy,
+        "--",
+        "/usr/bin/sleep",
+        "185",
+      ],
+      base,
     );
     await creation;
+    signal.throwIfAborted();
     const { stdout } = await run("policy", "get", name, "--full", "-o", "json");
     effective.parse(JSON.parse(stdout));
     const sandbox = await run("sandbox", "get", name, "-o", "json");
@@ -557,6 +578,7 @@ export async function withOfflineSandbox(
                 { ...options, env: dockerEnv },
               ),
             !!workload,
+            creation,
           );
         } catch (error) {
           log?.record(

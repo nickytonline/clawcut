@@ -271,9 +271,42 @@ it("verifies removal after a lost acknowledgement", async () => {
 });
 
 it("accepts an earlier deletion acknowledgement only after rechecking interrupted creation", async () => {
+  const creation = Promise.withResolvers();
+  const kill = vi.fn();
+  const pending = Object.assign(creation.promise, { child: { kill } });
   const remove = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(Error("not found"));
   const remaining = vi.fn().mockResolvedValue({ stdout: "" });
-  await removeSandbox(remove, remaining, false);
+  const cleanup = removeSandbox(remove, remaining, false, pending);
+  await Promise.resolve();
+  expect(remove).not.toHaveBeenCalled();
+  creation.resolve();
+  await cleanup;
+  expect(kill).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(remaining.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+    remove.mock.invocationCallOrder[1],
+  );
+});
+
+it("bounds a stalled create before deleting and checking the Docker workload", async () => {
+  const creation = Promise.withResolvers();
+  const kill = vi.fn(() => creation.reject(Error("creation interrupted")));
+  const pending = Object.assign(creation.promise, { child: { kill } });
+  const remove = vi.fn().mockResolvedValue(undefined);
+  const remaining = vi.fn().mockResolvedValue({ stdout: "" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let cleanup;
+  try {
+    cleanup = removeSandbox(remove, remaining, false, pending);
+    vi.advanceTimersByTime(4999);
+    expect(kill).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(kill).toHaveBeenCalledWith("SIGKILL");
+  } finally {
+    vi.useRealTimers();
+  }
+  await cleanup;
   expect(remove).toHaveBeenCalledTimes(2);
   expect(remaining.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
     remove.mock.invocationCallOrder[1],
