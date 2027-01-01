@@ -1,0 +1,15 @@
+Package {
+    name: "dev"
+    src: "src"
+    entry: "dev.main"
+    ffi: Ffi {
+        symbols: ["clawcut_frame", "clawcut_active", "clawcut_reload", "clawcut_step"]
+        common: Link { c_sources: ["module.c"] }
+        linux: Link { libs: ["dl"] }
+    }
+    deps: [
+        Dep { name: "studio", source: .Path { path: "../studio" }, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

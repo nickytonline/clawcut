@@ -1,0 +1,111 @@
+namespace dev
+
+// Only the development host links the loader. A mismatched state type is
+// refused by std.hot before the replacement gets access to the live window.
+pub struct Frame {
+    runner: ui.app.Runner<ui.app.Main, studio.Action>
+    editor: studio.Editor
+}
+
+@export("clawcut_frame")
+pub fn frame(handle: u64) -> u64 {
+    provide { ui.WindowHost } {
+        let .Some(f) = std.hot.try_box_take<Frame>(handle) else { return 0 }
+        let running = studio.next_frame(mut f.runner, mut f.editor)
+        std.hot.box_put(handle, move f)
+        if running { 1u64 } else { 2u64 }
+    }
+}
+
+priv extern service Loader {
+    fn active() -> u64 = "clawcut_active"
+    fn reload(path: [u8], handle: u64) -> u64 = "clawcut_reload"
+    fn step(handle: u64) -> u64 = "clawcut_step"
+}
+
+@derive(std.Json)
+priv struct Cursor { project: str, frame: i64, selection: Vec<str> }
+
+priv fn restore(mut s: studio.Editor, project: str, cursor: Cursor) {
+    if cursor.project != project { return }
+    studio.seek(mut s, cursor.frame)
+    for id in cursor.selection {
+        for clip in s.project.cut.clips {
+            if clip.id == id && !s.selection.contains(id) { s.selection.push(id.clone()); break }
+        }
+    }
+}
+
+priv fn can_restart(s: studio.Editor) -> bool {
+    s.saved == s.rev && s.storage == .Idle && s.work is .Idle && s.review is .Idle &&
+        s.popup is .Closed && s.chat is .Idle && s.playback == .Paused && s.workspace.resize is .Idle
+}
+
+priv layer Watch: studio.FrameDriver needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Loader } {
+    fn step(move r: ui.app.Runner<ui.app.Main, studio.Action>, move s: studio.Editor, home: str, project: str) -> (ui.app.Runner<ui.app.Main, studio.Action>, studio.Editor, bool) {
+        if studio.take("$home/quit").is_some() { studio.act(mut s, .Leave { target: .Close }) }
+        if studio.take("$home/resume") is .Some(raw) {
+            if (try std.json.decode<Cursor>(raw)) is .Ok(cursor) { restore(mut s, project, cursor) }
+        }
+        if can_restart(s) && studio.take("$home/restart").is_some() {
+            let cursor = Cursor { project: project.clone(), frame: s.frame, selection: s.selection.clone() }
+            if studio.write("$home/resume", std.json.encode(cursor)) { return (move r, move s, false) }
+            std.sys.Stdio.eprintln("Could not save the development cursor. Keeping the editor open.")
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("restart-failed\n").view_of()) ?? false
+        }
+        let file = studio.take("$home/reload") ?? ""
+        let generation = std.num.parse_u64(file) ?? 0
+        let path = if generation == 0 { "" } else {
+            let ext = if std.os.target() == .MacOs { "dylib" } else { "so" }
+            std.path.join(home, "frame-$generation.$ext")
+        }
+        if path.is_empty() && Loader.active() == 0 {
+            let running = studio.next_frame(mut r, mut s)
+            return (move r, move s, running)
+        }
+        if !path.is_empty() { r.invalidate_all() }
+        let handle = std.hot.box_new(Frame { runner: move r, editor: move s })
+        let code = if path.is_empty() { Loader.step(handle) } else {
+            Loader.reload(std.bytes.of_str(path).view_of(), handle)
+        }
+        let Frame { runner, editor } = std.hot.box_into_inner<Frame>(handle)
+        if code == 0 {
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("restart-required\n").view_of()) ?? false
+        } else if !path.is_empty() {
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("reloaded\n").view_of()) ?? false
+        }
+        (move runner, move editor, code != 2)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, studio.AppIdentity, studio.PipeInput, Loader, Watch } { studio.application() }
+}
+
+test "a development restart waits for safe edits and restores only this project's valid cursor" {
+    let .Some(doc) = studio.document(r#"{"version":1,"name":"Demo","assets":[{"id":"a","kind":"image","frames":120,"audio":false}],"clips":[{"id":"c","asset":"a","frames":120,"fade":false}],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let .Some(project) = studio.project(doc) else { assert false; return }
+    let s = studio.Editor { project: move project }
+    let cursor = Cursor { project: "one", frame: 170, selection: ["c", "removed", "c"] }
+    restore(mut s, "other", cursor)
+    assert s.frame == 0 && s.selection.is_empty()
+    restore(mut s, "one", cursor)
+    assert s.frame == 119 && s.selection.len() == 1 && s.selection[0] == "c"
+    assert can_restart(s)
+    s.rev += 1
+    assert !can_restart(s)
+    s.saved = s.rev
+    s.storage = .Picking
+    assert !can_restart(s)
+    s.storage = .Idle
+    s.playback = .Playing
+    assert !can_restart(s)
+    s.playback = .Paused
+    assert can_restart(s)
+}
+
+test "the frame entry rejects unrelated state and leaves the handle intact" {
+    let other = std.hot.box_new("incompatible")
+    assert frame(other) == 0
+    assert std.hot.box_into_inner<str>(other) == "incompatible"
+}

@@ -18,6 +18,8 @@
     "setup:chatgpt": "node desktop/install-openclaw.mjs --chatgpt-only",
     "setup:openclaw": "node desktop/install-openclaw.mjs",
     "dev": "npm run build:desktop && node desktop/dev.mjs",
+    "predev:blood": "npm run build:blood",
+    "dev:blood": "node desktop/dev-blood.mjs",
     "dev:web": "vp dev",
     "start": "node desktop/prerequisites.mjs --runtime && node desktop/start.mjs",
     "build": "npm run build:model && npm run build:mcp -- --production && vp build && node desktop/package.mjs",

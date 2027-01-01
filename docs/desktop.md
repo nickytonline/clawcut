@@ -133,6 +133,25 @@ The shared library defaults to **Documents/Clawcut/global-assets**. Clawcut uses
 
 The book button on a thumbnail moves the asset to **Global assets** after confirmation. Existing clips keep using the project’s media. To keep the thumbnail in both libraries, right-click and choose **Copy to Global assets**. Moving back saves the opened project before removing the global entry. Removing a global entry leaves its media on disk. Undo applies to project edits. Changes to the shared library persist.
 
+### Reload the Blood editor on save
+
+Run `mise exec -- npm run dev:blood` from a trusted checkout for an empty project, or
+`mise exec -- npm run dev:blood -- "$demo"` for the disposable sample above.
+The watcher prints its directory under `out/blood-dev-*`. It keeps settings, Global assets
+and development builds there. Edits to a supplied project still autosave in that project.
+Close the editor to stop watching.
+
+On macOS and Linux, save a change to the toolbar in `blood/studio/src/view.blood`
+to see it in the same window. The watcher builds a Blood frame module for view,
+panel, workspace, menu, export, setup, scrubber and track changes. Compiler errors
+leave the last working window open. Fix the error and save again to retry.
+
+Host and shared engine changes, incompatible state, Windows builds and the next
+change after 32 module loads use a fresh executable. The watcher waits for the
+project to be saved and idle, then reopens it and restores the playhead and valid
+clip selections. A restart clears undo history. The regular `studio.main` build
+and the DMG omit the module loader.
+
 ### Verify the native client
 
 Launch with `--connect`. Choose **MCP → Connect an agent** in the toolbar, or **Connect an external agent via MCP** in Agent Settings or an empty chat. Pick your client and copy the command or configuration. **Other MCP client** shows the generic stdio settings. The launcher also prints the command array. Keep the session path private. Replace the entry when you restart Clawcut.
