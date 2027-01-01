@@ -15,7 +15,8 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         let index = current_join(s, joins)
         go_join(mut s, joins[index])
     }
-    if annotation(tool) { s.input = "" }
+    if tool == .Note { s.notes.form = NoteForm {} }
+    else if annotation(tool) { s.input = "" }
     s.playback = .Paused
     s.popup = .Tool { tool }
 }
@@ -29,14 +30,13 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
         s.popup = .Closed
         return false
     }
-    if annotation(tool) {
+    if tool == .Beat || tool == .Card {
         if msg is .Input { value } { s.input = value.clone() }
         if msg is .InsertText && !s.input.trim().is_empty() {
-            let op = match tool { .Note => "comment", .Beat => "beat", _ => "card" }
+            let op = if tool == .Beat { "beat" } else { "card" }
             let error = operate(mut s, op)
             if !error.is_empty() { s.status = move error; return false }
             s.input = ""
-            if tool == .Note { s.tab = .Notes; s.left = true }
         }
         return false
     }
@@ -66,7 +66,7 @@ priv fn tool_title(tool: EditorTool) -> str {
 }
 
 priv fn annotation_form(mut v: ui.View<Action>, s: Editor, tool: EditorTool, width: f32) {
-    let text = match tool { .Card => "Title text", .Note => "Timeline note", _ => "Story beat" }
+    let text = if tool == .Card { "Title text" } else { "Story beat" }
     let hint = if tool == .Card { "Title card   ·   3 seconds" } else { "At ${timecode(s.frame)}" }
     label(mut v, s, hint, 13.0, 1, DIM)
     let spec = ui.FieldSpec { w: fixed(width), h: fixed(36.0), font: .Some(face(14.0, 0)),
@@ -86,7 +86,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(if tool == .Cuts { 744.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
-        .Note | .Beat | .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
+        .Note => 370.0, .Beat | .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
         .Preferences => 474.0, .Cuts => 578.0, _ => 472.0,
     }
     let height = std.num.min(preferred, v.height()-24.0)
@@ -105,6 +105,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                 let close = if annotation(tool) { "Cancel" } else { "Done" }
                 button(mut v, s, "done", close, "", .Dismiss, 72.0, 32.0, close, CONTROL, LINE)
             }
+            if tool == .Note { note_form(mut v, s, width-44.0); return }
             if annotation(tool) { annotation_form(mut v, s, tool, width-44.0); return }
             line(mut v, s, "top")
             if tool == .Cuts {

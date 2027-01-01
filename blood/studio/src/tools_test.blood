@@ -94,20 +94,28 @@ test "manual editor dialogs never navigate the Agent or replace its draft" {
             assert s.popup is .Tool { tool: current } && current == tool
             act(mut s, .Panel { panel: .Agent })
             act(mut s, .Question { text: "Replace draft" })
-            act(mut s, .Input { value: "Discard this" })
+            if tool == .Note { enter_note(mut s, "Discard this") }
+            else { act(mut s, .Input { value: "Discard this" }) }
             act(mut s, .Dismiss)
             assert s.popup is .Closed && s.panel == .Chat && s.right == right
             assert s.question.value == "Unsent" && s.input.is_empty() && s.chat is .Idle && s.rev == 1
+            assert s.notes.form.body.field.value.is_empty()
         }
         act(mut s, .Tool { tool: .Clip })
         act(mut s, .Edit { op: "trim" })
         assert s.popup is .Closed && duration(s) == 119
         for tool in [EditorTool.Note, .Beat, .Card] {
             act(mut s, .Tool { tool })
-            act(mut s, .InsertText)
+            if tool == .Note { act(mut s, .Note { id: NEW_NOTE, event: .Save }) }
+            else { act(mut s, .InsertText) }
             assert s.popup is .Tool { .. }
-            act(mut s, .Input { value: "Overview" })
-            act(mut s, .InsertText)
+            if tool == .Note {
+                enter_note(mut s, "Overview")
+                act(mut s, .Note { id: NEW_NOTE, event: .Save })
+            } else {
+                act(mut s, .Input { value: "Overview" })
+                act(mut s, .InsertText)
+            }
             assert s.popup is .Closed && s.panel == .Chat && s.right == right && s.input.is_empty()
         }
         assert s.project.cut.notes[0].text == "Overview" && s.project.cut.markers[0].text == "Overview"

@@ -320,12 +320,17 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     seek(mut s, at, false)
 }
 
-pub fn apply(mut s: Editor, move e: clawcut.Edit, bounds: Option<clawcut.Revision> = .None) -> str {
+priv fn fresh_salt(s: Editor) -> i64 {
     // A project reopened from a saved copy may already contain IDs minted
     // by a previous session. Allocate only against the current snapshot.
     let used = clawcut.ids(s.project.cut, s.project.assets)
     let salt = s.rev
     while used.contains("native-$salt-a") || used.contains("native-$salt-b") { salt += 1 }
+    salt
+}
+
+pub fn apply(mut s: Editor, move e: clawcut.Edit, bounds: Option<clawcut.Revision> = .None) -> str {
+    let salt = fresh_salt(s)
     e.fresh = .Some("native-$salt-a")
     e.second = .Some("native-$salt-b")
     let next = s.project.cut.clone()
@@ -465,6 +470,14 @@ pub fn act(mut s: Editor, move msg: Action) {
     if s.popup is .AssetPicker {
         if msg is .Dismiss { s.popup = .Closed }
         if move msg is .Reference { event } { reference_event(mut s, move event) }
+        return
+    }
+    if s.popup is .Tool { tool: .Note } {
+        match move msg {
+            .Note { id, event } => { if id == NEW_NOTE { form_event(mut s, move event) } },
+            .Dismiss => form_event(mut s, .Cancel),
+            _ => {},
+        }
         return
     }
     if s.popup is .Tool { tool } && !tool_action(mut s, tool, msg) { return }

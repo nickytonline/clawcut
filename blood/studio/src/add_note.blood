@@ -1,0 +1,94 @@
+namespace studio
+
+// The Add note dialog owns its draft until Add or Cancel. A pin overrides
+// the optional end frame; unpinning restores the typed range.
+priv const NEW_NOTE: str = ":new"
+pub enum NoteTarget { Timeline, Pinned { id: str } }
+pub struct NoteForm {
+    body: NoteDraft = NoteDraft { id: NEW_NOTE, original: "", previous: "open", status: "open" }
+    target: NoteTarget = .Timeline
+    end: str = ""
+}
+
+priv fn form_error(s: Editor) -> str {
+    let form = s.notes.form
+    if s.project.cut.notes.len() >= 500 { return "This project already has 500 notes." }
+    if form.target is .Pinned { id } {
+        if selected_id(s) != .Some(id.clone()) || selected_index(s) >= s.project.cut.clips.len() {
+            return "Select the clip again before pinning."
+        }
+    } else if !form.end.trim().is_empty() {
+        let end = std.num.parse_i64(form.end.trim()) ?? -1
+        if end < s.frame || end > 648000 { return "Enter a whole frame from ${s.frame} to 648000." }
+    }
+    ""
+}
+
+priv fn submit_note(mut s: Editor) {
+    if !form_error(s).is_empty() { return }
+    let form = s.notes.form
+    if form.body.paste.is_some() || !form.body.field.marked_line.is_empty() { return }
+    let text = form.body.field.value.trim()
+    if text.is_empty() || utf16_units(text) > 1500 { return }
+    let key = "native-${fresh_salt(s)}-a"
+    let n = clawcut.Note { id: key.clone(), at: s.frame, text: text.clone() }
+    if form.target is .Pinned { id } { n.clip = .Some(id.clone()) }
+    else if !form.end.trim().is_empty() { n.end = .Some(std.num.parse_i64(form.end.trim()) ?? return) }
+    let next = s.project.cut.clone()
+    next.notes.push(move n)
+    commit_note(mut s, key, move next, "Added note")
+    if !(s.popup is .Closed) { return }
+    s.notes.form = NoteForm {}
+    finish_note(mut s.notes, key)
+    s.full = false
+    s.left = true
+    act(mut s, .Library { tab: .Notes })
+}
+
+priv fn form_event(mut s: Editor, move event: NoteEvent) {
+    match move event {
+        .Edit { change } => edit_note(mut s.notes.form.body, move change),
+        .Compose { event } => compose_note(mut s.notes.form.body, event),
+        .TogglePin => {
+            if s.notes.form.target is .Pinned { .. } { s.notes.form.target = .Timeline }
+            else if selected_id(s) is .Some(id) { s.notes.form.target = .Pinned { id: id.clone() } }
+        },
+        .End { value } => {
+            if s.notes.form.target is .Timeline && value.len() <= 32 { s.notes.form.end = move value }
+        },
+        .Save => submit_note(mut s),
+        .Cancel => { s.notes.form = NoteForm {}; s.popup = .Closed },
+        _ => {},
+    }
+}
+
+priv fn note_form(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let form = s.notes.form
+    let pinned = form.target is .Pinned { .. }
+    label(mut v, s, "${timecode(s.frame)} · frame ${s.frame}", 13.0, 1, DIM)
+    note_field(mut v, s, form.body, width)
+    if selected_id(s).is_some() {
+        check_box(mut v, s, "pin", "Pin to selected clip instead", .Note { id: NEW_NOTE, event: .TogglePin }, pinned, true)
+    }
+    if pinned {
+        label(mut v, s, "The note will follow the start of the selected clip.", 13.0, 0, DIM)
+    } else {
+        label(mut v, s, "End frame (optional)")
+        let spec = ui.FieldSpec { w: .Fill, h: fixed(34.0), font: .Some(face(14.0, 0)),
+            style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, LINE), border_w: 1.0, radius: 6.0 }) }
+        v.field("end", "", form.end, spec) { move value =>
+            Action.Note { id: NEW_NOTE, event: .End { value: move value } }
+        }
+        v.describe_label("End frame (optional)")
+        selectable_text(mut v)
+        v.on_key(.Enter, ui.Mods {}, .Note { id: NEW_NOTE, event: .Save })
+    }
+    let error = form_error(s)
+    v.rect("space", ui.Box { h: .Fill })
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        if !error.is_empty() { label(mut v, s, error, 12.0, 1, DIM) }
+        v.rect("gap", ui.Box { w: .Fill })
+        button(mut v, s, "add", "Add note", "Plus", .Note { id: NEW_NOTE, event: .Save },
+            90.0, 32.0, "Add", SELECTED, OUTLINE, 15.0, error.is_empty() && !form.body.field.value.trim().is_empty())
+    }
+}

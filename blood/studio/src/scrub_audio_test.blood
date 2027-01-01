@@ -218,10 +218,11 @@ test "scrub audio stops for manual tools and a late release cannot restart it or
     assert s.playback == .ScrubbingPlaying && !audio_cues(s).is_empty()
     act(mut s, .Tool { tool: .Note })
     assert s.popup is .Tool { tool: .Note } && s.playback == .Paused && audio_cues(s).is_empty()
-    act(mut s, .Input { value: "Review the intro" })
+    act(mut s, .Note { id: NEW_NOTE, event: .Edit { change: ui.FieldChange { operation: .Type,
+        text: "Review the intro", selection: s.notes.form.body.field.selection } } })
     act(mut s, .ToggleScrubAudio)
     act(mut s, .Scrub { kind: .Move, frame: 39 })
-    assert s.input == "Review the intro" && s.scrub_audio
+    assert s.notes.form.body.field.value == "Review the intro" && s.scrub_audio
     act(mut s, .Dismiss)
     act(mut s, .Scrub { kind: .End, frame: 43 })
     assert s.frame == 24 && s.playback == .Paused && s.rev == 1

@@ -5,6 +5,8 @@ namespace studio
 pub enum NoteSelection { None, Selected { id: str }, Editing { id: str } }
 pub enum NoteEvent {
     Open, Cancel, Save, Remove, Focus
+    TogglePin
+    End { value: str }
     Status { value: str }
     Edit { change: ui.FieldChange }
     Compose { event: DraftEvent }
@@ -20,6 +22,7 @@ pub struct NoteDraft {
     paste: Option<ui.FieldChange> = .None
 }
 pub struct Notes {
+    form: NoteForm = NoteForm {}
     selection: NoteSelection = .None
     drafts: Vec<NoteDraft> = []
     reveal: Option<str> = .None
@@ -87,10 +90,10 @@ priv fn finish_note(mut notes: Notes, key: str) {
     notes.reveal = .Some(key.clone())
 }
 
-priv fn commit_note(mut s: Editor, index: u64, move next: clawcut.Cut, message: str, modified: bool = false) {
+priv fn commit_note(mut s: Editor, key: str, move next: clawcut.Cut, message: str, modified: bool = false) {
+    if next.notes.len() > 500 { s.status = "Project limit reached"; return }
     let errors = clawcut.validate(next, s.project.assets)
     if !errors.is_empty() { s.status = errors[0].clone(); return }
-    let key = s.project.cut.notes[index].id.clone()
     if editing_note(s.notes, key) { finish_note(mut s.notes, key) }
     remember(mut s)
     changed(mut s, move next, message)
@@ -116,7 +119,8 @@ priv fn save_note(mut s: Editor, index: u64, draft: u64) {
     let next = s.project.cut.clone()
     next.notes[index].text = text.clone()
     next.notes[index].status = if modified { "open" } else { d.status.clone() }
-    commit_note(mut s, index, move next, "Saved note", modified)
+    let key = note.id.clone()
+    commit_note(mut s, key, move next, "Saved note", modified)
 }
 
 priv fn note_action(mut s: Editor, id: str, move event: NoteEvent) {
@@ -127,7 +131,7 @@ priv fn note_action(mut s: Editor, id: str, move event: NoteEvent) {
     if event is .Remove {
         let next = s.project.cut.clone()
         let _ = next.notes.remove(index) ?? return
-        commit_note(mut s, index, move next, "Removed note")
+        commit_note(mut s, id, move next, "Removed note")
         return
     }
     let draft = note_draft(s.notes, id)
@@ -137,7 +141,7 @@ priv fn note_action(mut s: Editor, id: str, move event: NoteEvent) {
         if s.project.cut.notes[index].status == value { return }
         let next = s.project.cut.clone()
         next.notes[index].status = value.clone()
-        commit_note(mut s, index, move next, "Changed note status")
+        commit_note(mut s, id, move next, "Changed note status")
         return
     }
     if !editing_note(s.notes, id) { return }

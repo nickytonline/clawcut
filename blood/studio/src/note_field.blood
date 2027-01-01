@@ -39,14 +39,21 @@ priv fn pending_note(notes: Notes) -> Option<u64> {
 
 priv fn paste_note(mut s: Editor, clipboard: str) {
     let i = pending_note(s.notes) ?? return
-    let change = std.mem.replace(mut s.notes.drafts[i].paste, .None) ?? return
-    if !s.left || s.tab != .Notes || s.full || !(s.popup is .Closed) || !(s.review is .Idle) ||
-        change.basis != .Some(s.notes.drafts[i].field.rev) { return }
+    if !s.left || s.tab != .Notes || s.full || !(s.popup is .Closed) || !(s.review is .Idle) {
+        s.notes.drafts[i].paste = .None
+        return
+    }
+    paste_into_note(mut s.notes.drafts[i], clipboard, mut s.status)
+}
+
+priv fn paste_into_note(mut d: NoteDraft, clipboard: str, mut status: str) {
+    let change = std.mem.replace(mut d.paste, .None) ?? return
+    if change.basis != .Some(d.field.rev) { return }
     if clipboard.len() > 8192 || change.text != ui.field_single_line(clipboard) { return }
     let text = draft_text(clipboard)
-    s.notes.drafts[i].field.select(change.selection.anchor, change.selection.caret)
-    if !fits_note(s.notes.drafts[i].field, text) { s.status = "Enter up to 1,500 characters."; return }
-    insert_lines(mut s.notes.drafts[i].field, text)
+    d.field.select(change.selection.anchor, change.selection.caret)
+    if !fits_note(d.field, text) { status = "Enter up to 1,500 characters."; return }
+    insert_lines(mut d.field, text)
 }
 
 priv fn note_keys(mut v: ui.View<Action>, id: str) {
