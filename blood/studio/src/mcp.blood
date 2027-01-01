@@ -172,6 +172,7 @@ priv fn card_warning(s: Editor, args: Params) -> bool {
 
 priv fn perform(mut s: Editor, call: Call) -> Reply {
     let name = call.name
+    if name == "preview_animation" { return result("Unknown editor tool", true) }
     if name == "get_editor_state" {
         s.activity = "Read timeline   /   r${s.rev}"
         return result(state(s))

@@ -1128,6 +1128,56 @@ test(
     assert.deepEqual(await fs.readFile(path.join(project, installed.assets[0].path)), reviewed);
     assert.equal((await fs.readdir(path.join(project, "media"))).length, 2);
     assert.ok(!(await fs.readdir(session)).includes("draft"));
+
+    const still = {
+      id: "still",
+      path: "media/still.png",
+      name: "Private.png",
+      kind: "image",
+      frames: 150,
+      width: 64,
+      height: 64,
+      audio: false,
+      peaks: [],
+    };
+    const source = path.join(project, still.path);
+    const picture = spawnSync(path.join(dir, "ffmpeg"), [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=red:s=64x64",
+      "-frames:v",
+      "1",
+      source,
+    ]);
+    assert.equal(picture.status, 0, picture.stderr.toString());
+    const original = await fs.readFile(source);
+    const animation = await run("animation", {
+      ...scene,
+      op: "animation",
+      project: { ...doc, portrait: true, assets: [still] },
+      input: {
+        stillId: still.id,
+        program: {
+          mode: "camera",
+          script: "def camera(t): return (t, 0, 0, 0)",
+          frames: 2,
+          audio: false,
+        },
+      },
+    });
+    assert.deepEqual(animation.files, [{ id: animation.preview, name: "Animation.mp4" }]);
+    assert.deepEqual(await fs.readdir(draft), [animation.preview + ".mp4"]);
+    const video = await fs.readFile(path.join(draft, animation.preview + ".mp4"));
+    assert.equal((await fs.readdir(path.join(project, "media"))).length, 3);
+    const added = await run("apply", { op: "rendered", files: animation.files });
+    const [asset] = added.assets;
+    assert.deepEqual([asset.width, asset.height, asset.frames, asset.audio], [720, 1280, 2, false]);
+    assert.deepEqual(await fs.readFile(path.join(project, asset.path)), video);
+    assert.deepEqual(await fs.readFile(source), original);
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
     child.stdin.end();
     assert.equal((await once(child, "exit"))[0], 0);
   },

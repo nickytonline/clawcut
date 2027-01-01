@@ -1,6 +1,6 @@
 # Animate a still image
 
-This walkthrough uses the Electron Agent panel. For the Blood preview, see [native Agent capabilities](desktop.md#ask-openclaw-from-the-native-panel) and [MCP setup](desktop.md#verify-the-native-client).
+This walkthrough uses the Electron Agent panel. In the [Blood preview](desktop.md#ask-openclaw-from-the-native-panel), select a still or attach one and choose **Prompts → Animate image**. Use **Play preview**, **Keep editing** and **Add to Media** to review, revise and import. Blood runs camera and pixel effects in the offline sandbox. The skill drafting and Metal camera instructions below apply to Electron.
 
 Select a still image on the timeline. Open **Agent → Prompts → Animate image** with an empty draft, or write a request such as “Animate this image with a slow zoom in and pan left over five seconds.” For a different effect, try “Animate this image with a ripple spreading from the center and a short chime.” For an unusual request, start with `Render:` and describe the result. For example, “Render: turn the shadows into a moving star field, then fade in a chime.”
 

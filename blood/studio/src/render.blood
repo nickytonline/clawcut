@@ -1,6 +1,6 @@
 namespace studio
 
-priv fn creative(name: str) -> bool { name == "propose_clip_edit" || name == "propose_composition" }
+priv fn creative(name: str) -> bool { name is "propose_clip_edit" | "propose_composition" | "preview_animation" }
 
 priv fn clip_render_problem(s: Editor, id: str) -> str {
     let i = clawcut.clip_index(s.project.cut.clips, id)
@@ -67,7 +67,8 @@ priv fn failure_info(s: Editor) -> Option<std.json.Value> {
 priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str, source: Option<JobTurn> = .None) -> Reply {
     let raw = call.arguments ?? return result("Missing proposal.", true)
     let clip = value(raw, "clipId")
-    if value(raw, "revision") != s.version || s.version_rev != s.rev || !current_visual(s, source, clip) ||
+    if value(raw, "revision") != s.version || s.version_rev != s.rev || !current_render(s, source, raw) ||
+        (call.name == "preview_animation") != !value(raw, "stillId").is_empty() ||
         !(s.review is .Idle) || !(s.work is .Idle) {
         s.watch = "discard"
         return result("The project changed. Request a new preview.", true)
@@ -100,7 +101,23 @@ priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: st
     put(mut args, "files", prop(data, "files"))
     put(mut args, "preview", prop(data, "preview"))
     let steps = Vec.new<str>()
-    if !clip.is_empty() {
+    if call.name == "preview_animation" {
+        let spec = prop(raw, "program")
+        let files = prop(data, "files")
+        if files.len() != 1 || value(files.at(0) ?? .Null, "id") != value(data, "preview") || !animation_program(spec) {
+            s.watch = "discard"
+            return result("Could not verify the rendered animation.", true)
+        }
+        put(mut args, "stillId", prop(raw, "stillId"))
+        put(mut args, "frames", prop(spec, "frames"))
+        put(mut args, "audio", prop(spec, "audio"))
+        let frames = prop(spec, "frames").as_i64() ?? 0
+        let sound = if prop(spec, "audio").as_bool() ?? false { "With sound" } else { "Silent" }
+        let size = if s.project.cut.portrait { "720 × 1280" } else { "1280 × 720" }
+        steps.push("Animation.mp4   ·   ${duration_label(frames)}   ·   $size   ·   $sound")
+        steps.push("Play the preview to check the motion and timing.")
+        steps.push("Add to Media keeps the still and all timeline clips unchanged.")
+    } else if !clip.is_empty() {
         let files = prop(data, "files")
         let first = files.at(0) ?? .Null
         if files.len() != 1 || value(first, "id") != value(data, "preview") || !clip_render_problem(s, clip).is_empty() {
@@ -127,14 +144,20 @@ priv fn install_preview(mut s: Editor, mut doc: Document, raw: std.json.Value, a
     let id = value(raw, "clipId")
     let cut = s.project.cut.clone()
     let invalid = result("The preview no longer fits. The cut is unchanged.", true)
-    if !current_visual(s, source, id) || s.version_rev != s.rev || items.is_empty() ||
+    if !current_render(s, source, raw) || s.version_rev != s.rev || items.is_empty() ||
         items.len() != prop(raw, "files").len() { return invalid }
     let sources = s.project.assets.clone()
     for asset in items {
         if asset.kind != "video" || asset.frames < 1 || asset.frames > 300 { return invalid }
         sources.push(asset.clone())
     }
-    if id.is_empty() {
+    let animation = !value(raw, "stillId").is_empty()
+    if animation {
+        let width = if cut.portrait { 720i64 } else { 1280i64 }
+        if items.len() != 1 || items[0].frames != (prop(raw, "frames").as_i64() ?? 0) ||
+            prop(raw, "audio").as_bool() != .Some(items[0].audio) ||
+            items[0].width != .Some(width) || items[0].height != .Some(2000-width) { return invalid }
+    } else if id.is_empty() {
         for asset in items {
             cut.clips.push(clawcut.Clip { id: "clip-${asset.id}", asset: .Some(asset.id.clone()),
                 frames: asset.frames, fade: .Bool { value: false } })
@@ -160,7 +183,13 @@ priv fn install_preview(mut s: Editor, mut doc: Document, raw: std.json.Value, a
     s.project.assets = move sources
     record_decision(mut s.dialogue, turn, .Apply)
     record_event(mut s.diagnostics, .Approved, turn)
-    changed(mut s, move cut, "Applied rendered preview")
+    if animation {
+        s.picked = .Some(s.project.assets.len()-1)
+        s.tab = .Assets
+        s.query = ""
+        s.filter = ""
+    }
+    changed(mut s, move cut, if animation { "Added animation to Media" } else { "Applied rendered preview" })
     result(r#"{"status":"applied"}"#)
 }
 

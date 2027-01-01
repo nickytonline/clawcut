@@ -6,7 +6,7 @@ namespace studio
 pub enum PromptChoice {
     Skill { name: str }
     Cuts, Pauses, Summary, Trims, Notes, Address
-    InspectClip, Opening, FiveSeconds, Half, DeadAir
+    InspectClip, Animate, Opening, FiveSeconds, Half, DeadAir
 }
 
 pub enum PromptEvent {
@@ -48,6 +48,7 @@ priv fn prompt_text(s: Editor, choice: PromptChoice) -> str {
         .Pauses => "Find pauses",
         .Cuts => "Review cuts",
         .InspectClip => if s.selection.is_empty() && s.dialogue.reference.is_none() { "Inspect this frame." } else { "Inspect this clip." },
+        .Animate => ANIMATION_PROMPT,
         .Opening => "Fix the clipped opening of $target. Hold frame 3 at the start.",
         .FiveSeconds => "Keep only the first 5 seconds of $target.",
         .Half => "Keep only the first half of $target.",
@@ -86,6 +87,11 @@ priv fn prompt_rows(s: Editor) -> Vec<PromptRow> {
     rows.push(PromptRow { choice: .Trims, title: "Suggest tighter trims", icon: "Scissors" })
     rows.push(PromptRow { choice: .Notes, title: "Review open notes", icon: "MessageSquareText" })
     rows.push(PromptRow { choice: .Address, title: "Address open notes", icon: "MessageSquareText" })
+    if still_source(s.project, selected_id(s), s.selection, s.dialogue.reference) is .Some(id) && reference_index(s, id).is_some() {
+        rows.push(PromptRow { choice: .Animate, title: "Animate image", icon: "ListVideo",
+            heading: if s.dialogue.reference.is_some() { "Attached image" } else { "Selected image" },
+            enabled: s.question.value.trim().is_empty() })
+    }
     let index = prompt_target(s)
     let heading = "Select a video or audio clip"
     let trim = false

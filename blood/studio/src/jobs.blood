@@ -442,8 +442,7 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             }
             else if reply.error { s.status = reply.text.clone() }
             else if creative(original.name) { s.status = if failed_preview { "Preview failed" } else { "Preview ready" } }
-            else if original.name == "install_preview" { s.status = "Applied rendered preview" }
-            else if original.name != "extract_audio" { s.status = "${original.name}   /   ${value(json(reply.text), "status")}" }
+            else if original.name != "extract_audio" && original.name != "install_preview" { s.status = "${original.name}   /   ${value(json(reply.text), "status")}" }
             else if value(data, "status") == "cancelled" { s.status = "Audio extraction cancelled" }
             if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(reply)) }
         },

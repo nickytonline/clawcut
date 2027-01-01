@@ -97,8 +97,8 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     let input = json(raw)
     let optional: Vec<str> = match target {
         .Broker => ["selected", "priorTrim", "referenceId"],
-        .Ollama => ["selected", "referenceId", "memory", "inspection"],
-        .Subscription => ["selected", "names", "referenceId", "memory", "inspection"],
+        .Ollama => ["selected", "referenceId", "memory", "inspection", "animation"],
+        .Subscription => ["selected", "names", "referenceId", "memory", "inspection", "animation"],
     }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
@@ -148,7 +148,11 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     if guidance is .Some(item) && prop(item, "recipe").is_object() {
         return .Some(.Reply { raw: skill_replay(ctx, item) })
     }
-    if q.inspection is .Some(report) {
+    if q.animation is .Some(brief) {
+        if q.inspection.is_some() || !valid_animation(p, ctx, brief, q.batch) { return .None }
+        for i in hidden { if p.assets[i].id == brief.source { return .None } }
+        ctx.animation = .Some(brief.clone())
+    } else if q.inspection is .Some(report) {
         let i = visual_index(p, q.question, q.selected, q.batch, q.frame, q.referenceId) ?? return .None
         let c = p.cut.clips[i]
         if c.frames > 300 || inspection_summary(report, p.cut.portrait).is_none() { return .None }

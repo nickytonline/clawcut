@@ -342,7 +342,7 @@ priv fn broker_jobs(mut b: Broker, move sandbox: SandboxProcess) -> SandboxProce
         let raw = bounded_file(path, 67108864) ?? ""
         let job = json(raw)
         let op = value(job, "op")
-        if web_operation(op) || op == "scene" || op == "effect" {
+        if web_operation(op) || op == "scene" || op == "effect" || op == "animation" {
             discard(path)
             if move active is .Running { kind, id: previous, since, checked, child } {
                 let _ = write(done, web_error("Wait for the current OpenShell request to finish."))

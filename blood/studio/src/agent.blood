@@ -38,6 +38,7 @@ pub enum TurnSource {
     Web
     Inspection
     Visual { name: str, clip: str }
+    Animation { name: str, brief: AnimationBrief, revision: i64 }
     Credit
     Transcript { recipient: Provider, version: str }
     Model { name: str }
@@ -81,6 +82,8 @@ pub struct Dialogue {
 
 @derive(std.Json)
 priv struct Question {
+    @std.Json(omit_empty)
+    animation: Option<AnimationBrief> = .None
     @std.Json(omit_empty)
     inspection: Option<InspectionReport> = .None
     @std.Json(omit_empty)
@@ -169,7 +172,7 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Web => "OpenShell",
         .Inspection => "Local inspection",
-        .Visual { name, .. } => model_destination(name),
+        .Visual { name, .. } | .Animation { name, .. } => model_destination(name),
         .Credit => "Local title",
         .Transcript { .. } => "Local transcript search",
         .Model { name } => model_destination(name),
@@ -185,7 +188,7 @@ priv fn turn_label(source: TurnSource) -> str {
 priv fn local_turn(s: Editor) -> bool {
     if s.chat is .Cancelling { local, .. } { return local }
     let n = s.dialogue.turns.len()
-    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Visual { .. })
+    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Visual { .. } | .Animation { .. })
 }
 
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
@@ -193,6 +196,7 @@ priv fn pending_label(source: TurnSource, queued: bool) -> str {
         .Web => "Checking web access…",
         .Inspection => "Inspecting clip locally…",
         .Visual { .. } => if queued { "Inspecting clip locally…" } else { "Preparing visual edit…" },
+        .Animation { .. } => "Preparing animation…",
         .Credit => "Checking the title…",
         .Transcript { .. } => "Searching the transcript…",
         .Opening { .. } => "Checking the clip opening…",
@@ -224,12 +228,22 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         }
         return
     }
+    let animation = animation_request(s, route)
+    if animation is .Some(brief) {
+        let reason = animation_problem(s, brief)
+        if !reason.is_empty() { s.status = move reason; return }
+        if animation_length(text.clone()) is .Some(n) && (n < 1 || n > 300) {
+            s.status = "Choose an animation length from 1 frame to 10 seconds."
+            return
+        }
+    }
     let stamp = match s.composer { .Ready { catalog } => catalog.stamp.clone(), _ => "" }
     let names: Option<NameApproval> = .None
     if remote_request(s, route) {
         let .Ready { prefs } = s.sharing else { return }
         if !prefs.direct {
             let review = SendReview { names: name_approval(s), reference: s.dialogue.reference.clone(),
+                animation: animation.clone(),
                 revision: s.rev, frame: s.frame, selected: selected_id(s),
                 batch: s.selection.clone(), model: s.model.clone(), question: text.clone(), stamp: stamp.clone() }
             if !confirmed || s.disclosure != (Disclosure.Confirming { draft: review.clone() }) {
@@ -255,6 +269,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         else if route is .Web { .. } { TurnSource.Web }
         else if route is .Inspection { TurnSource.Inspection }
         else if route is .Credit { .. } { TurnSource.Credit }
+        else if move animation is .Some(brief) { TurnSource.Animation { name: s.model.clone(), brief: move brief, revision: s.rev } }
         else if visual_request(route, text) {
             let target = visual_index(s.project, text, selected_id(s), s.selection, s.frame, s.dialogue.reference)
             TurnSource.Visual { name: s.model.clone(), clip: if target is .Some(i) { s.project.cut.clips[i].id.clone() } else { "" } }
@@ -370,6 +385,10 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         return
     }
     let envelope = json(raw)
+    if n > 0 && s.dialogue.turns[n-1].source is .Animation { .. } {
+        receive_animation(mut s, id, envelope)
+        return
+    }
     if n > 0 && s.dialogue.turns[n-1].source is .Visual { .. } {
         receive_visual(mut s, id, envelope)
         return
@@ -450,7 +469,8 @@ priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
     if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
     let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
     if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
-    .Some(Question { names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
+    let animation: Option<AnimationBrief> = if s.dialogue.turns[n-1].source is .Animation { brief, .. } { .Some(brief.clone()) } else { .None }
+    .Some(Question { animation, names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
         question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
 }
 
@@ -835,8 +855,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let confirming = remote && s.disclosure is .Confirming { .. }
     let included = remote && name_approval(s).is_some()
     let visual = idle && s.dialogue.page == .Conversation && visual_request(route, s.question.value)
+    let animation: Option<AnimationBrief> = if idle && s.dialogue.page == .Conversation { animation_request(s, route) } else { .None }
     let extra: f32 = if remote && route is .Skill { .. } { 32.0 } else { 0.0 }
-    if visual { extra += 34.0 }
+    if visual || animation.is_some() { extra += 34.0 }
     if included { extra += 19.0 }
     if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
@@ -861,7 +882,11 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
-                if visual {
+                if animation is .Some(brief) {
+                    let info = animation_problem(s, brief)
+                    if info.is_empty() { info = "Offline animation preview. The model gets text only. Review before adding to Media." }
+                    v.text_box("animation", info, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                } else if visual {
                     v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
@@ -919,7 +944,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     }
                     if remote && s.sharing is .Ready { prefs } {
                         caption = if prefs.direct { "Send request" } else { "Review request" }
-                    }
+                    } else if animation.is_some() { caption = "Preview animation" }
                     composer_send(mut v, s, caption, can_submit(s, route))
                 } else {
                     let stopping = s.chat is .Cancelling { .. } || (s.chat is .Web { turn } && turn.phase is .Stopping { .. } | .Saving { .. })

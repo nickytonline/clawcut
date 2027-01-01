@@ -157,7 +157,9 @@ priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
         _ => return .None,
     }
     let p = Project { name: "", cut: s.project.cut.clone(), assets: visible_assets(s), defaults: .Null }
-    agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance, s.dialogue.reference, chat_context(s, route))
+    let ctx = agent_context(p, s.question.value.trim().clone(), s.frame, selected_id(s), s.selection, guidance, s.dialogue.reference, chat_context(s, route)) ?? return .None
+    ctx.animation = animation_request(s, route)
+    .Some(move ctx)
 }
 
 priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
@@ -193,6 +195,11 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                 if route is .Credit { .. } { return }
                 if visual_request(route, s.question.value) {
                     v.text_box("visual", "Clawcut checks up to six frames locally. The model receives motion estimates, approximate text bounds and match flags. Pictures, sound and detected words stay local. Review the offline OpenShell preview before applying.", .Fill, .Hug, body)
+                }
+                if animation_request(s, route) is .Some(brief) {
+                    let detail = if brief.prior.is_some() { "This revision includes the earlier animation request shown below." }
+                        else { "The attached image takes priority over the selected clip." }
+                    v.text_box("animation", "$detail The image stays local. Sending authorizes an offline preview. Only Add to Media saves the video.", .Fill, .Hug, body)
                 }
                 if route is .Transcript { .. } {
                     let recipient = provider_for(s.model)
@@ -256,7 +263,7 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                         v.text_box("conversation", std.json.encode_pretty(discussion), .Fill, .Hug, body)
                         ctx.previousActions = .None
                         ctx.conversation = .None
-                    } else {
+                    } else if !(ctx.animation is .Some(AnimationBrief { prior: .Some(_), .. })) {
                         v.text_box("empty", "This chat has no previous messages to share.", .Fill, .Hug, dim)
                     }
                 }

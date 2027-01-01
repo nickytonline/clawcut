@@ -77,31 +77,44 @@ priv fn visual_problem(s: Editor) -> str {
     clip_render_problem(s, clip)
 }
 
-priv fn current_visual(s: Editor, source: Option<JobTurn>, clip: str) -> bool {
-    let .Some(job) = source else { return true }
+priv fn current_render(s: Editor, source: Option<JobTurn>, args: std.json.Value) -> bool {
+    let clip = value(args, "clipId")
+    let still = value(args, "stillId")
+    let .Some(job) = source else { return still.is_empty() }
     let n = s.dialogue.turns.len()
-    if n == 0 || job.revision != s.rev || clip.is_empty() { return false }
+    if n == 0 || job.revision != s.rev { return false }
     let turn = s.dialogue.turns[n-1]
-    turn.id == job.id && turn.source is .Visual { clip: expected, .. } && expected == clip &&
-        turn.record is .Some(EditRecord { outcome: .Pending, .. })
+    if turn.id != job.id || !(turn.record is .Some(EditRecord { outcome: .Pending, .. })) { return false }
+    match turn.source {
+        .Visual { clip: expected, .. } => still.is_empty() && !clip.is_empty() && expected == clip,
+        .Animation { name, brief, revision } => clip.is_empty() && revision == s.rev && name == s.model &&
+            brief.source == still && animation_problem(s, brief).is_empty(),
+        _ => false,
+    }
 }
 
 priv fn visual_review(s: Editor) -> bool {
     s.review is .Pending { command: .Some(call), turn: .Some(_), .. } &&
-        (call.name == "install_preview" || call.name == "propose_clip_edit" && call.failure.is_some())
+        (call.name == "install_preview" || creative(call.name) && call.failure.is_some())
 }
 
 priv fn refine_visual(mut s: Editor) {
     let .Pending { turn: .Some(id), revision, command: .Some(call), .. } = s.review else { return }
     if !visual_review(s) || !s.question.value.is_empty() { return }
-    let clip = value(call.arguments ?? .Null, "clipId")
-    if !current_visual(s, .Some(JobTurn { id, revision }), clip) { return }
-    let request = s.dialogue.turns[s.dialogue.turns.len()-1].question.clone()
+    let args = call.arguments ?? return
+    if !current_render(s, .Some(JobTurn { id, revision }), args) { return }
+    let turn = s.dialogue.turns[s.dialogue.turns.len()-1]
+    let request = if turn.source is .Animation { brief, .. } {
+        s.dialogue.reference = .Some(brief.source.clone())
+        animation_text(brief, turn.question)
+    } else {
+        s.selection = [value(args, "clipId")]
+        turn.question.clone()
+    }
     decide(mut s, false)
     s.panel = .Chat
     s.right = true
     s.full = false
-    s.selection = [clip]
     s.question.set(request)
     s.dialogue.recall = .Draft
     s.status = "Revise the request to preview another edit of the original."

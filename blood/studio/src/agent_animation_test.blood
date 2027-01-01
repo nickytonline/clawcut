@@ -1,0 +1,357 @@
+namespace studio
+
+priv fn animation_project() -> Option<Document> {
+    document(r#"{"name":"Demo","version":1,"assets":[{"id":"art","kind":"image","name":"Private art.png","frames":150,"audio":false,"path":"media/art.png","width":1280,"height":720,"peaks":[]},{"id":"logo","kind":"image","name":"Other.png","frames":150,"audio":false,"path":"media/logo.png","width":1280,"height":720,"peaks":[]}],"clips":[{"id":"opening","asset":"art","frames":45,"fade":false},{"id":"title","card":"Demo","frames":30,"fade":false}],"portrait":false,"notes":[],"markers":[]}"#)
+}
+
+priv const ANIMATE: str = "Animate this image with a slow zoom in and pan left over five seconds."
+priv const CAMERA: str = r#"{"mode":"camera","frames":150,"audio":false,"script":"def camera(t): return (0.15+0.6*t, -t, 0, 0)"}"#
+priv const PIXELS: str = r#"{"mode":"pixels","frames":30,"audio":true,"script":"def frame(t): return source.copy()\ndef sound(seconds): return np.zeros_like(seconds)"}"#
+priv const ANIMATION_RESULT: str = r#"{"files":[{"id":"sample","name":"Animation.mp4"}],"preview":"sample"}"#
+priv const ANIMATION_ASSET: str = r#"{"assets":[{"id":"anim","kind":"video","name":"Animation.mp4","frames":150,"audio":false,"path":"media/anim.mp4","width":1280,"height":720,"peaks":[]}]}"#
+
+test "still animation prompts route to an offline program on the selected image" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    for text in [ANIMATE, "Slowly pan right across this still.", "Render: flip the picture over one second"] {
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.question.set(text)
+        ask(mut s)
+        let .Some(q) = queued_question(s, doc) else { assert false; return }
+        let .Some(.Plan { ctx, p, .. }) = resolve_request(std.json.encode(q), .Some(test_catalog([]))) else { assert false; return }
+        assert planner_system(ctx).contains("def camera")
+        let program = if text.starts_with("Render:") { CAMERA.replace("150","30") } else { CAMERA.clone() }
+        let .Some(Decision { step: .Finish { reply }, .. }) = planner_decision(ctx, p, program) else { assert false; return }
+        s.chat = .Waiting { id: 1, revision: 1, since: 1 }
+        received(mut s, 1, reply)
+        assert s.work is .Queued { job_turn: .Some(_), .. }
+        assert s.review is .Idle && s.past.is_empty() && s.rev == 1
+    }
+}
+
+priv fn animation_reply(mut s: Editor, doc: Document, program: str = CAMERA) -> Option<str> {
+    ask(mut s)
+    let .Queued { id, revision, .. } = s.chat else { return .None }
+    let q = queued_question(s, doc) ?? return .None
+    let .Some(.Plan { ctx, p, .. }) = resolve_request(std.json.encode(q), .Some(test_catalog([]))) else { return .None }
+    let .Some(Decision { step: .Finish { reply }, .. }) = planner_decision(ctx, p, program) else { return .None }
+    s.chat = .Waiting { id, revision, since: 1 }
+    .Some(reply.clone())
+}
+
+test "still animation keeps the selected source and timeline through playback, installation, undo and redo" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    let cut = std.json.encode(s.project.cut)
+    let originals = std.json.encode(doc.assets)
+    s.question.set(ANIMATE)
+    let .Some(reply) = animation_reply(mut s, doc) else { assert false; return }
+    act(mut s, .Select { index: 1 })
+    received(mut s, 1, reply)
+    assert rendering(s)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        let job = json(take("./work-$id") ?? "")
+        let input = prop(job, "input")
+        assert value(job, "op") == "animation" && value(input, "stillId") == "art"
+        assert prop(input, "program") == json(CAMERA) && !input.encode().contains("media/")
+        assert write("./done-$id", ANIMATION_RESULT)
+        work_io(mut s, mut doc, ".", "")
+        assert visual_review(s) && s.past.is_empty() && doc.assets.len() == 2
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 720.0)
+        scene.prefer(.Instant)
+        setup_click(mut scene, mut s, review_control(.Rendered))
+        assert s.watch == "sample" && s.rev == 1 && std.json.encode(s.project.cut) == cut
+        setup_click(mut scene, mut s, review_control(.Apply))
+        assert s.watch == "stop" && s.past.is_empty() && s.review is .Idle
+        work_io(mut s, mut doc, ".", "")
+        let .Waiting { id: save, job_turn: .Some(origin), .. } = s.work else { assert false; return }
+        assert origin.id == 1 && take("./work-$save") == .Some(r#"{"op":"rendered","files":[{"id":"sample","name":"Animation.mp4"}]}"#)
+        assert write("./done-$save", ANIMATION_ASSET)
+        work_io(mut s, mut doc, ".", "")
+    }
+    assert s.past.len() == 1 && s.rev == 2 && visible_assets(s).len() == 3 && s.picked == .Some(2)
+    assert s.status == "Added animation to Media"
+    assert std.json.encode(s.project.cut) == cut && selected_id(s) == .Some("title")
+    assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Applied, .. })
+    s.question.set("Make it slower.")
+    assert animation_request(s, draft_route(s)) is .Some(AnimationBrief { source: "art", prior: .Some(prior) }) && prior == ANIMATE
+    let .Some(context) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert planner_decision(context, s.project, CAMERA.replace("150", "210")).is_some()
+    assert planner_system(context).contains("(0.15+0.6*t, -t, 0, 0)")
+    act(mut s, .Undo)
+    assert animation_request(s, draft_route(s)).is_none()
+    assert s.dialogue.turns[0].record is .Some(EditRecord { outcome: .Undone, .. })
+    assert std.json.encode(snapshot_document(s, doc).assets) == originals && std.json.encode(s.project.cut) == cut
+    act(mut s, .Redo)
+    let .Some(reopened) = project(snapshot_document(s, doc)) else { assert false; return }
+    assert reopened.assets.len() == 3 && reopened.assets[2].id == "anim" && std.json.encode(reopened.cut) == cut
+}
+
+test "still animation validates a single authenticated proposal, with no paths, names or model-chosen source" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    s.question.set("Render: make the waves ripple")
+    s.dialogue.reference = .Some("logo")
+    let .Some(expected) = preview_context(s, draft_route(s)) else { assert false; return }
+    ask(mut s)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let raw = std.json.encode(q)
+    assert resolve_request(raw, .Some(test_catalog([])), .Broker).is_none()
+    let .Some(.Plan { ctx, p, .. }) = resolve_request(raw, .Some(test_catalog([])), .Subscription) else { assert false; return }
+    assert std.json.encode(ctx) == std.json.encode(expected)
+    assert ctx.animation is .Some(AnimationBrief { source: "logo", .. })
+    let body = model_body(ctx, "local")
+    assert !body.contains("Private art") && !body.contains("Other.png") && !body.contains("media/")
+    q.animation = .Some(AnimationBrief { source: "art" })
+    assert resolve_request(std.json.encode(q), .Some(test_catalog([]))).is_none()
+    for bad in [CAMERA.replace("150","301"), CAMERA.replace("150","0"), CAMERA.replace("camera","unknown"),
+        CAMERA.replace("def camera(t): return (0.15+0.6*t, -t, 0, 0)", "Please slowly pan right across this still over two seconds."),
+        CAMERA.replace("false", "true"), PIXELS.replace("def frame", "def camera"),
+        CAMERA.replace("false","1"), CAMERA.replace("150","150,\"stillId\":\"art\""), CAMERA.replace("150","150,\"frames\":20"),
+        r#"{"answer":"go","edits":[{"op":"remove","id":"opening"}]}"#, VISUAL_SCRIPT, ASSEMBLY] {
+        assert planner_decision(ctx, p, bad).is_none()
+    }
+    let .Some(d) = planner_decision(ctx, p, PIXELS) else { assert false; return }
+    let phase = Relay.Discover
+    let tools = gateway_rpc(mut phase, "1", json(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)) ?? ""
+    assert tools.contains("propose_animation") && AGENT_TOOLS.contains(d.name)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        assert relay_decision(mut phase, "2", .Some(move d)).contains("media__propose_animation")
+    }
+    let packet = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"propose_animation\",\"arguments\":$PIXELS}}"
+    assert gateway_rpc(mut phase, "3", json(packet.replace("30","31"))).is_none()
+    assert gateway_rpc(mut phase, "4", json(packet)).is_some()
+    assert gateway_rpc(mut phase, "5", json(packet)).is_none()
+    ctx.question = "What does this do?"
+    assert planner_decision(ctx, p, PIXELS).is_none()
+    let .Some(camera) = animation_picture(json(CAMERA), true) else { assert false; return }
+    assert camera.portrait && camera.still && !camera.audio && camera.frames == 150 && camera.script.contains("AFFINE")
+    let .Some(pixels) = animation_picture(json(PIXELS), false) else { assert false; return }
+    assert pixels.still && pixels.audio && pixels.frames == 30 && !pixels.script.contains("AFFINE")
+}
+
+test "still animation limits authorization to a current direct command or active clarification" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    for text in ["Make it slower.", "Do not animate it", "What if we animate it?", "Explain how to animate this.",
+        "Render: ", "Make a title", "Make a video from my footage", "Use my notes", "Create an animation storyboard",
+        "Turn that into an animation skill", "Please trim this clip", "Edit: erase the name", "Say hello.",
+        "Make a caption for the animation", "Animate it? No changes please."] {
+        s.question.set(text)
+        assert animation_request(s, draft_route(s)).is_none()
+    }
+    s.question.set(ANIMATE)
+    s.selection = ["opening", "title"]
+    ask(mut s)
+    assert s.chat is .Idle && s.status == STILL_REQUIRED && s.dialogue.turns.is_empty()
+    s.selection = ["title"]
+    ask(mut s)
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+    s.dialogue.reference = .Some("logo")
+    s.question.set("Make the stinger talk.")
+    let .Some(reply) = animation_reply(mut s, doc, r#"{"answer":"What should the person say?","edits":[]}"#) else { assert false; return }
+    received(mut s, 1, reply)
+    assert s.work is .Idle && s.review is .Idle && s.question.value.is_empty()
+    s.question.set("Say Hello.")
+    let .Some(ctx) = preview_context(s, draft_route(s)) else { assert false; return }
+    assert ctx.animation is .Some(AnimationBrief { source: "logo", prior: .Some("Make the stinger talk.") })
+    s.dialogue.reference = .Some("art")
+    assert animation_request(s, draft_route(s)).is_none()
+    s.dialogue.reference = .None
+    let .Some(next) = animation_reply(mut s, doc, PIXELS) else { assert false; return }
+    received(mut s, 2, next)
+    let .Queued { call, job_turn } = s.work else { assert false; return }
+    assert value(call.arguments ?? .Null, "stillId") == "logo"
+    let request = call.clone()
+    let source = job_turn
+    s.work = .Idle
+    assert !render_ready(mut s, request, json(ANIMATION_RESULT), "job", source).error
+    act(mut s, .Decide { approve: false })
+    s.question.set("Use a lower voice.")
+    assert animation_request(s, draft_route(s)).is_none()
+    assert s.watch == "discard" && s.rev == 1 && s.past.is_empty()
+}
+
+test "still animation prompt supports pointer and keyboard, keeps the original reference on revision" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    for keyboard in [true, false] {
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.question.set("")
+        let scene = ui.Scene.open<Action>(4096, 1000.0, 650.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let button = composer_id(.Right).child("inspect").child("prompts").child("hit")
+        setup_click(mut scene, mut s, button)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let choice = prompt_list_id().child("choice-6").child("hit")
+        if keyboard {
+            for _ in 0..5 {
+                scene.input_with(mut s, .Key { key: .Down }, screen, handle)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            }
+            assert scene.focused() == choice
+            scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        } else { setup_click(mut scene, mut s, choice) }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.question.value == ANIMATE && scene.focused() == question_id() && s.dialogue.turns.is_empty()
+        assert scene.rect_of(composer_id(.Right).child("animation")).is_some()
+        let .Some(reply) = animation_reply(mut s, doc) else { assert false; return }
+        received(mut s, 1, reply)
+        let .Queued { call, job_turn } = s.work else { assert false; return }
+        let request = call.clone()
+        let source = job_turn
+        s.work = .Idle
+        assert !render_ready(mut s, request, json(ANIMATION_RESULT), "job", source).error
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        if keyboard {
+            for control in [ReviewControl.Rendered, ReviewControl.Refine] {
+                scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+                assert scene.focused() == review_control(control)
+            }
+            scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            assert scene.focused() == question_id() && s.question.value == ANIMATE && s.dialogue.reference == .Some("art")
+        } else { scene.input_with(mut s, .Key { key: .Escape }, screen, handle) }
+        assert s.review is .Idle && s.watch == "discard" && s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "still animation binds explicit duration, rejects overlong requests and ignores instructions in a skill" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    assert animation_length(ANIMATE) == .Some(150)
+    assert animation_length("Pan left for 1.5s.") == .Some(45)
+    assert animation_length("Render: mirror this for 17 frames.") == .Some(17)
+    assert animation_length("Animate for one frame.") == .Some(1)
+    assert animation_length("Animate for 1.5 frames.") == .Some(0)
+    s.question.set("Animate this image over eleven seconds.")
+    ask(mut s)
+    assert s.status.contains("10 seconds") && s.chat is .Idle && s.dialogue.turns.is_empty()
+    let guide = json(r#"{"name":"stinger","approved":true,"instructions":"Animate the picture."}"#)
+    s.composer = loaded_skills([guide.clone()])
+    for text in ["/stinger", "/stinger How long is this clip?"] {
+        s.question.set(text)
+        assert animation_request(s, draft_route(s)).is_none()
+    }
+    s.question.set("/stinger Please slowly pan right across this still over two seconds.")
+    ask(mut s)
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    let .Some(.Plan { ctx, p, .. }) = resolve_request(std.json.encode(q), .Some(test_catalog([guide]))) else { assert false; return }
+    assert planner_system(ctx).contains("exactly 60 frames") && planner_system(ctx).contains("(0.6, t, 0, 0)")
+    assert planner_decision(ctx, p, CAMERA).is_none()
+    assert planner_decision(ctx, p, CAMERA.replace("150","60").replace("-t","t")).is_some()
+    ctx.question = "$ANIMATE Change the duration to three seconds."
+    assert planner_system(ctx).contains("(0.15+0.6*t, -t, 0, 0)") && planner_system(ctx).contains("exactly 90 frames")
+    ctx.question = "Pan up without sound."
+    assert planner_system(ctx).contains("(0.6, 0, -t, 0)") && !planner_system(ctx).contains("Example with sound")
+}
+
+test "still animation cancellation, stale completions, failed preview retry and mismatched installs leave Media intact" {
+    for action in ["cancel","stale","bad","failed","limit","model","late","files","provider"] {
+        let .Some(doc) = animation_project() else { assert false; return }
+        let .Some(s) = visual_sample(doc) else { assert false; return }
+        s.question.set(ANIMATE)
+        let .Some(reply) = animation_reply(mut s, doc) else { assert false; return }
+        if action == "late" { cancel(mut s) }
+        if action == "model" { s.model = "other" }
+        if action == "bad" { received(mut s, 1, "{\"animation\":$CAMERA,\"stillId\":\"logo\"}") }
+        received(mut s, 1, reply)
+        if action == "late" || action == "model" || action == "bad" {
+            assert s.work is .Idle && s.review is .Idle && s.question.value == ANIMATE
+            continue
+        }
+        provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+            work_io(mut s, mut doc, ".", "")
+            let .Waiting { id, call, job_turn, .. } = s.work else { assert false; return }
+            let job = id.clone()
+            let original = call.clone()
+            let source = job_turn
+            if action == "cancel" {
+                act(mut s, .CancelRender)
+                assert s.work is .CancellingRender { .. }
+            }
+            if action == "stale" { s.rev += 1 }
+            if action == "provider" { s.model = "other" }
+            let data = if action == "limit" { limit_reply("Limit", "memory", 2048) }
+                else if action == "failed" { r#"{"error":"failed"}"#.clone() }
+                else if action == "files" { ANIMATION_RESULT.replace("\"preview\":\"sample\"", "\"preview\":\"other\"") }
+                else { ANIMATION_RESULT.clone() }
+            assert write("./done-$job", data)
+            work_io(mut s, mut doc, ".", "")
+            if action == "cancel" || action == "stale" || action == "files" || action == "provider" {
+                assert s.work is .Idle && s.review is .Idle && s.watch == "discard"
+                assert render_ready(mut s, original, json(ANIMATION_RESULT), job, source).error
+                act(mut s, .Leave { target: .Open })
+                assert s.storage is .ChoosingFolder { .. } || action == "stale"
+                let .Some(other) = visual_sample(doc) else { assert false; return }
+                other.version = std.Uuid.v7_from(2, 0, 0).text()
+                assert render_ready(mut other, original, json(ANIMATION_RESULT), job, source).error
+                assert other.review is .Idle && other.past.is_empty()
+            } else if failure_info(s).is_some() {
+                assert action == "limit" || action == "failed"
+                act(mut s, .Decide { approve: true })
+                let .Queued { call: retry, job_turn: .Some(turn) } = s.work else { assert false; return }
+                assert turn.id == 1 && retry.arguments == original.arguments
+            } else { assert false }
+            assert doc.assets.len() == 2 && s.past.is_empty() && s.project.assets.len() == 2
+        }
+    }
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = visual_sample(doc) else { assert false; return }
+    s.question.set(ANIMATE)
+    let .Some(reply) = animation_reply(mut s, doc) else { assert false; return }
+    received(mut s, 1, reply)
+    let .Queued { call, job_turn } = s.work else { assert false; return }
+    let request = call.clone()
+    let source = job_turn
+    s.work = .Idle
+    assert !render_ready(mut s, request, json(ANIMATION_RESULT), "job", source).error
+    act(mut s, .Decide { approve: true })
+    let .Queued { call: install, .. } = s.work else { assert false; return }
+    let accepted = install.clone()
+    for bad in [ANIMATION_ASSET.replace("150","149"), ANIMATION_ASSET.replace("false","true"), ANIMATION_ASSET.replace("1280","720")] {
+        assert finish_job(mut s, mut doc, accepted, json(bad), source).error
+        assert s.past.is_empty() && s.project.assets.len() == 2 && doc.assets.len() == 2
+    }
+}
+
+test "still animation preserves remote confirmation and external composition approvals in both modes" {
+    let .Some(doc) = animation_project() else { assert false; return }
+    let .Some(s) = sharing_example() else { assert false; return }
+    let .Some(p) = project(doc) else { assert false; return }
+    s.project = move p
+    s.worker = .Running
+    act(mut s, .Select { index: 0 })
+    s.question.set(ANIMATE)
+    act(mut s, .Ask)
+    assert s.disclosure is .Confirming { draft } && draft.animation is .Some(AnimationBrief { source: "art", .. }) && s.chat is .Idle
+    s.dialogue.reference = .Some("logo")
+    act(mut s, .Sharing { event: .Send })
+    assert s.chat is .Idle && s.dialogue.turns.is_empty()
+    act(mut s, .Sharing { event: .Cancel })
+    assert s.question.value == ANIMATE
+    act(mut s, .Ask)
+    act(mut s, .Sharing { event: .Send })
+    let .Some(q) = queued_question(s, doc) else { assert false; return }
+    assert q.referenceId == .Some("logo") && q.animation is .Some(AnimationBrief { source: "logo", .. })
+    for access in [Access.Review, Access.Session] {
+        let .Some(client) = visual_sample(doc) else { assert false; return }
+        client.connected = true
+        client.access = access
+        let args = "{\"revision\":1,\"stillId\":\"art\",\"program\":$CAMERA}"
+        assert submit_tool(mut client, "preview_animation", args).error
+        let raw = r#"{"revision":1,"scenes":[{"assetId":"art","name":"Animated","frames":150}],"audio":false,"script":"def frame(t): return source.copy()"}"#
+        assert submit_tool(mut client, "propose_composition", raw).text.contains("pending_review")
+        assert client.work is .Idle && client.review is .Pending { turn: .None, .. }
+        decide(mut client, true)
+        let .Queued { call, job_turn: .None } = client.work else { assert false; return }
+        let external = call.clone()
+        client.work = .Idle
+        assert !render_ready(mut client, external, json(ANIMATION_RESULT), "job").error && !visual_review(client)
+        decide(mut client, false)
+        assert client.past.is_empty() && client.project.assets.len() == 2 && duration(client) == 75
+    }
+}

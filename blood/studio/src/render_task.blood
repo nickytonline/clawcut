@@ -33,6 +33,30 @@ priv struct Scene {
     name: str, picture: PictureJob, path: str = "", clip: str = ""
 }
 
+// Adapt camera programs to the verified RGB stream inside the disposable
+// guest. Use the same inverse affine transform as the Electron CPU renderer.
+priv fn animation_picture(spec: std.json.Value, portrait: bool) -> Option<PictureJob> {
+    if !animation_program(spec) { return .None }
+    let script = "from PIL import ImageDraw, ImageFilter\n${value(spec, "script")}\n"
+    if value(spec, "mode") == "camera" {
+        script.push(r#"
+def frame(t):
+    push, x, y, angle = camera(t)
+    if not (0 <= push <= 1 and -1 <= x <= 1 and -1 <= y <= 1 and -360 <= angle <= 360):
+        raise ValueError("Invalid camera transform")
+    margin = push * .1
+    zoom = 1 + 2 * margin
+    a = math.cos(math.radians(angle)) / zoom
+    b = math.sin(math.radians(angle)) / zoom
+    cx, cy = width*(.5-x*margin), height*(.5-y*margin)
+    matrix = (a, b, width/2-a*cx-b*cy, -b, a, height/2+b*cx-a*cy)
+    return source.transform((width, height), Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC)
+"#)
+    }
+    .Some(PictureJob { frames: prop(spec, "frames").as_u64() ?? return .None, portrait, script,
+        audio: prop(spec, "audio").as_bool() ?? return .None, still: true })
+}
+
 // Revalidate the complete proposal and resolve sources from the reviewed
 // project before any sandbox starts. A scene may select a range, never a path.
 priv fn plan_scenes(root: str, job: std.json.Value) -> Option<Vec<Scene>> needs { std.sys.Fs } {
@@ -41,6 +65,15 @@ priv fn plan_scenes(root: str, job: std.json.Value) -> Option<Vec<Scene>> needs 
     let portrait = p.cut.portrait
     let input = prop(job, "input")
     if (try input.get("revision")).is_ok() { return .None }
+    if value(job, "op") == "animation" {
+        if !shape(input, ["stillId","program"], []) || doc.assets.len() >= 500 ||
+            (try std.Uuid.parse(value(job, "revision"))).is_err() { return .None }
+        let index = clawcut.source_index(p.assets).get(value(input, "stillId")) ?? return .None
+        if p.assets[index].kind != "image" || (prop(doc.assets[index], "timelineOnly").as_bool() ?? false) { return .None }
+        let path = media_path(root, doc.assets[index]) ?? return .None
+        let picture = animation_picture(prop(input, "program"), portrait) ?? return .None
+        return .Some([Scene { name: "Animation.mp4", picture, path }])
+    }
     put(mut input, "revision", prop(job, "revision"))
     let tool = match value(job, "op") {
         "scene" => "propose_composition", "effect" => "propose_clip_edit", _ => return .None,

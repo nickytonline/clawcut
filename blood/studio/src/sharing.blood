@@ -40,6 +40,7 @@ pub enum Disclosure { Editing, Confirming { draft: SendReview } }
 @derive(Eq)
 pub struct SendReview {
     names: Option<NameApproval>, reference: Option<str>,
+    animation: Option<AnimationBrief>,
     revision: i64, frame: i64, selected: Option<str>, batch: Vec<str>,
     model: str, question: str, stamp: str
 }

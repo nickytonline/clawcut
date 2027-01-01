@@ -99,6 +99,14 @@ if (path.basename(process.argv[1]) === "docker") {
         assert.equal(spec.audio, false);
         assert.ok(!spec.script.includes(dir));
         assert.equal(spec.script.includes("/clip.z"), scenario === "effect");
+        if (scenario === "animation") {
+          assert.equal(spec.mode, "pixels");
+          assert.match(spec.script, /def camera\(t\)/);
+          assert.match(spec.script, /def frame\(t\)/);
+          assert.ok(!spec.script.includes("Private.png"));
+          const center = start + (640 * 720 + 360) * 3;
+          assert.ok(input[center] > 240 && input[center + 1] < 16 && input[center + 2] < 16);
+        }
         if (scenario === "cancel") await new Promise((resolve) => setTimeout(resolve, 15000));
         if (scenario !== "short")
           process.stdout.write(Buffer.alloc(rgb * 2 + Number(scenario === "excess")));
