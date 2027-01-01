@@ -45,10 +45,14 @@ priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
 pub extern service AppIdentity {
     @target(os: "macos")
     fn window(icon: [u8]) = "clawcut_window_identity"
+    @target(os: "macos")
+    fn system_dark() -> i32 = "clawcut_system_dark"
 }
 
-priv fn shell(_s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
-    sh.window(ui.app.MAIN, "Clawcut", 1400.0, 900.0)
+priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
+    let spec = ui.app.WindowSpec.standard(1400.0, 900.0)
+    spec.theme = if dark_appearance(s) { .Dark } else { .Light }
+    sh.window_with(ui.app.MAIN, "Clawcut", spec)
     sh.on_close(.Leave { target: .Close })
     sh.on_quit(.Leave { target: .Close })
 }
@@ -167,7 +171,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let s = Editor { project: move project, connected: mcp }
     if imported { s.saved = 0 }
     restore_library(mut s, doc)
-    s.os_dark = system_dark()
+    let prefs = preferences(mut s, home)
     s.scope = (std.Uuid.v4() ?? return .Failed).text()
     s.setup = Setup { root: root.clone(), library: paths.library.clone(),
         executable: rt.executable.clone(), session: session.clone() }
@@ -190,6 +194,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     if std.os.target() == .MacOs {
         let icon = std.sys.Fs.read("${rt.base}/public/claw.svg") ?? []
         AppIdentity.window(icon.view_of())
+        s.os_dark = AppIdentity.system_dark() != 0
     }
     let pixels = std.sys.Fs.read("${rt.base}/out/icons.rgba") ?? return .Failed
     let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("${rt.base}/out/icons.json") ?? return .Failed) ?? return .Failed
@@ -201,7 +206,6 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
     }
     let model = options.model
-    let prefs = preferences(mut s, home)
     let previous = Sync {}
     let agent = agent_host(rt, root, model)
     if !model.is_empty() {
@@ -214,6 +218,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     let shown = ""
     let tick = std.time.Timer.start()
     let clock = Transport {}
+    let next_appearance: u64 = 0
     let ahead = ""
     let next_request = 0u64
     let record = std.time.Timer.start()
@@ -236,11 +241,11 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         if !running { break }
         if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
         remember_dock(home, s.workspace.dock, mut previous_dock)
+        if s.setup.effect is .Saving { .. } {
+            save_access(mut s, home)
+            r.invalidate_all()
+        }
         if mcp {
-            if s.setup.effect is .Saving { .. } {
-                save_access(mut s, home)
-                r.invalidate_all()
-            }
             if s.setup.effect is .Copying { part } {
                 let text = if part == .Config { active_guide(s).snippet } else { TEST_PROMPT }
                 let copied = false
@@ -262,6 +267,10 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
         let now = tick.elapsed_ms()
         save_preferences(mut s, mut prefs, home)
+        if std.os.target() == .MacOs && s.theme == "system" && now >= next_appearance {
+            s.os_dark = AppIdentity.system_dark() != 0
+            next_appearance = now+500
+        }
         schedule_save(mut s, now)
         storage(mut s, mut doc, mut file, root, session)
         if s.storage == .Closing { break }
@@ -314,7 +323,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                 if submit_frame(s, session, target) { ahead = move future }
             }
         } else if s.playback != .Playing { ahead = "" }
-        let view = "${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
+        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()
             last = move view

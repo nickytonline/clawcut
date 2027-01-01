@@ -16,9 +16,12 @@ pub const ACTIVE: u32 = 0x101a2b
 pub const TRANSPARENT: u32 = 0x1000000
 
 pub fn ink(s: Editor, hex: u32) -> Option<ui.Color> {
-    if s.theme == "dark" || s.theme == "system" && s.os_dark {
+    if dark_appearance(s) {
         let dark: u32 = match hex {
-            0x191d25 => 0xf3f4f8, 0x384153 => 0xcdd1dc, 0xcbd1db => 0x383a42,
+            0x101a2b => 0xffffff, 0xf1f3f7 => 0x24252a, 0x516ba7 => 0x829be9,
+            0xdce7ff => 0x2c417a, 0xd7f2ff => 0x17405c,
+            0x273142 => 0xe2e5ee, 0x285211 => 0xb5e879, 0x006a4f => 0x55cda0,
+            0x717986 => 0x888e9c, 0x191d25 => 0xf3f4f8, 0x384153 => 0xcdd1dc, 0xcbd1db => 0x383a42,
             0xffffff => 0x1a1b1f, 0xf7f8fb => 0x18191c, 0xe8eaef => 0x111215,
             0xf3f5f9 => 0x151619, 0xedf0f5 => 0x28292e, 0xdfe5ef => 0x343740,
             _ => hex,
@@ -50,9 +53,16 @@ pub fn label(mut v: ui.View<Action>, s: Editor, text: str, size: f32 = 13.0, wei
     v.label_styled(text, v.style(ui.Style { color: ink(s, color), font: face(size, weight) }))
 }
 
-pub fn icon(mut v: ui.View<Action>, s: Editor, name: str, size: f32 = 17.0) {
-    let dark = s.theme == "dark" || s.theme == "system" && s.os_dark
-    let key = if dark && s.icons.contains("$name-white") { "$name-white" } else { name.clone() }
+// Thumbnail captions sit on a fixed dark backdrop in both themes.
+priv fn media_label(mut v: ui.View<Action>, text: str, weight: u8) {
+    v.label_styled(text, v.style(ui.Style { color: color(WHITE), font: face(10.0, weight) }))
+}
+
+pub fn icon(mut v: ui.View<Action>, s: Editor, name: str, size: f32 = 17.0, inverse: bool = false) {
+    let dark = dark_appearance(s)
+    let key = if dark && inverse && name == "PlayWhite" { "Play" }
+        else if dark && inverse && name == "PauseWhite" { "Pause" }
+        else if dark && s.icons.contains("$name-white") { "$name-white" } else { name.clone() }
     let id = s.icons.get(key) ?? ui.ImageId.none()
     if !id.is_none() { v.image(name, ui.Size { w: if name == "Claw" { 44.0 } else { size }, h: size }, id) }
 }
@@ -78,12 +88,12 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
     let radius = if glyph == "PlayWhite" || glyph == "PauseWhite" { 20.0 } else { 6.0 }
     v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, s, bg, radius, edge) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
-            if !glyph.is_empty() { icon(mut v, s, glyph, size) }
+            if !glyph.is_empty() { icon(mut v, s, glyph, size, bg == TEXT) }
             if !caption.is_empty() { label(mut v, s, caption, 12.0) }
         }
         if enabled { hit(mut v, title, msg.clone()) }
         else {
-            let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(WHITE, 0.6)) })
+            let veil = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if dark_appearance(s) { 0x1a1b1fu32 } else { WHITE }, 0.6)) })
             v.rect("disabled", ui.Box { w: .Fill, h: .Fill, style: veil })
         }
     }
@@ -137,7 +147,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         label(mut v, s, s.project.name, 14.0)
         let project_x: f32 = if top > 0.0 { 15.0 } else { 158.0 }
         button(mut v, s, "project", "Project menu", "ChevronDown", .Context { target: .Project, x: project_x, y: top+54.0, frame: -1 }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
-        button(mut v, s, "settings", "Clip settings", "Settings", .Panel { panel: .Clip })
+        button(mut v, s, "settings", "Global settings", "Settings", .Setup { event: .Global })
         let status = if s.rev == s.saved { "Saved" } else { "Save" }
         button(mut v, s, "save", "Save project", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)
         v.rect("space", ui.Box { w: .Fill, h: fixed(1.0) })

@@ -121,7 +121,9 @@ The menu beside the project name offers **New project**, **Open project**, **Sav
 
 **Save** updates the opened manifest (`project.json` when opening a folder). If the manifest changed externally, save a copy before reopening. **Save a copy** writes `project-<uuid>.json` beside the manifest and keeps the current project open. Pass the copy as the launch argument to edit it separately. **Export** writes a version in `exports/`.
 
-**Project settings** in the same menu controls autosave and appearance for this device. Autosave starts on. It waits two seconds after the last edit, including undo and redo, and defers during review and other file operations. Selection, playback and suggestions do not trigger a save. After a failure the same revision waits for a manual retry. **Use system** reads the macOS appearance at launch.
+The gear beside the project name opens **Global settings**. Use it to change appearance, autosave, the default export resolution and the default transcript access for local MCP clients. A project can override transcript access. **Use system** follows macOS appearance changes while the window is open. On Windows and Linux, choose **Light** or **Dark** manually.
+
+**Project settings** in the project menu shares the same autosave and appearance preferences. Autosave starts on. It waits two seconds after the last edit, including undo and redo, and defers during review and other file operations. Selection, playback and suggestions do not trigger a save. After a failure the same revision waits for a manual retry.
 
 **Export** (⌘/Ctrl+E) opens MP4 settings. Pick 1080p, 1440p or 4K at 30 or 60 fps. The dimensions follow the project orientation. If a caption source is available, add SRT, WebVTT or plain text alongside the video. Choose a destination and confirm any replacements or upscaling. Cancel before encoding starts; you cannot interrupt an active encode here. **Edit history** lists this session’s exports.
 
