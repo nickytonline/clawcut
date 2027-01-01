@@ -202,22 +202,41 @@ priv fn global_settings(mut v: ui.View<Action>, s: Editor, width: f32) {
     }
 }
 
+priv fn setup_tab(mut v: ui.View<Action>, s: Editor, text: str, glyph: str, move event: SetupAction, active: bool) {
+    let mcp = event is .Tab { .. }
+    v.stack(text, ui.Box { w: .Hug, h: fixed(if mcp { 38.0 } else { 34.0 }) }) { mut v =>
+        v.col("tab", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+            v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: if mcp { 8.0 } else { 5.0 },
+                pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                icon(mut v, s, glyph)
+                label(mut v, s, text, 13.0, 2, if active { ACTIVE } else { DIM })
+            }
+            v.rect("underline", ui.Box { h: fixed(2.0), style: paint(mut v, s, if active { ACTIVE } else { WHITE }) })
+        }
+        hit(mut v, if active { "$text, selected" } else { text.clone() }, .Setup { event: event.clone() })
+    }
+}
+
 priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
     v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-        option_button(mut v, s, "Models", .AgentTab { tab: .Models }, tab == .Models)
-        option_button(mut v, s, "File access", .AgentTab { tab: .Files }, tab == .Files)
+        setup_tab(mut v, s, "Models", "Cpu", .AgentTab { tab: .Models }, tab == .Models)
+        setup_tab(mut v, s, "Network", "Globe", .AgentTab { tab: .Network }, tab == .Network)
+        setup_tab(mut v, s, "File access", "FolderLock", .AgentTab { tab: .Files }, tab == .Files)
     }
-    v.scroll("details", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        if tab == .Models {
-            label(mut v, s, "Local Ollama", 15.0, 2)
-            label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable the built-in Agent." } else { "Selected model   ·   ${s.model}" })
-            label(mut v, s, "The built-in Agent runs through OpenShell. It receives your question and timeline context as text. Review proposed edits in Clawcut.")
-        } else {
-            label(mut v, s, "Project folder", 14.0, 2)
-            label(mut v, s, s.setup.root)
-            label(mut v, s, "Global assets", 14.0, 2)
-            label(mut v, s, if s.library_enabled { s.setup.library.clone() } else { "Unavailable" })
-            label(mut v, s, "Clawcut manages these folders. The OpenShell sandbox has no direct access to them.", 13.0, 0, DIM)
+    if tab == .Network { network_page(mut v, s) }
+    else {
+        v.scroll("details", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            if tab == .Models {
+                label(mut v, s, "Local Ollama", 15.0, 2)
+                label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable the built-in Agent." } else { "Selected model   ·   ${s.model}" })
+                label(mut v, s, "The built-in Agent runs through OpenShell. It receives your question and timeline context as text. Review proposed edits in Clawcut.")
+            } else {
+                label(mut v, s, "Project folder", 14.0, 2)
+                label(mut v, s, s.setup.root)
+                label(mut v, s, "Global assets", 14.0, 2)
+                label(mut v, s, if s.library_enabled { s.setup.library.clone() } else { "Unavailable" })
+                label(mut v, s, "Clawcut manages these folders. The OpenShell sandbox has no direct access to them.", 13.0, 0, DIM)
+            }
         }
     }
     line(mut v, s, "bottom")
@@ -229,7 +248,7 @@ priv fn agent_settings(mut v: ui.View<Action>, s: Editor, tab: AgentTab) {
 priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
     let width = std.num.min(636.0, v.width()-24.0)
-    let preferred: f32 = match page { .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
+    let preferred: f32 = match page { .Agent { tab: .Network } => 536.0, .Agent { .. } => 330.0, .Global => 462.0, .Mcp { .. } => 580.0 }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Dismiss)
@@ -253,12 +272,10 @@ priv fn setup_dialog(mut v: ui.View<Action>, s: Editor, page: SetupPage) {
             if page is .Agent { tab } { agent_settings(mut v, s, tab); return }
             let .Mcp { tab, .. } = page else { return }
             v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-                for next in [McpTab.Connect, McpTab.Tools, McpTab.Access] {
-                    let text = match next { .Connect => "Connect an agent", .Tools => "Tools", .Access => "Access" }
-                    option_button(mut v, s, text, .Tab { tab: next }, tab == next)
-                }
+                setup_tab(mut v, s, "Connect an agent", "Plug", .Tab { tab: .Connect }, tab == .Connect)
+                setup_tab(mut v, s, "Tools", "Wrench", .Tab { tab: .Tools }, tab == .Tools)
+                setup_tab(mut v, s, "Access", "ShieldCheck", .Tab { tab: .Access }, tab == .Access)
             }
-            line(mut v, s, "top")
             if !s.connected {
                 label(mut v, s, "Reopen Clawcut with --connect to enable local MCP. The built-in Agent works independently.")
                 return

@@ -1,0 +1,146 @@
+namespace studio
+
+// Only Agent Settings can enqueue these private broker jobs. Work owns
+// submission and completion, so a project switch or second save cannot
+// overtake a pending change. Leaving the dialog discards the draft.
+pub enum NetworkPage {
+    New
+    Failed
+    Ready { saved: NetworkSnapshot }
+}
+
+pub struct NetworkForm {
+    page: NetworkPage = .New
+    host: str = ""
+    prefix: str = ""
+    rules: Vec<DomainRule> = []
+    message: str = ""
+}
+
+pub enum NetworkAction {
+    Reload
+    Host { text: str }
+    Prefix { text: str }
+    Add
+    EditPath { index: u64, text: str }
+    Subdomains { index: u64 }
+    Remove { index: u64 }
+    Clear
+    Save
+}
+
+priv fn network_host(input: str) -> str {
+    let host = std.text.lower(input.trim())
+    if host.starts_with("https://") { host = host[8..host.len()].clone() }
+    if host.ends_with("/") { host = host[0..host.len()-1].clone() }
+    if host.ends_with(":443") { host = host[0..host.len()-4].clone() }
+    move host
+}
+
+priv fn draft_domains(form: NetworkForm) -> Vec<DomainRule> {
+    let rules = form.rules.clone()
+    if !form.host.trim().is_empty() || !form.prefix.is_empty() {
+        rules.push(DomainRule { host: network_host(form.host), includeSubdomains: false, pathPrefix: .Some(form.prefix.clone()) })
+    }
+    for rule in mut rules {
+        let path = rule.pathPrefix ?? continue
+        if path.is_empty() { rule.pathPrefix = .None }
+        else if path.len() > 1 && path.len() <= 256 && path.ends_with("/") && literal_path(path) {
+            rule.pathPrefix = .Some(path[0..path.len()-1].clone())
+        }
+    }
+    move rules
+}
+
+priv fn load_network(mut s: Editor) {
+    s.work = .NetworkQueued { job: r#"{"op":"network"}"# }
+    s.status = "Loading network settings…"
+}
+
+priv fn network_action(mut s: Editor, move event: NetworkAction) {
+    if event is .Reload {
+        if s.setup.network.page is .Failed { load_network(mut s) }
+        return
+    }
+    let .Ready { saved } = s.setup.network.page else { return }
+    s.setup.network.message = ""
+    match move event {
+        .Host { text } => s.setup.network.host = move text,
+        .Prefix { text } => s.setup.network.prefix = move text,
+        .EditPath { index, text } => {
+            if index < s.setup.network.rules.len() { s.setup.network.rules[index].pathPrefix = .Some(move text) }
+        }
+        .Subdomains { index } => {
+            if index < s.setup.network.rules.len() {
+                s.setup.network.rules[index].includeSubdomains = !s.setup.network.rules[index].includeSubdomains
+            }
+        }
+        .Remove { index } => { let _ = s.setup.network.rules.remove(index) ?? return }
+        .Clear => {
+            s.setup.network.rules.clear()
+            s.setup.network.host = ""
+            s.setup.network.prefix = ""
+        }
+        .Add => {
+            let rules = draft_domains(s.setup.network)
+            if s.setup.network.host.trim().is_empty() || !domain_error(rules).is_empty() { return }
+            s.setup.network.rules = move rules
+            s.setup.network.host = ""
+            s.setup.network.prefix = ""
+        }
+        .Save => {
+            let rules = draft_domains(s.setup.network)
+            if !domain_error(rules).is_empty() || saved.approved && saved.rules == rules { return }
+            if !(s.chat is .Idle) || !(s.review is .Idle) {
+                s.setup.network.message = "Finish the current Agent request or review before saving."
+                return
+            }
+            let stamp = std.json.encode(saved.stamp)
+            let items = std.json.encode(rules)
+            let job = "{\"op\":\"network\",\"stamp\":$stamp,\"policy\":{\"allowedDomains\":$items}}"
+            s.work = .NetworkQueued { job: move job }
+            s.status = "Saving network settings…"
+        }
+        .Reload => {}
+    }
+}
+
+priv fn finish_network(mut s: Editor, text: str) {
+    let saving = s.setup.network.page is .Ready { .. }
+    s.work = .Idle
+    if (try std.json.decode<NetworkSnapshot>(text)) is .Ok(snapshot) {
+        if snapshot.stamp.len() == 64 && domain_error(snapshot.rules).is_empty() &&
+            (!saving || snapshot.approved && snapshot.rules == draft_domains(s.setup.network)) {
+            s.setup.network = NetworkForm { rules: snapshot.rules.clone(), page: .Ready { saved: move snapshot },
+                message: if saving { "Settings saved." } else { "" } }
+            s.status = if saving { "Network settings saved" } else { "Network settings loaded" }
+            return
+        }
+    }
+    let error = value(json(text), "error")
+    if !saving { s.setup.network.page = .Failed }
+    s.setup.network.message = if error.is_empty() { "Could not confirm network settings. Close and reopen to check." }
+        else if text == POLICY_CHANGED { "Permissions changed. Close and reopen settings to review the latest list." }
+        else { move error }
+    s.status = "Check network settings"
+}
+
+priv fn network_io(mut s: Editor, dir: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    if s.worker == .Stopped { finish_network(mut s, ""); return }
+    if s.work is .NetworkQueued { job } {
+        if (try std.Uuid.v4()) is .Ok(uid) {
+            let id = uid.text()
+            if write("$dir/work-$id", job) {
+                s.work = .NetworkPending { id: move id, since: now }
+                return
+            }
+        }
+        finish_network(mut s, "")
+    } else if s.work is .NetworkPending { id, since } {
+        if take("$dir/done-$id") is .Some(text) { finish_network(mut s, text) }
+        else if now-since >= 10_000_000_000 {
+            discard("$dir/work-$id")
+            finish_network(mut s, "")
+        }
+    }
+}

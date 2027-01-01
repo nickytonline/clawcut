@@ -4,6 +4,8 @@ namespace studio
 // the original revision can install media, mutate history or answer its caller.
 pub enum Work {
     Idle
+    NetworkQueued { job: str }
+    NetworkPending { id: str, since: u64 }
     Queued { call: Call }
     Waiting { call: Call, file: str, id: str, since: u64 }
     CancellingScan { id: str, file: str }
@@ -223,6 +225,7 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
 }
 
 priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.work is .NetworkQueued { .. } | .NetworkPending { .. } { network_io(mut s, dir, std.sys.Clock.now()); return }
     if s.worker == .Stopped {
         let client: Option<str> = match s.work {
             .Queued { .. } | .CancellingRender { .. } => .Some(request.clone()),
