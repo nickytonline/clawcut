@@ -80,6 +80,7 @@ vi.mock("electron", () => ({
     exit: shell.exit,
     getPath: (name) => path.join(tmpdir(), "clawcut-test-" + name),
     setName: vi.fn(),
+    dock: { setIcon: vi.fn() },
   },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   BrowserWindow: class {

@@ -103,6 +103,67 @@ it("edits, undoes, adds a note and inspects local context in the sample workspac
   }
 }, 15_000);
 
+it("navigates project tabs with the keyboard without seeking or editing the timeline", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createDesktopQueryClient()}>
+          <Editor />
+        </QueryClientProvider>,
+      ),
+    );
+    const list = el.querySelector('[role="tablist"][aria-label="Project views"]')!;
+    const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.querySelector("span")?.textContent)).toEqual([
+      "Assets",
+      "Global assets",
+      "Notes",
+    ]);
+    expect(list.querySelector("svg")).toBeNull();
+    expect(list.querySelector("[data-slot=sidebar-trigger]")).toBeNull();
+    const time = el.querySelector(".tc")?.textContent;
+    const clips = el.querySelectorAll(".clip").length;
+    await act(async () => tabs[0].focus());
+    for (const [key, index] of [
+      ["ArrowRight", 1],
+      ["End", 2],
+      ["ArrowRight", 0],
+      ["ArrowLeft", 2],
+      ["Home", 0],
+      ["Enter", 0],
+      [" ", 0],
+    ] as const) {
+      await act(async () => {
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.activeElement).toBe(tabs[index]);
+      expect(tabs[index].getAttribute("aria-selected")).toBe("true");
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[index]]);
+      const panel = document.getElementById(tabs[index].getAttribute("aria-controls")!)!;
+      expect(panel.getAttribute("role")).toBe("tabpanel");
+      expect(panel.getAttribute("aria-labelledby")).toBe(tabs[index].id);
+      expect(panel.hidden).toBe(false);
+      expect(el.querySelector(".tc")?.textContent).toBe(time);
+      expect(el.querySelectorAll(".clip")).toHaveLength(clips);
+      expect(el.querySelector("dialog")).toBeNull();
+      expect(el.querySelector('[aria-label="Pause"]')).toBeNull();
+    }
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("collapses each sidebar independently and restores its width and draft", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const el = document.createElement("div");
@@ -118,7 +179,7 @@ it("collapses each sidebar independently and restores its width and draft", asyn
     );
     const button = (label: string) =>
       el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-    const library = button("Collapse Media and Notes panel");
+    const library = button("Collapse Project panel");
     const agent = button("Collapse Agent panel");
     expect(library.closest(".library .tabs")).toBeTruthy();
     expect(agent.closest(".agent .panel-title")).toBeTruthy();
@@ -140,7 +201,7 @@ it("collapses each sidebar independently and restores its width and draft", asyn
     await act(async () => library.click());
     expect(left.hidden).toBe(true);
     expect(right.hidden).toBe(false);
-    const expandLibrary = button("Expand Media and Notes panel");
+    const expandLibrary = button("Expand Project panel");
     expect(expandLibrary.closest(".viewer .panel-title")).toBeTruthy();
     expect(document.activeElement).toBe(expandLibrary);
     await act(async () => agent.click());
@@ -151,7 +212,7 @@ it("collapses each sidebar independently and restores its width and draft", asyn
     expect(document.activeElement).toBe(expandAgent);
     await act(async () => expandLibrary.click());
     expect(left.hidden).toBe(false);
-    expect(document.activeElement).toBe(button("Collapse Media and Notes panel"));
+    expect(document.activeElement).toBe(button("Collapse Project panel"));
     expect(left.style.width).toBe("284px");
     expect(right.hidden).toBe(true);
     await act(async () => expandAgent.click());
@@ -1001,7 +1062,7 @@ it("previews one sidebar audio asset at a time without selecting, importing or e
     });
     expect(audio()).toBeNull();
     await click("Play Voiceover.wav");
-    await click("Collapse Media and Notes panel");
+    await click("Collapse Project panel");
     expect(audio()).toBeNull();
     expect(invoke.mock.calls.some(([action]) => action === "importGlobalAsset")).toBe(false);
     expect(el.querySelectorAll(".clip")).toHaveLength(6);
@@ -1070,7 +1131,7 @@ it("resets the library on open and ignores a late global list from the previous 
     );
     await act(async () => dispatch("open"));
     await settle();
-    expect(el.querySelector(".tabs [aria-pressed=true]")?.textContent).toBe("Assets");
+    expect(el.querySelector(".tabs [aria-selected=true]")?.textContent).toBe("Assets");
     expect(list).toHaveBeenCalledOnce();
     await click(".tabs button:nth-child(2)");
     expect(el.querySelector(".library [role=alert]")?.textContent).toContain("Couldn’t load");
@@ -1147,7 +1208,7 @@ it("promotes, renames, copies and deletes a global asset independently of the cu
     );
     await settle();
     expect(invoke).toHaveBeenCalledWith("promoteAsset", { id: "demo", asset: source });
-    expect(el.querySelector(".tabs [aria-pressed=true]")?.textContent).toBe("Global assets");
+    expect(el.querySelector(".tabs [aria-selected=true]")?.textContent).toBe("Global assets");
     expect(el.querySelector(".thumbnail img")?.getAttribute("src")).toBe(
       "cut://demo/global/global.jpg",
     );
@@ -2220,9 +2281,7 @@ it("shares inline note selection with timeline flags and saves text and status i
         </QueryClientProvider>,
       ),
     );
-    const library = el.querySelector<HTMLButtonElement>(
-      '[aria-label="Collapse Media and Notes panel"]',
-    )!;
+    const library = el.querySelector<HTMLButtonElement>('[aria-label="Collapse Project panel"]')!;
     await act(async () => library.click());
     const flags = el.querySelectorAll<HTMLButtonElement>(".ruler .pin");
     await act(async () => flags[1].click());
