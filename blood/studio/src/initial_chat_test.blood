@@ -1,0 +1,142 @@
+namespace studio
+
+test "Initial Agent shows its composer and both unsent starters in every dock" {
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.composer = loaded_skills([])
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.rect_of(question_id(dock)).is_some()
+        let details = chat_details_id(dock)
+        let .Some(view) = scene.rect_of(details) else { assert false; return }
+        for text in ["Summarize this cut", "Suggest tighter trims", "Connect an external agent via MCP"] {
+            let .Some(row) = scene.rect_of(details.child(text).child("hit")) else { assert false; return }
+            assert row.y >= view.y && row.y+row.h <= view.y+view.h
+        }
+        setup_click(mut scene, mut s, details.child("Summarize this cut").child("hit"))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.question.value == "Summarize this cut" && scene.focused() == question_id(dock)
+        assert s.popup is .Closed && s.rev == 1 && s.dialogue.turns.is_empty()
+        setup_click(mut scene, mut s, details.child("Suggest tighter trims").child("hit"))
+        assert s.question.value == "Summarize this cut\nSuggest tighter trims"
+        assert s.chat is .Idle && s.sequence == 0 && s.past.is_empty()
+    }
+}
+
+test "Initial Agent keeps its draft while retrying Ollama, dismissing MCP and using timeline tools" {
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        let .Some(s) = example() else { assert false; return }
+        s.workspace.dock = dock
+        s.workspace.agent = 310.0
+        s.composer = loaded_skills([])
+        s.models = .Unavailable
+        s.question.set("Keep this draft")
+        let scene = ui.Scene.open<Action>(4096, 930.0, 660.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let bar = agent_id(dock).child("head").child("chats")
+        let details = chat_details_id(dock)
+        let retry = composer_id(dock).child("reconnect").child("hit")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.a11y.speak(retry).contains("Ollama unavailable")
+        assert scene.a11y.speak(bar.child("new").child("hit")).contains("New chat")
+        assert scene.rect_of(bar.child("history").child("hit")).is_none()
+        scene.input_with(mut s, .Focus { id: retry }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.models is .Checking { id: 1 } && scene.focused() == question_id(dock)
+        act(mut s, .RetryModels)
+        finish_models(mut s, 0, "[\"old\"]")
+        assert s.models is .Checking { id: 1 } && s.model.is_empty()
+        finish_models(mut s, 1, "[\"local\"]")
+        act(mut s, .RetryModels)
+        assert model_ready(s) && s.sequence == 1 && s.model == "local"
+        setup_click(mut scene, mut s, details.child("Connect an external agent via MCP").child("hit"))
+        assert s.popup is .Settings { page: .Mcp { tab: .Connect, .. } }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.popup is .Closed && s.panel == .Chat
+        scene.input_with(mut s, .Focus { id: bar.child("tools").child("hit") }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        assert s.panel == .Agent && s.popup is .Closed
+        setup_click(mut scene, mut s, details.child("Project summary").child("hit"))
+        assert s.popup is .Tool { tool: .Summary }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        setup_click(mut scene, mut s, details.child("Back to chat").child("hit"))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == question_id(dock) && s.question.value == "Keep this draft"
+        assert s.panel == .Chat && s.rev == 1 && s.frame == 0 && s.dialogue.turns.is_empty()
+    }
+}
+
+test "Initial Agent points a missing subscription to settings and rejects local catalog retries" {
+    let .Some(s) = example() else { assert false; return }
+    s.provider_tab = .ChatGPT
+    s.model = "@chatgpt/gpt-5"
+    s.models = .UnknownAccount
+    s.question.set("Unsent")
+    act(mut s, .RetryModels)
+    assert s.sequence == 0
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    setup_click(mut scene, mut s, composer_id(.Right).child("reconnect").child("hit"))
+    assert s.popup is .Settings { page: .Agent { tab: .Models } }
+    assert s.models is .Checking { .. } && s.provider_tab == .ChatGPT
+    assert s.chat is .Idle && s.question.value == "Unsent" && s.past.is_empty()
+}
+
+test "Initial Agent keeps a starter unsent through subscription disclosure and cancellation" {
+    for dock in [Dock.Left, Dock.Right, Dock.Above] {
+        let .Some(s) = sharing_example() else { assert false; return }
+        s.workspace.dock = dock
+        s.workspace.agent = 310.0
+        s.question.set("")
+        s.gateway_label = "Ready"
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let box = composer_id(dock)
+        let summary = chat_details_id(dock).child("Summarize this cut").child("hit")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert chat_status(s) == "Ready"
+        scene.input_with(mut s, .Focus { id: summary }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.question.value == "Summarize this cut" && scene.focused() == question_id(dock)
+        assert s.disclosure is .Editing && s.chat is .Idle
+        assert scene.a11y.speak(box.child("actions").child("ask").child("hit")).contains("Review request")
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.disclosure is .Confirming { .. } && s.chat is .Idle
+        assert scene.focused() == box.child("actions").child("cancel").child("hit")
+        let .Some(label) = scene.rect_of(box.child("destination")) else { assert false; return }
+        let .Some(send) = scene.rect_of(box.child("actions").child("send").child("hit")) else { assert false; return }
+        assert label.h > 0.0 && label.y+label.h <= send.y && send.y+send.h <= 700.0
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert s.disclosure is .Editing && s.chat is .Idle && s.question.value == "Summarize this cut"
+        assert s.rev == 1 && s.dialogue.turns.is_empty() && s.past.is_empty()
+    }
+}
+
+test "Initial Agent shows permission status even with a ready gateway" {
+    let .Some(s) = sharing_example() else { assert false; return }
+    s.gateway_label = "Ready"
+    s.worker = .Running
+    s.question.set(RESEARCH_QUESTION)
+    act(mut s, .Ask)
+    act(mut s, .Sharing { event: .Send })
+    assert chat_status(s) == "Thinking…"
+    let .Some(reply) = research_reply(mut s, RESEARCH_READ) else { assert false; return }
+    received(mut s, 1, reply)
+    web_fixture_reply(mut s, RESEARCH_PAGE)
+    assert chat_status(s) == "Needs permission"
+    assert s.chat is .Web { turn } && turn.phase is .Share { .. }
+    act(mut s, .Web { id: 1, hop: 0, event: .KeepLocal })
+    assert s.chat is .Idle && chat_status(s) == "Ready" && s.past.is_empty()
+}

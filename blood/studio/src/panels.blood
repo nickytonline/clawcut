@@ -198,7 +198,8 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
 }
 
 priv fn suggestion(mut v: ui.View<Action>, s: Editor, glyph: str, text: str, move action: Action, enabled: bool = true) {
-    v.stack(text, ui.Box { h: fixed(33.0) }) { mut v =>
+    let dense = s.workspace.dock == .Above && geometry(s, v.width(), v.height()).viewer_height < 450.0
+    v.stack(text, ui.Box { h: fixed(if dense { 27.0 } else { 33.0 }) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
             icon(mut v, s, glyph, 16.0)
             label(mut v, s, text, 13.0, 1, if enabled { 0x273142 } else { OUTLINE })
@@ -220,10 +221,10 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
         .Chat => chat_panel(mut v, s)
         .Agent => {
             v.rect("space", ui.Box { h: fixed(14.0) })
-            label(mut v, s, "What would you like to edit?", 16.0, 2)
+            label(mut v, s, "Timeline tools", 16.0, 2)
             v.rect("gap", ui.Box { h: fixed(4.0) })
-            suggestion(mut v, s, "SquarePen", if s.model.is_empty() { "Find pauses or run a skill" } else { "Ask OpenClaw" }, .Panel { panel: .Chat })
-            suggestion(mut v, s, "ListVideo", "Summarize this cut", .Tool { tool: .Summary })
+            suggestion(mut v, s, "SquarePen", "Back to chat", .Panel { panel: .Chat })
+            suggestion(mut v, s, "ListVideo", "Project summary", .Tool { tool: .Summary })
             suggestion(mut v, s, "Scissors", "Adjust the selected clip", .Tool { tool: .Clip })
             suggestion(mut v, s, "Plug", "Connect an external agent via MCP", .Setup { event: .Connect })
         }
@@ -310,17 +311,21 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             workspace_button(mut v, s, "hide", "Collapse agent", if s.workspace.dock == .Left { "PanelLeftClose" } else { "PanelRightClose" }, .Sidebar { left: false })
             label(mut v, s, "Agent", 14.0, 2)
-            label(mut v, s, if s.panel == .Chat && !s.model.is_empty() { provider_name(provider_for(s.model)) } else if s.connected { "Local MCP" } else { "Offline" }, 12.0, 0, DIM)
-            v.rect("space", ui.Box { w: .Fill })
-            button(mut v, s, "history", "History", "History", .Tool { tool: .History })
-            button(mut v, s, "write", "Add a note", "SquarePen", .Tool { tool: .Note })
+            if s.panel == .Chat { chat_bar(mut v, s) }
+            else {
+                v.rect("space", ui.Box { w: .Fill })
+                button(mut v, s, "history", "Edit history", "History", .Tool { tool: .History })
+                button(mut v, s, "write", "Add a note", "SquarePen", .Tool { tool: .Note })
+            }
             dock_button(mut v, s)
             button(mut v, s, "settings", "Agent Settings", "Settings", .Setup { event: .Agent })
         }
         line(mut v, s, "line")
-        if s.panel == .Chat { chat_bar(mut v, s) }
-        let padding = if s.panel == .Chat { 12.0 } else { 23.0 }
-        v.scroll("details", ui.Box { h: .Fill, gap: 7.0, pad: ui.Insets.xy(18.0, padding) }) { mut v =>
+        let dense = s.workspace.dock == .Above && geometry(s, v.width(), v.height()).viewer_height < 450.0
+        let welcome = s.panel == .Chat && s.dialogue.page == .Conversation && s.dialogue.turns.is_empty()
+        let padding = if dense { 6.0 } else if welcome && v.height() > 750.0 { std.num.min(40.0, v.height()*0.04) }
+            else if s.panel == .Chat { 12.0 } else { 23.0 }
+        v.scroll("details", ui.Box { h: .Fill, gap: if dense { 4.0 } else { 7.0 }, pad: ui.Insets.xy(18.0, padding) }) { mut v =>
             details(mut v, s)
         }
         if s.panel == .Chat { chat_box(mut v, s) }

@@ -91,11 +91,13 @@ Open **Agent Settings → Skills** to inspect built-in and project skills. **Add
 
 Before you send, **Using** identifies a skill you named and **Auto-matched** identifies one Clawcut picked from your message. Open **Timeline context** to check the instructions, question and timeline. From the message field, press Tab twice for remote requests or once for local requests, then Enter or Space to open it. Escape returns to the draft. An unknown or unapproved command stays in the draft. If a skill changes before you send, review the updated context and try again.
 
-To try a recipe offline, select the Overview video and open **Find pauses or run a skill**. Type `/clean-opening`. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
+The Agent panel opens with the chat field ready. **Summarize this cut** and **Suggest tighter trims** add text to the draft. You can edit it before sending. **Timeline tools** opens the local shortcuts, including **Project summary** and clip settings.
+
+To try a recipe offline, select the Overview video and type `/clean-opening` in the Agent panel. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 
 **Review cuts** above the timeline stays disabled until you split or trim a video. Choose **Review cuts** to open the list in its own dialog, then choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
 
-With OpenClaw enabled, **New chat** keeps the previous conversation under **History**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation restores its context.
+With OpenClaw enabled, **New chat** keeps the previous conversation under **Chat history**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation restores its context.
 
 Before asking a follow-up, open **Timeline context**. **Recent discussion** shows excerpts from up to three answered turns. **Previous actions** shows the outcome of each reviewed edit in those turns. Older applied changes can also appear with the current timeline. The selected model can receive that text, even after you switch providers. Start a new chat to ask without earlier messages or outcomes.
 

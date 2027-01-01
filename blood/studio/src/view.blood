@@ -98,7 +98,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } | .Preview | .RefineVisual | .ReplaceScenes | .Limit { .. } {
                 review_keys(mut v, s, key, msg)
             }
-            if msg is .Tool { .. } | .FindPauses | .StopExportAndQuit | .DecideSkill { .. } | .Note { .. } | .Marker { .. } | .Transcript { .. } ||
+            if msg is .Tool { .. } | .FindPauses | .StopExportAndQuit | .DecideSkill { .. } | .Note { .. } | .Marker { .. } | .Transcript { .. } | .Latest | .RetryModels ||
                 (s.popup is .Tool { tool: .Speech } && msg is .Dismiss) ||
                 (s.popup is .QuitExport { .. } | .Reopened { .. } && msg is .Dismiss) ||
                 (s.popup is .Settings { page:.Logs } && msg is .Setup { .. } | .Dismiss) {

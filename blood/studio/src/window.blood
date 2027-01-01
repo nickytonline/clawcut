@@ -125,7 +125,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let note = msg is .Note { event: .Open | .Cancel | .Save | .Compose { event: .Point { .. } }, .. }
     let form_point = msg is .Note { id, event: .Compose { event: .Point { .. } } } && id == s.notes.form.body.id
     let toggle_project = msg is .Sidebar { left: true } && s.popup is .Closed && !s.full
-    let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } }
+    let inserting = msg is .Compose { event: .Point { .. } } | .Reference { event: .Drop { .. } | .Remove } | .Prompts { event: .Insert { .. } } |
+        .Panel { panel: .Chat } | .RetryModels
     let storage = s.storage
     let previous = s.popup
     let confirming_log = log_confirmation(s.setup.logs)
@@ -541,6 +542,11 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         }
         web_tick(mut s, rt.session, now)
         agent = agent_tick(mut s, rt, root, doc, move agent, now)
+        let gateway = gateway_label(agent)
+        if gateway != s.gateway_label {
+            s.gateway_label = move gateway
+            r.invalidate_all()
+        }
         let name = if agent is .Running { phase: .Ready { sandbox }, .. } { sandbox.clone() } else { "" }
         let check = s.diagnostics.isolation.clone()
         reader = tail_logs(mut s.diagnostics, root, name, move reader, now)

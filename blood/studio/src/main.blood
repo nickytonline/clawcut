@@ -68,6 +68,7 @@ pub enum Action {
     Sharing { event: SharingAction }
     InspectContext
     RetrySkills
+    RetryModels
     NewChat
     ChatHistory
     Latest
@@ -203,7 +204,8 @@ pub struct Editor {
     shared: Vec<clawcut.Source> = []
     shared_thumbs: Vec<ui.ImageId> = []
     library_enabled: bool = false
-    panel: Panel = .Agent
+    panel: Panel = .Chat
+    gateway_label: str = "Unavailable"
     tab: Library = .Assets
     notes: Notes = Notes {}
     query: str = ""
@@ -567,6 +569,10 @@ pub fn act(mut s: Editor, move msg: Action) {
             }
         }
         .RetrySkills => { if s.composer is .Failed { s.composer = .New } }
+        .RetryModels => {
+            if chat_ready(s) && s.right && !s.full && s.panel == .Chat && s.dialogue.page == .Conversation &&
+                s.provider_tab == .Ollama && missing_model(s) { refresh_models(mut s) }
+        }
         .Ask => ask(mut s)
         .CancelQuestion => cancel(mut s)
         .DecideSkill { id, decision } => decide_skill(mut s, id, decision)

@@ -21,7 +21,7 @@ test "chat follows replies until the reader scrolls up and Latest returns to the
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     assert !follow_chat(mut scene, mut s) && scene.scroll_of(id) == saved
-    setup_click(mut scene, mut s, agent_id(.Right).child("chats").child("latest").child("hit"))
+    setup_click(mut scene, mut s, agent_id(.Right).child("head").child("chats").child("latest").child("hit"))
     assert s.dialogue.scroll is .Jump && follow_chat(mut scene, mut s)
     let .Some(current) = scene.scroll_range_of(id) else { assert false; return }
     assert scene.scroll_of(id) == current.most && s.dialogue.scroll is .Following { .. }
