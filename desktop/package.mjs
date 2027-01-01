@@ -9,8 +9,10 @@ await packager({
   dir: process.cwd(),
   name: "Clawcut",
   appBundleId: "com.clawcut.editor",
-  // Extension is added per platform: icon.icns, icon.ico or icon.png.
-  icon: path.resolve(import.meta.dirname, "icons/icon"),
+  icon: path.resolve(
+    import.meta.dirname,
+    "icons/icon" + { darwin: ".icns", win32: ".ico", linux: ".png" }[process.platform],
+  ),
   out: path.dirname(product),
   overwrite: true,
   asar: false,
