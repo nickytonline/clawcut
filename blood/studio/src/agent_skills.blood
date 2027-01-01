@@ -95,6 +95,9 @@ priv enum RequestTarget { Broker, Ollama, Subscription }
 
 priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTarget = .Ollama) -> Option<ResolvedRequest> {
     let input = json(raw)
+    if target != .Broker && (prop(input, "webChoice").as_bool().is_some() || prop(input, "webSource").is_object()) {
+        return research_request(input)
+    }
     let optional: Vec<str> = match target {
         .Broker => ["selected", "priorTrim", "referenceId"],
         .Ollama => ["selected", "referenceId", "memory", "inspection", "animation", "composition"],

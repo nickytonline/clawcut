@@ -53,6 +53,7 @@ priv fn remote_request(s: Editor, route: DraftRoute) -> bool {
     if !model_ready(s) || provider_for(s.model) == .Ollama { return false }
     match route {
         .Plain => true,
+        .Web { .. } => web_choice(s, route),
         .Skill { item } => !prop(item, "recipe").is_object(),
         _ => false,
     }

@@ -1,10 +1,10 @@
 namespace studio
 
-priv fn sharing_button(mut v: ui.View<Action>, s: Editor, included: bool, scenes: bool) {
+priv fn sharing_button(mut v: ui.View<Action>, s: Editor, included: bool, scenes: bool, web: bool) {
     let provider = if provider_for(s.model) == .ChatGPT { "ChatGPT" } else { "Copilot" }
     let summary = match s.sharing {
         .Failed { .. } => "Check sharing settings",
-        .Ready { .. } => if scenes { "Brief & canvas" } else { "Message & timeline" },
+        .Ready { .. } => if web { "Web question" } else if scenes { "Brief & canvas" } else { "Message & timeline" },
         _ => "Checking sharing…",
     }
     let caption = "$provider (plan) · $summary"
@@ -37,7 +37,10 @@ priv fn sharing_dialog(mut v: ui.View<Action>, s: Editor) {
                 v.text_box("provider", model_destination(s.model), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
                 let route = draft_route(s)
                 let scenes = scene_request(s, route)
-                if scenes is .Some(request) {
+                if web_choice(s, route) && route is .Web { request } {
+                    v.text_box("request", web_notice(s), .Fill, .Hug, body)
+                    v.text_box("question", request.masked, .Fill, .Hug, body)
+                } else if scenes is .Some(request) {
                     v.text_box("request", scene_notice(request), .Fill, .Hug, body)
                     v.text_box("tools", "Only your brief and canvas settings are shared. Review the exact text in Timeline context. Media names and timeline data stay local.", .Fill, .Hug, body)
                 } else {
@@ -57,6 +60,7 @@ priv fn sharing_dialog(mut v: ui.View<Action>, s: Editor) {
                     }
                     return
                 }
+                if web_choice(s, route) { return }
                 let .Ready { prefs } = s.sharing else {
                     label(mut v, s, "Checking sharing preferences…", 13.0, 0, DIM)
                     return

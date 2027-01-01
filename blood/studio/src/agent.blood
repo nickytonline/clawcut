@@ -36,6 +36,8 @@ pub enum TurnResult {
 // the currently configured model determines where an earlier turn ran.
 pub enum TurnSource {
     Web
+    WebChoice { name: str }
+    WebAnswer { name: str, prompt: WebPrompt }
     Inspection
     Visual { name: str, clip: str }
     Animation { name: str, brief: AnimationBrief, revision: i64 }
@@ -175,7 +177,7 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Web => "OpenShell",
         .Inspection => "Local inspection",
-        .Visual { name, .. } | .Animation { name, .. } | .Scenes { name, .. } => model_destination(name),
+        .WebChoice { name } | .WebAnswer { name, .. } | .Visual { name, .. } | .Animation { name, .. } | .Scenes { name, .. } => model_destination(name),
         .Credit => "Local title",
         .Transcript { .. } => "Local transcript search",
         .Model { name } => model_destination(name),
@@ -191,12 +193,14 @@ priv fn turn_label(source: TurnSource) -> str {
 priv fn local_turn(s: Editor) -> bool {
     if s.chat is .Cancelling { local, .. } { return local }
     let n = s.dialogue.turns.len()
-    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Visual { .. } | .Animation { .. } | .Scenes { .. })
+    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .WebChoice { .. } | .WebAnswer { .. } | .Visual { .. } | .Animation { .. } | .Scenes { .. })
 }
 
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
     match source {
         .Web => "Checking web access…",
+        .WebChoice { .. } => "Choosing a web action…",
+        .WebAnswer { .. } => "Reading the page excerpt…",
         .Inspection => "Inspecting clip locally…",
         .Visual { .. } => if queued { "Inspecting clip locally…" } else { "Preparing visual edit…" },
         .Animation { .. } => "Preparing animation…",
@@ -233,6 +237,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         return
     }
     let scenes = scene_request(s, route)
+    let choosing = web_choice(s, route)
     if route is .Plain && scene_command(text) == "compose:" { s.status = "Describe the new scenes after Compose:."; return }
     if scenes is .Some(request) && request.mode != .Plan && s.worker == .Stopped { s.status = MEDIA_STOPPED; return }
     let animation: Option<AnimationBrief> = if scenes.is_none() { animation_request(s, route) } else { .None }
@@ -248,18 +253,19 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     let names: Option<NameApproval> = .None
     if remote_request(s, route) {
         let .Ready { prefs } = s.sharing else { return }
-        if !prefs.direct {
-            let review = SendReview { names: if scenes.is_some() { .None } else { name_approval(s) }, reference: s.dialogue.reference.clone(),
+        if !prefs.direct || choosing {
+            let review = SendReview { names: if scenes.is_some() || choosing { .None } else { name_approval(s) }, reference: s.dialogue.reference.clone(),
                 animation: animation.clone(), scenes: scenes.clone(),
                 revision: s.rev, frame: s.frame, selected: selected_id(s),
                 batch: s.selection.clone(), model: s.model.clone(), question: text.clone(), stamp: stamp.clone() }
             if !confirmed || s.disclosure != (Disclosure.Confirming { draft: review.clone() }) {
                 s.playback = .Paused
+                if choosing { s.dialogue.scroll = .Jump }
                 s.disclosure = .Confirming { draft: move review }
                 return
             }
         } else if confirmed { return }
-        if scenes.is_none() { names = name_approval(s) }
+        if scenes.is_none() && !choosing { names = name_approval(s) }
     } else if confirmed { return }
     reset_disclosure(mut s)
     if route is .ReviewCuts {
@@ -273,6 +279,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     keep_notices(mut s)
     s.sequence += 1
     let source = if route is .Pauses { TurnSource.Pauses }
+        else if choosing { TurnSource.WebChoice { name: s.model.clone() } }
         else if route is .Web { .. } { TurnSource.Web }
         else if route is .Inspection { TurnSource.Inspection }
         else if route is .Credit { .. } { TurnSource.Credit }
@@ -303,7 +310,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
         failed_turn(mut s, speech_denied(provider_for(s.model)))
         return
     }
-    if route is .Web { request } {
+    if !choosing && route is .Web { request } {
         let phase = if request.tool == .Choose { WebPhase.Choose } else { WebPhase.Submit { approved: false } }
         s.chat = .Web { turn: WebTurn { id: s.sequence, revision: s.rev, request: request.clone(), phase } }
         return
@@ -393,8 +400,13 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         return
     }
     let envelope = json(raw)
+    if n > 0 && s.dialogue.turns[n-1].source is .WebChoice { .. } | .WebAnswer { .. } {
+        receive_research(mut s, id, envelope)
+        return
+    }
     if n > 0 && s.dialogue.turns[n-1].source is .Scenes { .. } {
-        receive_scenes(mut s, id, envelope)
+        let turn = s.dialogue.turns[n-1]
+        receive_scenes(mut s, if turn.page.is_some() { turn.id } else { id }, envelope)
         return
     }
     if n > 0 && s.dialogue.turns[n-1].source is .Animation { .. } {
@@ -478,13 +490,22 @@ priv fn signal(mut pipe: std.sys.PipeChild, text: str) -> bool needs { std.sys.P
 priv fn queued_question(s: Editor, doc: Document) -> Option<Question> {
     let .Queued { id, revision, stamp, names, memory, reference, frame, selected, batch } = s.chat else { return .None }
     let n = s.dialogue.turns.len()
-    if revision != s.rev || n == 0 || s.dialogue.turns[n-1].id != id { return .None }
+    if revision != s.rev || n == 0 { return .None }
+    let turn = s.dialogue.turns[n-1]
+    if turn.source is .WebChoice { .. } | .WebAnswer { .. } { return .None }
+    let question = turn.question.clone()
+    if turn.page.is_some() {
+        let .Scenes { name, request, .. } = turn.source else { return .None }
+        question = scene_question(turn)
+        if id <= turn.id || name != s.model || !model_ready(s) || request.brief.plan.is_none() ||
+            scene_mode(question, request.brief) != .Some(request.mode) { return .None }
+    } else if turn.id != id { return .None }
     let prior: Option<TrimMemory> = if s.dialogue.turns[n-1].source is .Correct { prior } { .Some(prior.clone()) } else { .None }
     if reference is .Some(key) && reference_index(s, key).is_none() { return .None }
     let animation: Option<AnimationBrief> = if s.dialogue.turns[n-1].source is .Animation { brief, .. } { .Some(brief.clone()) } else { .None }
     let composition: Option<SceneBrief> = if s.dialogue.turns[n-1].source is .Scenes { request, .. } { .Some(request.brief.clone()) } else { .None }
     .Some(Question { composition, animation, names: names.clone(), memory: memory.clone(), referenceId: reference.clone(), priorTrim: prior, revision, skillStamp: stamp.clone(), frame, selected: selected.clone(), batch: batch.clone(),
-        question: s.dialogue.turns[n-1].question.clone(), project: snapshot_document(s, doc) })
+        question: move question, project: snapshot_document(s, doc) })
 }
 
 priv fn command_text(question: str) -> str {
@@ -691,7 +712,14 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         }
         return move host
     }
-    let raw = if n > 0 && s.dialogue.turns[n-1].source is .Transcript { recipient, version } {
+    let raw = if n > 0 && s.dialogue.turns[n-1].source is .WebChoice { .. } | .WebAnswer { .. } {
+        let .Some(input) = research_input(s, id, revision) else {
+            s.chat = .Idle
+            failed_turn(mut s, "Web request changed. Check the model and try again.")
+            return move host
+        }
+        move input
+    } else if n > 0 && s.dialogue.turns[n-1].source is .Transcript { recipient, version } {
         let .Some(input) = search_request(s, recipient, version, s.dialogue.turns[n-1].question) else {
             s.chat = .Idle
             failed_turn(mut s, "Transcript is not ready or access changed. Search again.")
@@ -799,11 +827,14 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         return
     }
     let provider = provider_name(provider_for(s.model))
-    let help = if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Place media, extract audio, find pauses or run saved recipes locally. For other questions, choose a model in Agent Settings." }
+    let route = draft_route(s)
+    let choosing = s.chat is .Idle && web_choice(s, route)
+    let help = if choosing { web_notice(s) }
+        else if !model_ready(s) && !(s.popup is .Settings { .. }) || s.model.is_empty() { "Place media, extract audio, find pauses or run saved recipes locally. For other questions, choose a model in Agent Settings." }
         else { "For model requests, $provider receives your question, recent discussion, edit outcomes, timeline and matching skill instructions. Check Timeline context before sending." }
     label(mut v, s, help, 12.0, 0, DIM)
     let count = s.dialogue.turns.len()
-    if count == 0 {
+    if count == 0 && !choosing {
         label(mut v, s, "What would you like to edit?", 15.0, 2)
         for choice in [PromptChoice.Summary, PromptChoice.Trims] {
             let title = if choice == .Summary { "Summarize this cut" } else { "Suggest tighter trims" }
@@ -817,6 +848,10 @@ pub fn chat_panel(mut v: ui.View<Action>, s: Editor) {
         let turn = s.dialogue.turns[i]
         line(mut v, s, "separator-${turn.id}")
         show_turn(mut v, s, turn, i+1 == count)
+    }
+    if choosing && s.disclosure is .Confirming { .. } && route is .Web { request } {
+        label(mut v, s, "Web question for ${model_destination(s.model)}", 13.0, 2)
+        v.text_box("masked", request.masked, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
     }
 }
 
@@ -867,12 +902,14 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let remote = idle && s.dialogue.page == .Conversation && remote_request(s, route)
     let confirming = remote && s.disclosure is .Confirming { .. }
     let scenes: Option<SceneRequest> = if idle && s.dialogue.page == .Conversation { scene_request(s, route) } else { .None }
-    let included = remote && scenes.is_none() && name_approval(s).is_some()
+    let choosing = idle && s.dialogue.page == .Conversation && web_choice(s, route)
+    let included = remote && !choosing && scenes.is_none() && name_approval(s).is_some()
     let visual = idle && s.dialogue.page == .Conversation && visual_request(route, s.question.value)
     let animation: Option<AnimationBrief> = if scenes.is_none() && idle && s.dialogue.page == .Conversation { animation_request(s, route) } else { .None }
     let extra: f32 = if remote && route is .Skill { .. } { 32.0 } else { 0.0 }
     if visual || animation.is_some() { extra += 34.0 }
     if scenes.is_some() { extra += 49.0 }
+    if choosing { extra += 68.0 }
     if included { extra += 19.0 }
     if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
@@ -882,7 +919,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let height = if s.workspace.dock == .Above { layout.viewer_height } else { v.height()-titlebar_height()-TOOLBAR_HEIGHT }
     let visible = std.num.clamp(rows.len(), 4u64, if height < 600.0 { 4u64 } else { 7u64 })
     extra += (visible-4).to_f32()*21.0
-    if !route_label(route, s.question.value).is_empty() && idle && !remote { extra += 19.0 }
+    if !choosing && !route_label(route, s.question.value).is_empty() && idle && !remote { extra += 19.0 }
     if remote { extra += 30.0 }
     v.col("composer", ui.Box { h: fixed((if attached { 237.0 } else { 191.0 })+extra),
         pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 12.0 } }) { mut v =>
@@ -893,7 +930,12 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
             }
             question_field(mut v, s, rows, visible, attached)
             if s.dialogue.page == .Conversation && idle {
-                if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
+                if choosing && route is .Web { request } {
+                    let hint = if remote { "Address hidden. Review before sharing page text." }
+                        else { "Address hidden. Ollama can read a page excerpt." }
+                    if scene_intent(request.masked) is .Some(mode) { hint.push(" ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}") }
+                    v.text_box("web", hint, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                } else if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
@@ -907,7 +949,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
-                if remote { sharing_button(mut v, s, included, scenes.is_some()) }
+                if remote { sharing_button(mut v, s, included, scenes.is_some(), choosing) }
             }
             v.rect("space", ui.Box { h: .Fill })
             if s.dialogue.page == .Conversation && idle {
@@ -960,7 +1002,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                         _ => "Ask OpenClaw",
                     }
                     if remote && s.sharing is .Ready { prefs } {
-                        caption = if prefs.direct { "Send request" } else { "Review request" }
+                        caption = if prefs.direct && !choosing { "Send request" } else { "Review request" }
+                    } else if choosing {
+                        caption = "Ask the model to choose a web action"
                     } else if scenes is .Some(request) {
                         caption = match request.mode {
                             .Plan => "Plan storyboard", .Preview => "Preview scenes",

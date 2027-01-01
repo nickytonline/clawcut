@@ -110,6 +110,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
 priv fn route_label(route: DraftRoute, text: str) -> str {
     match route {
         .Web { request } => if request.url.is_empty() { "Use one public HTTPS address or a short search." }
+            else if request.tool == .Choose { "Choose a web action" }
             else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
         .Inspection => "Inspect clip locally · No model request",
         .Credit { .. } => "Edit title locally · No model request",
@@ -151,6 +152,9 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
 // Use the same projection as the host, including the live, retained assets.
 // The skill stamp, file paths and unselected instructions stay out of it.
 priv fn preview_context(s: Editor, route: DraftRoute) -> Option<AgentContext> {
+    if web_choice(s, route) && route is .Web { request } {
+        return .Some(web_context(WebPrompt { question: request.masked.clone(), webChoice: .Some(true) }))
+    }
     if scene_request(s, route) is .Some(request) {
         return .Some(scene_context(s.question.value.trim().clone(), s.project.cut.portrait, request.brief))
     }
@@ -187,7 +191,13 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug, v.style(ui.Style { font: face(14.0, 2), color: ink(s, TEXT) }))
                 }
                 if route is .Web { request } {
-                    v.text_box("web", "Only the address or search goes to the website through OpenShell. The timeline and chat stay here.", .Fill, .Hug, body)
+                    if preview_context(s, route) is .Some(ctx) {
+                        v.text_box("web", web_notice(s), .Fill, .Hug, body)
+                        v.text_box("json", std.json.encode_pretty(json(provider_context(ctx))), .Fill, .Hug, body)
+                        v.text_box("site", "Address for OpenShell", .Fill, .Hug, dim)
+                    } else {
+                        v.text_box("web", "Only the address or search goes to the website through OpenShell. The timeline and chat stay here.", .Fill, .Hug, body)
+                    }
                     v.text_box("target", request.url, .Fill, .Hug, body)
                     return
                 }

@@ -10,7 +10,8 @@ priv fn chat_details_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn follow_chat(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
-    if s.panel != .Chat || !s.right || s.full || s.dialogue.page != .Conversation || s.dialogue.turns.is_empty() { return false }
+    if s.panel != .Chat || !s.right || s.full || s.dialogue.page != .Conversation ||
+        s.dialogue.turns.is_empty() && !(s.disclosure is .Confirming { .. }) { return false }
     let id = chat_details_id(s.workspace.dock)
     let .Some(range) = scene.scroll_range_of(id) else { return false }
     let top = scene.scroll_of(id)

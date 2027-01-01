@@ -91,7 +91,7 @@ priv fn current_render(s: Editor, source: Option<JobTurn>, args: std.json.Value)
             brief.source == still && animation_problem(s, brief).is_empty(),
         .Scenes { name, request, revision } => revision == s.rev && name == s.model && request.mode != .Plan &&
             clip.is_empty() && still.is_empty() && prop(args, "scenes").is_array() &&
-            scene_mode(turn.question, request.brief) == .Some(request.mode),
+            scene_mode(scene_question(turn), request.brief) == .Some(request.mode),
         _ => false,
     }
 }

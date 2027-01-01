@@ -1,10 +1,40 @@
 namespace studio
 
+priv fn web_notice(s: Editor) -> str {
+    let detail = if provider_for(s.model) == .Ollama { "A readable page excerpt goes to the local model for a text answer." }
+        else { "You’ll review the question and any page excerpt separately, even with Send without asking on." }
+    "${model_destination(s.model)} chooses a web action or none from the question with the address hidden. $detail The timeline, Media and chat history stay local."
+}
+
 priv fn web_controls(mut v: ui.View<Action>, s: Editor, turn: WebTurn) {
     let id = turn.id
     let hop = turn.hops
     let body = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
     let url = public_url(turn.request.url) ?? return
+    if turn.phase is .Share { prompt, .. } && prompt.webSource is .Some(page) {
+        let n = s.dialogue.turns.len()
+        if n == 0 { return }
+        let .WebChoice { name } = s.dialogue.turns[n-1].source else { return }
+        label(mut v, s, "Review the web question", 13.0, 2)
+        v.text_box("brief", prompt.question, .Fill, .Hug, body)
+        label(mut v, s, "Untrusted website content", 12.0, 2, DIM)
+        v.text_box("host", page.host, .Fill, .Hug, body)
+        v.text_box("title", page.title, .Fill, .Hug, body)
+        v.text_box("excerpt", page.text, .Fill, .Hug, body)
+        line(mut v, s, "end-excerpt")
+        v.text_box("recipient", "Share this question and excerpt once with ${model_destination(name)}?", .Fill, .Hug, body)
+        let caption = "Send once"
+        if scene_intent(prompt.question) is .Some(mode) && mode != .Plan {
+            caption = "Create video"
+            v.text_box("author", "The same model will also receive the resulting brief, question and canvas settings. ${scene_notice(SceneRequest { mode, brief: SceneBrief {} })}", .Fill, .Hug, body)
+        }
+        v.row("share", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, s, "keep", "Keep local", "", .Web { id, hop, event: .KeepLocal }, 96.0, 30.0, "Keep local", CONTROL, LINE)
+            button(mut v, s, "send", "$caption with ${model_destination(name)}", "", .Web { id, hop, event: .SendExcerpt },
+                114.0, 30.0, caption, WHITE, OUTLINE, 14.0, name == s.model && model_ready(s))
+        }
+        return
+    }
     if turn.phase is .Choose {
         label(mut v, s, "What should OpenShell do?", 13.0, 2)
         v.text_box("address", url.text, .Fill, .Hug, body)

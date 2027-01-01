@@ -85,7 +85,8 @@ priv fn chat_context(s: Editor, route: DraftRoute) -> Option<ChatContext> {
     let answered = Vec.new<u64>()
     for i in 0..turns.len() {
         // A provider may echo approved names. Keep that response in the UI only.
-        if !(turns[i].source is .Web) && !turns[i].shared_names && turns[i].result is .Some(.Answer { .. }) { answered.push(i) }
+        if !(turns[i].source is .Web | .WebChoice { .. } | .WebAnswer { .. }) && turns[i].page.is_none() &&
+            !turns[i].shared_names && turns[i].result is .Some(.Answer { .. }) { answered.push(i) }
     }
     let start = answered.len()-std.num.min(3u64, answered.len())
     let actions = Vec.new<PreviousAction>()

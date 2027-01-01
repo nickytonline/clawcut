@@ -1,14 +1,40 @@
 namespace studio
 
-// Only literals start a request. A single URL in prose opens a local choice
-// first. No address, query, excerpt or choice is sent to a model.
+// Literal commands bypass the model. For prose bind the original token here
+// so the model can choose an operation without supplying any arguments.
 @derive(Copy, Eq)
 pub enum WebTool { Choose, Read, Discover, Import, Search }
 
-pub struct WebRequest { tool: WebTool, url: str }
+pub struct WebRequest { tool: WebTool, url: str, masked: str = "" }
 
 priv fn web_op(tool: WebTool) -> str {
     match tool { .Read => "document", .Discover => "discover", .Search => "search", .Import => "download", .Choose => "" }
+}
+
+// Match common prose delimiters before testing the hostname. Otherwise a
+// quoted bare domain can fall through to the ordinary timeline prompt.
+priv fn web_word(part: str) -> str {
+    if !part.contains(".") { return part.clone() }
+    let word = part.clone()
+    for (left, right) in [("(", ")"), ("<", ">"), ("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’")] {
+        if !word.starts_with(left) { continue }
+        if word.ends_with(".") || word.ends_with(",") || word.ends_with("?") || word.ends_with("!") {
+            word = word[0..word.len()-1].clone()
+        }
+        if word.len() > left.len()+right.len() && word.ends_with(right) {
+            return word[left.len()..word.len()-right.len()].clone()
+        }
+        return part.clone()
+    }
+    if !word.contains("?") {
+        while word.ends_with(".") || word.ends_with(",") || word.ends_with(")") {
+            word = word[0..word.len()-1].clone()
+        }
+        if !word.contains("/") && (word.ends_with("!") || word.ends_with(";") || word.ends_with(":")) {
+            word = word[0..word.len()-1].clone()
+        }
+    }
+    move word
 }
 
 priv fn web_intent(raw: str) -> Option<WebRequest> {
@@ -28,16 +54,12 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
     }
     if !text.contains(".") && !lower.contains("://") { return .None }
     let address = ""
+    let token = ""
     let instruction = ""
     for part in text.replace("\n"," ").replace("\t"," ").split(" ") {
         if part.is_empty() { continue }
-        let word = part.clone()
+        let word = web_word(part)
         let explicit = word.contains("://")
-        if !word.contains("?") {
-            while word.ends_with(".") || word.ends_with(",") || word.ends_with(")") {
-                word = word[0..word.len()-1].clone()
-            }
-        }
         let host = word.split("/")[0].split("?")[0].split("#")[0]
         let local_file = !word.contains("/") && (!web_kind(word).is_empty() || suffix(word) == "gif")
         if !explicit && (local_file || !host.contains(".") || !public_host(std.text.lower(host))) {
@@ -46,6 +68,7 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
             continue
         }
         if !address.is_empty() { return .Some(move invalid) }
+        token = part.clone()
         address = if explicit { word.clone() } else { "https://$word" }
     }
     if address.is_empty() { return .None }
@@ -63,7 +86,13 @@ priv fn web_intent(raw: str) -> Option<WebRequest> {
     }
     let url = public_url(address) ?? return .Some(move invalid)
     if !literal_path(url.path) { return .Some(move invalid) }
-    .Some(WebRequest { tool, url: url.text.clone() })
+    let masked = ""
+    if tool == .Choose && !instruction.is_empty() {
+        let media = !web_kind(url.path).is_empty() || suffix(url.path) == "gif"
+        masked = text.replace(token, if media { "[media URL]" } else { "[URL]" })
+        if !masked_question(masked) { return .Some(move invalid) }
+    }
+    .Some(WebRequest { tool, url: url.text.clone(), masked: move masked })
 }
 
 @derive(Copy, Eq)
@@ -73,6 +102,7 @@ pub enum WebScope { Once, Session, Project }
 // Opening a page or reviewing a result never triggers another navigation.
 pub enum WebPhase {
     Choose
+    Share { prompt: WebPrompt, summary: str }
     Submit { approved: bool }
     Fetching { job: str, since: u64 }
     Permission { stamp: str, scope: WebScope, prefix: str }
@@ -91,6 +121,8 @@ pub struct WebTurn {
 
 pub enum WebEvent {
     Choose { tool: WebTool }
+    SendExcerpt
+    KeepLocal
     Scope { scope: WebScope }
     Prefix { text: str }
     Allow
@@ -118,7 +150,7 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
     if event is .Results { .. } | .Expand {
         for i in 0..s.dialogue.turns.len() {
             let turn = s.dialogue.turns[i]
-            if turn.id != id || !(turn.source is .Web) { continue }
+            if turn.id != id || turn.result.is_none() { continue }
             let total = match turn.page { .Some(page) => page.assets.len()+page.links.len(), .None => return }
             if event is .Results { offset } {
                 if offset < total && offset%4 == 0 { s.dialogue.turns[i].results_offset = offset }
@@ -130,7 +162,7 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
     if event is .Draft { media, index } {
         if !chat_ready(s) || !s.question.value.trim().is_empty() || s.dialogue.reference.is_some() { return }
         for turn in s.dialogue.turns {
-            if turn.id != id || !(turn.source is .Web) { continue }
+            if turn.id != id || turn.result.is_none() { continue }
             let .Some(page) = turn.page else { return }
             let rows = if media { page.assets } else { page.links }
             if index >= rows.len() { return }
@@ -146,6 +178,20 @@ priv fn web_action(mut s: Editor, id: u64, hop: u64, move event: WebEvent) {
     }
     let .Web { turn } = s.chat else { return }
     if id != turn.id || hop != turn.hops || turn.revision != s.rev { return }
+    if turn.phase is .Share { prompt, summary } {
+        let n = s.dialogue.turns.len()
+        if n == 0 || s.dialogue.turns[n-1].id != id { return }
+        if event is .KeepLocal { finish_web(mut s, summary.clone()); return }
+        if !(event is .SendExcerpt) { return }
+        let last = s.dialogue.turns[n-1]
+        if !(last.source is .WebChoice { name } && name == s.model) || !model_ready(s) ||
+            provider_for(s.model) == .Ollama || research_prompt(last) != .Some(prompt.clone()) {
+            fail_web(mut s, "The recipient or excerpt changed. Ask again.")
+            return
+        }
+        next_research_step(mut s, .WebAnswer { name: s.model.clone(), prompt: prompt.clone() })
+        return
+    }
     let next = turn.clone()
     if event is .Deny && turn.phase is .Choose | .Permission { .. } { cancel(mut s); return }
     if turn.phase is .Choose && event is .Choose { tool } {
@@ -245,11 +291,13 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
     let .Web { turn } = s.chat else { return }
     let n = s.dialogue.turns.len()
     if !(turn.phase is .Fetching { job: active, .. } | .Saving { job: active, .. } && active == job) { return }
-    if n == 0 || turn.revision != s.rev || s.dialogue.turns[n-1].id != turn.id || !(s.dialogue.turns[n-1].source is .Web) {
+    if n == 0 || turn.revision != s.rev || s.dialogue.turns[n-1].id != turn.id ||
+        !(s.dialogue.turns[n-1].source is .Web | .WebChoice { .. }) {
         fail_web(mut s, "The cut changed. Ask again.")
         return
     }
     let data = json(raw)
+    if !unique_keys(data) { fail_web(mut s, "Invalid web response."); return }
     let error = value(data, "error")
     if !error.is_empty() { fail_web(mut s, web_text(error, 400)); return }
     let next = turn.clone()
@@ -305,9 +353,21 @@ priv fn web_reply(mut s: Editor, job: str, raw: str) {
             else { "Read $host. Found $media and $links." }
         if turn.request.tool == .Read && page.text.is_empty() { answer.push(" No readable static text was found.") }
         s.dialogue.turns[n-1].page = .Some(page.clone())
+        if turn.request.tool == .Read && s.dialogue.turns[n-1].source is .WebChoice { name } && !page.text.trim().is_empty() {
+            if name != s.model || !model_ready(s) { fail_web(mut s, "The model changed. Ask again."); return }
+            let .Some(prompt) = research_prompt(s.dialogue.turns[n-1]) else {
+                fail_web(mut s, "Could not verify the page excerpt.")
+                return
+            }
+            if provider_for(name) == .Ollama { next_research_step(mut s, .WebAnswer { name: name.clone(), prompt: move prompt }) }
+            else {
+                next.phase = .Share { prompt: move prompt, summary: move answer }
+                s.chat = .Web { turn: move next }
+                s.dialogue.scroll = .Jump
+                s.status = "Review the page excerpt before sending."
+            }
+            return
+        }
     }
-    if s.question.value.trim() == s.dialogue.turns[n-1].question { s.question.set("") }
-    s.chat = .Idle
-    s.status = "OpenShell web request complete"
-    finish_turn(mut s, .Answer { text: move answer, kind: .Operation })
+    finish_web(mut s, move answer)
 }

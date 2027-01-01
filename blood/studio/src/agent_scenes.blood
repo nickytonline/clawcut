@@ -45,6 +45,8 @@ priv fn scene_intent(question: str) -> Option<SceneMode> {
     if intent(text, r#"\b(?:do not|don't|never|avoid|what if|without (?:making|creating|rendering|editing|adding|changing|replacing)|no edits|no changes|read.only|only describe|explain|pretend|instead)\b"#) { return .None }
     let prefix = r#"^(?:(?:delete|remove|clear) (?:everything|all clips|(?:the |my )?timeline)|replace (?:the |my )?(?:timeline|current cut)|start (?:from scratch|over|fresh|again))\b[,.! ]+(?:(?:and |then |please )+)?(.+)$"#
     let request = if trim_match(text, prefix) is .Some((suffix, _)) { suffix.clone() } else { text.clone() }
+    // “Delete everything and start from scratch. Create a video …”
+    if request != text && trim_match(request, prefix) is .Some((suffix, _)) { request = suffix.clone() }
     if !intent(request, r#"^(?:create|make|build|generate|render|produce|preview)\b.*\b(?:video|film|trailer|reel|motion graphics?|promo|animation)\b"#) ||
         intent(request, r#"^(?:create|make|build|generate|render|produce|preview) (?:this|that|my|the|our) (?:video|film|reel|animation)\b|\b(?:clips?|timeline|still|picture|logo|stinger|thumbnails?|video effects?|video shorter|video longer|for (?:my|this|the|our) video)\b"#) { return .None }
     if intent(request, r#"\b(?:preview|draft only|before applying|before adding|for review)\b"#) { return .Some(.Preview) }
@@ -58,7 +60,14 @@ priv fn scene_request(s: Editor, route: DraftRoute) -> Option<SceneRequest> {
     let n = s.dialogue.turns.len()
     if n == 0 || !scene_followup(scene_command(question)) { return .None }
     let last = s.dialogue.turns[n-1]
-    if last.shared_names || last.record.is_some() || !(last.source is .Scenes { request: SceneRequest { mode: .Plan, .. }, .. }) { return .None }
+    if last.shared_names || last.record.is_some() { return .None }
+    if last.source is .WebAnswer { name, prompt } && name == s.model {
+        let .Some(.Answer { text, .. }) = last.result else { return .None }
+        if scene_intent(prompt.question) != .Some(.Plan) { return .None }
+        let plan = ScenePlan { request: prompt.question.clone(), proposal: text.clone() }
+        return .Some(SceneRequest { mode: .Preview, brief: SceneBrief { plan: .Some(move plan) } })
+    }
+    if !(last.source is .Scenes { request: SceneRequest { mode: .Plan, .. }, .. }) { return .None }
     let .Some(.Answer { text, kind: .Discussion }) = last.result else { return .None }
     let plan = ScenePlan { request: last.question.clone(), proposal: text.clone() }
     .Some(SceneRequest { mode: .Preview, brief: SceneBrief { plan: .Some(move plan) } })
@@ -66,8 +75,13 @@ priv fn scene_request(s: Editor, route: DraftRoute) -> Option<SceneRequest> {
 
 priv fn scene_mode(question: str, brief: SceneBrief) -> Option<SceneMode> {
     if brief.plan is .Some(plan) {
-        if !scene_followup(scene_command(question)) || scene_intent(plan.request) != .Some(.Plan) ||
-            plan.request.len() > 2000 || plan.proposal.trim().is_empty() || plan.proposal.len() > 4000 { return .None }
+        if plan.request.len() > 2000 || plan.proposal.trim().is_empty() || plan.proposal.len() > 4000 { return .None }
+        if question == plan.request && masked_question(question) {
+            let mode = scene_intent(question) ?? return .None
+            if mode == .Plan { return .None }
+            return .Some(mode)
+        }
+        if !scene_followup(scene_command(question)) || scene_intent(plan.request) != .Some(.Plan) { return .None }
         return .Some(.Preview)
     }
     scene_intent(question)
@@ -92,6 +106,7 @@ priv fn scene_context(question: str, portrait: bool, brief: SceneBrief) -> Agent
 }
 
 priv fn provider_context(ctx: AgentContext) -> str {
+    if ctx.web is .Some(prompt) { return std.json.encode(prompt) }
     let .Some(brief) = ctx.composition else { return std.json.encode(ctx) }
     let prior = if brief.plan is .Some(plan) { std.json.encode(plan) } else { "{}" }
     "{\"question\":${std.json.encode(ctx.question)},\"composition\":$prior,\"fps\":30,\"portrait\":${ctx.portrait}}"
@@ -219,12 +234,18 @@ priv fn scene_decision(ctx: AgentContext, brief: SceneBrief, data: std.json.Valu
         step: .Finish { reply: "{\"composition\":${program.encode()}}" } })
 }
 
+priv fn scene_question(turn: ChatTurn) -> str {
+    if turn.page.is_none() { return turn.question.clone() }
+    let request = web_intent(turn.question) ?? return ""
+    request.masked.clone()
+}
+
 priv fn receive_scenes(mut s: Editor, id: u64, data: std.json.Value) {
     let n = s.dialogue.turns.len()
     let turn = s.dialogue.turns[n-1]
     let .Scenes { name, request, revision } = turn.source else { return }
     if id != turn.id || revision != s.rev || name != s.model || !chat_ready(s) || !unique_keys(data) ||
-        scene_mode(turn.question, request.brief) != .Some(request.mode) {
+        scene_mode(scene_question(turn), request.brief) != .Some(request.mode) {
         failed_turn(mut s, "The scene request changed. Ask again.")
         return
     }
