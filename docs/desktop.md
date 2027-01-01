@@ -36,7 +36,7 @@ mise exec -- node desktop/python.mjs -m pip install -r requirements.txt
 
 ### Run a disposable sample
 
-These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. Use a Python build with Tk for the **Add** file picker. The window requests Inter from the OS, so install Inter locally for matching metrics.
+These commands target macOS arm64. Start at the repository root with the [toolchain](#toolchain) ready. Use a Python build with Tk for file and folder pickers and export confirmations. The window requests Inter from the OS, so install Inter locally for matching metrics. For other platforms see the [native build checks and UI limits](blood-handoff.md#blood-ui-support).
 
 Build the shared model, engine, preview and transcript workers, then the separate window executable:
 
@@ -87,13 +87,15 @@ The menu beside the project name offers **New project**, **Open project**, **Sav
 
 **Project settings** in the same menu controls autosave and appearance for this device. Autosave starts on. It waits two seconds after the last edit, including undo and redo, and defers during review and other file operations. Selection, playback and suggestions do not trigger a save. After a failure the same revision waits for a manual retry. **Use system** reads the macOS appearance at launch.
 
+**Export** (⌘/Ctrl+E) opens MP4 settings. Pick 1080p, 1440p or 4K at 30 or 60 fps. The dimensions follow the project orientation. If a caption source is available, add SRT, WebVTT or plain text alongside the video. Choose a destination and confirm any replacements or upscaling. These prompts use Tk. Cancel before encoding starts; you cannot interrupt an active encode here. **Edit history** lists this session’s exports.
+
 Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
 
-Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level, with a limit of 24 remaining audio cues per playback start. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
+Install `ffplay` on PATH for sound. Use the play button on an audio asset to listen, pause and resume. The preview speaker only silences monitoring. The lane speakers edit the cut and support undo. Linked clip audio has its own lane. Preview uses the export sample ranges and music level. It handles up to 500 cues by sending successive FFmpeg mixes to one player. Each pass opens at most 24 inputs. Silent editing and export work without an audio device. Monitor latency depends on the decoder and output device.
 
 The shared library defaults to **Documents/Clawcut/global-assets**. Clawcut uses the folder chosen in desktop settings when one is configured. To isolate a test session, pass an existing folder with `--global-assets DIR`. If a configured folder is offline, the project still opens.
 
-The book button on a thumbnail moves the asset to **Global assets** after confirmation. Existing clips keep using the project’s media. To keep the thumbnail in both libraries, right-click and choose **Copy to Global assets**. Moving back saves a new project copy before removing the global entry. Removing a global entry leaves its media on disk. Undo applies to project edits. Changes to the shared library persist.
+The book button on a thumbnail moves the asset to **Global assets** after confirmation. Existing clips keep using the project’s media. To keep the thumbnail in both libraries, right-click and choose **Copy to Global assets**. Moving back saves the opened project before removing the global entry. Removing a global entry leaves its media on disk. Undo applies to project edits. Changes to the shared library persist.
 
 ### Verify the native client
 

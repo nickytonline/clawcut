@@ -1,0 +1,95 @@
+namespace studio
+
+priv fn export_key() -> str {
+    if std.os.target() == .MacOs { "⌘ E" } else { "Ctrl+E" }
+}
+
+priv fn export_button(mut v: ui.View<Action>, s: Editor) {
+    let busy = exporting(s)
+    let available = s.storage == .Idle && s.work is .Idle && s.review is .Idle && s.popup is .Closed
+    if available {
+        v.key(.Char { ch: 101 }, ui.Mods { cmd: true }, .Export)
+        v.key(.Char { ch: 101 }, ui.Mods { ctrl: true }, .Export)
+    }
+    if !busy && s.status.starts_with("Export") && v.width() >= 1200.0 { label(mut v, s, s.status, 12.0, 1, DIM) }
+    button(mut v, s, "export", "Export video (${export_key()})", "Download", .Export,
+        if busy { 116.0 } else { 86.0 }, 32.0, if busy { "Exporting…" } else { "Export" }, CONTROL, OUTLINE, 15.0, available)
+}
+
+priv fn export_choice(mut v: ui.View<Action>, s: Editor, key: str, text: str, event: ExportAction, active: bool) {
+    let style = v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT), radius: 6.0,
+        bg: ink(s, if active { SELECTED } else { WHITE }), border_w: 1.5,
+        border: ink(s, if active { OUTLINE } else { LINE }), hover_border: ink(s, OUTLINE),
+        pressed_border: ink(s, TEXT), pressed_bg: ink(s, CONTROL) })
+    v.button_box(key, if active { "✓  $text" } else { text.clone() }, .Fill, fixed(34.0), style, .ConfigureExport { event })
+}
+
+priv fn export_dialog(mut v: ui.View<Action>, s: Editor, draft: ExportDraft) {
+    let sources = caption_sources(s)
+    let format = export_target(s)
+    let width = prop(format, "width").as_i64() ?? 0
+    let height = prop(format, "height").as_i64() ?? 0
+    // A full viewport overlay confines Tab, Shift+Tab and activation to the dialog.
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
+    v.col("export-dialog", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .ConfigureExport { event: .Cancel })
+        v.key(.Enter, ui.Mods { cmd: true }, .ConfigureExport { event: .ChooseDestination })
+        v.key(.Enter, ui.Mods { ctrl: true }, .ConfigureExport { event: .ChooseDestination })
+        v.col("paper", ui.Box { w: fixed(534.0), pad: ui.Insets.all(22.0), gap: 12.0,
+            style: paint(mut v, s, WHITE, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("title", ui.Box { align: .Center }) { mut v =>
+                label(mut v, s, "Export video", 18.0, 2)
+                v.rect("gap", ui.Box { w: .Fill })
+                label(mut v, s, "MP4   •   $width × $height   •   ${draft.fps} fps", 13.0, 1, DIM)
+            }
+            line(mut v, s, "top")
+            label(mut v, s, "Resolution", 14.0, 2)
+            v.row("sizes", ui.Box { gap: 8.0 }) { mut v =>
+                for size in [ExportSize.Hd, ExportSize.Qhd, ExportSize.Uhd] {
+                    let text = resolution(size)
+                    export_choice(mut v, s, text, text, .Size { size }, draft.size == size)
+                }
+            }
+            label(mut v, s, "Frame rate", 14.0, 2)
+            v.row("rates", ui.Box { gap: 8.0 }) { mut v =>
+                for fps in [30i64, 60i64] {
+                    export_choice(mut v, s, "$fps", "$fps fps", .Rate { fps }, draft.fps == fps)
+                }
+            }
+            export_choice(mut v, s, "remember", "Use this resolution by default after export", .Remember, draft.remember)
+            line(mut v, s, "middle")
+            label(mut v, s, "Additional files", 14.0, 2)
+            if sources.audio || sources.markers {
+                let all = draft.srt && draft.vtt && draft.txt
+                v.row("files", ui.Box { gap: 8.0 }) { mut v =>
+                    export_choice(mut v, s, "srt", "SRT", .Srt, draft.srt)
+                    export_choice(mut v, s, "vtt", "WebVTT", .Vtt, draft.vtt)
+                    export_choice(mut v, s, "txt", "Text (.txt)", .Txt, draft.txt)
+                    export_choice(mut v, s, "all", if all { "Clear all" } else { "Select all" }, .All, false)
+                }
+                if draft.srt || draft.vtt || draft.txt {
+                    label(mut v, s, "Caption and transcript source", 13.0, 2)
+                    v.row("sources", ui.Box { gap: 8.0 }) { mut v =>
+                        if sources.audio {
+                            export_choice(mut v, s, "audio", "Local Whisper • final audio", .Source { source: .Audio }, draft.source == .Audio)
+                        }
+                        if sources.markers {
+                            export_choice(mut v, s, "markers", "Imported transcript", .Source { source: .Markers }, draft.source == .Markers)
+                        }
+                    }
+                } else { label(mut v, s, "MP4 only. Captions and transcripts are saved separately.", 12.0, 0, DIM) }
+            } else {
+                label(mut v, s, "Add audible clips or timed phrases to include captions or text.", 12.0, 0, DIM)
+            }
+            line(mut v, s, "bottom")
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, s, "Keeps a version in exports/", 12.0, 0, DIM)
+                v.rect("space", ui.Box { w: .Fill })
+                button(mut v, s, "cancel", "Cancel export", "", .ConfigureExport { event: .Cancel }, 76.0, 34.0, "Cancel", WHITE, LINE)
+                button(mut v, s, "choose", "Choose MP4 destination", "Download", .ConfigureExport { event: .ChooseDestination },
+                    170.0, 34.0, "Choose destination…", SELECTED, OUTLINE, 14.0)
+            }
+        }
+    }
+}

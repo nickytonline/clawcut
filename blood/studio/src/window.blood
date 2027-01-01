@@ -26,13 +26,11 @@ priv struct Job {
     assets: Option<Vec<clawcut.Source>> = .None
 }
 
-priv fn submit(s: Editor, session: str, op: str, frame: i64) -> bool needs { std.sys.Fs } {
-    let cut = if op == "frame" { preview_cut(s) } else { s.project.cut.clone() }
-    let rev = if op == "frame" { preview_revision(s) } else { s.rev }
-    let job = Job { op: op.clone(), rev, frame, audition: audition_id(s), cut: cut.clone(),
-        plan: clawcut.compile(cut.clips, s.project.assets),
-        assets: if op == "export" { .Some(visible_assets(s)) } else { .None } }
-    write("$session/$op.json", std.json.encode(job))
+priv fn submit_frame(s: Editor, session: str, frame: i64) -> bool needs { std.sys.Fs } {
+    let cut = preview_cut(s)
+    let job = Job { op: "frame", rev: preview_revision(s), frame, audition: audition_id(s), cut: cut.clone(),
+        plan: clawcut.compile(cut.clips, s.project.assets) }
+    write("$session/frame.json", std.json.encode(job))
 }
 
 priv fn frame_failed(mut s: Editor, serial: u64, mut requested: str) {
@@ -70,7 +68,7 @@ priv fn thumbnail(mut r: ui.app.Runner<ui.app.Main, Action>, mut items: Vec<ui.I
 
 priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str, session: str) needs { std.sys.Fs, std.sys.Random } {
     match s.storage {
-        .Idle => {}
+        .Idle | .ExportDialog { .. } => {}
         .Picking => {
             if write("$session/import", "pick") {
                 s.storage = .Importing
@@ -92,12 +90,6 @@ priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str,
         .SaveCopy => {
             s.status = save_copy(root, snapshot_document(s, doc))
             s.storage = .Idle
-        }
-        .Exporting => {
-            if submit(s, session, "export", s.frame) {
-                s.storage = .Rendering
-                s.status = "Exporting…"
-            } else { s.status = "Worker unavailable"; s.storage = .Idle }
         }
         .Transfer { promote, index } => {
             let a = if promote { s.project.assets[index] } else { s.shared[index] }
@@ -132,12 +124,6 @@ priv fn storage(mut s: Editor, mut doc: Document, mut file: Manifest, root: str,
                     if !save_current(mut s, mut file, doc) { return }
                     s.storage = .Request { task: .Delete, target, revision: s.rev }
                 }
-            }
-        }
-        .Rendering => {
-            if move take("$session/result") is .Some(status) {
-                s.status = move status
-                s.storage = .Idle
             }
         }
     }
@@ -262,7 +248,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
                     requested = ""
                 }
             } else if key != requested && (s.playback != .Playing || now >= next_request) {
-                if submit(s, session, "frame", frame) {
+                if submit_frame(s, session, frame) {
                     requested = key.clone()
                     next_request = now+100
                 } else { frame_failed(mut s, audition_id(s), mut requested) }
@@ -282,7 +268,7 @@ priv fn run(session: str, capture: str, mcp: bool) -> u8 needs { std.sys.Fs, std
             let future = "$revision-$target"
             if target < stop && frame+8 >= target && future != ahead &&
                 !(std.sys.Fs.exists("$session/$future.rgba") ?? true) {
-                if submit(s, session, "frame", target) { ahead = move future }
+                if submit_frame(s, session, target) { ahead = move future }
             }
         } else if s.playback != .Playing { ahead = "" }
         let view = "${s.theme}/${s.activity}/$key/$shown/${s.status}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"

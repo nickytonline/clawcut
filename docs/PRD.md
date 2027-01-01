@@ -7,6 +7,8 @@
 
 Build the [native Blood editor](desktop.md#blood-editor-preview) and serve local MCP from the same executable. Preserve version 1 projects. The finished app must work without Electron or a platform-specific MCP relay.
 
+Keep FFmpeg and FFprobe for local inspection, decoding, analysis and export throughout the migration. Blood owns timeline decisions and the render plan. Keep the same media behavior when changing which process runs the tools.
+
 The requirements below describe the behavior the port must match. The packaged Electron app remains the compatibility reference. See the [port handoff](blood-handoff.md) for implementation status and the [Blood feature tour](../FEATURES.md#try-the-blood-editor) for a working example.
 
 Before switching the packaged app to Blood, compare the same sample projects in both editors for layout, typography, buttons, keyboard and context menus, drag and drop, playback, export, undo and agent behavior. Require the same project isolation, review controls and documented MCP behavior on macOS, Windows and Linux.

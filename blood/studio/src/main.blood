@@ -25,8 +25,7 @@ pub enum Storage {
     Closing
     Picking
     Importing
-    Exporting
-    Rendering
+    ExportDialog { draft: ExportDraft }
     Transfer { promote: bool, index: u64 }
     Copying { promote: bool }
     Request { task: Task, target: Target, revision: i64 }
@@ -104,6 +103,7 @@ pub enum Action {
     ToggleAutosave
     Appearance { theme: str }
     Export
+    ConfigureExport { event: ExportAction }
 }
 
 pub struct Editor {
@@ -164,6 +164,7 @@ pub struct Editor {
     saved: i64 = 1
     autosave: Autosave = .Ready
     resolution: str = "4K"
+    exports: Vec<str> = []
     theme: str = "light"
     os_dark: bool = false
     share_speech: bool = false
@@ -329,6 +330,10 @@ pub fn act(mut s: Editor, move msg: Action) {
         }
         return
     }
+    if s.storage is .ExportDialog { draft } {
+        if msg is .ConfigureExport { event } { configure_export(mut s, draft, event) }
+        return
+    }
     if !(s.review is .Idle) {
         if msg is .Limit { file } { adjust(mut s, file) }
         if msg is .Preview {
@@ -485,7 +490,8 @@ pub fn act(mut s: Editor, move msg: Action) {
                 s.status = "Appearance   /   ${s.theme}"
             }
         }
-        .Export => { if s.storage == .Idle { s.storage = .Exporting } }
+        .Export => open_export(mut s)
+        .ConfigureExport { .. } => {}
     }
 }
 
@@ -507,5 +513,5 @@ test "native workflow rejects invalid cuts and restores history without reusing 
     assert s.future.is_empty() && duration(s) == 89
     act(mut s, .Export)
     act(mut s, .Save)
-    assert s.storage == .Exporting
+    assert s.storage is .ExportDialog { .. }
 }

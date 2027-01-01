@@ -1,0 +1,131 @@
+namespace studio
+
+test "the export shortcut opens options before any file operation" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 101 }, mods: ui.Mods { cmd: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let dialog = ui.Id.root().child("workspace").child("export-dialog")
+    assert scene.rect_of(dialog).is_some()
+    assert s.work is .Idle
+    scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.storage is .ExportDialog { draft: ExportDraft { size: .Hd, .. } }
+    assert s.playback == .Paused
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let paper = dialog.child("paper")
+    let .Some(rate) = scene.rect_of(paper.child("rates").child("30")) else { assert false; return }
+    click(mut scene, mut s, rate.x+10.0, rate.y+10.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(all) = scene.rect_of(paper.child("files").child("all")) else { assert false; return }
+    click(mut scene, mut s, all.x+10.0, all.y+10.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .ExportDialog { draft } = s.storage else { assert false; return }
+    assert draft.fps == 30 && draft.srt && draft.vtt && draft.txt && !draft.remember
+    assert scene.rect_of(paper.child("sources").child("audio")).is_some()
+    assert scene.rect_of(paper.child("sources").child("markers")).is_none()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.storage == .Idle && s.work is .Idle && s.status.contains("cancelled")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 101 }, mods: ui.Mods { ctrl: true } }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(choose) = scene.rect_of(paper.child("actions").child("choose").child("hit")) else { assert false; return }
+    click(mut scene, mut s, choose.x+10.0, choose.y+10.0)
+    let .Queued { call } = s.work else { assert false; return }
+    let options = prop(json(worker_job(s, call)), "options")
+    assert value(options, "resolution") == "4K" && prop(options, "fps").as_i64() == .Some(60)
+    assert prop(options, "formats").encode() == "[]" && prop(options, "path").is_null()
+    assert !s.direct && s.storage == .Idle && s.rev == 1 && s.past.is_empty()
+}
+
+test "export settings use available sources, protect the draft and leave device defaults alone" {
+    let .Some(s) = example() else { assert false; return }
+    s.resolution = "1440p"
+    s.project.cut.portrait = true
+    s.project.cut.clips[0].muted = true
+    act(mut s, .Export)
+    act(mut s, .ConfigureExport { event: .All })
+    act(mut s, .ConfigureExport { event: .Rate { fps: 24 } })
+    act(mut s, .Edit { op: "portrait" })
+    let .ExportDialog { draft } = s.storage else { assert false; return }
+    assert draft.fps == 60 && draft.size == .Qhd && !draft.txt && !draft.vtt && !draft.srt
+    act(mut s, .ConfigureExport { event: .Cancel })
+    s.project.cut.markers.push(clawcut.Marker { id: "p", text: "Test", at: 1, kind: "phrase" })
+    act(mut s, .Export)
+    for event in [ExportAction.Size { size: .Hd }, ExportAction.Rate { fps: 30 }, ExportAction.All,
+        ExportAction.Vtt, ExportAction.Source { source: .Audio }, ExportAction.Remember] {
+        act(mut s, .ConfigureExport { event })
+    }
+    let snapshot = json(state(s))
+    let format = prop(snapshot, "assetTarget")
+    assert value(format, "source") == "exportDialog" && prop(format, "width").as_i64() == .Some(1080)
+    assert prop(format, "height").as_i64() == .Some(1920) && prop(format, "fps").as_i64() == .Some(30)
+    assert value(prop(snapshot, "exportDefaults"), "resolution") == "1440p"
+    assert value(prop(prop(prop(format_form(json("{}"), format), "requestedSchema"), "properties"), "fps"), "default") == "30"
+    assert submit_tool(mut s, "export_video", r#"{"revision":1}"#).error
+    act(mut s, .ConfigureExport { event: .ChooseDestination })
+    let .Queued { call } = s.work else { assert false; return }
+    let options = prop(json(worker_job(s, call)), "options")
+    assert value(options, "source") == "markers" && prop(options, "formats").encode() == r#"["srt","txt"]"#
+    assert prop(options, "rememberResolution").as_bool() ?? false
+    assert s.resolution == "1440p" && s.rev == 1 && s.past.is_empty()
+}
+
+test "the toolbar and reviewed MCP export action open the same revision-bound dialog" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let toolbar = ui.Id.root().child("workspace").child("editor").child("toolbar")
+    let .Some(button) = scene.rect_of(toolbar.child("export").child("hit")) else { assert false; return }
+    click(mut scene, mut s, button.x+10.0, button.y+10.0)
+    let first = s.storage
+    assert first is .ExportDialog { .. }
+    act(mut s, .ConfigureExport { event: .Cancel })
+    let reply = submit_tool(mut s, "request_action", r#"{"revision":1,"action":"export"}"#)
+    assert reply.text.contains("pending_review") && s.storage == .Idle
+    act(mut s, .Decide { approve: true })
+    assert s.storage == first && s.work is .Idle && s.review is .Idle
+    s.rev += 1
+    act(mut s, .ConfigureExport { event: .ChooseDestination })
+    assert s.work is .Idle && s.storage == .Idle && s.status.contains("cut changed")
+}
+
+test "export worker cancellation, retry, partial success and MCP approval share one guarded path" {
+    let .Some(s) = example() else { assert false; return }
+    let .Some(doc) = document(r#"{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":false}"#) else { assert false; return }
+    let args = r#"{"revision":1,"resolution":"1080p","rememberResolution":true,"formats":["srt"]}"#
+    assert submit_tool(mut s, "export_video", args).text.contains("pending_review")
+    assert s.work is .Idle
+    act(mut s, .Decide { approve: false })
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        for response in [r#"{"status":"cancelled"}"#, r#"{"error":true}"#] {
+            act(mut s, .Export)
+            act(mut s, .ConfigureExport { event: .ChooseDestination })
+            work_io(mut s, mut doc, ".", "")
+            let .Waiting { id, .. } = s.work else { assert false; return }
+            assert value(json(take("./work-$id") ?? ""), "op") == "export"
+            assert write("./done-$id", response)
+            work_io(mut s, mut doc, ".", "")
+            assert s.work is .Idle && s.exports.is_empty() && s.resolution == "4K"
+            assert s.status.contains(if response.contains("cancelled") { "cancelled" } else { "failed" })
+        }
+        s.direct = true
+        assert !submit_tool(mut s, "export_video", args).error
+        work_io(mut s, mut doc, ".", "client")
+        let .Waiting { id, .. } = s.work else { assert false; return }
+        assert write("./done-$id", r#"{"status":"exported","version":"v001","fps":60,"resolution":"1080p","remembered":true,"formats":[],"captionError":true}"#)
+        work_io(mut s, mut doc, ".", "")
+        assert (take("./answer-client") ?? "").contains("captionError")
+        assert s.work is .Idle && s.resolution == "1080p" && s.exports.len() == 1
+        assert s.status.contains("captions failed") && s.rev == 1 && s.past.is_empty()
+    }
+    s.project.cut.clips.clear()
+    act(mut s, .Export)
+    act(mut s, .ConfigureExport { event: .ChooseDestination })
+    assert s.work is .Idle && s.storage == .Idle
+}

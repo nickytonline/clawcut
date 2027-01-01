@@ -152,6 +152,18 @@ def check(client, session, command, root):
     if sys.platform != "win32":
         assert (new/"project.json").stat().st_mode & 0o777 == 0o600
     assert json.loads((new/"project.json").read_bytes())["clips"][0]["card"] == "Saved title"
+    destination = new.parent.resolve()/"Saved title.mp4"
+    exported = json.loads(tool(client, "export_video", revision=saved["revision"],
+                               path=str(destination), fps=30, resolution="1080p",
+                               formats=[], source="markers", rememberResolution=False))
+    assert exported["status"] == "exported" and exported["version"] == "v001"
+    probe = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json",
+        "-show_entries", "stream=width,height,r_frame_rate,nb_frames", destination])
+    stream = json.loads(probe)["streams"][0]
+    assert (stream["width"], stream["height"], stream["r_frame_rate"], stream["nb_frames"]) == (
+        1920, 1080, "30/1", "60"), stream
+    assert read()["revision"] == saved["revision"]
     act("undo")
     if sys.platform != "win32":
         import fcntl

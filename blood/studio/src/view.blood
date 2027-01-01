@@ -135,8 +135,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         button(mut v, s, "keys", "Keyboard shortcuts", "Keyboard", .Panel { panel: .Shortcuts })
         button(mut v, s, "history", "Edit history", "History", .Panel { panel: .History })
         gap(mut v, "c", 5.0)
-        button(mut v, s, "export", "Export MP4", "Download", .Export, 86.0, 32.0,
-            if s.storage == .Rendering { "Busy" } else { "Export" }, CONTROL, OUTLINE, 15.0)
+        export_button(mut v, s)
     }
     line(mut v, s, "toolbar-line")
 }
@@ -184,7 +183,8 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
 pub fn draw(_id: ui.app.Main, s: Editor, mut v: ui.View<Action>) {
     v.stack("workspace", ui.Box { h: .Fill }) { mut v =>
         editor(s, mut v)
-        if scanning(s) {
+        if s.storage is .ExportDialog { draft } { export_dialog(mut v, s, draft) }
+        else if scanning(s) {
             v.key(.Escape, ui.Mods {}, .CancelScan)
             v.button_box("shade", "Finding pauses", .Fill, .Fill,
                 v.style(ui.Style { bg: .Some(ui.Color.from_rgb(TEXT, 0.36)), color: color(TRANSPARENT) }), .Dismiss)

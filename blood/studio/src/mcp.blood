@@ -42,11 +42,10 @@ pub fn state(s: Editor) -> str {
         ReviewScope { kind: "selection", clipIds: .Some(s.selection.clone()) }
     }
     let data = clawcut.snapshot(s.project.cut, visible_assets(s))
-    let source = if data.captionSources.markers && !data.captionSources.audio { "markers" } else { "audio" }
-    let options = json("{\"resolution\":\"${s.resolution}\",\"fps\":60,\"formats\":[],\"source\":\"$source\",\"rememberResolution\":false}")
+    let options = export_defaults(s, data.captionSources)
     std.json.encode(Snapshot { revision: s.version.clone(), playhead: s.frame, pendingReview: !(s.review is .Idle),
         name: s.project.name.clone(), direct: s.direct, unsaved: s.saved != s.rev, theme: s.theme.clone(),
-        renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: target(s.resolution, 60, data.portrait, false), exportDefaults: move options,
+        renderLimit: failure_info(s), cutReview: current_batch(s), transcript: s.speech.clone(), assetTarget: export_target(s), exportDefaults: move options,
         cardDefaults: s.project.defaults.clone(), selected, reviewScope: scope,
         playing: s.playback == .Playing, data: move data })
 }

@@ -1,6 +1,6 @@
 # Editing a demo
 
-For the **Blood preview**, follow the [Flight analytics walkthrough](../FEATURES.md#try-the-blood-editor). **Save copy** writes a separate project file. Reopen that file to see your edits.
+For the **Blood preview**, follow the [Flight analytics walkthrough](../FEATURES.md#try-the-blood-editor). **Save** and autosave update the opened project. **Save a copy** creates a separate snapshot.
 
 The steps below cover the **Electron editor**. Its desktop demo uses generated video and audio. The browser demo runs
 a silent Orbit tour with illustrations and example waveforms. Browser edits
