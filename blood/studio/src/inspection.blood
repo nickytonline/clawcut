@@ -15,6 +15,9 @@ priv fn inspection_index(p: Project, question: str, selected: Option<str>, frame
     let sources = clawcut.source_index(p.assets)
     let candidates = Vec.new<u64>()
     let explicit = reference.is_none() && intent(text, r#"\b(?:this (?:video )?clip|selected)\b"#)
+    if !explicit && reference.is_none() && names.is_empty() && intent(text, r#"\b(?:at the playhead|this frame)\b"#) {
+        return trim_target(p, "clip at the playhead", frame, .None)
+    }
     for i in 0..p.cut.clips.len() {
         let c = p.cut.clips[i]
         let a = sources.get(c.asset ?? "") ?? continue
@@ -152,7 +155,7 @@ priv struct InspectionTask {
 priv fn start_inspection(b: Broker, id: u64, temp: str) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process } {
     let raw = bounded_file("${b.session}/inspect-$id", 33554432) ?? return .None
     let q = std.json.decode<Inspection>(raw) ?? return .None
-    if q.id != id || !inspect_intent(q.question) || q.question.len() > 2000 { return .None }
+    if q.id != id || q.question.len() > 2000 || (!inspect_intent(q.question) && !visual_intent(q.question)) { return .None }
     if q.sources.len() > 500 || q.cut.clips.len() > 500 || !clawcut.validate(q.cut, q.sources).is_empty() { return .None }
     let p = Project { name: "", cut: q.cut.clone(), assets: q.sources.clone(), defaults: .Null }
     let index = inspection_index(p, q.question, q.selected, q.frame, q.reference) ?? return .None

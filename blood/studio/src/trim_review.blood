@@ -163,7 +163,7 @@ priv fn clip_details(mut v: ui.View<Action>, s: Editor, cut: clawcut.Cut, t: Cli
 }
 
 @derive(Copy)
-pub enum ReviewControl { Preview, Play, Decline, Apply }
+pub enum ReviewControl { Preview, Play, Rendered, Memory, File, Refine, Decline, Apply }
 
 priv fn review_control(control: ReviewControl) -> ui.Id {
     let paper = ui.Id.root().child("workspace").child("review").child("paper")
@@ -171,6 +171,10 @@ priv fn review_control(control: ReviewControl) -> ui.Id {
     let item = match control {
         .Preview => buttons.child("toggle"),
         .Play => buttons.child("play"),
+        .Rendered => paper.child("preview"),
+        .Memory => paper.child("limits").child("memory"),
+        .File => paper.child("limits").child("file"),
+        .Refine => paper.child("actions").child("refine"),
         .Decline => paper.child("actions").child("decline"),
         .Apply => paper.child("actions").child("apply"),
     }
@@ -178,23 +182,45 @@ priv fn review_control(control: ReviewControl) -> ui.Id {
 }
 
 priv fn keyboard_review(s: Editor) -> bool {
-    s.review is .Pending { preview: .Some(_), .. } | .Pending { command: .Some(Call { name: "extract_audio", .. }), .. }
+    let .Pending { preview, command, turn, batch, .. } = s.review else { return false }
+    if preview.is_some() || (turn.is_some() && command.is_none() && batch.is_none()) { return true }
+    command is .Some(call) && (call.name == "extract_audio" || call.name == "install_preview" || creative(call.name))
+}
+
+priv fn first_review_control(s: Editor) -> ReviewControl {
+    if s.worker == .Running && s.review is .Pending { preview: .Some(_), .. } { return .Preview }
+    if s.review is .Pending { command: .Some(Call { name: "install_preview", .. }), .. } { return .Rendered }
+    if failure_info(s) is .Some(info) && (prop(info, "adjustable").as_bool() ?? false) { return .Memory }
+    if visual_review(s) && s.question.value.is_empty() { return .Refine }
+    .Decline
 }
 
 priv fn review_keys(mut v: ui.View<Action>, s: Editor, key: str, msg: Action) {
-    let preview = s.worker == .Running && s.review is .Pending { preview: .Some(_), .. }
+    let first = first_review_control(s)
+    let after = if visual_review(s) && s.question.value.is_empty() { ReviewControl.Refine } else { ReviewControl.Decline }
+    let before = match first {
+        .Preview => ReviewControl.Play,
+        .Rendered => ReviewControl.Rendered,
+        .Memory => ReviewControl.File,
+        _ => ReviewControl.Apply,
+    }
     let prev = match key {
-        "toggle" => ReviewControl.Apply,
+        "preview" | "memory" | "toggle" => ReviewControl.Apply,
+        "file" => ReviewControl.Memory,
+        "refine" => before,
         "play" => ReviewControl.Preview,
-        "decline" => if preview { ReviewControl.Play } else { ReviewControl.Apply },
+        "decline" => if after is .Refine { ReviewControl.Refine } else { before },
         "apply" => ReviewControl.Decline,
         _ => return,
     }
     let next = match key {
+        "preview" | "file" => after,
+        "memory" => ReviewControl.File,
+        "refine" => ReviewControl.Decline,
         "toggle" => ReviewControl.Play,
         "play" => ReviewControl.Decline,
         "decline" => ReviewControl.Apply,
-        "apply" => if preview { ReviewControl.Preview } else { ReviewControl.Decline },
+        "apply" => first,
         _ => return,
     }
     v.on_key(.Tab, ui.Mods {}, .ReviewFocus { control: next })

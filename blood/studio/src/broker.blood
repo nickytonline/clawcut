@@ -403,7 +403,15 @@ priv fn watch_preview(dir: str, move prev: Option<std.sys.IoChild>) -> Option<st
     let path = "$dir/draft/${uid.text()}.mp4"
     if !regular(path) { return .None }
     let cmd = std.sys.command("ffplay")
-    add_args(mut cmd, ["-v", "error", "-autoexit", "-window_title", "Clawcut preview", "-protocol_whitelist", "file", path])
+    let title = "Clawcut preview"
+    if regular("$dir/draft/original.mp4") {
+        // The movie filter uses a constant private filename. No project
+        // name, path or program text is interpolated into the filter graph.
+        cmd.cwd = "$dir/draft"
+        title = "Clawcut   •   Original (left)   /   Edited (right)"
+        add_args(mut cmd, ["-vf", "movie=original.mp4:format_name=mov,setpts=PTS-STARTPTS[before];[before][in]hstack=shortest=1[out]"])
+    }
+    add_args(mut cmd, ["-v", "error", "-autoexit", "-window_title", title, "-protocol_whitelist", "file", path])
     .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
         own_group: false, reset_sigpipe: true }) ?? return .None)
 }

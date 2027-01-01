@@ -54,6 +54,7 @@ priv fn composer_io(mut s: Editor, dir: str, now: u64) -> bool needs { std.sys.F
 }
 
 priv enum DraftRoute {
+    Credit { index: u64 }
     Web { request: WebRequest }
     Inspection
     Transcript { valid: bool }
@@ -78,6 +79,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
     if s.dialogue.reference is .Some(id) && reference_index(s, id).is_none() { return .Removed }
     if move web_intent(text) is .Some(request) { return .Web { request: move request } }
     if inspect_intent(text) { return .Inspection }
+    if s.dialogue.reference.is_none() && credit_index(s, text) is .Some(index) { return .Credit { index } }
     // These requests are resolved before either the host or skill broker.
     if s.dialogue.reference.is_none() && !text.starts_with("/") && pauses_intent(text).is_some() { return .Pauses }
     match s.composer {
@@ -91,6 +93,7 @@ priv fn draft_route(s: Editor) -> DraftRoute {
             }
             if move guidance is .Some(item) { return .Skill { item: move item } }
             if text.starts_with("/") { return .Unknown }
+            if visual_intent(text) { return .Plain }
             if opening_command(text) is .Some(command) { return .Opening { command: move command } }
             if draft_insertion(s, text, s.dialogue.reference).is_some() { return .Insert }
             if s.dialogue.reference.is_some() { return .Plain }
@@ -109,6 +112,7 @@ priv fn route_label(route: DraftRoute, text: str) -> str {
         .Web { request } => if request.url.is_empty() { "Use one public HTTPS address or a short search." }
             else if request.tool == .Search { "Search DuckDuckGo via OpenShell" } else { "OpenShell · No model request" },
         .Inspection => "Inspect clip locally · No model request",
+        .Credit { .. } => "Edit title locally · No model request",
         .Transcript { valid } => if valid { "First spoken match · No model request" } else { "Enter a spoken phrase of 1 to 120 characters." },
         .Insert => "Local asset",
         .Removed => "Remove or replace this reference.",
@@ -136,7 +140,7 @@ priv fn can_submit(s: Editor, route: DraftRoute) -> bool {
     match route {
         .Web { request } => !request.url.is_empty() && s.worker != .Stopped && s.dialogue.reference.is_none(),
         .Transcript { valid } => valid,
-        .Inspection | .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
+        .Credit { .. } | .Inspection | .Opening { .. } | .Insert | .Pauses | .Audio { .. } | .Trim | .Correct { .. } => true,
         .ReviewCuts => !boundaries(s).is_empty(),
         .Skill { item } => model_ready(s) || prop(item, "recipe").is_object(),
         .Plain => model_ready(s),
@@ -185,6 +189,10 @@ priv fn context_dialog(mut v: ui.View<Action>, s: Editor) {
                 if route is .Inspection {
                     v.text_box("inspection", "Clawcut checks up to six frames from one image or video clip up to ten seconds. Pictures and detected text stay on this device.", .Fill, .Hug, body)
                     return
+                }
+                if route is .Credit { .. } { return }
+                if visual_request(route, s.question.value) {
+                    v.text_box("visual", "Clawcut checks up to six frames locally. The model receives motion estimates, approximate text bounds and match flags. Pictures, sound and detected words stay local. Review the offline OpenShell preview before applying.", .Fill, .Hug, body)
                 }
                 if route is .Transcript { .. } {
                     let recipient = provider_for(s.model)

@@ -97,7 +97,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
     let cancelling = s.disclosure is .Confirming { .. } && msg is .Sharing { event: .Cancel }
     let drafting = msg is .Web { event: .Draft { .. }, .. }
-    let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Waiting { .. } | .Web { .. }
+    let refining = msg is .RefineVisual && visual_review(s)
+    let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
     act(mut s, move msg)
     if storage != s.storage { export_focus(storage, s.storage, mut cmds) }
     if previous is .Closed && s.popup is .QuitExport { phase: .Confirm } {
@@ -110,7 +111,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     if sending && s.disclosure is .Confirming { .. } {
         cmds.focus(composer_id(s.workspace.dock).child("actions").child("cancel").child("hit"))
     }
-    if drafting || (sending && s.chat is .Queued { .. } | .Web { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
+    if drafting || (refining && s.review is .Idle) || (sending && s.chat is .Queued { .. } | .Web { .. }) || (stopping && s.chat is .Idle | .Cancelling { .. }) {
         cmds.focus(question_id(s.workspace.dock))
     }
     if previous is .Menu { target: .Project, .. } && s.popup is .Closed {
@@ -404,11 +405,11 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             s.setup.effect = if copied { .Copied { part } } else { .CopyFailed }
             r.invalidate_all()
         }
+        if !s.watch.is_empty() {
+            let _ = write("$session/watch", s.watch)
+            s.watch = ""
+        }
         if mcp {
-            if !s.watch.is_empty() {
-                let _ = write("$session/watch", s.watch)
-                s.watch = ""
-            }
             poll(mut s, mut doc, session)
         } else {
             work_io(mut s, mut doc, session, "")

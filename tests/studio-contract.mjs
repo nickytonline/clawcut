@@ -1097,7 +1097,37 @@ test(
     });
     assert.match(await fs.readFile(calls, "utf8"), /probe copy render events delete clean/);
     assert.equal(effect.files[0].name, "Clip edit.mp4");
+    assert.equal(effect.files.length, 1);
+    assert.equal(effect.preview, effect.files[0].id);
+    const draft = path.join(session, "draft");
+    for (const file of [effect.preview, "original"]) {
+      const probe = spawnSync(
+        path.join(dir, "ffprobe"),
+        [
+          "-v",
+          "error",
+          "-select_streams",
+          "v:0",
+          "-show_entries",
+          "stream=width,height,nb_frames,avg_frame_rate",
+          "-of",
+          "json",
+          path.join(draft, file + ".mp4"),
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(probe.status, 0, probe.stderr);
+      assert.deepEqual(JSON.parse(probe.stdout).streams, [
+        { width: 1280, height: 720, nb_frames: "2", avg_frame_rate: "30/1" },
+      ]);
+    }
     assert.equal((await fs.readdir(path.join(project, "media"))).length, 1);
+    const reviewed = await fs.readFile(path.join(draft, effect.preview + ".mp4"));
+    const installed = await run("apply", { op: "rendered", files: effect.files });
+    assert.equal(installed.assets.length, 1);
+    assert.deepEqual(await fs.readFile(path.join(project, installed.assets[0].path)), reviewed);
+    assert.equal((await fs.readdir(path.join(project, "media"))).length, 2);
+    assert.ok(!(await fs.readdir(session)).includes("draft"));
     child.stdin.end();
     assert.equal((await once(child, "exit"))[0], 0);
   },

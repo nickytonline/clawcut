@@ -140,8 +140,7 @@ priv fn execute(mut s: Editor, call: Call, job_turn: Option<JobTurn> = .None) ->
         act(mut s, .Appearance { theme: value(raw, "theme") })
         return result(r#"{"status":"applied"}"#)
     }
-    if call.name == "install_preview" { return queue_job(mut s, call) }
-    if !domain(call.name).is_empty() { return queue_job(mut s, call) }
+    if call.name == "install_preview" || !domain(call.name).is_empty() { return queue_job(mut s, call, job_turn) }
     if file_tool(call.name) { return queue_job(mut s, call, job_turn) }
     if call.name == "request_action" { return command(mut s, raw, args) }
     result("Unknown editor command", true)
@@ -149,7 +148,9 @@ priv fn execute(mut s: Editor, call: Call, job_turn: Option<JobTurn> = .None) ->
 
 priv fn review_command(mut s: Editor, call: Call, steps: Vec<str>, turn: Option<u64> = .None) -> Reply {
     s.playback = .Paused
-    s.review = .Pending { turn, origin: if turn.is_none() { "MCP" } else if call.name == "extract_audio" { "Local audio" } else { "OpenShell download" }, revision: s.rev, cut: s.project.cut.clone(),
+    let origin = if turn.is_none() { "MCP" } else if call.name == "extract_audio" { "Local audio" }
+        else if call.name == "install_preview" || creative(call.name) { "OpenClaw" } else { "OpenShell download" }
+    s.review = .Pending { turn, origin, revision: s.rev, cut: s.project.cut.clone(),
         steps: steps.clone(), command: .Some(call.clone()), preview: .None, batch: .None }
     if turn.is_none() { s.activity = "Awaiting review   /   r${s.rev}" }
     result(r#"{"status":"pending_review"}"#)

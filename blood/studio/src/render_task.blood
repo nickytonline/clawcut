@@ -63,7 +63,7 @@ priv fn plan_scenes(root: str, job: std.json.Value) -> Option<Vec<Scene>> needs 
         let raw = json(std.json.encode(clip))
         put(mut raw, "kind", string(asset.kind))
         put(mut raw, "audio", .Bool { value: asset.audio })
-        let script = "$body\ndef frame(t):\n    return edit(source, round(t * (frames - 1)))\n"
+        let script = "from PIL import ImageDraw, ImageFilter\n$body\ndef frame(t):\n    return edit(source, round(t * (frames - 1)))\n"
         let picture = PictureJob { frames: clip.frames.to_u64(), portrait, script, audio: false,
             stream: true, original: asset.audio }
         return .Some([Scene { name: "Clip edit.mp4", picture, path, clip: raw.encode() }])
@@ -109,12 +109,27 @@ priv fn local_scene(dir: str, args: Vec<str>, input: str = "") -> Option<str>
     bounded_command(cmd, 65536, 120000, input, false, true)
 }
 
-priv fn run_scene(job: Offline, dir: str, scene: Scene) -> Option<str>
+// Keep a private, silent copy of the exact frames supplied to edit(). It
+// never enters the install list. The right pane plays the approved MP4 itself.
+priv fn comparison_source(dir: str, output: str, picture: PictureJob) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
+    let size = if picture.portrait { "720x1280" } else { "1280x720" }
+    let cmd = ffmpeg()
+    add_args(mut cmd, ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", size, "-framerate", "30",
+        "-i", "$dir/source.rgb", "-frames:v", "${picture.frames}", "-an", "-c:v", "libx264", "-preset", "veryfast",
+        "-crf", "15", "-maxrate", "20M", "-bufsize", "24M", "-pix_fmt", "yuv420p", output.clone()])
+    let _ = bounded_command(cmd, 65536, 30000, "", false, true) ?? return false
+    let file = std.sys.Fs.lstat(output) ?? return false
+    file.kind == .File && file.len > 0 && file.len <= 32*MIB
+}
+
+priv fn run_scene(job: Offline, dir: str, scene: Scene, comparison: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, PipeInput } {
     let picture = scene.picture
     let orientation = if picture.portrait { "portrait" } else { "landscape" }
     if picture.stream {
         let _ = local_scene(dir, ["--render-input", "clip", orientation.clone(), scene.path.clone(), scene.clip.clone()]) ?? return .None
+        if !comparison.is_empty() && !comparison_source(dir, comparison, picture) { return .None }
     } else if picture.still {
         let image = std.sys.Fs.read_regular_bounded_nofollow(scene.path, 16*MIB) ?? return .None
         if !exclusive("$dir/source.img", image.view_of()) { return .None }
@@ -167,7 +182,8 @@ priv fn run_render(temp: str, job: std.json.Value) -> Option<str>
         let nonce = (std.Uuid.v4() ?? return .None).text().replace("-", "")
         let sandbox = Offline { os: os.clone(), docker: docker.clone(), name: "cc-${nonce[0..16]}",
             image: value(runtime, "image"), policy: policy.clone(), budget, deadline: std.sys.Clock.now()+180_000_000_000 }
-        let failure = run_scene(sandbox, dir, scene) ?? return .None
+        let comparison = if value(job, "op") == "effect" { "$temp/media/original.mp4" } else { "" }
+        let failure = run_scene(sandbox, dir, scene, comparison) ?? return .None
         if !failure.is_empty() { return .Some(move failure) }
         let file = "$dir/video.mp4"
         let info = std.sys.Fs.lstat(file) ?? return .None

@@ -2,6 +2,20 @@ namespace studio
 
 priv fn creative(name: str) -> bool { name == "propose_clip_edit" || name == "propose_composition" }
 
+priv fn clip_render_problem(s: Editor, id: str) -> str {
+    let i = clawcut.clip_index(s.project.cut.clips, id)
+    if i >= s.project.cut.clips.len() { return "Choose an existing video or image." }
+    let clip = s.project.cut.clips[i]
+    if clip.frames < 1 || clip.frames > 300 || clip.asset.is_none() || clip.card.is_some() ||
+        clip.track != "video" || s.project.assets.len() >= 500 {
+        return "Choose an image or video up to 300 frames and leave room for a new asset."
+    }
+    for c in s.project.cut.clips {
+        if (c.linkedTo ?? "") == id { return "Unlink the clip audio before replacing its source." }
+    }
+    ""
+}
+
 priv fn preview_request(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {
     let steps = Vec.new<str>()
     if value(raw, "script").trim().is_empty() { return result("The program is empty.", true) }
@@ -10,14 +24,9 @@ priv fn preview_request(mut s: Editor, call: Call, raw: std.json.Value) -> Reply
     if call.name == "propose_clip_edit" {
         let id = value(raw, "clipId")
         let i = clawcut.clip_index(s.project.cut.clips, id)
-        if i >= s.project.cut.clips.len() { return result("Choose an existing video or image.", true) }
+        let problem = clip_render_problem(s, id)
+        if !problem.is_empty() { return result(problem, true) }
         let clip = s.project.cut.clips[i]
-        if clip.frames > 300 || !clip.asset.is_some() || clip.track != "video" || s.project.assets.len() >= 500 {
-            return result("Choose an image or video up to 300 frames and leave room for a new asset.", true)
-        }
-        for c in s.project.cut.clips {
-            if (c.linkedTo ?? "") == id { return result("Unlink the clip audio before replacing its source.", true) }
-        }
         steps.push("Replace $id • ${clip.frames} frames")
         steps.push(value(raw, "description"))
     } else {
@@ -55,11 +64,15 @@ priv fn failure_info(s: Editor) -> Option<std.json.Value> {
     call.failure.clone()
 }
 
-priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str) -> Reply {
+priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: str, source: Option<JobTurn> = .None) -> Reply {
     let raw = call.arguments ?? return result("Missing proposal.", true)
-    if value(raw, "revision") != s.version || s.version_rev != s.rev {
+    let clip = value(raw, "clipId")
+    if value(raw, "revision") != s.version || s.version_rev != s.rev || !current_visual(s, source, clip) ||
+        !(s.review is .Idle) || !(s.work is .Idle) {
+        s.watch = "discard"
         return result("The project changed. Request a new preview.", true)
     }
+    let turn: Option<u64> = if source is .Some(item) { .Some(item.id) } else { .None }
     let limit = value(data, "renderLimit")
     if !limit.is_empty() {
         let info = json(r#"{"adjustable":false,"resource":"fixed"}"#)
@@ -72,25 +85,55 @@ priv fn render_ready(mut s: Editor, call: Call, data: std.json.Value, job_id: st
         }
         let retry = call.clone()
         retry.failure = .Some(move info)
-        return review_command(mut s, retry, [value(data, "message"), "Adjust project limits or retry the preview."])
+        return review_command(mut s, retry, [value(data, "message"), "Adjust project limits or retry the preview."], turn)
     }
-    if !prop(data, "error").is_null() || !prop(data, "files").is_array() {
+    if !prop(data, "error").is_null() || !prop(data, "files").is_array() || value(data, "preview").is_empty() {
+        if turn.is_some() && value(data, "status") != "cancelled" {
+            let retry = call.clone()
+            retry.failure = .Some(json(r#"{"adjustable":false,"resource":"fixed"}"#))
+            return review_command(mut s, retry, ["The preview failed. Your cut is unchanged.", "Retry the same program after checking OpenShell, or choose Keep editing to revise the request."], turn)
+        }
         return result("Preview failed. Check OpenShell and the program, then retry.", true)
     }
     let args = json("{}")
     put(mut args, "revision", prop(raw, "revision"))
     put(mut args, "files", prop(data, "files"))
     put(mut args, "preview", prop(data, "preview"))
-    let clip = value(raw, "clipId")
-    if !clip.is_empty() { put(mut args, "clipId", string(clip)) }
-    let step = if clip.is_empty() { "Append the rendered scenes to the timeline." } else { "Replace clip $clip with the rendered version." }
-    review_command(mut s, Call { name: "install_preview", arguments: .Some(move args) }, ["Preview ready", step, "Only Apply changes writes the new footage to this project."])
+    let steps = Vec.new<str>()
+    if !clip.is_empty() {
+        let files = prop(data, "files")
+        let first = files.at(0) ?? .Null
+        if files.len() != 1 || value(first, "id") != value(data, "preview") || !clip_render_problem(s, clip).is_empty() {
+            s.watch = "discard"
+            return result("Could not verify the rendered clip.", true)
+        }
+        put(mut args, "clipId", string(clip))
+        let i = clawcut.clip_index(s.project.cut.clips, clip)
+        let c = s.project.cut.clips[i]
+        let start = clawcut.plan(s.project.cut.clips, s.project.assets).starts[i]
+        steps.push("${name(s.project, c)}   ·   ${timecode(start)}   ·   ${c.frames} frames")
+        steps.push("Play comparison shows the original on the left and the edit on the right.")
+        steps.push("Check for missed text, changes to the background or jumps in motion.")
+        steps.push("Apply changes adds the render to Media and replaces this picture. Timing and sound stay the same.")
+    } else {
+        steps.push("Append the rendered scenes to the timeline.")
+        steps.push("Only Apply changes writes the new footage to this project.")
+    }
+    review_command(mut s, Call { name: "install_preview", arguments: .Some(move args) }, steps, turn)
 }
 
-priv fn install_preview(mut s: Editor, raw: std.json.Value, items: Vec<clawcut.Source>) -> Reply {
+priv fn install_preview(mut s: Editor, mut doc: Document, raw: std.json.Value, assets: std.json.Value,
+    items: Vec<clawcut.Source>, source: Option<JobTurn>) -> Reply {
     let id = value(raw, "clipId")
     let cut = s.project.cut.clone()
-    let invalid = result("The preview no longer fits. Media was added to Assets.", true)
+    let invalid = result("The preview no longer fits. The cut is unchanged.", true)
+    if !current_visual(s, source, id) || s.version_rev != s.rev || items.is_empty() ||
+        items.len() != prop(raw, "files").len() { return invalid }
+    let sources = s.project.assets.clone()
+    for asset in items {
+        if asset.kind != "video" || asset.frames < 1 || asset.frames > 300 { return invalid }
+        sources.push(asset.clone())
+    }
     if id.is_empty() {
         for asset in items {
             cut.clips.push(clawcut.Clip { id: "clip-${asset.id}", asset: .Some(asset.id.clone()),
@@ -98,15 +141,25 @@ priv fn install_preview(mut s: Editor, raw: std.json.Value, items: Vec<clawcut.S
         }
     } else {
         let i = clawcut.clip_index(cut.clips, id)
-        if i >= cut.clips.len() || items.len() != 1 || cut.clips[i].frames != items[0].frames { return invalid }
+        if !clip_render_problem(s, id).is_empty() || items.len() != 1 || cut.clips[i].frames != items[0].frames { return invalid }
+        let index = clawcut.source_index(s.project.assets).get(cut.clips[i].asset ?? "") ?? return invalid
+        if items[0].audio != s.project.assets[index].audio { return invalid }
         cut.clips[i].asset = .Some(items[0].id.clone())
         cut.clips[i].offset = 0
         cut.clips[i].layout = "fit"
         cut.clips[i].openingHold = .None
         cut.clips[i].fade = .Bool { value: false }
     }
-    if !clawcut.validate(cut, s.project.assets).is_empty() { return invalid }
-    remember(mut s)
+    if !clawcut.validate(cut, sources).is_empty() { return invalid }
+    let turn: Option<u64> = if source is .Some(item) { .Some(item.id) } else { .None }
+    remember(mut s, turn)
+    for i in 0..items.len() {
+        doc.assets.push(assets.at(i) ?? return invalid)
+        s.undoable_imports.push(s.project.assets.len()+i)
+    }
+    s.project.assets = move sources
+    record_decision(mut s.dialogue, turn, .Apply)
+    record_event(mut s.diagnostics, .Approved, turn)
     changed(mut s, move cut, "Applied rendered preview")
     result(r#"{"status":"applied"}"#)
 }
@@ -114,7 +167,9 @@ priv fn install_preview(mut s: Editor, raw: std.json.Value, items: Vec<clawcut.S
 priv fn review_buttons(mut v: ui.View<Action>, s: Editor, command: Option<Call>) {
     let .Some(call) = command else { return }
     if call.name == "install_preview" {
-        button(mut v, s, "preview", "Play rendered preview", "Play", .Preview, 138.0, 32.0, "Play preview", CONTROL, LINE)
+        let compare = !value(call.arguments ?? .Null, "clipId").is_empty()
+        let title = if compare { "Play comparison" } else { "Play preview" }
+        button(mut v, s, "preview", title, "Play", .Preview, 156.0, 32.0, title, CONTROL, LINE)
     }
     if call.failure is .Some(info) {
         if !(prop(info, "adjustable").as_bool() ?? false) { return }
@@ -129,7 +184,8 @@ priv fn review_buttons(mut v: ui.View<Action>, s: Editor, command: Option<Call>)
 }
 
 priv fn adjust(mut s: Editor, file: bool) {
-    if failure_info(s).is_none() { return }
+    let .Some(info) = failure_info(s) else { return }
+    if !(prop(info, "adjustable").as_bool() ?? false) { return }
     if file {
         let next = s.file_mib*2
         s.file_mib = if next > 2048 || next > s.memory_mib { 64 } else { next }

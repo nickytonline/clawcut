@@ -80,6 +80,7 @@ pub enum Action {
     FindPauses
     CancelScan
     CancelRender
+    RefineVisual
     StopExportAndQuit
     Import
     Drop { index: u64, frame: i64, lane: str }
@@ -159,7 +160,7 @@ pub struct Editor {
     sequence: u64 = 0
     chat: Chat = .Idle
     session_sites: Vec<DomainRule> = []
-    web_imports: Vec<u64> = []
+    undoable_imports: Vec<u64> = []
     draft: str = ""
     field_selection: Option<FieldSelection> = .None
     removed: Vec<u64> = []
@@ -271,10 +272,10 @@ priv fn version(s: Editor) -> Version {
 priv fn restore(mut s: Editor, move item: Version, title: str) {
     for i in 0..item.names.len() { s.project.assets[i].name = item.names[i].clone() }
     s.removed = item.removed.clone()
-    // Extracted audio and approved web imports belong to a specific edit.
+    // Extracted audio, approved downloads and renders belong to a specific edit.
     // Keep stable worker indices for Redo while restoring older versions.
     for i in item.names.len()..s.project.assets.len() {
-        if s.project.assets[i].extractedFrom.is_some() || s.web_imports.contains(i) { s.removed.push(i) }
+        if s.project.assets[i].extractedFrom.is_some() || s.undoable_imports.contains(i) { s.removed.push(i) }
     }
     s.timeline_only = item.timeline_only.clone()
     s.picked = .None
@@ -467,6 +468,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     if !(s.review is .Idle) {
+        if msg is .RefineVisual { refine_visual(mut s); return }
         if msg is .Limit { file } { adjust(mut s, file) }
         if msg is .Preview {
             if s.review is .Pending { command, .. } {
@@ -506,7 +508,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .ChatHistory => chat_history(mut s)
         .Latest => { if s.panel == .Chat && s.dialogue.page == .Conversation { s.dialogue.scroll = .Jump } }
         .OpenChat { id } => switch_chat(mut s, .Some(id))
-        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .StopExportAndQuit => {}
+        .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
         .JoinNumber { .. } | .InsertText | .Input { .. } => {}
         .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }

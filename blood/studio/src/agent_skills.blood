@@ -97,8 +97,8 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     let input = json(raw)
     let optional: Vec<str> = match target {
         .Broker => ["selected", "priorTrim", "referenceId"],
-        .Ollama => ["selected", "referenceId", "memory"],
-        .Subscription => ["selected", "names", "referenceId", "memory"],
+        .Ollama => ["selected", "referenceId", "memory", "inspection"],
+        .Subscription => ["selected", "names", "referenceId", "memory", "inspection"],
     }
     if !unique_keys(input) || !shape(input, ["revision","question","batch","frame","project","skillStamp"], optional) { return .None }
     let q = std.json.decode<Question>(raw) ?? return .None
@@ -147,6 +147,21 @@ priv fn resolve_request(raw: str, fresh: Option<SkillCatalog>, target: RequestTa
     }
     if guidance is .Some(item) && prop(item, "recipe").is_object() {
         return .Some(.Reply { raw: skill_replay(ctx, item) })
+    }
+    if q.inspection is .Some(report) {
+        let i = visual_index(p, q.question, q.selected, q.batch, q.frame, q.referenceId) ?? return .None
+        let c = p.cut.clips[i]
+        if c.frames > 300 || inspection_summary(report, p.cut.portrait).is_none() { return .None }
+        let .Some(regions) = visual_regions(ctx.question, p.cut.portrait, report) else {
+            let reason = if report.ocr { "I couldn't tell which words to remove." } else { "Text detection is unavailable." }
+            return .Some(.Reply { raw: std.json.encode(Answer { answer: "$reason Where in the picture is the text? Describe the area to edit, for example: Edit: hide the text in the upper left.", edits: [], pauseScan: .None }) })
+        }
+        let inspection = report.clone()
+        let matched = !regions.is_empty()
+        if matched { inspection.boxes = move regions }
+        ctx.visual = .Some(VisualContext { clipId: c.id.clone(), frames: c.frames, matched, inspection: move inspection })
+    } else if visual_intent(ctx.question) {
+        return .Some(.Reply { raw: r#"{"answer":"Select one clip and send the visual request directly for local inspection.","edits":[]}"# })
     }
     .Some(.Plan { p: move p, ctx: move ctx, names: q.names.clone() })
 }

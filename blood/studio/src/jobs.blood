@@ -2,8 +2,8 @@ namespace studio
 
 // Slow media operations run outside the event loop. Only a completed job for
 // the original revision can install media, mutate history or answer its caller.
-// Only an approved local review can attach a turn to a job. The public
-// Call and the worker protocol cannot supply or override this identity.
+// Only the editor can attach a turn to a job. The public Call and the
+// worker protocol cannot supply or override this identity.
 @derive(Copy)
 pub struct JobTurn { id: u64, revision: i64 }
 
@@ -33,6 +33,15 @@ priv fn rendering(s: Editor) -> bool {
 // sandbox. Ignore even a successful completion that raced with Cancel.
 priv fn cancel_render(mut s: Editor) {
     if !rendering(s) || s.work is .CancellingRender { .. } { return }
+    let source: Option<JobTurn> = match s.work {
+        .Waiting { job_turn, .. } | .Queued { job_turn, .. } => job_turn,
+        _ => .None,
+    }
+    if source is .Some(turn) {
+        record_decision(mut s.dialogue, .Some(turn.id), .Decline)
+        record_event(mut s.diagnostics, .Cancelled, .Some(turn.id))
+        s.messages.push("Preview cancelled.")
+    }
     if s.work is .Waiting { id, since, .. } {
         s.work = .CancellingRender { id: id.clone(), since }
         s.status = "Stopping preview…"
@@ -118,6 +127,8 @@ priv fn queue_job(mut s: Editor, call: Call, job_turn: Option<JobTurn> = .None) 
     s.playback = .Paused
     s.work = .Queued { call: call.clone(), job_turn }
     s.status = if call.name == "export_video" { "Exporting MP4…" }
+        else if creative(call.name) { "Rendering offline preview…" }
+        else if call.name == "install_preview" { "Adding approved footage…" }
         else if call.name == "extract_audio" { "Extracting audio…" } else { "Working   /   ${call.name}" }
     result("")
 }
@@ -263,11 +274,12 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
         if !reply.error && !prop(raw, "timelineRev").is_null() { timeline_audio_applied(mut s, plan) }
         return reply
     }
-    if items.len() != 1 && call.name != "install_preview" { return error }
+    if call.name == "install_preview" { return install_preview(mut s, mut doc, raw, assets, items, job_turn) }
+    if items.len() != 1 { return error }
     if job_turn is .Some(turn) {
         if s.rev != turn.revision || !(call.name == "import_image" || call.name == "import_media") { return error }
         remember(mut s, .Some(turn.id))
-        s.web_imports.push(s.project.assets.len())
+        s.undoable_imports.push(s.project.assets.len())
         record_decision(mut s.dialogue, .Some(turn.id), .Apply)
     }
     for i in 0..items.len() {
@@ -275,7 +287,6 @@ priv fn finish_job(mut s: Editor, mut doc: Document, call: Call, response: std.j
         doc.assets.push(move metadata)
         s.project.assets.push(items[i].clone())
     }
-    if call.name == "install_preview" { return install_preview(mut s, raw, items) }
     s.rev += 1
     s.picked = .Some(s.project.assets.len()-1)
     s.tab = .Assets
@@ -394,7 +405,7 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                 return
             }
             let reply = if creative(original.name) {
-                render_ready(mut s, original, data, job_id)
+                render_ready(mut s, original, data, job_id, source)
             } else if original.name == "review_cuts" {
                 let args = original.arguments ?? json("{}")
                 let reply = scanned(mut s, args, data, job_id)
@@ -407,7 +418,8 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             } else if !domain(original.name).is_empty() {
                 finish_service(mut s, original, data)
             } else { finish_job(mut s, mut doc, original, data, source) }
-            let event = if reply.error { Diagnostic.Unavailable } else if value(data, "status") == "cancelled" { Diagnostic.MediaCancelled } else { Diagnostic.Completed }
+            let failed_preview = creative(original.name) && failure_info(s).is_some()
+            let event = if reply.error || failed_preview { Diagnostic.Unavailable } else if value(data, "status") == "cancelled" { Diagnostic.MediaCancelled } else { Diagnostic.Completed }
             let elapsed = (std.num.max(std.sys.Clock.now(), since)-since)/1000000
             record_event(mut s.diagnostics, event, if source is .Some(turn) { .Some(turn.id) } else { .None }, .Some(elapsed))
             if reply.error { fail_turn_job(mut s, source, reply.text) }
@@ -429,6 +441,8 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
                     else { "Review suggested pauses" }
             }
             else if reply.error { s.status = reply.text.clone() }
+            else if creative(original.name) { s.status = if failed_preview { "Preview failed" } else { "Preview ready" } }
+            else if original.name == "install_preview" { s.status = "Applied rendered preview" }
             else if original.name != "extract_audio" { s.status = "${original.name}   /   ${value(json(reply.text), "status")}" }
             else if value(data, "status") == "cancelled" { s.status = "Audio extraction cancelled" }
             if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(reply)) }

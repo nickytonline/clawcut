@@ -6,6 +6,9 @@ pub enum Chat {
     Web { turn: WebTurn }
     Idle
     Queued { id: u64, revision: i64, stamp: str, names: Option<NameApproval>, memory: Option<ChatContext>, reference: Option<str>, frame: i64, selected: Option<str>, batch: Vec<str> }
+    // Only a validated local report can advance a visual request to Waiting
+    // on the Gateway. The snapshot and selection stay frozen across both jobs.
+    Inspecting { id: u64, revision: i64, since: u64, request: str }
     Waiting { id: u64, revision: i64, since: u64 }
     Cancelling { id: u64, local: bool }
 }
@@ -34,6 +37,8 @@ pub enum TurnResult {
 pub enum TurnSource {
     Web
     Inspection
+    Visual { name: str, clip: str }
+    Credit
     Transcript { recipient: Provider, version: str }
     Model { name: str }
     Skill
@@ -76,6 +81,8 @@ pub struct Dialogue {
 
 @derive(std.Json)
 priv struct Question {
+    @std.Json(omit_empty)
+    inspection: Option<InspectionReport> = .None
     @std.Json(omit_empty)
     referenceId: Option<str> = .None
     @std.Json(omit_empty)
@@ -162,6 +169,8 @@ priv fn turn_label(source: TurnSource) -> str {
     match source {
         .Web => "OpenShell",
         .Inspection => "Local inspection",
+        .Visual { name, .. } => model_destination(name),
+        .Credit => "Local title",
         .Transcript { .. } => "Local transcript search",
         .Model { name } => model_destination(name),
         .Opening { .. } => "Local opening hold",
@@ -176,13 +185,15 @@ priv fn turn_label(source: TurnSource) -> str {
 priv fn local_turn(s: Editor) -> bool {
     if s.chat is .Cancelling { local, .. } { return local }
     let n = s.dialogue.turns.len()
-    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. })
+    n > 0 && !(s.dialogue.turns[n-1].source is .Model { .. } | .Visual { .. })
 }
 
 priv fn pending_label(source: TurnSource, queued: bool) -> str {
     match source {
         .Web => "Checking web access…",
         .Inspection => "Inspecting clip locally…",
+        .Visual { .. } => if queued { "Inspecting clip locally…" } else { "Preparing visual edit…" },
+        .Credit => "Checking the title…",
         .Transcript { .. } => "Searching the transcript…",
         .Opening { .. } => "Checking the clip opening…",
         .Insert { .. } => "Checking placement…",
@@ -243,6 +254,11 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     let source = if route is .Pauses { TurnSource.Pauses }
         else if route is .Web { .. } { TurnSource.Web }
         else if route is .Inspection { TurnSource.Inspection }
+        else if route is .Credit { .. } { TurnSource.Credit }
+        else if visual_request(route, text) {
+            let target = visual_index(s.project, text, selected_id(s), s.selection, s.frame, s.dialogue.reference)
+            TurnSource.Visual { name: s.model.clone(), clip: if target is .Some(i) { s.project.cut.clips[i].id.clone() } else { "" } }
+        }
         else if route is .Transcript { .. } { TurnSource.Transcript { recipient: provider_for(s.model), version: s.version.clone() } }
         else if route is .Insert { TurnSource.Insert { reference: s.dialogue.reference.clone() } }
         else if route is .Audio { ids } { TurnSource.Audio { ids: ids.clone() } }
@@ -259,6 +275,7 @@ pub fn ask(mut s: Editor, confirmed: bool = false) {
     s.dialogue.scroll = .Jump
     record_event(mut s.diagnostics, .Requested, .Some(s.sequence))
     s.dialogue.turns.push(ChatTurn { started_ms: s.diagnostics.now, id: s.sequence, shared_names: names.is_some(), question: move question, source: move source })
+    if route is .Credit { index } { review_credit(mut s, index); return }
     if route is .Transcript { .. } && !agent_allowed(s, provider_for(s.model)) {
         failed_turn(mut s, speech_denied(provider_for(s.model)))
         return
@@ -302,6 +319,7 @@ pub fn cancel(mut s: Editor) {
             } else { s.chat = .Idle }
         },
         .Queued { .. } => s.chat = .Idle,
+        .Inspecting { id, .. } => s.chat = .Cancelling { id, local: true },
         .Waiting { id, .. } => s.chat = .Cancelling { id, local: local_turn(s) },
     }
     let stopped = s.dialogue.turns.pop() ?? return
@@ -352,6 +370,10 @@ priv fn received(mut s: Editor, id: u64, raw: str) {
         return
     }
     let envelope = json(raw)
+    if n > 0 && s.dialogue.turns[n-1].source is .Visual { .. } {
+        receive_visual(mut s, id, envelope)
+        return
+    }
     if (try envelope.get("sequence")).is_ok() {
         receive_sequence(mut s, id, envelope)
         return
@@ -396,7 +418,8 @@ priv fn offer_edits(mut s: Editor, revision: i64, edits: Vec<std.json.Value>) ->
     if n == 0 { return "No active request." }
     let turn = s.dialogue.turns[n-1]
     let id = turn.id
-    let origin = if turn.source is .Insert { .. } { "local asset" }
+    let origin = if turn.source is .Credit { "local title" }
+        else if turn.source is .Insert { .. } { "local asset" }
         else if turn.source is .Opening { .. } { "local opening hold" }
         else if turn.source is .Trim | .Correct { .. } { "local trim" }
         else if local_turn(s) { "local skill" } else { "OpenClaw" }
@@ -550,6 +573,11 @@ priv fn expire_question(mut s: Editor, now: u64) {
 priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move host: AgentRuntime, now: u64) -> AgentRuntime
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     if s.chat is .Web { .. } { return move host }
+    if s.chat is .Inspecting { id, revision, since, .. } &&
+        (revision != s.rev || now-since >= 35000 || s.worker == .Stopped) {
+        s.chat = .Cancelling { id, local: true }
+        failed_turn(mut s, "The clip changed or inspection stopped. Check the clip and try again.")
+    }
     let local = !(s.chat is .Idle) && local_turn(s)
     let dir = if local { rt.session.clone() } else { "${rt.session}/agent" }
     expire_question(mut s, now)
@@ -597,11 +625,32 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         }
     } else { host = if s.model.is_empty() { .Disabled } else { .Unavailable } }
     if s.chat is .Cancelling { .. } { s.chat = .Idle }
+    if s.chat is .Inspecting { id, revision, request, .. } {
+        let .Some(raw) = take("${rt.session}/reply-$id") else { return move host }
+        let .Some(input) = inspected_question(s, id, request, raw) else {
+            s.chat = .Idle
+            failed_turn(mut s, "Could not verify the local inspection. Check the clip and try again.")
+            return move host
+        }
+        return submit_question(mut s, rt, root, move host, now, id, revision, false, dir, input)
+    }
     let .Queued { id, revision, .. } = s.chat else { return move host }
     let n = s.dialogue.turns.len()
-    if n > 0 && s.dialogue.turns[n-1].source is .Inspection {
+    if n > 0 && s.dialogue.turns[n-1].source is .Inspection | .Visual { .. } {
+        let dir = rt.session
+        if !local {
+            let reason = visual_problem(s)
+            if !reason.is_empty() { s.chat = .Idle; failed_turn(mut s, reason); return move host }
+        }
         if inspection_request(s) is .Some(request) && write("$dir/inspect-$id", std.json.encode(request)) && write("$dir/inspection", "$id") {
-            s.chat = .Waiting { id, revision, since: now }
+            if local { s.chat = .Waiting { id, revision, since: now } }
+            else if queued_question(s, doc) is .Some(q) {
+                s.chat = .Inspecting { id, revision, since: now, request: std.json.encode(q) }
+            } else {
+                discard("$dir/inspect-$id")
+                s.chat = .Idle
+                failed_turn(mut s, "The cut changed. Ask again.")
+            }
         } else {
             discard("$dir/inspect-$id")
             s.chat = .Idle
@@ -624,14 +673,21 @@ priv fn agent_tick(mut s: Editor, rt: Runtime, root: str, doc: Document, move ho
         }
         if local {
             if finish_local_pause(mut s, request, id, revision, now) { return move host }
-        } else {
-            host = match move host {
-                .Unavailable => agent_host(rt, root, s.model),
-                .Disabled => AgentRuntime.Disabled,
-                .Running { child, phase, model } => AgentRuntime.Running { child: move child, phase, model: move model },
-            }
         }
         std.json.encode(request)
+    }
+    submit_question(mut s, rt, root, move host, now, id, revision, local, dir, raw)
+}
+
+priv fn submit_question(mut s: Editor, rt: Runtime, root: str, move host: AgentRuntime, now: u64,
+    id: u64, revision: i64, local: bool, dir: str, raw: str) -> AgentRuntime
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if !local {
+        host = match move host {
+            .Unavailable => agent_host(rt, root, s.model),
+            .Disabled => AgentRuntime.Disabled,
+            .Running { child, phase, model } => AgentRuntime.Running { child: move child, phase, model: move model },
+        }
     }
     let end = std.sys.Clock.now()+180_000_000_000
     if (!local && !(host is .Running { .. })) || raw.len() > 33554432 || !write("$dir/ask-$id", raw) ||
@@ -664,7 +720,7 @@ priv fn show_turn(mut v: ui.View<Action>, s: Editor, turn: ChatTurn, latest: boo
             .Some(.Failed { reason }) => label(mut v, s, reason, 12.0, 1, DIM),
             .None => {
                 if latest && s.chat is .Web { turn: request } { web_controls(mut v, s, request) }
-                else { label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. }), 12.0, 1, DIM) }
+                else { label(mut v, s, pending_label(turn.source, s.chat is .Queued { .. } | .Inspecting { .. }), 12.0, 1, DIM) }
             },
         }
         if turn.record is .Some(record) && record.outcome != .Pending {
@@ -778,7 +834,9 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     let remote = idle && s.dialogue.page == .Conversation && remote_request(s, route)
     let confirming = remote && s.disclosure is .Confirming { .. }
     let included = remote && name_approval(s).is_some()
+    let visual = idle && s.dialogue.page == .Conversation && visual_request(route, s.question.value)
     let extra: f32 = if remote && route is .Skill { .. } { 32.0 } else { 0.0 }
+    if visual { extra += 34.0 }
     if included { extra += 19.0 }
     if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
@@ -801,6 +859,10 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
             if s.dialogue.page == .Conversation && idle {
                 if (!remote || route is .Skill { .. }) && !route_label(route, s.question.value).is_empty() {
                     v.text_box("match", route_label(route, s.question.value), .Fill, .Hug,
+                        v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
+                }
+                if visual {
+                    v.text_box("inspection", "The model gets region bounds and motion. Images and detected words stay local.", .Fill, .Hug,
                         v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT) }))
                 }
                 if remote { sharing_button(mut v, s, included) }
@@ -844,6 +906,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
                     let caption = match route {
                         .Web { .. } => "Run web request in OpenShell",
                         .Inspection => "Inspect clip",
+                        .Credit { .. } => "Review title change",
                         .Transcript { .. } => "Find speech",
                         .Opening { .. } => "Local opening hold",
                         .Insert => "Local asset",
