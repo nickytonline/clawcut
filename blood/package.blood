@@ -1,5 +1,6 @@
 Package {
     name: "clawcut"
+    entry: "studio.main"
     src: "src"
     caps: []
     deps: [Dep { name: "elicitation", source: .Path { path: "pkg/elicitation" }, caps: [] }]

@@ -12,7 +12,7 @@ Both editors use the [Blood workspace](../blood). The native window and media wo
 
 ### Toolchain
 
-Install [mise](https://mise.jdx.dev/), FFmpeg and the matching [Blood 0.0.25 compiler and standard library](https://github.com/anomalyco/blood/releases/tag/v0.0.25). Use a toolchain matching the host. The [CI installer](../.github/actions/blood/action.yml) records release checksums and tool paths.
+Install [mise](https://mise.jdx.dev/), FFmpeg and the matching [Blood 0.0.28 compiler and standard library](https://github.com/anomalyco/blood/releases/tag/v0.0.28). Use a toolchain matching the host. The [CI installer](../.github/actions/blood/action.yml) records release checksums and tool paths.
 
 The shared model build needs Clang with a `wasm32` target and `wasm-ld`. It checks PATH and the Rust toolchain for the linker. On macOS with Homebrew, use these settings if the system Clang or linker lacks WebAssembly support.
 
