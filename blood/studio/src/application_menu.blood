@@ -1,6 +1,6 @@
 namespace studio
 
-// AppKit owns presentation and key equivalents. Only Blood owns commands.
+// The native menu owns presentation. Only Blood owns commands.
 // Tags are one-based positions in this window's fixed list. No project data,
 // file paths or callbacks cross the boundary.
 @derive(std.Json)
@@ -45,6 +45,27 @@ priv fn menu_labels(items: Vec<BarItem>) -> str {
     let labels = Vec.new<BarLabel>()
     for item in items { labels.push(item.label.clone()) }
     std.json.encode(labels)
+}
+
+priv fn windows_caption(label: BarLabel) -> str {
+    if label.key.is_empty() { return label.title.clone() }
+    let modifier = if label.shift { "Ctrl+Shift+" } else { "Ctrl+" }
+    "${label.title}\t$modifier${std.text.upper(label.key)}"
+}
+
+priv fn windows_menu(host: u64, items: Vec<BarItem>) needs { AppIdentity } {
+    if std.os.target() != .Windows { return }
+    AppIdentity.remove_menu()
+    for i in 0..items.len() {
+        let label = items[i].label
+        let group: u32 = match label.group { "File" => 0, "View" => 1, "Help" => 2, _ => 3 }
+        let caption = windows_caption(label)
+        if AppIdentity.add_menu(i.to_u32()+1, group, if label.divider { 1 } else { 0 }, std.bytes.of_str(caption)) == 0 {
+            AppIdentity.remove_menu()
+            return
+        }
+    }
+    AppIdentity.attach_menu(host)
 }
 
 // Compute availability before pumping events and recheck on delivery.

@@ -1,5 +1,49 @@
 namespace studio
 
+priv fn menu_key_scene(s: Editor, mut v: ui.View<Action>) {
+    windows_shortcuts(mut v, s)
+}
+
+test "application menu Windows shortcuts respect the current dialog and active gesture" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let ctrl = ui.Mods { cmd: true }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, menu_key_scene)
+    scene.input_with(mut s, .Key { key: .Char { ch: 44 }, mods: ctrl }, menu_key_scene, handle)
+    assert s.popup is .Settings { page: .Global }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, menu_key_scene)
+    scene.input_with(mut s, .Key { key: .Char { ch: 47 }, mods: ctrl }, menu_key_scene, handle)
+    assert s.popup is .Settings { page: .Global }
+    act(mut s, .Dismiss)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, menu_key_scene)
+    scene.input_with(mut s, .Key { key: .Char { ch: 108 }, mods: ui.Mods { cmd: true, shift: true } }, menu_key_scene, handle)
+    assert s.popup is .Settings { page: .Logs }
+    act(mut s, .Dismiss)
+    s.playback = .ScrubbingPaused
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, menu_key_scene)
+    scene.input_with(mut s, .Key { key: .Char { ch: 47 }, mods: ctrl }, menu_key_scene, handle)
+    assert s.popup is .Closed && scrubbing(s)
+    s.playback = .Paused
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, menu_key_scene)
+    scene.input_with(mut s, .Key { key: .Char { ch: 47 }, mods: ctrl }, menu_key_scene, handle)
+    assert s.popup is .Tool { tool: .Shortcuts } && s.past.is_empty()
+}
+
+test "application menu shows Windows control chords beside the original command names" {
+    let .Some(s) = example() else { assert false; return }
+    let items = application_items(s)
+    assert windows_caption(items[1].label) == "Open project…\tCtrl+O"
+    assert windows_caption(items[3].label) == "Save a copy"
+    assert windows_caption(items[4].label) == "Global settings…\tCtrl+,"
+    assert windows_caption(items[7].label) == "Project logs\tCtrl+Shift+L"
+    assert windows_caption(items[10].label) == "Keyboard shortcuts\tCtrl+/"
+}
+
 test "application menu labels map to the original editor commands without private data" {
     let .Some(s) = example() else { assert false; return }
     s.project.name = "Private project"

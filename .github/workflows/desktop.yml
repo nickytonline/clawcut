@@ -117,6 +117,14 @@ jobs:
         run: |
           clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/studio-menu.m -o "$RUNNER_TEMP/studio-menu"
           "$RUNNER_TEMP/studio-menu"
+      - name: Exercise Win32 menu dispatch and cleanup
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os == 'Windows' }}
+        timeout-minutes: 2
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP studio-menu.exe
+          clang -std=c17 -Wall -Wextra -Werror tests/studio-menu-win.c -o $test -lcomctl32 -luser32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $test
       - name: Archive and relocate the Windows or Linux Blood editor
         id: portable
         if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os != 'macOS' }}
@@ -127,6 +135,17 @@ jobs:
         env:
           CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
         run: node --test tests/studio-contract.mjs
+      - name: Exercise File and Escape in the relocated Windows editor
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && runner.os == 'Windows' }}
+        timeout-minutes: 3
+        env:
+          CLAWCUT_BLOOD_ROOT: ${{ steps.portable.outputs.root }}
+          BLOOD_UI_FORCE_WARP: "1"
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP studio-menu-probe.exe
+          clang -std=c17 -Wall -Wextra -Werror tests/studio-menu-probe.c -o $probe -luser32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node desktop/python.mjs -m tests.studio_smoke --menu-probe $probe
       - name: Package and verify the installed Blood development app
         id: blood-dmg
         if: ${{ !cancelled() && steps.studio-contract.outcome == 'success' && runner.os == 'macOS' && runner.arch == 'ARM64' }}

@@ -126,7 +126,7 @@ def launch_services(root, config, library):
 
 
 @contextmanager
-def editor(root, config, *options):
+def running_window(root, config, *options):
     binary = ("Clawcut" if sys.platform == "darwin" else
               "clawcut-native.exe" if os.name == "nt" else "clawcut-native")
     launcher = [Path(os.environ.get("CLAWCUT_BLOOD_ROOT", "."), "out", binary).resolve()]
@@ -153,7 +153,7 @@ def editor(root, config, *options):
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env=env) as client:
                 try:
-                    yield client, session, command
+                    yield client, session, command, window.pid
                 finally:
                     client.stdin.close()
                     assert client.wait(timeout=5) == 0
@@ -162,6 +162,41 @@ def editor(root, config, *options):
                 (session/"quit").touch()
             assert window.wait(timeout=10) == 0
     assert not session.exists()
+
+
+@contextmanager
+def editor(root, config, *options):
+    with running_window(root, config, *options) as (client, session, command, _):
+        yield client, session, command
+
+
+def check_windows_menu(probe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)/"demo"
+        sample(root)
+        original = (root/"project.json").read_bytes()
+        config = root.parent/"config"
+        library = root.parent/"Shared"
+        config.mkdir()
+        library.mkdir()
+        with running_window(root, config, "--global-assets", str(library)) as (client, _, _, pid):
+            assert "get_editor_state" in {t["name"] for t in call(client, "tools/list")["tools"]}
+            def state():
+                return json.loads(tool(client, "get_editor_state"))
+            before = state()
+            assert before["assetTarget"]["source"] != "exportDialog"
+            for action in ("export", "cancel"):
+                subprocess.run([probe, str(pid), action], check=True, timeout=5)
+                deadline = time.monotonic()+10
+                while True:
+                    after = state()
+                    if (after["assetTarget"]["source"] == "exportDialog") == (action == "export"):
+                        break
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(action)
+                assert all(after[k] == before[k] for k in ("clips", "unsaved", "playhead"))
+            assert after["assetTarget"] == before["assetTarget"]
+        assert (root/"project.json").read_bytes() == original
 
 
 def check_access(root, config):
@@ -655,4 +690,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if os.name == "nt" and sys.argv[1:2] == ["--menu-probe"]:
+        check_windows_menu(sys.argv[2])
+    else:
+        main()

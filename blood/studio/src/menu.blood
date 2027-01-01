@@ -204,6 +204,17 @@ pub fn choose(mut s: Editor, row: u64) {
     act(mut s, items[row].action.clone())
 }
 
+// Windows displays accelerator captions but delivers Ctrl chords to the scene.
+priv fn windows_shortcuts(mut v: ui.View<Action>, s: Editor) {
+    if menu_enabled(s, .Setup { event: .Global }) {
+        v.key(.Char { ch: 44 }, ui.Mods { cmd: true }, .Setup { event: .Global })
+        v.key(.Char { ch: 108 }, ui.Mods { cmd: true, shift: true }, .Setup { event: .Logs })
+    }
+    if menu_enabled(s, .Tool { tool: .Shortcuts }) {
+        v.key(.Char { ch: 47 }, ui.Mods { cmd: true }, .Tool { tool: .Shortcuts })
+    }
+}
+
 pub fn shortcuts(mut v: ui.View<Action>, s: Editor) {
     // Disabled AppKit equivalents can fall through to the scene.
     if menu_enabled(s, .Leave { target: .New }) {
@@ -212,6 +223,7 @@ pub fn shortcuts(mut v: ui.View<Action>, s: Editor) {
     }
     if menu_enabled(s, .Import) { v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import) }
     if menu_enabled(s, .Save) { v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Save) }
+    if std.os.target() == .Windows { windows_shortcuts(mut v, s) }
     v.key(.Space, ui.Mods {}, .Toggle)
     if s.disclosure is .Confirming { .. } { v.key(.Escape, ui.Mods {}, .Sharing { event: .Cancel }) }
     else { v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 }) }

@@ -129,7 +129,7 @@ To reopen the same sample in this shell, repeat only the launcher command. Launc
 
 The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
 
-On macOS, **File** offers the same commands plus settings, project summary, **Add media** and **Export video**. Press ⌘, for Global settings, ⇧⌘L for Project logs or ⌘/ for Keyboard shortcuts. The menu bar follows the active project window. While a dialog or edit review is open, finish or dismiss it to use the project commands again.
+On macOS and Windows, **File** offers the same commands plus settings, project summary, **Add media** and **Export video**. Press **⌘,** for Global settings, **⇧⌘L** for Project logs or **⌘/** for Keyboard shortcuts. On Windows use **Ctrl+,**, **Ctrl+Shift+L** or **Ctrl+/**. Press **Alt+F**, **Alt+V** or **Alt+H** on Windows to open File, View or Help. The menu bar follows the active project window. While a dialog or edit review is open, finish or dismiss it to use the project commands again.
 
 **Save** updates the opened manifest (`project.json` when opening a folder). If the manifest changed externally, save a copy before reopening. **Save a copy** writes `project-<uuid>.json` beside the manifest and keeps the current project open. Pass the copy as the launch argument to edit it separately. **Export** writes a version in `exports/`.
 
