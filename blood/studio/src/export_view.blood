@@ -7,7 +7,7 @@ priv fn export_key() -> str {
 priv fn export_button(mut v: ui.View<Action>, s: Editor) {
     let busy = exporting(s)
     let available = s.storage == .Idle && s.work is .Idle && s.review is .Idle && s.popup is .Closed
-    if available {
+    if menu_enabled(s, .Export) {
         v.key(.Char { ch: 101 }, ui.Mods { cmd: true }, .Export)
         v.key(.Char { ch: 101 }, ui.Mods { ctrl: true }, .Export)
     }

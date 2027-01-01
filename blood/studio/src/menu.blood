@@ -202,13 +202,17 @@ pub fn choose(mut s: Editor, row: u64) {
     act(mut s, items[row].action.clone())
 }
 
-pub fn shortcuts(mut v: ui.View<Action>, confirming: bool) {
-    v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Leave { target: .New })
-    v.key(.Char { ch: 111 }, ui.Mods { cmd: true }, .Leave { target: .Open })
+pub fn shortcuts(mut v: ui.View<Action>, s: Editor) {
+    // Disabled AppKit equivalents can fall through to the scene.
+    if menu_enabled(s, .Leave { target: .New }) {
+        v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Leave { target: .New })
+        v.key(.Char { ch: 111 }, ui.Mods { cmd: true }, .Leave { target: .Open })
+    }
+    if menu_enabled(s, .Import) { v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import) }
+    if menu_enabled(s, .Save) { v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Save) }
     v.key(.Space, ui.Mods {}, .Toggle)
-    if confirming { v.key(.Escape, ui.Mods {}, .Sharing { event: .Cancel }) }
+    if s.disclosure is .Confirming { .. } { v.key(.Escape, ui.Mods {}, .Sharing { event: .Cancel }) }
     else { v.key(.Escape, ui.Mods {}, .ClearSelection { frame: -1 }) }
-    v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Import)
     v.key(.Left, ui.Mods {}, .Step { frames: -1 })
     v.key(.Right, ui.Mods {}, .Step { frames: 1 })
     v.key(.Home, ui.Mods {}, .Seek { frame: 0 })
@@ -223,7 +227,6 @@ pub fn shortcuts(mut v: ui.View<Action>, confirming: bool) {
     v.key(.Char { ch: 109 }, ui.Mods {}, .Tool { tool: .Beat })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
-    v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Save)
 }
 
 pub fn popup(s: Editor, mut v: ui.View<Action>) {

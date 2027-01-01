@@ -112,6 +112,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os != 'Linux' || steps.renderer.outcome == 'success') }}
         working-directory: blood
         run: blood --frozen build studio.main --release --opt s -o ../out/${{ runner.os == 'macOS' && 'Clawcut' || runner.os == 'Windows' && 'clawcut-native.exe' || 'clawcut-native' }}
+      - name: Exercise native File and View menu dispatch
+        if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os == 'macOS' }}
+        run: |
+          clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/studio-menu.m -o "$RUNNER_TEMP/studio-menu"
+          "$RUNNER_TEMP/studio-menu"
       - name: Archive and relocate the Windows or Linux Blood editor
         id: portable
         if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os != 'macOS' }}

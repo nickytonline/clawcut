@@ -1,0 +1,77 @@
+namespace studio
+
+test "application menu labels map to the original editor commands without private data" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.name = "Private project"
+    let items = application_items(s)
+    let raw = menu_labels(items)
+    assert !raw.contains(s.project.name)
+    let labels = std.json.decode<Vec<BarLabel>>(raw) ?? []
+    assert labels.len() == 11 && menu_mask(s, items) == 2047
+    for i in 0..labels.len() {
+        let label = labels[i]
+        let .Some(command) = menu_selection(s, items, i.to_u32()+1, s.rev) else { assert false; return }
+        match label.title {
+            "New project…" => assert label.key == "n" && command is .Leave { target: .New },
+            "Open project…" => assert label.key == "o" && command is .Leave { target: .Open },
+            "Save" => assert label.key == "s" && command is .Save,
+            "Save a copy" => assert command is .SaveCopy,
+            "Global settings…" => assert label.key == "," && command is .Setup { event: .Global },
+            "Project settings" => assert command is .Tool { tool: .Preferences },
+            "Project summary" => assert command is .Tool { tool: .Summary },
+            "Project logs" => assert label.group == "View" && label.shift && label.key == "l" && command is .Setup { event: .Logs },
+            "Add media…" => assert label.key == "i" && command is .Import,
+            "Export video…" => assert label.key == "e" && command is .Export,
+            "Keyboard shortcuts" => assert label.group == "Help" && command is .Tool { tool: .Shortcuts },
+            _ => assert false,
+        }
+    }
+}
+
+test "application menu cancellation preserves unsaved edits and stale selections cannot open a picker" {
+    let .Some(s) = example() else { assert false; return }
+    let items = application_items(s)
+    let revision = s.rev
+    act(mut s, .Edit { op: "portrait" })
+    assert menu_selection(s, items, 2, revision).is_none()
+    assert menu_selection(s, items, 0, s.rev).is_none() && menu_selection(s, items, 12, s.rev).is_none()
+    let .Some(open) = menu_selection(s, items, 2, s.rev) else { assert false; return }
+    act(mut s, move open)
+    assert s.popup is .Leave { target: .Open } && menu_mask(s, items) == 0
+    assert menu_selection(s, items, 3, s.rev).is_none()
+    let scene = ui.Scene.open<Action>(2048, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 115 }, mods: ui.Mods { cmd: true } }, screen, handle)
+    assert s.storage == .Idle && s.popup is .Leave { target: .Open }
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.storage == .Idle && s.project.cut.portrait && s.past.len() == 1
+    s.playback = .ScrubbingPaused
+    assert menu_mask(s, items) == 0
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 111 }, mods: ui.Mods { cmd: true } }, screen, handle)
+    assert s.popup is .Closed
+    assert s.playback == .ScrubbingPaused
+    s.playback = .Paused
+    s.work = .Switching { project: "other", client: "" }
+    assert menu_selection(s, items, 2, s.rev).is_none()
+}
+
+test "application menu protects reviews and keeps Save available after worker failure" {
+    let .Some(s) = example() else { assert false; return }
+    let items = application_items(s)
+    s.review = .Pending { origin: "Agent", turn: .None, revision: s.rev, cut: s.project.cut.clone(),
+        steps: [], command: .None, preview: .None, batch: .None }
+    assert menu_mask(s, items) == 0
+    s.review = .Idle
+    s.chat = .Waiting { id: 1, revision: s.rev, since: 0 }
+    assert !menu_enabled(s, .Leave { target: .New }) && menu_enabled(s, .Save)
+    s.chat = .Idle
+    act(mut s, .WorkerStopped)
+    assert !menu_enabled(s, .Import) && !menu_enabled(s, .Export)
+    let .Some(save) = menu_selection(s, items, 3, s.rev) else { assert false; return }
+    act(mut s, move save)
+    assert s.storage is .Saving { after: .Stay } && menu_mask(s, items) == 0
+}

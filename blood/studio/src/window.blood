@@ -50,6 +50,14 @@ pub extern service AppIdentity {
     fn window(icon: [u8]) = "clawcut_window_identity"
     @target(os: "macos")
     fn system_dark() -> i32 = "clawcut_system_dark"
+    @target(os: "macos")
+    fn install_menu(host: u64, labels: [u8]) = "clawcut_menu_install"
+    @target(os: "macos")
+    fn enable_menu(mask: u32) = "clawcut_menu_enable"
+    @target(os: "macos")
+    fn take_menu() -> u32 = "clawcut_menu_take"
+    @target(os: "macos")
+    fn remove_menu() = "clawcut_menu_remove"
 }
 
 priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
@@ -329,10 +337,14 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     shell(s, mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return .Failed }
+    let items = application_items(s)
+    defer { if std.os.target() == .MacOs { AppIdentity.remove_menu() } }
     if std.os.target() == .MacOs {
         let icon = std.sys.Fs.read("${rt.base}/public/claw.svg") ?? []
         AppIdentity.window(icon.view_of())
         s.os_dark = AppIdentity.system_dark() != 0
+        let labels = menu_labels(items)
+        let _ = r.with_window(ui.app.MAIN) { mut w => AppIdentity.install_menu(w.host_handle(), std.bytes.of_str(labels)) }
     }
     let pixels = std.sys.Fs.read("${rt.base}/out/icons.rgba") ?? return .Failed
     let names = std.json.decode<Vec<str>>(std.sys.Fs.read_text("${rt.base}/out/icons.json") ?? return .Failed) ?? return .Failed
@@ -379,11 +391,19 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             r.invalidate_all()
         }
         let private_before = private_surface(s.popup)
+        let menu_revision = s.rev
+        if std.os.target() == .MacOs { AppIdentity.enable_menu(menu_mask(s, items)) }
         let (runner, editor, running) = FrameDriver.step(move r, move s, home, file.path)
         r = move runner
         s = move editor
         if !running { break }
         if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
+        if std.os.target() == .MacOs {
+            let tag = AppIdentity.take_menu()
+            if tag != 0 && menu_selection(s, items, tag, menu_revision) is .Some(action) {
+                let _ = r.send(mut s, ui.app.MAIN, move action, update)
+            }
+        }
         remember_dock(home, s.workspace.dock, mut previous_dock)
         if choosing_device_folder(s) {
             let before = s.setup.effect
