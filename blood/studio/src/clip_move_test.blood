@@ -112,11 +112,11 @@ test "clip move places independent audio on a different audio lane, snaps on zoo
     scene.input_with(mut s, .Up { x: x+r.w*6.0, y: m.y+10.0 }, screen, handle)
     assert s.project.cut.clips[3].track == "music" && s.project.cut.clips[3].start == 90
     s.frame = 95
-    s.zoom_quarters = 8
+    act(mut s, .SetZoom { quarters: 8 })
     move_clip(mut s, .Press { index: 3, x: 40.0, y: 100.0, width: 150.0 })
     move_clip(mut s, .Pointer { index: 3, x: 12.0, y: 90.0, lane: 2, release: true })
     assert s.project.cut.clips[3].track == "voice" && s.project.cut.clips[3].start == 80
-    s.zoom_quarters = 4
+    act(mut s, .SetZoom { quarters: 4 })
     move_clip(mut s, .Press { index: 3, x: 80.0, y: 90.0, width: 150.0 })
     move_clip(mut s, .Pointer { index: 3, x: 46.0, y: 100.0, lane: 3, release: true })
     assert s.status.contains("overlap") && s.past.len() == 2

@@ -136,9 +136,9 @@ priv fn move_clip(mut s: Editor, event: ClipMoveEvent) {
         if index >= s.project.cut.clips.len() || !std.f32.is_finite(width) || width <= 0.0 ||
             !std.f32.is_finite(x) || !std.f32.is_finite(y) { return }
         let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-        let span = visible_span(track_extent(s, plan), s.zoom_quarters)
-        let start = (s.frame/span)*span
-        position(mut s, index, start+std.f32.round(x*span.to_f32()/width).to_i64())
+        let TimelineRange { start, span, .. } = timeline_range(s, plan)
+        let offset = std.num.clamp(std.f32.round(x*span.to_f32()/width).to_i64(), 0, span-1)
+        position(mut s, index, start+offset)
         s.workspace.resize = .Pressed { press: ClipPress { index, revision: s.rev, x, y, width, start, span } }
         return
     }

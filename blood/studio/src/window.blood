@@ -798,10 +798,10 @@ test "filter menu, timeline zoom and track volume respond to real control coordi
     scene.input_with(mut s, .Down { x: 863.0, y: 626.0 }, screen, handle)
     scene.input_with(mut s, .Move { x: 943.0, y: 626.0 }, screen, handle)
     scene.input_with(mut s, .Up { x: 943.0, y: 626.0 }, screen, handle)
-    assert s.zoom_quarters >= 24
+    assert zoom_quarters(s) >= 24
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     click(mut scene, mut s, 1008.0, 626.0)
-    assert s.zoom_quarters == 4
+    assert s.timeline is .Fit
     act(mut s, .Undo)
     assert !s.project.cut.clips[0].muted
 }

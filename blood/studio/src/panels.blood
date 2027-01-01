@@ -295,6 +295,7 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             label(mut v, s, "Space     Play or pause")
             label(mut v, s, "←  →       Step one frame")
             label(mut v, s, "Home     Return to start")
+            label(mut v, s, "Page Up / Down on ruler    Pan timeline")
             label(mut v, s, "Panel dividers: arrows resize")
             label(mut v, s, "Home / End    Smallest / largest")
             label(mut v, s, "Enter / Space    Reset divider")

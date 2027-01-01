@@ -40,14 +40,15 @@ priv fn bar(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.rect("space", ui.Box { w: .Fill })
         button(mut v, s, "out", "Zoom out", "ZoomOut", .Zoom { delta: -2 })
         v.stack("scale", ui.Box { w: fixed(rail), h: fixed(31.0) }) { mut v =>
+            let quarters = zoom_quarters(s)
             v.row("rail", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                let left = (s.zoom_quarters-4).to_f32() * (rail-11.0) / 28.0
+                let left = (quarters-4).to_f32() * (rail-11.0) / 28.0
                 v.rect("on", ui.Box { w: fixed(left), h: fixed(3.0), style: paint(mut v, s, ACTIVE) })
                 v.rect("knob", ui.Box { w: fixed(11.0), h: fixed(11.0), style: paint(mut v, s, ACTIVE, 6.0) })
                 v.rect("off", ui.Box { w: .Fill, h: fixed(3.0), style: paint(mut v, s, OUTLINE) })
             }
-            hit(mut v, "Timeline zoom", .SetZoom { quarters: s.zoom_quarters })
-            v.describe_range(s.zoom_quarters.to_f32()/4.0, 1.0, 8.0, true, true)
+            hit(mut v, "Timeline zoom", .SetZoom { quarters })
+            v.describe_range(quarters.to_f32()/4.0, 1.0, 8.0, true, true)
             v.on_key(.Left, ui.Mods {}, .Zoom { delta: -1 })
             v.on_key(.Right, ui.Mods {}, .Zoom { delta: 1 })
             v.on_key(.Home, ui.Mods {}, .SetZoom { quarters: 4 })
@@ -168,9 +169,8 @@ priv fn dragged_picture(mut v: ui.View<Action>, s: Editor, starts: Vec<i64>, sta
 
 pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-    let span = visible_span(track_extent(s, plan), s.zoom_quarters)
+    let TimelineRange { start, span, total } = timeline_range(s, plan)
     let partner = if s.selection.is_empty() { "" } else { clawcut.linked(s.project.cut.clips, selected_id(s) ?? "") }
-    let start = (s.frame/span)*span
     let scale = (width-GUTTER-END_PAD)/span.to_f32()
     let lanes: Vec<str> = ["video", "clipAudio", "voice", "music"]
     let titles: Vec<str> = ["Video", "Clip audio", "Voice", "Music"]
@@ -228,9 +228,12 @@ pub fn timeline(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
                     }
                 }
             }
-            playhead(mut v, width-GUTTER-END_PAD, (s.frame-start).to_f32()*scale, height-67.0)
+            if s.frame >= start && s.frame < start+span {
+                playhead(mut v, width-GUTTER-END_PAD, (s.frame-start).to_f32()*scale, height-67.0)
+            }
             dragged_picture(mut v, s, plan.starts, start, span, scale, width, sizes)
         }
+        if span < total { v.on_input_masked(ui.InputMask.of(.Wheel), timeline_wheel) }
     }
 }
 

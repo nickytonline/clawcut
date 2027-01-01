@@ -105,6 +105,7 @@ pub enum Action {
     ResetSearch
     TrackSound { lane: str }
     SetZoom { quarters: i64 }
+    PanTimeline { pages: f64 }
     Transfer { promote: bool, index: u64 }
     Pick { index: u64 }
     Zoom { delta: i64 }
@@ -195,7 +196,7 @@ pub struct Editor {
     query: str = ""
     filter: str = ""
     picked: Option<u64> = .None
-    zoom_quarters: i64 = 4
+    timeline: TimelineView = .Fit
     workspace: Workspace = Workspace {}
     // Logical visibility (Media, Agent), independent of their dock positions.
     left: bool = true
@@ -251,9 +252,10 @@ priv fn toggle_clip(mut s: Editor, index: u64) {
     s.playback = .Paused
 }
 
-pub fn seek(mut s: Editor, frame: i64) {
+pub fn seek(mut s: Editor, frame: i64, follow: bool = true) {
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
     s.frame = std.num.clamp(frame, 0, std.num.max(0, plan.duration - 1))
+    reveal_frame(mut s, plan, follow || s.frame != frame)
 }
 
 pub struct Version {
@@ -304,8 +306,10 @@ pub fn changed(mut s: Editor, move next: clawcut.Cut, message: str) {
     s.status = message.clone()
     s.history.push("r${s.rev}    $message")
     s.playback = .Paused
+    // An edit can shorten the cut. Keep the user's pan unless the
+    // playhead itself had to move back inside the new duration.
     let at = s.frame
-    seek(mut s, at)
+    seek(mut s, at, false)
 }
 
 pub fn apply(mut s: Editor, move e: clawcut.Edit, bounds: Option<clawcut.Revision> = .None) -> str {
@@ -373,6 +377,8 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    // Wheel input must never cancel a captured drag or a pending disclosure.
+    if msg is .PanTimeline { pages } { pan_timeline(mut s, pages); return }
     if msg is .Compose { event } && event is .Focus | .Blur | .Release | .Scroll { .. } {
         draft_event(mut s, event)
         return
@@ -560,9 +566,10 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Filter { kind } => { s.filter = move kind; s.picked = .None; s.popup = .Closed }
         .ResetSearch => { s.query = ""; s.filter = ""; s.picked = .None }
         .TrackSound { lane } => toggle_lane(mut s, lane)
-        .SetZoom { quarters } => s.zoom_quarters = std.num.clamp(quarters, 4, 32)
+        .PanTimeline { .. } => {}
+        .SetZoom { quarters } => zoom_timeline(mut s, quarters)
         .Pick { index } => { s.picked = .Some(index); s.selection.clear() }
-        .Zoom { delta } => s.zoom_quarters = std.num.clamp(s.zoom_quarters+delta, 4, 32)
+        .Zoom { delta } => { let next = zoom_quarters(s)+delta; zoom_timeline(mut s, next) }
         .Workspace { event } => workspace_action(mut s, event)
         .Sidebar { left } => { if left { s.left = !s.left } else { s.right = !s.right } }
         .Full => s.full = !s.full
@@ -601,7 +608,9 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Select { index } => {
             if index >= s.project.cut.clips.len() { return }
             s.playback = .Paused
-            s.frame = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
+            let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+            s.frame = plan.starts[index]
+            reveal_frame(mut s, plan)
             s.selection = [s.project.cut.clips[index].id.clone()]
         }
         .Undo => {

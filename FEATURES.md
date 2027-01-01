@@ -27,6 +27,8 @@ To try an agent, [enable local OpenClaw](docs/desktop.md#ask-openclaw-from-the-n
 
 Drag a divider to resize Media, Agent or the timeline. With the divider focused, use the arrow keys to resize, Home or End for the limits, and Enter or Space to reset. The dock button in the Agent heading cycles between the left side, above the timeline and the right side. The editor remembers the dock on this device.
 
+Zoom in on the timeline, then scroll sideways over a track or hold **Shift** and turn the mouse wheel. This moves the view while the playhead stays put. With the ruler focused, press **Page Down** or **Page Up** to move one screen at a time. Choose **Fit timeline** to see the whole cut again. On Linux, use Shift+wheel or the page keys.
+
 With [OpenShell set up](docs/openclaw.md#openshell-setup), try `Read https://example.org` or `Search the web for product demos` in the Blood Agent. Choose **Once** for just that address, **Session** for this project until you close it, or **Project** to also allow connected MCP clients on this device. A redirect can prompt again. **Draft read** and **Draft import** fill the composer. Send the draft yourself, then review any download before adding it to Media. **Undo** removes the imported entry.
 
 With a model selected, ask “What is example.org about?” Open **Timeline context** to check the question with the address hidden. The model can choose to read the page, find media, request one download or take no web action. For a page answer, Ollama can read a short excerpt locally. With ChatGPT or Copilot, review the question first, then choose **Keep local** or **Send once** for the excerpt.

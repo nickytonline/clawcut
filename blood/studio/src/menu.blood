@@ -67,10 +67,12 @@ pub fn context_event(target: Target, start: i64, span: i64, move e: ui.InputEven
 
 pub fn position(mut s: Editor, index: u64, frame: i64, context: bool = false) {
     if index >= s.project.cut.clips.len() { return }
-    let first = clawcut.plan(s.project.cut.clips, s.project.assets).starts[index]
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let first = plan.starts[index]
     let last = first + s.project.cut.clips[index].frames - 1
     s.frame = if frame >= 0 { std.num.clamp(frame, first, last) }
         else if first <= s.frame && s.frame <= last { s.frame } else { first }
+    reveal_frame(mut s, plan)
     // The last ID owns split, settings and delete. A menu on a selected
     // clip changes that primary target without losing the extraction batch.
     let id = s.project.cut.clips[index].id.clone()

@@ -99,10 +99,9 @@ priv fn trim_clip(mut s: Editor, event: ClipTrimEvent) {
     if index >= s.project.cut.clips.len() || index != selected_index(s) || width <= 0.0 { return }
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
     let first = plan.starts[index]
-    let total = track_extent(s, plan)
-    let span = visible_span(total, s.zoom_quarters)
+    let TimelineRange { start, span, total } = timeline_range(s, plan)
     let drag = ClipTrim { index, edge, revision: s.rev, first, end: first+s.project.cut.clips[index].frames,
-        start: (s.frame/span)*span, span, total, width }
+        start, span, total, width }
     s.playback = .Paused
     if event is .Step { frames, .. } {
         drag.delta = trim_delta(s, drag, frames)

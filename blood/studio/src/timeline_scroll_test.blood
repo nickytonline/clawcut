@@ -1,0 +1,174 @@
+namespace studio
+
+priv fn ruler_id() -> ui.Id {
+    ui.Id.root().child("workspace").child("editor").child("workspace").child("desk").child("timeline")
+        .child("canvas").child("lanes").child("ruler").child("scrub").child("slider")
+}
+
+priv fn first_visible(s: Editor) -> i64 {
+    timeline_range(s, clawcut.plan(s.project.cut.clips, s.project.assets)).start
+}
+
+test "horizontal wheel over a zoomed clip moves the view without seeking" {
+    let .Some(s) = move_example() else { assert false; return }
+    act(mut s, .SetZoom { quarters: 12 })
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(clip) = scene.rect_of(move_block(0, 0)) else { assert false; return }
+    let x = clip.x + clip.w/2.0
+    let y = clip.y + clip.h/2.0
+    assert scene.rect_of(move_block(0, 2)).is_none()
+    scene.input_with(mut s, .Wheel { x, y, dx: clip.w, dy: 0.0, precise: true }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(move_block(0, 2)).is_some()
+    assert scene.rect_of(move_block(0, 0)).is_none()
+    assert s.frame == 0 && s.rev == 1 && s.past.is_empty() && s.selection.is_empty()
+    assert first_visible(s) == 40
+    click(mut scene, mut s, x, y)
+    assert s.frame == 60 && selected_id(s) == .Some("middle") && first_visible(s) == 40
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Wheel { x, y, dx: -2.0*clip.w, dy: 0.0 }, screen, handle)
+    assert first_visible(s) == 0 && s.frame == 60 && selected_id(s) == .Some("middle")
+    act(mut s, .Step { frames: 1 })
+    assert first_visible(s) == 45 && s.frame == 61 && s.rev == 1 && s.past.is_empty()
+}
+
+test "timeline pan uses Shift wheel on hosts without horizontal scroll and preserves ordinary vertical input" {
+    let .Some(s) = move_example() else { assert false; return }
+    act(mut s, .SetZoom { quarters: 12 })
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let .Some(r) = scene.rect_of(ruler_id()) else { assert false; return }
+        let pointer = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (r.x+12.0).to_i32()*16, b: (r.y+8.0).to_i32()*16, t_ns: 1_000_000 }
+        assert sh.route_event_with(pointer, mut scene, mut s, screen, handle)
+        for mods in [0u32, 1u32, 4u32, 8u32, 2u32] {
+            let scroll = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods, a: 0, b: -120*16, t_ns: 2_000_000 }
+            assert sh.route_event_with(scroll, mut scene, mut s, screen, handle)
+            assert first_visible(s) == if mods == 2u32 { std.f32.round(120.0*50.0/r.w).to_i64() } else { 0 }
+        }
+        let scroll = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 2, a: 120*16, b: -120*16, t_ns: 3_000_000 }
+        assert sh.route_event_with(scroll, mut scene, mut s, screen, handle)
+        assert first_visible(s) == 0 && s.rev == 1 && s.frame == 0
+    }
+}
+
+test "timeline pan keeps ruler focus for page keys and holds the viewport steady during scrubbing" {
+    let .Some(s) = move_example() else { assert false; return }
+    act(mut s, .SetZoom { quarters: 12 })
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(ruler_id()) else { assert false; return }
+    let x = r.x+r.w/2.0
+    let y = r.y+12.0
+    click(mut scene, mut s, x, y)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == ruler_id() && s.frame == 25
+    scene.input_with(mut s, .Key { key: .PageDown }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert first_visible(s) == 50 && s.frame == 25 && scene.focused() == ruler_id()
+    scene.input_with(mut s, .Down { x, y }, screen, handle)
+    assert s.frame == 75 && scrubbing(s)
+    scene.input_with(mut s, .Wheel { x, y, dx: r.w, dy: 0.0 }, screen, handle)
+    assert first_visible(s) == 50 && scrubbing(s)
+    scene.input_with(mut s, .Up { x: r.x+0.6*r.w, y }, screen, handle)
+    assert s.frame == 80 && !scrubbing(s)
+    scene.input_with(mut s, .Key { key: .PageUp }, screen, handle)
+    assert first_visible(s) == 0 && s.frame == 80 && s.past.is_empty()
+    scene.input_with(mut s, .Key { key: .End }, screen, handle)
+    assert first_visible(s) == 100 && s.frame == 119
+    act(mut s, .SetZoom { quarters: 4 })
+    assert first_visible(s) == 0 && s.frame == 119 && s.timeline is .Fit
+}
+
+test "timeline pan accumulates subframe deltas and respects fit, dialogs and captured edits" {
+    let .Some(s) = move_example() else { assert false; return }
+    act(mut s, .PanTimeline { pages: 1.0 })
+    assert s.timeline is .Fit
+    act(mut s, .SetZoom { quarters: 12 })
+    for _ in 0..10 { act(mut s, .PanTimeline { pages: 0.002 }) }
+    assert first_visible(s) == 1
+    act(mut s, .PanTimeline { pages: 4.0 })
+    assert first_visible(s) == 100
+    act(mut s, .PanTimeline { pages: -1.0 })
+    act(mut s, .Tool { tool: .Note })
+    act(mut s, .PanTimeline { pages: -1.0 })
+    assert first_visible(s) == 50 && s.popup is .Tool { tool: .Note }
+    act(mut s, .Dismiss)
+    move_clip(mut s, .Press { index: 1, x: 20.0, y: 10.0, width: 100.0 })
+    act(mut s, .PanTimeline { pages: -1.0 })
+    assert s.workspace.resize is .Pressed { press } && press.start == 50 && s.frame == 60
+    move_clip(mut s, .Pointer { index: 1, x: 70.0, y: 10.0, lane: 0, release: false })
+    act(mut s, .PanTimeline { pages: -1.0 })
+    assert s.workspace.resize is .Moving { .. } && first_visible(s) == 50
+    move_clip(mut s, .Cancel)
+    trim_clip(mut s, .Drag { index: 1, edge: .Out, kind: .Start, dx: 0.0, width: 100.0 })
+    act(mut s, .PanTimeline { pages: -1.0 })
+    assert s.workspace.resize is .Trimming { drag } && drag.start == 50
+    trim_clip(mut s, .Drag { index: 1, edge: .Out, kind: .End, dx: -10.0, width: 100.0 })
+    assert s.project.cut.clips[1].frames == 35 && s.past.len() == 1
+    act(mut s, .Undo)
+    assert s.project.cut.clips[1].frames == 40 && first_visible(s) == 50 && s.past.is_empty()
+}
+
+test "timeline pan shares the ruler frame with asset drops in every dock" {
+    let .Some(s) = move_example() else { assert false; return }
+    act(mut s, .SetZoom { quarters: 12 })
+    act(mut s, .PanTimeline { pages: 1.0 })
+    for dock in [Dock.Right, Dock.Left, Dock.Above] {
+        s.workspace.dock = dock
+        let g = geometry(s, 1120.0, 720.0)
+        let x = g.track_x+GUTTER+(g.track_width-GUTTER-END_PAD)/2.0
+        let y = 720.0-g.timeline.size+LANE_TOP+10.0
+        let e = ui.DragEvent { kind: .End, x, y, start_x: 0.0, start_y: 0.0, dx: x, dy: y,
+            rect: ui.Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 } }
+        assert drop_asset(s, 0, 1120.0, 720.0, e) is .Some(.Drop { lane: "video", frame: 75, .. })
+    }
+}
+
+test "timeline pan keeps the visible clips in place when editing away from the playhead" {
+    let .Some(s) = move_example() else { assert false; return }
+    act(mut s, .SetZoom { quarters: 12 })
+    act(mut s, .PanTimeline { pages: 0.8 })
+    assert first_visible(s) == 40 && s.frame == 0
+    act(mut s, .TrackSound { lane: "video" })
+    assert s.past.len() == 1 && first_visible(s) == 40 && s.frame == 0
+    act(mut s, .Undo)
+    assert s.past.is_empty() && first_visible(s) == 40
+    act(mut s, .Seek { frame: 0 })
+    assert first_visible(s) == 0
+}
+
+test "timeline pan keeps ruler snapping inside the displayed frame range" {
+    let .Some(s) = move_example() else { assert false; return }
+    s.snap = true
+    let starts: Vec<i64> = [0, 40, 80]
+    // With a long project a cut one frame beyond the edge can be within six points.
+    assert point(s, starts, 41, 100, 450.0, 0.0) == 41
+    assert point(s, starts, 10, 70, 300.0, 1.0) == 79
+    assert point(s, starts, 10, 70, 300.0, 0.44) == 40
+}
+
+test "timeline pan follows playback and clamps to a shortened cut" {
+    let .Some(s) = move_example() else { assert false; return }
+    s.project.cut.clips[2].frames = 220
+    act(mut s, .SetZoom { quarters: 12 })
+    act(mut s, .Seek { frame: 99 })
+    act(mut s, .Toggle)
+    assert s.playback == .Playing && first_visible(s) == 0
+    seek(mut s, 100)
+    assert first_visible(s) == 67 && s.playback == .Playing
+    act(mut s, .Select { index: 2 })
+    act(mut s, .Seek { frame: 299 })
+    assert first_visible(s) == 200
+    act(mut s, .Edit { op: "remove" })
+    assert s.frame == 79 && first_visible(s) == 63 && s.past.len() == 1
+    act(mut s, .Undo)
+    assert s.frame == 79 && first_visible(s) == 63 && s.past.is_empty()
+}

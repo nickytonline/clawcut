@@ -69,7 +69,8 @@ pub fn snapped(s: Editor, starts: Vec<i64>, frame: i64, span: i64, width: f32) -
 
 priv fn point(s: Editor, starts: Vec<i64>, start: i64, span: i64, width: f32, ratio: f32) -> i64 {
     let frame = start + std.num.clamp((ratio*span.to_f32()+0.5).to_i64(), 0, span-1)
-    snapped(s, starts, frame, span, width)
+    let target = snapped(s, starts, frame, span, width)
+    if target < start || target >= start+span { frame } else { target }
 }
 
 pub enum ScrubNotice { Hidden, Show, Visible { until: u64 } }
@@ -111,13 +112,16 @@ priv fn scrub(mut s: Editor, kind: ui.DragKind, frame: i64) {
 
 pub fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f32, starts: Vec<i64>) {
     let step = std.num.max(1, (span+239)/240)*30
-    let count = (span+step-1)/step
+    let offset = (step-start%step)%step
+    let count = (span+step-1-offset)/step
     v.row("ruler", ui.Box { h: fixed(35.0) }) { mut v =>
         gap(mut v, "margin", GUTTER)
         v.stack("scrub", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, TRACK) }) { mut v =>
             v.row("labels", ui.Box { h: .Fill, pad: ui.Insets { top: 7.0 } }) { mut v =>
+                gap(mut v, "offset", offset.to_f32()*width/span.to_f32())
                 for i in 0..count.to_u64() {
-                    let at = i.to_i64()*step
+                    let at = offset+i.to_i64()*step
+                    if (span-at).to_f32()*width/span.to_f32() < 40.0 { break }
                     let w = step.to_f32()*width/span.to_f32()
                     v.row_ix(i, ui.Box { w: fixed(w), pad: ui.Insets { left: 4.0 } }) { mut v =>
                         label(mut v, s, stamp(start+at), 10.0, 4, DIM)
@@ -135,7 +139,10 @@ pub fn ruler(mut v: ui.View<Action>, s: Editor, start: i64, span: i64, width: f3
             v.describe_range(s.frame.to_f32(), 0.0, last.to_f32(), true, true)
             v.on_key(.Home, ui.Mods {}, .Seek { frame: 0 })
             v.on_key(.End, ui.Mods {}, .Seek { frame: last })
-            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target: .Lane, x: GUTTER+(s.frame-start).to_f32()*width/span.to_f32(), y: v.height()-230.0, frame: -1 })
+            v.on_key(.PageUp, ui.Mods {}, .PanTimeline { pages: -1.0 })
+            v.on_key(.PageDown, ui.Mods {}, .PanTimeline { pages: 1.0 })
+            let head = std.num.clamp(s.frame-start, 0, span)
+            v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Context { target: .Lane, x: GUTTER+head.to_f32()*width/span.to_f32(), y: v.height()-230.0, frame: -1 })
             v.on_drag { e =>
                 .Some(.Scrub { kind: e.kind, frame: point(s, starts, start, span, e.rect.w, e.ratio_x()) })
             }

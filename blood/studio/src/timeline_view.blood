@@ -1,0 +1,71 @@
+namespace studio
+
+// Fit shows all tracks. Zooming in reveals the playhead. Wheel and page
+// events move just the viewport; seeking reveals the new frame if needed.
+// Keep fractional frames between small trackpad deltas.
+@derive(Copy)
+pub enum TimelineView { Fit, Zoomed { quarters: i64, first: f64 } }
+
+priv fn zoom_quarters(s: Editor) -> i64 {
+    match s.timeline { .Fit => 4, .Zoomed { quarters, .. } => quarters }
+}
+
+@derive(Copy)
+priv struct TimelineRange { start: i64, span: i64, total: i64 }
+
+// Use the same whole-frame bounds for painting, scrubbing and all drops.
+priv fn timeline_range(s: Editor, plan: clawcut.Plan) -> TimelineRange {
+    let total = track_extent(s, plan)
+    let .Zoomed { quarters, first } = s.timeline else { return TimelineRange { start: 0, span: total, total } }
+    let span = visible_span(total, quarters)
+    let start = std.num.clamp(std.f64.round(first).to_i64(), 0, total-span)
+    TimelineRange { start, span, total }
+}
+
+// Keep the pan when clicking or scrubbing within the visible range. When
+// navigating outside it put the playhead a third of the way across, as in
+// the packaged editor. Use the already computed plan during playback.
+priv fn reveal_frame(mut s: Editor, plan: clawcut.Plan, follow: bool = true) {
+    let .Zoomed { quarters, first } = s.timeline else { return }
+    if scrubbing(s) { return }
+    let TimelineRange { start, span, total } = timeline_range(s, plan)
+    if follow && (s.frame < start || s.frame >= start+span) {
+        s.timeline = .Zoomed { quarters, first: std.num.clamp(s.frame-span/3, 0, total-span).to_f64() }
+    } else if first > (total-span).to_f64() {
+        s.timeline = .Zoomed { quarters, first: (total-span).to_f64() }
+    }
+}
+
+priv fn zoom_timeline(mut s: Editor, quarters: i64) {
+    let next = std.num.clamp(quarters, 4, 32)
+    if next == zoom_quarters(s) { return }
+    if next == 4 { s.timeline = .Fit; return }
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    // Keep the existing zoom control's page boundaries, including the
+    // final partial page. Store the result so scrubbing cannot move it.
+    let total = track_extent(s, plan)
+    let span = visible_span(total, next)
+    let first = std.num.min((s.frame/span)*span, total-span)
+    s.timeline = .Zoomed { quarters: next, first: first.to_f64() }
+}
+
+priv fn pan_timeline(mut s: Editor, pages: f64) {
+    let .Zoomed { quarters, first } = s.timeline else { return }
+    if !(s.popup is .Closed) || !(s.work is .Idle) || !(s.review is .Idle) || s.storage != .Idle ||
+        !(s.workspace.resize is .Idle) || scrubbing(s) || s.full ||
+        !std.f64.is_finite(pages) || pages == 0.0 { return }
+    let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
+    let TimelineRange { span, total, .. } = timeline_range(s, plan)
+    let limit = (total-span).to_f64()
+    let next = std.num.clamp(first+pages*span.to_f64(), 0.0, limit)
+    s.timeline = .Zoomed { quarters, first: next }
+}
+
+priv fn timeline_wheel(move e: ui.InputEvent) -> ui.Reply<Action> {
+    let .Wheel { dx, dy, .. } = e.kind else { return .Pass }
+    let width = e.rect.w-GUTTER-END_PAD
+    if width <= 0.0 || e.mods.cmd || e.mods.ctrl || e.mods.opt { return .Pass }
+    let offset = if dx == 0.0 && e.mods.shift { dy } else { dx }
+    if offset == 0.0 || !std.f32.is_finite(offset) { return .Pass }
+    .Send(.PanTimeline { pages: offset.to_f64()/width.to_f64() })
+}

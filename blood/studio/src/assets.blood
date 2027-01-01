@@ -54,8 +54,8 @@ pub fn drop_asset(s: Editor, index: u64, w: f32, h: f32, e: ui.DragEvent) -> Opt
     if y >= sizes.video && y < voice { return .None }
     let lane = if y < sizes.video { "video" } else if y < voice+sizes.audio { "voice" } else { "music" }
     let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-    let span = visible_span(track_extent(s, plan), s.zoom_quarters)
-    let frame = (s.frame/span)*span + (x*span.to_f32()/width+0.5).to_i64()
+    let TimelineRange { start, span, .. } = timeline_range(s, plan)
+    let frame = start + (x*span.to_f32()/width+0.5).to_i64()
     frame = snapped(s, plan.starts, frame, span, width)
     .Some(.Drop { index, frame, lane })
 }
