@@ -48,35 +48,58 @@ priv struct Sync {
     version: str = ""
     shared: bool = false
     last: str = ""
+    ticket: u64 = 0
 }
 
-priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync) needs { std.sys.Fs, std.sys.Random } {
+priv fn speech_report(mut s: Editor, report: std.json.Value) {
+    if s.worker != .Running || s.transcription is .Failed { .. } { return }
+    if s.transcription is .Sending { expires, .. } && s.diagnostics.now >= expires { return }
+    let ticket = speech_ticket(s.transcription)
+    let status = prop(report, "status")
+    if prop(report, "ticket").as_u64() != .Some(ticket) || value(status, "revision") != s.version ||
+        s.version_rev != s.rev || prop(status, "shared").as_bool() != .Some(share_speech(s)) { return }
+    let paused = prop(status, "paused").as_bool() ?? return
+    if paused != manual_pause(s.transcription) { return }
+    let version = prop(status, "version").as_u64() ?? return
+    if version == 0 || version < (prop(s.speech, "version").as_u64() ?? 0) { return }
+    if s.popup is .Tool { tool: .Speech } && prop(status, "version").as_u64() != prop(s.speech, "version").as_u64() {
+        request_phrases(mut s)
+    }
+    s.transcription = .Ready { ticket, paused }
+    s.speech = status.clone()
+}
+
+priv fn sync(mut s: Editor, rt: Runtime, mut previous: Sync) -> bool needs { std.sys.Fs, std.sys.Random } {
     let dir = rt.session
     if s.version.is_empty() || s.version_rev != s.rev {
-        let uid = std.Uuid.v4() ?? return
+        let uid = std.Uuid.v4() ?? return false
         s.version = uid.text()
         s.version_rev = s.rev
     }
     let shared = share_speech(s)
-    let updated = s.version != previous.version || previous.shared != shared
+    let ticket = speech_ticket(s.transcription)
+    let updated = s.version != previous.version || previous.shared != shared || ticket != previous.ticket
     if updated {
-        s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"unavailable\",\"shared\":$shared,\"local\":true,\"paused\":false,\"sources\":0,\"ready\":0}")
+        if value(s.speech, "revision") != s.version || prop(s.speech, "shared").as_bool() != .Some(shared) {
+            s.speech = json("{\"revision\":\"${s.version}\",\"version\":0,\"status\":\"checking\",\"shared\":$shared,\"local\":true,\"paused\":${manual_pause(s.transcription)},\"sources\":0,\"ready\":0}")
+            if s.popup is .Tool { tool: .Speech } { request_phrases(mut s) }
+        }
         if write("$dir/speech-sync", std.json.encode(speech_cut(s))) {
             previous.version = s.version.clone()
             previous.shared = shared
+            previous.ticket = ticket
         }
     }
-    if move take("$dir/coverage") is .Some(raw) {
-        let status = json(raw)
-        if value(status, "revision") == s.version && (prop(status, "shared").as_bool() ?? false) == shared {
-            s.speech = move status
-        }
+    let report = (try std.sys.Fs.rename("$dir/coverage", "$dir/coverage-read")).is_ok()
+    if report {
+        speech_report(mut s, json(take("$dir/coverage-read") ?? ""))
     }
-    if !s.connected { return }
+    if !s.connected { return report || updated }
     let status = s.speech.clone()
     put(mut status, "uri", string("clawcut://project/${s.scope}/transcript"))
     let body = status.encode()
     if body != previous.last && write("$dir/status", body) { previous.last = move body }
+    report || updated
 }
 
 priv fn prepare_service(mut s: Editor, call: Call, raw: std.json.Value) -> Reply {

@@ -13,6 +13,8 @@
 
 Purple diamonds on the ruler mark story beats and transcript phrases. Click a diamond to jump to its frame. In **Notes → Beats & phrases**, choose a timestamp to jump or use the trash button to remove just that marker. **Undo** restores it. Gold flags open review notes.
 
+Choose **Assets → Transcript** or **Background transcript** from the project menu. Search the current timeline and select a phrase to jump to the matching words. Choose a recording to read it, including unused takes. **Pause** stops background transcription until you choose **Resume** in this project window. Cached words remain searchable. Browsing locally works with sharing blocked. Check each recipient’s access before sharing: the permission includes unused takes.
+
 If the cut contains imported transcript phrases, choose **CC** beside the preview sound control to see captions. Captions start off. Cut and pause reviews have their own **CC** switch. These controls affect playback in this window only. Choose caption files separately in **Export**.
 
 The **File** menu also opens projects, saves edits, adds media and starts export. Choose **View → Project logs** or **Help → Keyboard shortcuts** from the menu bar. On Windows and Linux, press **Alt+F** to open File or **F10** to navigate the menu bar.

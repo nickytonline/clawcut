@@ -12,6 +12,8 @@ priv struct SpeechChunk { at: i64, words: Vec<TimedWord> }
 priv struct SpeechCut {
     revision: str
     shared: bool
+    ticket: u64 = 0
+    paused: bool = false
     sources: Vec<str>
     audible: Vec<clawcut.Clip>
 }
@@ -29,6 +31,8 @@ priv struct Recording {
 priv struct Speech {
     revision: str = ""
     version: u64 = 0
+    ticket: u64 = 0
+    paused: bool = false
     shared: bool = false
     sources: Vec<Recording> = []
     audible: Vec<clawcut.Clip> = []
@@ -57,7 +61,8 @@ priv fn speech_cut(s: Editor) -> SpeechCut {
             if item.audio && (order.get(item.id) ?? 3) == rank.to_i64() { sources.push(item.id.clone()) }
         }
     }
-    SpeechCut { revision: s.version.clone(), shared: share_speech(s), sources, audible: ranges }
+    SpeechCut { revision: s.version.clone(), shared: share_speech(s), sources, audible: ranges,
+        paused: manual_pause(s.transcription), ticket: speech_ticket(s.transcription) }
 }
 
 priv fn recording_identity(st: std.sys.Stat) -> str {
@@ -90,7 +95,8 @@ priv fn sync_speech(mut index: Speech, doc: Document, root: str, cut: SpeechCut)
             break
         }
     }
-    index = Speech { revision: cut.revision.clone(), shared: cut.shared, audible: cut.audible.clone(), sources, version: index.version+1 }
+    index = Speech { revision: cut.revision.clone(), shared: cut.shared, audible: cut.audible.clone(), sources,
+        paused: cut.paused, ticket: cut.ticket, version: index.version+1 }
 }
 
 priv fn coverage(index: Speech, clips: Vec<clawcut.Clip>) -> std.json.Value {
@@ -119,11 +125,11 @@ priv fn speech_status(index: Speech, status: str) -> str {
     put(mut data, "version", std.json.Value.from_i64(index.version.to_i64()))
     put(mut data, "shared", .Bool { value: index.shared })
     put(mut data, "local", .Bool { value: true })
-    put(mut data, "paused", .Bool { value: status == "paused" })
+    put(mut data, "paused", .Bool { value: index.paused })
     put(mut data, "status", string(status))
     put(mut data, "sources", std.json.Value.from_i64(index.sources.len().to_i64()))
     put(mut data, "ready", std.json.Value.from_i64(ready.to_i64()))
-    data.encode()
+    "{\"ticket\":${index.ticket},\"status\":${data.encode()}}"
 }
 
 priv struct Spoken { start: i64, end: i64, frame: i64, text: str }
@@ -152,7 +158,7 @@ priv fn words_for(index: Speech, clip: clawcut.Clip) -> Vec<Spoken> {
 }
 
 @derive(std.Json)
-priv struct Utterance {
+pub struct Utterance {
     assetId: str
     @std.Json(omit_empty)
     clipId: Option<str>

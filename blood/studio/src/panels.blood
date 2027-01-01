@@ -190,7 +190,7 @@ pub fn library(mut v: ui.View<Action>, s: Editor, width: f32) {
         v.col("foot", ui.Box { h: fixed(84.0), justify: .Center, align: .Center, gap: 3.0 }) { mut v =>
             v.row("new", ui.Box { justify: .Center, gap: if compact { 4.0 } else { 16.0 } }) { mut v =>
                 button(mut v, s, "card", "Add title card", "Type", .Tool { tool: .Card }, 101.0, 31.0, "Add card", TRANSPARENT, TRANSPARENT, 15.0)
-                button(mut v, s, "note", "New timeline note", "MessageSquarePlus", .Tool { tool: .Note }, 102.0, 31.0, "Add note", TRANSPARENT, TRANSPARENT, 15.0)
+                button(mut v, s, "transcript", "Transcript", "FileText", .Tool { tool: .Speech }, 108.0, 31.0, "Transcript", TRANSPARENT, TRANSPARENT, 15.0)
             }
             button(mut v, s, "clear", "Delete all assets", "Trash2", .Prompt { task: .Delete, target: .All }, 167.0, 31.0, "Delete all assets", TRANSPARENT, TRANSPARENT, 15.0)
         }
@@ -273,13 +273,7 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             suggestion(mut v, s, "ShieldCheck", "Transcript access", .Setup { event: .Transcripts })
             suggestion(mut v, s, "Plug", "MCP permissions", .Setup { event: .Permissions })
         }
-        .Speech => {
-            label(mut v, s, "Status   •   ${value(s.speech, "status")}")
-            label(mut v, s, "Sources ready   •   ${prop(s.speech, "ready").as_i64() ?? 0} / ${prop(s.speech, "sources").as_i64() ?? 0}")
-            label(mut v, s, if share_speech(s) { "Local MCP clients   •   Allowed" } else { "Local MCP clients   •   Blocked" })
-            suggestion(mut v, s, "ShieldCheck", "Transcript access", .Setup { event: .Transcripts })
-            suggestion(mut v, s, "Plug", "MCP permissions", .Setup { event: .Permissions })
-        }
+        .Speech => {}
         .History => {
             if s.exports.is_empty() && s.history.is_empty() { label(mut v, s, "No edits yet.", 13.0, 0, DIM) }
             if !s.exports.is_empty() {

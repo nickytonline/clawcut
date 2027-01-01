@@ -84,14 +84,15 @@ priv fn schedule_speech(mut b: Broker, move state: Scheduler, playing: bool) -> 
         let cut = std.json.decode<SpeechCut>(take("$dir/speech-cut") ?? "") ?? SpeechCut { revision: "", shared: false, sources: [], audible: [] }
         sync_speech(mut b.speech, b.doc, b.root, cut)
     }
+    let suspended = playing || b.speech.paused
     match move state {
         .Resting => { if !updated { return .Resting } },
-        .Paused => { if playing && !updated { return .Paused } },
+        .Paused => { if suspended && !updated { return .Paused } },
         .Schedule => {},
         .Running { id, task, child } => {
             let slot = task_source(b.speech, id, task)
             let exit = child.try_wait() ?? .Some(.Unknown)
-            let keep = slot.is_some() && (!playing || task.key.is_empty())
+            let keep = slot.is_some() && (!suspended || task.key.is_empty())
             if keep && exit.is_none() {
                 if updated { let _ = write("$dir/coverage", speech_status(b.speech, if task.key.is_empty() { "checking" } else { "running" })) }
                 return .Running { id, task, child: move child }
@@ -109,7 +110,7 @@ priv fn schedule_speech(mut b: Broker, move state: Scheduler, playing: bool) -> 
     if missing_window(b.speech, installed) is .Some(next) {
         let src = b.speech.sources[next.index]
         let task = SpeechTask { path: src.path.clone(), stamp: src.stamp.clone(), frames: src.frames, key: src.key.clone(), at: next.at }
-        if playing && !task.key.is_empty() {
+        if suspended && !task.key.is_empty() {
             let _ = write("$dir/coverage", speech_status(b.speech, "paused"))
             return .Paused
         }
@@ -125,6 +126,10 @@ priv fn schedule_speech(mut b: Broker, move state: Scheduler, playing: bool) -> 
     for src in b.speech.sources {
         if src.failed { status = "failed"; break }
         if src.chunks.len().to_i64()*CHUNK < src.frames { status = "unavailable" }
+    }
+    if b.speech.paused && !b.speech.sources.is_empty() {
+        let _ = write("$dir/coverage", speech_status(b.speech, "paused"))
+        return .Paused
     }
     let _ = write("$dir/coverage", speech_status(b.speech, status))
     .Resting

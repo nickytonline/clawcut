@@ -120,6 +120,7 @@ priv fn project_commands(s: Editor) -> Vec<Item> {
     items.push(Item { title: "Open project…", glyph: "FolderOpen", key: "${mod}O", action: .Leave { target: .Open }, enabled: idle })
     items.push(Item { title: "Save", glyph: "Save", key: "${mod}S", action: .Save, enabled: s.storage == .Idle, divider: true })
     items.push(Item { title: "Save a copy", glyph: "Save", action: .SaveCopy, enabled: s.storage == .Idle })
+    items.push(Item { title: "Background transcript", glyph: "FileText", action: .Tool { tool: .Speech }, enabled: idle })
     items.push(Item { title: "Project settings", glyph: "Settings", action: .Tool { tool: .Preferences }, divider: true })
     items.push(Item { title: "Project summary", glyph: "ListChecks", action: .Tool { tool: .Summary } })
     items.push(Item { title: "Project logs", glyph: "ListVideo", action: .Setup { event: .Logs } })

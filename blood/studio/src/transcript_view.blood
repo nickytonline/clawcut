@@ -1,0 +1,185 @@
+namespace studio
+
+priv fn transcript_focus(previous: Popup, s: Editor, sources: bool, mut cmds: ui.Cmds<Action>) {
+    let paper = ui.Id.root().child("workspace").child("tool").child("paper")
+    if s.popup is .Tool { tool: .Speech } {
+        if s.transcript.view is .Sources { focus } {
+            cmds.focus(paper.child("sources").child("row-$focus").child("hit"))
+        } else if sources { cmds.focus(paper.child("filter").child("source").child("hit")) }
+        else if !(previous is .Tool { tool: .Speech }) { cmds.focus(paper.child("filter").child("find")) }
+    } else if previous is .Tool { tool: .Speech } && s.popup is .Closed && s.left && !s.full && s.tab == .Assets {
+        cmds.focus(project_deck().child("library").child("foot").child("new").child("transcript").child("hit"))
+    }
+}
+
+priv fn transcript_button(mut v: ui.View<Action>, s: Editor, key: str, text: str, move event: TranscriptEvent,
+    width: f32 = 138.0, enabled: bool = true) {
+    button(mut v, s, key, text, "", .Transcript { event: move event }, width, 32.0, text, CONTROL, LINE, 15.0, enabled)
+}
+
+priv fn transcript_status(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let status = match value(s.speech, "status") {
+        "idle" => "No dialogue sources", "running" => "Transcribing locally",
+        "paused" => "Paused", "complete" => "Processed", "queued" => "Waiting for idle time",
+        "unavailable" => "Install Whisper and its base model to continue.",
+        "failed" => "Some recordings could not be processed.", _ => "Checking recordings…",
+    }
+    let summary = if s.transcription is .Failed { .. } || s.worker != .Running { "Unable to update the transcript." } else { status }
+    let ready = prop(s.speech, "ready").as_i64() ?? 0
+    let sources = prop(s.speech, "sources").as_i64() ?? 0
+    let pending = s.transcription is .Sending { .. }
+    let pause = pause_requested(s)
+    let title = if pending { "Updating…" } else if retry_speech(s) { "Retry" } else if pause { "Pause" } else { "Resume" }
+    v.row("status", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box("coverage", "$summary · $ready/$sources sources", .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+        transcript_button(mut v, s, "control", title, .Control { pause }, 92.0, !pending && s.worker == .Running)
+    }
+    let total = prop(s.speech, "total").as_i64() ?? 0
+    if total > 0 {
+        let done = std.num.clamp(prop(s.speech, "done").as_i64() ?? 0, 0, total)
+        v.col("progress", ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v, s, "Timeline dialogue · ${done*100/total}%", 12.0)
+            v.row("bar", ui.Box { h: fixed(6.0), style: paint(mut v, s, LINE, 3.0) }) { mut v =>
+                if done > 0 {
+                    v.rect("value", ui.Box { w: fixed(width*done.to_f32()/total.to_f32()), h: .Fill, style: paint(mut v, s, ACTIVE, 3.0) })
+                }
+            }
+        }
+    }
+    label(mut v, s, "Whisper caches timed speech on this device. Music tracks are skipped.", 12.0, 0, DIM)
+}
+
+priv fn transcript_rule(mut v: ui.View<Action>, s: Editor, target: Option<Provider>) {
+    let name = if target is .Some(p) { recipient_name(p) } else { "Local MCP clients" }
+    let rule = if target is .Some(p) { agent_rule(s, p) } else { s.transcript_access }
+    let available = target.is_some() || s.connected
+    let summary = if !available { "Offline" } else if speech_allowed(rule) { "Allowed" } else { "Blocked" }
+    v.row(name, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        label(mut v, s, "$name · $summary", 13.0, 1)
+        v.rect("gap", ui.Box { w: .Fill })
+        for choice in [SpeechChoice.Inherit, SpeechChoice.Allow, SpeechChoice.Block] {
+            let title = match choice {
+                .Inherit => if rule.device { "Default (Allow)" } else { "Default (Block)" },
+                .Allow => "Allow", .Block => "Block",
+            }
+            let change = if target is .Some(p) { Permission.AgentProject { recipient: p, choice } } else { Permission.ProjectSpeech { choice } }
+            let active = rule.project == choice
+            button(mut v, s, title, "$name: $title", "", .Transcript { event: .Access { change } },
+                if choice == .Inherit { 122.0 } else { 66.0 }, 28.0, title, if active { SELECTED } else { CONTROL },
+                if active { OUTLINE } else { LINE }, 14.0, available && !(s.setup.effect is .Saving { .. }))
+            if available && !(s.setup.effect is .Saving { .. }) { v.describe_radio(active) }
+        }
+    }
+}
+
+priv fn transcript_access_rows(mut v: ui.View<Action>, s: Editor) {
+    v.col("access", ui.Box { gap: 5.0 }) { mut v =>
+        label(mut v, s, "Transcript access for this project on this device", 13.0, 2)
+        transcript_rule(mut v, s, .Some(.Ollama))
+        transcript_rule(mut v, s, .None)
+        transcript_rule(mut v, s, .Some(.ChatGPT))
+        transcript_rule(mut v, s, .Some(.Copilot))
+        label(mut v, s, "Access includes unused takes. Remote providers receive requested text and timings. MCP clients can forward text.", 12.0, 0, DIM)
+        if s.setup.effect is .SaveFailed { change } {
+            v.row("error", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, s, "Couldn’t save access. Previous permissions may return after restart.", 12.0)
+                transcript_button(mut v, s, "retry", "Retry", .Access { change }, 68.0)
+            }
+        }
+    }
+}
+
+priv fn transcript_source(mut v: ui.View<Action>, s: Editor, name: str, asset: str, row: u64, last: u64) {
+    let selected = asset == s.transcript.source
+    let action = Action.Transcript { event: .Select { asset: asset.clone() } }
+    v.stack("row-$row", ui.Box { style: paint(mut v, s, if selected { SELECTED } else { WHITE }, 4.0) }) { mut v =>
+        v.row("face", ui.Box { gap: 7.0, pad: ui.Insets.all(8.0), align: .Center }) { mut v =>
+            if selected { icon(mut v, s, "Check", 15.0) } else { v.rect("gap", ui.Box { w: fixed(15.0) }) }
+            v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT) }))
+        }
+        hit(mut v, name, action.clone())
+        v.describe_radio(selected)
+        v.on_key(.Enter, ui.Mods {}, action.clone())
+        v.on_key(.Space, ui.Mods {}, move action)
+        v.on_key(.Up, ui.Mods {}, .Transcript { event: .Highlight { index: if row == 0 { last } else { row-1 } } })
+        v.on_key(.Down, ui.Mods {}, .Transcript { event: .Highlight { index: if row == last { 0 } else { row+1 } } })
+        v.on_key(.Home, ui.Mods {}, .Transcript { event: .Highlight { index: 0 } })
+        v.on_key(.End, ui.Mods {}, .Transcript { event: .Highlight { index: last } })
+    }
+}
+
+priv fn transcript_filter(mut v: ui.View<Action>, s: Editor, width: f32) {
+    let name = "Current timeline"
+    for a in s.project.assets { if a.id == s.transcript.source { name = a.name ?? a.id.clone(); break } }
+    v.row("filter", ui.Box { gap: 8.0, h: fixed(34.0) }) { mut v =>
+        let source = width*0.4
+        v.stack("source", ui.Box { w: fixed(source), h: .Fill, style: paint(mut v, s, CONTROL, 6.0, LINE) }) { mut v =>
+            v.row("face", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.text_box("name", name, .Fill, fixed(18.0), v.style(ui.Style { font: face(13.0, 1), color: ink(s, TEXT), clip_children: true }))
+                label(mut v, s, "⌄")
+            }
+            let action = Action.Transcript { event: .Sources }
+            hit(mut v, "Transcript source: $name", action.clone())
+            v.on_key(.Enter, ui.Mods {}, action.clone())
+            v.on_key(.Space, ui.Mods {}, action.clone())
+            v.on_key(.Down, ui.Mods {}, move action)
+        }
+        let spec = ui.FieldSpec { w: fixed(width-source-8.0), h: .Fill, font: .Some(face(14.0, 0)),
+            style: v.style(ui.Style { bg: ink(s, WHITE), color: ink(s, TEXT), border: ink(s, OUTLINE), border_w: 1.0, radius: 6.0 }) }
+        v.field("find", "Find spoken words", s.transcript.search, spec) { move text =>
+            Action.Transcript { event: .Search { text: move text } }
+        }
+        selectable_text(mut v)
+    }
+}
+
+priv fn transcript_row(mut v: ui.View<Action>, s: Editor, id: u64, i: u64, phrase: Utterance) {
+    let at = phrase.matchStart ?? phrase.start
+    v.stack("row-$i", ui.Box { style: paint(mut v, s, CONTROL, 5.0) }) { mut v =>
+        v.row("face", ui.Box { gap: 12.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            label(mut v, s, timecode(at), 12.0, 4, DIM)
+            v.text_box("words", phrase.text, .Fill, .Hug, v.style(ui.Style { color: ink(s, TEXT), font: face(13.0, 0) }))
+        }
+        if s.transcript.source.is_empty() {
+            let action = Action.Transcript { event: .Jump { id, row: i } }
+            hit(mut v, "${timecode(at)} ${phrase.text}", action.clone())
+            v.on_key(.Enter, ui.Mods {}, action.clone())
+            v.on_key(.Space, ui.Mods {}, move action)
+        }
+    }
+}
+
+priv fn transcript_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
+    if s.transcript.view is .Sources { .. } {
+        label(mut v, s, "Transcript source", 14.0, 2)
+        let choices = transcript_sources(s)
+        v.scroll("sources", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+            transcript_source(mut v, s, "Current timeline", "", 0, choices.len())
+            for i in 0..choices.len() {
+                let a = s.project.assets[choices[i]]
+                transcript_source(mut v, s, a.name ?? a.id, a.id, i+1, choices.len())
+            }
+        }
+        return
+    }
+    transcript_status(mut v, s, width)
+    transcript_access_rows(mut v, s)
+    transcript_filter(mut v, s, width)
+    if s.transcript.page is .Ready { id, rows, more } {
+        v.scroll("results-$id", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+            if rows.is_empty() { label(mut v, s, "No matching speech in processed audio.", 13.0, 0, DIM) }
+            for i in 0..rows.len() { transcript_row(mut v, s, id, i, rows[i]) }
+        }
+        v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+            if s.transcript.offset > 0 { transcript_button(mut v, s, "back", "Previous phrases", .Page { id, next: false }) }
+            if more { transcript_button(mut v, s, "next", "Next phrases", .Page { id, next: true }) }
+        }
+    } else {
+        v.col("pending", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if s.transcript.page is .Failed {
+                label(mut v, s, "Unable to update the transcript.")
+                transcript_button(mut v, s, "retry", "Retry search", .Retry)
+            } else { label(mut v, s, "Checking recordings…", 13.0, 0, DIM) }
+        }
+    }
+}

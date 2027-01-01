@@ -134,6 +134,7 @@ pub enum Action {
     Toggle
     Monitor
     Captions { view: CaptionView }
+    Transcript { event: TranscriptEvent }
     Listen { index: u64, shared: bool }
     Undo
     Redo
@@ -234,6 +235,8 @@ pub struct Editor {
     theme: str = "light"
     os_dark: bool = false
     speech: std.json.Value = .Null
+    transcription: Transcription = .Ready { ticket: 0, paused: false }
+    transcript: TranscriptPanel = TranscriptPanel {}
     scope: str = ""
     history: Vec<str> = []
 }
@@ -487,6 +490,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         }
         return
     }
+    if msg is .Transcript { event } { transcript_event(mut s, event.clone()); return }
     if s.popup is .Tool { tool } && !tool_action(mut s, tool, msg) { return }
     if s.popup is .Prompts {
         if msg is .Dismiss { s.popup = .Closed }
@@ -648,7 +652,7 @@ pub fn act(mut s: Editor, move msg: Action) {
                 s.scrub_notice = .Show
             }
         }
-        .Captions { .. } => {}
+        .Captions { .. } | .Transcript { .. } => {}
         .Monitor => s.quiet = !s.quiet
         .Listen { index, shared } => listen(mut s, index, shared)
         .Toggle => {

@@ -454,6 +454,7 @@ priv fn media_worker() -> u8
         monitor = monitor_audio(b, move monitor)
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
+        serve_phrases(b.speech, dir)
         if move take("$dir/log-folder") is .Some(id) && (try std.Uuid.parse(id)) is .Ok(uid) && uid.text() == id {
             let folder = ask_panel(dir, "logs") ?? "failed"
             if !write("$dir/log-folder-$id",folder) { break }

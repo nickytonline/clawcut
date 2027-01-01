@@ -9,6 +9,10 @@ priv fn annotation(tool: EditorTool) -> bool { tool is .Note | .Beat | .Card }
 
 priv fn open_tool(mut s: Editor, tool: EditorTool) {
     if !chat_ready(s) { return }
+    if tool == .Speech {
+        s.transcript = TranscriptPanel {}
+        request_phrases(mut s)
+    }
     if tool == .Cuts {
         let joins = boundaries(s)
         if joins.is_empty() { return }
@@ -28,6 +32,12 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
 // that the open dialog delegates to the editor's existing action handlers.
 priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
     if msg is .Dismiss {
+        if tool == .Speech {
+            if s.setup.effect is .Saving { .. } { return false }
+            if s.transcript.view is .Sources { .. } { s.transcript.view = .Results; return false }
+            if s.setup.effect is .SaveFailed { .. } { s.setup.effect = .Idle }
+            s.transcript = TranscriptPanel {}
+        }
         if tool == .Cuts { stop_join(mut s); s.joins.number = "" }
         if annotation(tool) { s.input = "" }
         s.popup = .Closed
@@ -52,7 +62,7 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
         return op == "split" || op == "trim" || op == "layout" || op == "fade" || op == "mute" || op == "remove"
     }
     if tool == .Preferences && msg is .ToggleAutosave | .Appearance { .. } { return true }
-    if (tool == .Preferences || tool == .Speech) && (msg is .Setup { event: .Permissions } | .Setup { event: .Transcripts }) {
+    if tool == .Preferences && (msg is .Setup { event: .Permissions } | .Setup { event: .Transcripts }) {
         s.popup = .Closed
         return true
     }
@@ -84,9 +94,9 @@ priv fn card_form(mut v: ui.View<Action>, s: Editor, width: f32) {
 
 priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
-    let width = std.num.min(if tool == .Cuts { 744.0 } else { 492.0 }, v.width()-24.0)
+    let width = std.num.min(if tool == .Cuts { 744.0 } else if tool == .Speech { 640.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
-        .Note => 370.0, .Beat => 246.0, .Card => 210.0, .Summary => 200.0, .Clip | .Speech => 318.0,
+        .Note => 370.0, .Beat => 246.0, .Card => 210.0, .Summary => 200.0, .Clip => 318.0, .Speech => 750.0,
         .Preferences => 474.0, .Cuts => 578.0, _ => 472.0,
     }
     let height = std.num.min(preferred, v.height()-24.0)
@@ -109,6 +119,7 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             if tool == .Note { note_form(mut v, s, width-44.0); return }
             if tool == .Beat { beat_form(mut v, s, width-44.0); return }
             if tool == .Card { card_form(mut v, s, width-44.0); return }
+            if tool == .Speech { transcript_panel(mut v, s, width-44.0); return }
             line(mut v, s, "top")
             if tool == .Cuts {
                 v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)

@@ -120,6 +120,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         cmds.focus(review_control(control))
         return
     }
+    let sources = s.transcript.view is .Sources { .. }
     let selecting_tab = msg is .Library { .. } && s.left && !s.full && s.popup is .Closed
     let note = msg is .Note { event: .Open | .Cancel | .Save | .Compose { event: .Point { .. } }, .. }
     let form_point = msg is .Note { id, event: .Compose { event: .Point { .. } } } && id == s.notes.form.body.id
@@ -185,6 +186,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         else if annotation(tool) { cmds.focus(paper.child("entry")) }
         else { cmds.focus(paper.child("heading").child("done").child("hit")) }
     }
+    transcript_focus(previous, s, sources, mut cmds)
     setup_focus(previous, s.popup, s.workspace.dock, mut cmds)
     if s.popup is .Settings { page:.Logs } {
         let paper = ui.Id.root().child("workspace").child("setup").child("paper")
@@ -203,7 +205,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
 priv enum CaptureFrame { Private, Redraw, Public }
 
 priv fn private_surface(popup: Popup) -> bool {
-    if popup is .Tool { tool } { return annotation(tool) }
+    if popup is .Tool { tool } { return annotation(tool) || tool == .Speech }
     popup is .Settings { .. } | .Context | .Prompts | .AssetPicker | .ModelPicker | .Sharing
 }
 
@@ -489,7 +491,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
             r.invalidate_all()
         }
         if export_log_io(mut s, session) { r.invalidate_all() }
-        sync(mut s, rt, mut previous)
+        let speech_changed = sync(mut s, rt, mut previous)
+        if transcript_io(mut s, session) || speech_changed { r.invalidate_all() }
         if s.setup.effect is .Copying { part } && (mcp || part == .Logs) {
             let text = match part {
                 .Config => active_guide(s).snippet,

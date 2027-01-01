@@ -1,0 +1,221 @@
+namespace studio
+
+// Manual pause outlives the dialog. Playback suspension belongs to Scheduler.
+// A changed setting or Retry sends a new ticket. Only the matching worker
+// report acknowledges it; timeout and worker exit leave Retry available.
+pub enum Transcription {
+    Ready { ticket: u64, paused: bool }
+    Sending { ticket: u64, paused: bool, expires: u64 }
+    Failed { ticket: u64, paused: bool }
+}
+
+priv fn speech_ticket(control: Transcription) -> u64 {
+    match control {
+        .Ready { ticket, .. } | .Sending { ticket, .. } | .Failed { ticket, .. } => ticket,
+    }
+}
+
+priv fn manual_pause(control: Transcription) -> bool {
+    control is .Ready { paused: true, .. } | .Sending { paused: true, .. } | .Failed { paused: true, .. }
+}
+
+// A new source, search, index version or page retires the previous request.
+// Done and Jump discard the entire view. Source rows have no timeline action.
+pub enum TranscriptPage {
+    Requested { after: u64 }
+    Reading { id: u64, expires: u64 }
+    Ready { id: u64, rows: Vec<Utterance>, more: bool }
+    Failed
+}
+
+pub enum TranscriptView { Results, Sources { focus: u64 } }
+
+pub struct TranscriptPanel {
+    view: TranscriptView = .Results
+    source: str = ""
+    search: str = ""
+    offset: u64 = 0
+    page: TranscriptPage = .Requested { after: 0 }
+}
+
+pub enum TranscriptEvent {
+    Control { pause: bool }
+    Access { change: Permission }
+    Search { text: str }
+    Sources
+    Highlight { index: u64 }
+    Select { asset: str }
+    Page { id: u64, next: bool }
+    Jump { id: u64, row: u64 }
+    Retry
+}
+
+priv fn transcript_sources(s: Editor) -> Vec<u64> {
+    let music = Set.new<str>()
+    let other = Set.new<str>()
+    for clip in s.project.cut.clips {
+        let id = clip.asset ?? continue
+        if clip.track == "music" { music.insert(id.clone()) } else { other.insert(id.clone()) }
+    }
+    let indices = Vec.new<u64>()
+    for i in 0..s.project.assets.len() {
+        let a = s.project.assets[i]
+        if a.audio && available(s, i) && (!music.contains(a.id) || other.contains(a.id)) { indices.push(i) }
+    }
+    move indices
+}
+
+priv fn request_phrases(mut s: Editor, offset: u64 = 0, delay: u64 = 0) {
+    s.transcript.offset = offset
+    s.transcript.page = .Requested { after: s.diagnostics.now+delay }
+}
+
+priv fn retry_speech(s: Editor) -> bool {
+    let status = value(s.speech, "status")
+    s.transcription is .Failed { .. } || status == "failed" || status == "unavailable"
+}
+
+priv fn pause_requested(s: Editor) -> bool {
+    if s.transcription is .Failed { paused, .. } { return paused }
+    !manual_pause(s.transcription) && !retry_speech(s)
+}
+
+priv fn transcript_event(mut s: Editor, move event: TranscriptEvent) {
+    if !(s.popup is .Tool { tool: .Speech }) || s.setup.effect is .Saving { .. } { return }
+    if s.transcript.view is .Sources { .. } {
+        let choices = transcript_sources(s)
+        match event {
+            .Highlight { index } => {
+                if index <= choices.len() { s.transcript.view = .Sources { focus: index } }
+            },
+            .Select { asset } => {
+                let valid = asset.is_empty()
+                for i in choices { if s.project.assets[i].id == asset { valid = true; break } }
+                if !valid { return }
+                s.transcript.source = asset.clone()
+                s.transcript.view = .Results
+                request_phrases(mut s)
+            },
+            .Sources => s.transcript.view = .Results,
+            _ => {},
+        }
+        return
+    }
+    match move event {
+        .Sources => {
+            let choices = transcript_sources(s)
+            let focus = 0u64
+            for i in 0..choices.len() {
+                if s.project.assets[choices[i]].id == s.transcript.source { focus = i+1 }
+            }
+            s.transcript.view = .Sources { focus }
+        },
+        .Control { pause } => {
+            if s.worker != .Running || s.transcription is .Sending { .. } || pause != pause_requested(s) { return }
+            let ticket = speech_ticket(s.transcription)+1
+            s.transcription = .Sending { ticket, paused: pause, expires: s.diagnostics.now+30000 }
+        },
+        .Access { change } => {
+            if change is .AgentProject { .. } || (s.connected && change is .ProjectSpeech { .. }) {
+                s.setup.effect = .Saving { change }
+            }
+        },
+        .Search { text } => {
+            if text == s.transcript.search || utf16_units(text) > 120 { return }
+            s.transcript.search = move text
+            request_phrases(mut s, 0, 120)
+        },
+        .Page { id, next } => {
+            let .Ready { id: current, more, .. } = s.transcript.page else { return }
+            if current != id || (next && !more) || (!next && s.transcript.offset < 40) { return }
+            let offset = if next { s.transcript.offset+40 } else { s.transcript.offset-40 }
+            request_phrases(mut s, offset)
+        },
+        .Jump { id, row } => {
+            let .Ready { id: current, rows, .. } = s.transcript.page else { return }
+            if current != id || row >= rows.len() || !s.transcript.source.is_empty() || s.version_rev != s.rev { return }
+            let at = rows[row].matchStart ?? rows[row].start
+            if at < 0 || at >= duration(s) { return }
+            s.transcript = TranscriptPanel {}
+            s.popup = .Closed
+            seek(mut s, at)
+        },
+        .Retry => { if s.transcript.page is .Failed { request_phrases(mut s) } },
+        _ => {},
+    }
+}
+
+@derive(std.Json)
+priv struct PageRequest {
+    id: u64
+    revision: str
+    version: u64
+    assetId: str
+    offset: u64
+    @std.Json(omit_empty)
+    search: Option<str> = .None
+}
+
+// Only the editor writes this private mailbox. The MCP and Agent query
+// paths continue to check sharing before they can read any cached words.
+priv fn local_phrases(index: Speech, request: PageRequest) -> Option<str> needs { std.sys.Fs } {
+    if request.version != index.version || !speech_current(index, request.revision) ||
+        request.offset > 9007199254740991 || utf16_units(request.search ?? "") > 120 { return .None }
+    read_speech(index, json(std.json.encode(request)))
+}
+
+priv fn serve_phrases(index: Speech, dir: str) needs { std.sys.Fs } {
+    if !(try std.sys.Fs.rename("$dir/phrases-in", "$dir/phrases-read")).is_ok() { return }
+    let request = std.json.decode<PageRequest>(take("$dir/phrases-read") ?? "") ?? return
+    let page = local_phrases(index, request) ?? "null"
+    let _ = write("$dir/phrases-out", "{\"id\":${request.id},\"page\":$page}")
+}
+
+priv fn accept_phrases(mut s: Editor, data: std.json.Value) -> bool {
+    let .Reading { id, .. } = s.transcript.page else { return false }
+    if !(s.popup is .Tool { tool: .Speech }) || prop(data, "id").as_u64() != .Some(id) { return false }
+    let page = prop(data, "page")
+    s.transcript.page = .Failed
+    if value(page, "revision") != s.version || s.version_rev != s.rev ||
+        prop(page, "version").as_u64() != prop(s.speech, "version").as_u64() { return true }
+    let rows = std.json.decode<Vec<Utterance>>(prop(page, "phrases").encode()) ?? return true
+    if rows.len() > 40 { return true }
+    let more = prop(page, "next").as_u64() == .Some(s.transcript.offset+40)
+    s.transcript.page = .Ready { id, rows: move rows, more }
+    true
+}
+
+priv fn transcript_io(mut s: Editor, dir: str) -> bool needs { std.sys.Fs } {
+    let now = s.diagnostics.now
+    let stopped = s.worker != .Running
+    let redraw = false
+    if s.transcription is .Sending { ticket, expires, paused } && (stopped || now >= expires) {
+        s.transcription = .Failed { ticket, paused }
+        redraw = true
+    }
+    if !(s.popup is .Tool { tool: .Speech }) { return redraw }
+    match s.transcript.page {
+        .Requested { after } => {
+            if stopped || now >= after+15000 { s.transcript.page = .Failed; return true }
+            if now < after || s.version_rev != s.rev { return redraw }
+            let version = prop(s.speech, "version").as_u64() ?? return redraw
+            if version == 0 { return redraw }
+            s.sequence += 1
+            let text = s.transcript.search.trim()
+            let request = PageRequest { id: s.sequence, revision: s.version.clone(), version, assetId: s.transcript.source.clone(),
+                offset: s.transcript.offset, search: if text.is_empty() { .None } else { .Some(text.clone()) } }
+            s.transcript.page = if write("$dir/phrases-in", std.json.encode(request)) {
+                .Reading { id: s.sequence, expires: now+15000 }
+            } else { .Failed }
+            return true
+        },
+        .Reading { expires, .. } => {
+            if stopped || now >= expires { s.transcript.page = .Failed; return true }
+            if (try std.sys.Fs.rename("$dir/phrases-out", "$dir/phrases-result")).is_ok() {
+                return accept_phrases(mut s, json(take("$dir/phrases-result") ?? "")) || redraw
+            }
+        },
+        _ => {},
+    }
+    redraw
+}
