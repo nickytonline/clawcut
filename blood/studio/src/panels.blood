@@ -256,6 +256,21 @@ priv fn details(mut v: ui.View<Action>, s: Editor) {
                 button(mut v, s, "join-$i", label, "", .Seek { frame: item.at }, 266.0, 30.0, label, CONTROL, LINE)
             }
         }
+        .Preferences => {
+            label(mut v, s, "Project settings", 16.0, 2)
+            label(mut v, s, "Applies to all projects on this device.", 12.0, 1, DIM)
+            let caption = if s.autosave is .Off { "Autosave: Off" } else { "Autosave: On" }
+            button(mut v, s, "autosave", caption, "Save", .ToggleAutosave, 220.0, 32.0, caption, CONTROL, LINE)
+            label(mut v, s, "Save two seconds after the last edit.", 12.0, 1, DIM)
+            label(mut v, s, "Appearance", 14.0, 2)
+            for theme in ["light", "dark", "system"] {
+                let title = match theme { "light" => "Light", "dark" => "Dark", _ => "Use system" }
+                let active = theme == s.theme
+                button(mut v, s, theme, title, if active { "Check" } else { "" }, .Appearance { theme: theme.clone() },
+                    220.0, 32.0, title, if active { SELECTED } else { WHITE }, LINE)
+            }
+            suggestion(mut v, s, "Plug", "Local client permissions", .Connection)
+        }
         .Settings => {
             label(mut v, s, "Agent settings", 16.0, 2)
             label(mut v, s, if s.model.is_empty() { "Launch with --openclaw MODEL to enable." } else { "Local Ollama   •   ${s.model}" })

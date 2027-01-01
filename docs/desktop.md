@@ -79,7 +79,13 @@ CLAWCUT_STUDIO_HOME="$sample/settings" mise exec -- .venv/bin/python -m backend.
   "$demo" --global-assets "$sample/library" --connect
 ```
 
-To reopen the same sample in this shell, repeat only the launcher command. A folder loads `project.json`. **Save copy** writes `project-<uuid>.json` beside the original. Pass that file as the project argument to resume the saved edit. **Export** writes a version in `exports/`. Use a new folder with `--new` for an empty project. Repeat `--import FILE` to bring in local media.
+To reopen the same sample in this shell, repeat only the launcher command. Omit the project argument for a folder picker, use `--new` for an empty project, and repeat `--import FILE` to bring in local media. The launcher picker needs Tk.
+
+The menu beside the project name offers **New project**, **Open project**, **Save** and **Save a copy**. Use ⌘ or Ctrl with N, O or S. The local broker opens the system folder dialog through Tk. Choose an empty folder for a new project. When leaving with unsaved edits, choose **Save**, **Discard** or **Cancel**. MCP clients must provide a folder path and can only switch from a saved project.
+
+**Save** updates the opened manifest (`project.json` when opening a folder). If the manifest changed externally, save a copy before reopening. **Save a copy** writes `project-<uuid>.json` beside the manifest and keeps the current project open. Pass the copy as the launch argument to edit it separately. **Export** writes a version in `exports/`.
+
+**Project settings** in the same menu controls autosave and appearance for this device. Autosave starts on. It waits two seconds after the last edit, including undo and redo, and defers during review and other file operations. Selection, playback and suggestions do not trigger a save. After a failure the same revision waits for a manual retry. **Use system** reads the macOS appearance at launch.
 
 Right-click an asset or a timeline position to open its actions. Shift+F10 opens actions for a focused thumbnail or clip. Drag the playhead anywhere on the ruler to scrub. The magnet snaps to cuts, notes and beats within six points. Use the zoom slider for quarter steps between 1× and 8×. The first embedded audio stream is available through Extract audio.
 

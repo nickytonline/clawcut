@@ -122,10 +122,10 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         gap(mut v, "b", 12.0)
         icon(mut v, s, "FolderOpen")
         label(mut v, s, s.project.name, 14.0)
-        button(mut v, s, "project", "Project summary", "ChevronDown", .Panel { panel: .Summary }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
+        button(mut v, s, "project", "Project menu", "ChevronDown", .Context { target: .Project, x: 158.0, y: 54.0, frame: -1 }, 25.0, 28.0, "", TRANSPARENT, TRANSPARENT, 13.0)
         button(mut v, s, "settings", "Clip settings", "Settings", .Panel { panel: .Clip })
-        let status = if s.rev == 1 && s.status == "Project opened" { "Saved" } else { "Save copy" }
-        button(mut v, s, "save", "Save project copy", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)
+        let status = if s.rev == s.saved { "Saved" } else { "Save" }
+        button(mut v, s, "save", "Save project", if status == "Saved" { "Check" } else { "Save" }, .Save, 93.0, 31.0, status, TRANSPARENT, TRANSPARENT, 14.0)
         v.rect("space", ui.Box { w: .Fill, h: fixed(1.0) })
         let mcp = if s.connected { "MCP · Local" } else { "MCP · Off" }
         button(mut v, s, "mcp", "Local MCP settings", "", .Panel { panel: .Connection }, 87.0, 23.0, mcp, TOOLBAR, LINE)

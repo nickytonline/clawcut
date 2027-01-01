@@ -160,6 +160,11 @@ priv fn worker_job(s: Editor, call: Call) -> str {
     if name == "open_project" || name == "create_project" {
         return "{\"op\":\"folder\",\"create\":${name == "create_project"},\"path\":${prop(raw, "path").encode()}}"
     }
+    if name == "choose_folder" {
+        let args = raw.clone()
+        put(mut args, "op", string("folder"))
+        return args.encode()
+    }
     if name == "install_preview" { return "{\"op\":\"rendered\",\"files\":${prop(raw, "files").encode()}}" }
     let image = name == "import_image"
     "{\"op\":\"upload\",\"image\":$image,\"name\":${prop(raw, "name").encode()},\"data\":${prop(raw, "data").encode()}}"
@@ -264,15 +269,19 @@ priv fn work_io(mut s: Editor, mut doc: Document, dir: str, request: str) needs 
             let original = call.clone()
             let client = file.clone()
             s.work = .Idle
-            if (original.name == "open_project" || original.name == "create_project") && value(data, "status") == "ready" {
-                let .Some(candidate) = document(prop(data, "project").encode()) else {
-                    let _ = write("$dir/answer-$client", std.json.encode(result("Invalid project.", true)))
-                    return
+            if original.name == "open_project" || original.name == "create_project" || original.name == "choose_folder" {
+                if value(data, "status") == "ready" {
+                    if document(prop(data, "project").encode()) is .Some(candidate) {
+                        if project(candidate).is_some() && write("$dir/switch", client) {
+                            s.work = .Switching
+                            return
+                        }
+                    }
                 }
-                if project(candidate).is_some() && write("$dir/switch", client) {
-                    s.work = .Switching
-                    return
-                }
+                s.status = if value(data, "status") == "cancelled" { "Folder selection cancelled" }
+                    else { "Choose a valid project or an empty folder for a new project." }
+                if !client.is_empty() { let _ = write("$dir/answer-$client", std.json.encode(result(s.status, true))) }
+                return
             }
             let reply = if creative(original.name) {
                 render_ready(mut s, original, data, job_id)

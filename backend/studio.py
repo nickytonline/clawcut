@@ -71,10 +71,16 @@ def publish(path, data):
 
 
 def open_project(root, filename="project.json"):
+    return read_project(root, filename)[0]
+
+
+def read_project(root, filename):
     path = root / filename
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 32 << 20:
+    if (path.parent != root or path.suffix.lower() != ".json" or path.is_symlink()
+            or not path.is_file() or path.stat().st_size > 32 << 20):
         raise ValueError("Choose a project folder with a regular project.json")
-    project = json.loads(path.read_bytes())
+    raw = path.read_bytes()
+    project = json.loads(raw.decode("utf-8-sig"))
     if project["version"] != 1 or len(project["assets"]) > 500 or len(project["clips"]) > 500:
         raise ValueError("Unsupported Clawcut project")
     for asset in project["assets"]:
@@ -83,7 +89,7 @@ def open_project(root, filename="project.json"):
         if not (1 <= c["frames"] <= 648000 and 0 <= c["offset"] <= 648000 and
                 0 <= c["start"] <= 648000):
             raise ValueError("Invalid clip time")
-    return project
+    return project, raw
 
 
 def preview(root, session, plan, rev, at):
@@ -334,7 +340,11 @@ def media_job(root, session, original, pending, job, *, stopped=lambda: False):
                 control=lambda args: scan_command(args, stopped)))
         return dict(results=results)
     if job["op"] == "folder":
-        folder = studio_files.folder(job["path"], job["create"])
+        # Only the local folder command requests a picker. MCP always supplies a path.
+        name = job["path"] if "path" in job else studio_files.pick_folder(job["create"])
+        if not name:
+            return dict(status="cancelled")
+        folder = studio_files.folder(name, job["create"])
         doc = open_project(folder)
         publish(session/"candidate", str(folder).encode())
         return dict(status="ready", project=doc)
@@ -376,7 +386,10 @@ def launch(project, session, connect, capture, shared=None, imports=(), model=No
 
 def window(project, session, connect, capture, shared, imports, model, direct):
     root, filename = (project, "project.json") if project.is_dir() else (project.parent, project.name)
-    original = open_project(root, filename)
+    original, raw = read_project(root, filename)
+    # Compare against the exact bytes validated here, before --import and
+    # JSON normalization. Never accept a save destination from a client.
+    publish(session/"baseline", raw)
     if len(original["assets"])+len(imports) > 500:
         raise ValueError("Project asset limit reached")
     for file in imports:
@@ -393,6 +406,8 @@ def window(project, session, connect, capture, shared, imports, model, direct):
     pending = deque((root, i, asset) for i, asset in enumerate(original["assets"]))
     pending.extend((shared, f"g{i}", a) for i, a in enumerate(library))
     env = dict(os.environ, CLAWCUT_SESSION=str(session), CLAWCUT_PROJECT=str(root), CLAWCUT_CAPTURE=str(capture or ""))
+    env["CLAWCUT_MANIFEST"] = str(root/filename)
+    env["CLAWCUT_IMPORTED"] = "1" if imports else "0"
     home = Path(os.environ.get("CLAWCUT_STUDIO_HOME", Path.home()/".config"/"clawcut"))
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     env["CLAWCUT_STUDIO_HOME"] = str(home)
@@ -423,10 +438,9 @@ def window(project, session, connect, capture, shared, imports, model, direct):
                     subprocess.Popen(["ffplay", "-v", "error", "-autoexit", "-window_title",
                                       "Clawcut preview", "-protocol_whitelist", "file", str(preview)],
                                      stdin=subprocess.DEVNULL)
-            for key in ("theme", "resolution"):
-                if (session/key).exists():
-                    publish(home/key, (session/key).read_bytes())
-                    (session/key).unlink(missing_ok=True)
+            if (session/"resolution").exists():
+                publish(home/"resolution", (session/"resolution").read_bytes())
+                (session/"resolution").unlink(missing_ok=True)
             for request in session.glob("work-*"):
                 try:
                     request_id = UUID(request.name[5:])
@@ -500,7 +514,7 @@ def window(project, session, connect, capture, shared, imports, model, direct):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("project", type=Path)
+    parser.add_argument("project", type=Path, nargs="?")
     parser.add_argument("--global-assets", type=Path, help="Override the shared library for this session")
     parser.add_argument("--new", action="store_true", help="Create a new empty project folder")
     parser.add_argument("--import", dest="imports", action="append", default=[], type=Path)
@@ -509,10 +523,15 @@ def main():
     parser.add_argument("--openclaw", metavar="MODEL", help="Enable local OpenClaw through OpenShell")
     parser.add_argument("--capture", type=Path, help="Capture window frames in a new folder")
     args = parser.parse_args()
+    if args.project is None:
+        name = studio_files.pick_folder(args.new)
+        if not name:
+            return 0
+        args.project = Path(name)
     if args.new:
-        args.project.mkdir(mode=0o700)
-        doc = dict(version=1, name=args.project.name[:100], assets=[], clips=[], portrait=False, notes=[], markers=[])
-        (args.project/"project.json").write_text(json.dumps(doc), encoding="utf8")
+        args.project = studio_files.folder(str(args.project.absolute()), True)
+    elif args.project.is_symlink():
+        parser.error("Choose a local project folder or manifest")
     if args.capture:
         args.capture.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="clawcut-studio-") as tmp:

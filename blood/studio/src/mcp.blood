@@ -116,7 +116,7 @@ priv fn command(mut s: Editor, raw: std.json.Value, args: Params) -> Reply {
         "projectSettings" | "agentSettings" | "transcript" | "timelineCuts" => {
             let panel = match action {
                 "transcript" => Panel.Speech, "timelineCuts" => Panel.Cuts,
-                "agentSettings" => Panel.Settings, _ => Panel.Connection,
+                "agentSettings" => Panel.Settings, _ => Panel.Preferences,
             }
             s.full = false
             act(mut s, .Panel { panel })
@@ -142,8 +142,7 @@ priv fn execute(mut s: Editor, call: Call) -> Reply {
     let args = std.json.decode<Params>(raw.encode()) ?? return result("Invalid arguments", true)
     if (args.revision ?? "") != s.version { return result("Stale revision. Read the current editor state and retry.", true) }
     if call.name == "set_theme" {
-        s.theme = value(raw, "theme")
-        s.status = "Appearance   /   ${s.theme}"
+        act(mut s, .Appearance { theme: value(raw, "theme") })
         return result(r#"{"status":"applied"}"#)
     }
     if call.name == "install_preview" { return queue_job(mut s, call) }

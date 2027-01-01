@@ -48,7 +48,6 @@ priv struct Sync {
     version: str = ""
     shared: bool = false
     last: str = ""
-    theme: str = ""
 }
 
 priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut host: Option<std.sys.PipeChild>)
@@ -58,7 +57,6 @@ priv fn sync(mut s: Editor, doc: Document, dir: str, mut previous: Sync, mut hos
         s.version = uid.text()
         s.version_rev = s.rev
     }
-    if previous.theme != s.theme && write("$dir/theme", s.theme) { previous.theme = s.theme.clone() }
     let updated = s.version != previous.version || previous.shared != s.share_speech
     if updated {
         previous.version = s.version.clone()
