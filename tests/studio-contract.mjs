@@ -10,6 +10,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
+import { text } from "node:stream/consumers";
+import { finished } from "node:stream/promises";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { catalog } from "../desktop/editor-mcp.mjs";
@@ -551,28 +553,44 @@ test(
   },
 );
 
-test("native web extraction is offline, bounded and independent of the current directory", () => {
-  const run = (data) =>
-    spawnSync(executable, ["--web-document"], {
+test("native web extraction is offline, bounded and independent of the current directory", async () => {
+  // The boundary cases exceed the pipe buffer. Drain both outputs while
+  // Node writes the request and closes stdin.
+  const run = async (data, expected) => {
+    const child = spawn(executable, ["--web-document"], {
       cwd: os.tmpdir(),
       env: { PATH: "" },
-      encoding: "utf8",
       timeout: 5000,
-      input: JSON.stringify({ op: "web-document", plain: false, data }),
     });
+    const streams = Promise.all([
+      once(child, "close"),
+      text(child.stdout),
+      text(child.stderr),
+      finished(child.stdin),
+    ]);
+    child.stdin.end(JSON.stringify({ op: "web-document", plain: false, data }));
+    const [[status, signal], stdout, stderr] = await streams;
+    assert.equal(signal, null, `Web extraction stopped by ${signal}: ${stderr}`);
+    assert.equal(status, expected, stderr);
+    return stdout;
+  };
   const html =
     '<title>Q&amp;A</title><script>secret</script><a class="result__a" href="/video">Watch &copy;</a>';
-  const parsed = run(Buffer.from(html).toString("base64"));
-  assert.equal(parsed.status, 0, parsed.error?.message ?? parsed.stderr);
-  assert.deepEqual(JSON.parse(parsed.stdout), {
+  const parsed = await run(Buffer.from(html).toString("base64"), 0);
+  assert.deepEqual(JSON.parse(parsed), {
     title: "Q&A",
     text: "Watch ©",
     base: "",
     assets: [],
     links: [{ href: "/video", label: "Watch ©", result: true }],
   });
-  assert.equal(run("invalid!").status, 2);
-  assert.equal(run(Buffer.alloc(1048577).toString("base64")).status, 2);
+  await run("invalid!", 2);
+  const page = Buffer.alloc(1048577, 32);
+  page.write(html);
+  // Both payloads have the same base64 length. Only the decoded size differs.
+  const limit = await run(page.subarray(0, 1048576).toString("base64"), 0);
+  assert.deepEqual(JSON.parse(limit), JSON.parse(parsed));
+  await run(page.toString("base64"), 2);
 });
 
 async function settingsBroker(t, timeout = 15000, source, media = false) {
