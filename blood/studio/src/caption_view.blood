@@ -24,6 +24,7 @@ priv fn refresh_captions(mut s: Editor) {
 }
 
 priv fn caption_available(s: Editor, view: CaptionView) -> bool {
+    if view == .Cuts && source_audition(s) { return false }
     if s.captions.cues.is_empty() { return false }
     view != .Viewer || s.captions.cues[0].start < s.captions.duration
 }

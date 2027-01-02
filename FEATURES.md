@@ -95,7 +95,9 @@ The Agent panel opens with the chat field ready. **Summarize this cut** and **Su
 
 To try a recipe offline, select the Overview video and type `/clean-opening` in the Agent panel. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 
-**Review cuts** above the timeline stays disabled until you split or trim a video. Choose **Review cuts** to open the list in its own dialog, then choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window. When Clawcut can identify the missing footage, **Preview restore** lets you check it before you restore it. Undo reverses the restoration.
+**Review cuts** above the timeline stays disabled until you split or trim a video. Choose **Review cuts** to open the list in its own dialog, then choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window.
+
+When Clawcut can identify the missing footage, choose **Removed only** to play just the skipped recording and its linked sound. Timeline captions, narration and music stay out of this preview. **Preview restore** lets you check the result in context before you restore it. An opening hold can prevent restoring a trimmed start. Undo reverses the restoration.
 
 With OpenClaw enabled, **New chat** keeps the previous conversation under **Chat history**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation restores its context.
 
