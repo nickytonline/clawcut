@@ -31,6 +31,8 @@ Closing the window during export offers **Keep exporting** or **Cancel export an
 
 Choose **Export history** in the toolbar to compare a saved version with the preceding export and your current timeline, including unsaved edits. Select **Export version** to switch versions. Scroll or use **Page Up** and **Page Down** to inspect checks, caption results and story-beat frames. **Show in folder** locates the MP4 in the project’s `exports` folder, even if saving the external copy failed.
 
+For each new export, check the frame count, frame rate, picture size, color metadata, dark frames, possible flashes and integrated loudness. A crop warning identifies a clip whose proportions differ from the frame when set to **Fill**. An audio warning names the track that extends past the end of the export.
+
 Drag the middle of a video clip to move it between clips. The vertical line marks where it will go. Linked audio follows its video. Drag independent audio to a new time or audio track. Press **Escape** to cancel a drag. With the clip focused, **Option+←/→** on macOS or **Alt+←/→** on Windows and Linux moves video one place or audio one frame. Use the end handles to trim.
 
 Drag the playhead along the ruler. If the cut was playing, it resumes where you release unless you reach the last frame. Press **Escape** during the drag to stay paused.

@@ -107,6 +107,8 @@ At `9e36649`, the [desktop workflow](../.github/workflows/desktop.yml) built `st
 - Check [existing cut restoration](../blood/studio/src/joins.blood), [export settings](../blood/studio/src/export.blood), [autosave](../blood/studio/src/preferences.blood) and [local audio monitoring](../blood/studio/src/mixer.blood) with long projects. Verify timing across FFmpeg passes on real devices. Closing during encoding offers a confirmed stop and quit. Check shutdown while busy, concurrent saves and disconnects during folder switches. A comparison before atomic replacement cannot prevent an external writer from racing the replacement.
 - Keep the Electron package runnable until native packaging, project isolation, visual comparisons and actual window tests pass on each supported OS.
 
+Compare [export checks](../blood/studio/src/export_checks.blood) with `inspect` in [Electron’s media backend](../backend/media.py) on the same MP4. Test both 30 and 60 fps: a one-frame flash on the timeline can span two output frames. Blood reads FFmpeg’s frame levels and integrated loudness incrementally before publishing the version. Check that cancellation removes staging files, including when the analyzer has closed its output but is still running.
+
 ## Implementation map
 
 | Area               | Implementation                                                                                                                                                                              | What to check next                                                                                                                                                                                                                      |

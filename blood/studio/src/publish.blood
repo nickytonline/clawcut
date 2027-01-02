@@ -163,7 +163,8 @@ priv fn movie_target(b: Broker, chosen: str) -> Option<str> needs { std.sys.Fs, 
     .Some(move path)
 }
 
-priv fn verify_movie(path: str, size: Canvas) -> Option<Vec<str>> needs { std.sys.Process } {
+priv fn verify_movie(path: str, size: Canvas, plan: clawcut.Timeline, stop: str) -> Option<Vec<str>>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let data = probe_data(path, "", CONTAINERS)
     let meta = probe_info(data, false) ?? return .None
     let stream = prop(data, "streams").at(0) ?? return .None
@@ -174,6 +175,8 @@ priv fn verify_movie(path: str, size: Canvas) -> Option<Vec<str>> needs { std.sy
         value(stream, "color_primaries") == "bt709"
     let checks: Vec<str> = ["$frames frames at ${size.fps} fps · ${size.w} × ${size.h}",
         if colors { "BT.709" } else { "Review color metadata" }]
+    let levels = movie_levels(path, stop) ?? return .None
+    movie_checks(mut checks, levels, size, plan)
     .Some(move checks)
 }
 
@@ -260,7 +263,9 @@ priv fn export_media(b: Broker, raw: str, settings: std.json.Value, stop: str) -
     let rendered = render_movie(b, plan, size, temp, movie, stop)
     if export_stopped(stop) { return cancel_movie(temp) }
     if !rendered { return .None }
-    let checks = verify_movie(movie, size) ?? return .None
+    let verified = verify_movie(movie, size, plan, stop)
+    if export_stopped(stop) { return cancel_movie(temp) }
+    let checks = move verified ?? return .None
     let beats = Vec.new<i64>()
     for marker in doc.cut.markers {
         if marker.kind != "beat" { continue }
