@@ -14,6 +14,7 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         request_phrases(mut s)
     }
     if tool == .Cuts {
+        s.joins.restoration = .Reviewing
         s.joins.sequence = .Manual
         s.joins.order = .Timeline
         s.joins.current = .None
@@ -46,7 +47,7 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
             if s.setup.effect is .SaveFailed { .. } { s.setup.effect = .Idle }
             s.transcript = TranscriptPanel {}
         }
-        if tool == .Cuts { stop_join(mut s); s.joins.number = "" }
+        if tool == .Cuts { stop_join(mut s); s.joins.number = ""; s.joins.restoration = .Reviewing }
         if annotation(tool) { s.input = "" }
         s.popup = .Closed
         return false
@@ -61,6 +62,7 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
         return false
     }
     if tool == .Cuts {
+        if msg is .UndoRestore { revision } { undo_restoration(mut s, revision); return false }
         if msg is .JoinNumber { value } { s.joins.number = value.clone() }
         if msg is .Toggle { stop_join(mut s) }
         if msg is .Seek { .. } | .Undo | .Redo { stop_join(mut s); return true }

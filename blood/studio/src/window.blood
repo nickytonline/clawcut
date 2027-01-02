@@ -137,7 +137,13 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let drafting = msg is .Web { event: .Draft { .. }, .. }
     let refining = msg is .RefineVisual && visual_review(s)
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
+    let revision = s.rev
     act(mut s, move msg)
+    if revision != s.rev && s.popup is .Tool { tool: .Cuts } {
+        if !boundaries(s).is_empty() { join_focus(s, .Play, mut cmds) }
+        else if s.joins.restoration is .Restored { .. } { cmds.focus(cuts_paper().child("restored").child("undo").child("hit")) }
+        else { join_focus(s, .Done, mut cmds) }
+    }
     if jumping && s.joins.number.is_empty() { join_focus(s, .Play, mut cmds) }
     if previous is .Tool { tool: .Cuts } && s.popup is .Closed {
         cmds.focus(ui.Id.root().child("workspace").child("editor").child("workspace").child("desk")

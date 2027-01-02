@@ -1,0 +1,45 @@
+namespace studio
+
+// Only a successful restore offers inline undo. A newer edit, Undo, Redo
+// or dismissal invalidates the offer. The editor owns the actual history.
+pub enum CutRestoration {
+    Reviewing
+    Restored { revision: i64, key: str, order: JoinOrder, at: i64, frames: i64 }
+}
+
+priv fn restored_join(mut s: Editor, b: Boundary) {
+    s.joins.restoration = .Restored { revision: s.rev, key: b.key.clone(), order: s.joins.order,
+        at: b.at, frames: b.skipped }
+    seek(mut s, b.at)
+    s.status = "Restored ${saved_time(b.skipped)} at ${timecode(b.at)}"
+    let joins = boundaries(s)
+    if joins.is_empty() { s.joins.current = .None; return }
+    // The restored edge can disappear or turn into a split. Follow its
+    // timeline position even when the reviewer sorted by removal length.
+    let position = std.num.min(b.position, joins.len()-1)
+    for item in joins {
+        if item.position == position { go_join(mut s, item); return }
+    }
+}
+
+priv fn undo_restoration(mut s: Editor, revision: i64) {
+    let .Restored { revision: expected, key, order, at, .. } = s.joins.restoration else { return }
+    if expected != revision || s.rev != revision || s.storage != .Idle || s.past.is_empty() { return }
+    let resume = key.clone()
+    undo_edit(mut s)
+    s.joins.order = order
+    seek(mut s, at)
+    for item in boundaries(s) {
+        if item.key == resume { go_join(mut s, item); return }
+    }
+}
+
+priv fn restoration_notice(mut v: ui.View<Action>, s: Editor) {
+    let .Restored { revision, frames, at, .. } = s.joins.restoration else { return }
+    if revision != s.rev { return }
+    v.row("restored", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        label(mut v, s, "Restored ${saved_time(frames)} at ${timecode(at)}", 13.0, 1)
+        button(mut v, s, "undo", "Undo restore", "Undo2", .UndoRestore { revision },
+            126.0, 30.0, "Undo restore", CONTROL, LINE, 15.0, s.storage == .Idle)
+    }
+}

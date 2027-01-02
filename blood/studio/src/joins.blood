@@ -12,6 +12,7 @@ pub struct JoinReview {
     progress: CutProgress = CutProgress {}
     order: JoinOrder = .Timeline
     sequence: JoinSequence = .Manual
+    restoration: CutRestoration = .Reviewing
     number: str = ""
     draft: Option<clawcut.Cut> = .None
     reveal: Option<str> = .None
@@ -41,6 +42,7 @@ pub enum JoinAction {
 }
 
 priv struct Boundary {
+    position: u64
     key: str
     at: i64
     label: str
@@ -147,7 +149,8 @@ priv fn boundaries(s: Editor) -> Vec<Boundary> {
         let timeline_frame = std.num.min(at, plan.starts[index]+c.frames-1)
         let key = std.enc.hex_32(std.crypto.sha256("$before/$after"))
         let reviewed = marks.contains(key)
-        out.push(Boundary { key: move key, at, label: move label, index, skipped, head, blocked, picture_end, timeline_frame, reviewed })
+        let position = out.len()
+        out.push(Boundary { position, key: move key, at, label: move label, index, skipped, head, blocked, picture_end, timeline_frame, reviewed })
     }
     if s.joins.order == .Longest { out.sort_by_key { b => 0-b.skipped } }
     move out
@@ -162,7 +165,10 @@ priv fn stop_join(mut s: Editor) {
 priv fn refresh_joins(mut s: Editor) {
     if s.popup is .Tool { tool: .Cuts } && s.review is .Idle {
         stop_join(mut s)
+        s.joins.reveal = .None
+        s.joins.restoration = .Reviewing
         s.joins.sequence = .Manual
+        s.review_captions = false
     }
 }
 
@@ -289,6 +295,7 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
         }
         .Timeline => {
             stop_join(mut s)
+            s.joins.restoration = .Reviewing
             s.popup = .Closed
             s.joins.number = ""
             s.selection = [s.project.cut.clips[b.index].id.clone()]
@@ -340,8 +347,7 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
             if event is .Restore {
                 let error = apply(mut s, move edit)
                 if !error.is_empty() { s.status = move error; return }
-                seek(mut s, b.at)
-                s.status = "Restored ${b.skipped} frames • Undo to revert"
+                restored_join(mut s, b)
                 return
             }
             let draft = s.project.cut.clone()
@@ -363,7 +369,8 @@ priv fn join_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, eve
 
 priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
     let joins = boundaries(s)
-    if joins.is_empty() { label(mut v, s, "No video splits or trims yet."); return }
+    restoration_notice(mut v, s)
+    if joins.is_empty() { label(mut v, s, "No cuts left to review."); return }
     let i = current_join(s, joins)
     let b = joins[i]
     let idle = !(s.audition is .Playing { .. } | .Between { .. })

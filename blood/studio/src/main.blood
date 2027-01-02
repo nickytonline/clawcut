@@ -80,6 +80,7 @@ pub enum Action {
     ClipTrim { event: ClipTrimEvent }
     ClipMove { event: ClipMoveEvent }
     JoinReview { revision: i64, key: str, event: JoinAction }
+    UndoRestore { revision: i64 }
     JoinFocus { target: JoinFocus }
     JoinNumber { value: str }
     FindPauses
@@ -403,6 +404,15 @@ priv fn operate(mut s: Editor, op: str) -> str {
     apply(mut s, move e)
 }
 
+priv fn undo_edit(mut s: Editor) {
+    let cut = s.past.pop() ?? return
+    let current = version(s)
+    current.turn = cut.turn
+    record_decision(mut s.dialogue, cut.turn, .Undo)
+    s.future.push(move current)
+    restore(mut s, move cut, "Undid edit")
+}
+
 pub fn act(mut s: Editor, move msg: Action) {
     if msg is .SeekHold { frames, event } {
         seek_event(mut s, frames, event)
@@ -676,14 +686,8 @@ pub fn act(mut s: Editor, move msg: Action) {
             reveal_frame(mut s, plan)
             s.selection = [s.project.cut.clips[index].id.clone()]
         }
-        .Undo => {
-            let cut = s.past.pop() ?? return
-            let current = version(s)
-            current.turn = cut.turn
-            record_decision(mut s.dialogue, cut.turn, .Undo)
-            s.future.push(move current)
-            restore(mut s, move cut, "Undid edit")
-        }
+        .Undo => undo_edit(mut s)
+        .UndoRestore { .. } => {}
         .Redo => {
             let cut = s.future.pop() ?? return
             let current = version(s)

@@ -103,7 +103,7 @@ Choose **Play all from start** to review the cuts in order. **Play next automati
 
 **Mark reviewed** and **Mark & next** remember your progress for this project folder on this device. Playing examples leaves the main playhead where it was. Choose **Go to timeline** to select the clip and move to the edit. Open the review again there to return to the same cut. Otherwise the review starts at the first unreviewed cut. Changing a source edge makes that cut unreviewed. Undoing the change brings its mark back.
 
-When Clawcut can identify the missing footage, choose **Removed only** to play just the skipped recording and its linked sound. Timeline captions, narration and music stay out of this preview. Switch between **With footage** and **Timeline** to hear the edit both ways before you restore it. An opening hold can prevent restoring a trimmed start. Undo reverses the restoration.
+When Clawcut can identify the missing footage, choose **Removed only** to play just the skipped recording and its linked sound. Timeline captions, narration and music stay out of this preview. Switch between **With footage** and **Timeline** to hear the edit both ways before you restore it. An opening hold can prevent restoring a trimmed start. Choose **Undo restore** to reverse the latest restoration and return to that cut, even if it was the last one in the list.
 
 With OpenClaw enabled, **New chat** keeps the previous conversation under **Chat history**. The window keeps up to 20 turns per conversation and five earlier conversations. Closing or switching projects clears them. Reopening a conversation restores its context.
 

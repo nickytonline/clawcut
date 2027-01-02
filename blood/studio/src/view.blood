@@ -93,7 +93,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
         }
         if enabled {
             hit(mut v, title, msg.clone())
-            if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .Redo | .Monitor {
+            if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .UndoRestore { .. } | .Redo | .Monitor {
                 ignore_repeated_mark(mut v)
             }
             // As on workspace buttons, the focused control owns these
@@ -102,7 +102,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
                 review_keys(mut v, s, key, msg)
             }
             if msg is .Step { frames } { seek_input(mut v, frames) }
-            if msg is .Toggle | .Monitor | .Full | .Edit { op: "portrait" } ||
+            if msg is .Toggle | .Monitor | .Full | .Edit { op: "portrait" } | .UndoRestore { .. } ||
                 msg is .Tool { .. } | .FindPauses | .StopExportAndQuit | .DecideSkill { .. } | .Note { .. } | .Marker { .. } | .Transcript { .. } | .Latest | .RetryModels ||
                 (s.popup is .Tool { tool: .Speech } && msg is .Dismiss) ||
                 (s.popup is .QuitExport { .. } | .Reopened { .. } && msg is .Dismiss) ||
