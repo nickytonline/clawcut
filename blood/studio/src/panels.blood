@@ -308,10 +308,15 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     }
 }
 
+// The heading and its layout menu share the trigger's vertical center.
+priv fn agent_heading(height: f32) -> f32 {
+    if height-titlebar_height() <= 820.0 { 41.0 } else { 47.0 }
+}
+
 pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
     v.col("agent", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, WHITE) }) { mut v =>
         let narrow = width < 320.0
-        v.row("head", ui.Box { h: fixed(47.0), align: .Center, gap: if narrow { 1.0 } else { 3.0 }, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.row("head", ui.Box { h: fixed(agent_heading(v.height())), align: .Center, gap: if narrow { 1.0 } else { 3.0 }, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             workspace_button(mut v, s, "hide", "Collapse agent", if s.workspace.dock == .Left { "PanelLeftClose" } else { "PanelRightClose" }, .Sidebar { left: false })
             if s.panel == .Chat && narrow && !(s.dialogue.page == .Conversation && s.dialogue.scroll is .Reading) {
                 v.col("identity", ui.Box { w: fixed(70.0), gap: 1.0 }) { mut v =>

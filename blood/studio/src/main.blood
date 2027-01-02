@@ -121,6 +121,7 @@ pub enum Action {
     Pick { index: u64 }
     Zoom { delta: i64 }
     Workspace { event: WorkspaceAction }
+    Layout { event: DockEvent }
     Sidebar { left: bool }
     Full
     Snap
@@ -426,8 +427,13 @@ pub fn act(mut s: Editor, move msg: Action) {
     }
     if !(msg is .BarWindow { focused: true } | .Compose { event: .Blur | .Release }) { s.seek_hold = .Idle }
     if msg is .BarWindow { focused } {
-        if !focused && s.popup is .Menu { target: .Bar { .. }, .. } { s.popup = .Closed }
+        if !focused && s.popup is .Menu { target: .Bar { .. }, .. } | .Layout { .. } { s.popup = .Closed }
         return
+    }
+    if msg is .Layout { event } { dock_event(mut s, event); return }
+    if s.popup is .Layout { .. } {
+        if msg is .Dismiss | .Leave { target: .Close } { s.popup = .Closed }
+        if !(msg is .WorkerStopped | .Leave { target: .Close } | .Compose { event: .Blur | .Release }) { return }
     }
     if msg is .Context { target: .Bar { revision, .. }, .. } && (!bar_available(s) || revision != s.rev) { return }
     if msg is .BarKey { key, .. } { bar_key(mut s, key); return }
@@ -620,7 +626,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             if frame >= 0 { s.playback = .Paused; seek(mut s, frame) }
         }
         .Context { target, x, y, frame } => open_menu(mut s, target, x, y, frame)
-        .BarWindow { .. } | .BarKey { .. } | .ProjectNav { .. } => {}
+        .BarWindow { .. } | .BarKey { .. } | .ProjectNav { .. } | .Layout { .. } => {}
         .Dismiss => s.popup = .Closed
         .Choose { row } => choose(mut s, row)
         .Focus { delta } => navigate(mut s, delta)

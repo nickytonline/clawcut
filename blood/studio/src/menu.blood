@@ -22,6 +22,7 @@ pub enum Popup {
     Tool { tool: EditorTool }
     Prompts
     AssetPicker
+    Layout { highlight: Option<Dock> }
     ModelPicker
     Sharing
     Context
@@ -284,6 +285,7 @@ pub fn popup(s: Editor, mut v: ui.View<Action>) {
     v.button_box("dismiss", "Close menu", .Fill, .Fill,
         v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT) }), .Dismiss)
     v.on_input(|move e| if e.kind is .Down { button: .Right, .. } { .Send(.Dismiss) } else { .Pass })
+    if s.popup is .Layout { highlight } { dock_menu(mut v, s, highlight); return }
     if s.popup is .QuitExport { phase } { export_exit_dialog(mut v, s, phase); return }
     if s.popup is .Leave { .. } {
         leave_dialog(mut v, s)

@@ -136,6 +136,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         .Panel { panel: .Chat } | .RetryModels
     let storage = s.storage
     let previous = s.popup
+    let layout_exit: Option<bool> = if msg is .Layout { event: .Tab { backward } } { .Some(backward) } else { .None }
     let choosing_report = s.reports.state is .Choosing { .. }
     let confirming_log = log_confirmation(s.setup.logs)
     let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
@@ -145,6 +146,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
     let revision = s.rev
     act(mut s, move msg)
+    if s.popup is .Layout { highlight: .Some(dock) } { cmds.focus(dock_option(dock)) }
+    if previous is .Layout { .. } && s.popup is .Closed { dock_focus(mut cmds, s, layout_exit) }
     if revision != s.rev && s.popup is .Tool { tool: .Cuts } {
         if !boundaries(s).is_empty() { join_focus(s, .Play, mut cmds) }
         else if s.joins.restoration is .Restored { .. } { cmds.focus(cuts_paper().child("restored").child("undo").child("hit")) }

@@ -380,6 +380,8 @@ priv fn decode_answer(raw: str) -> Option<Answer> {
 priv fn received(mut s: Editor, id: u64, raw: str) {
     let .Waiting { id: active, revision, .. } = s.chat else { return }
     if id != active { return }
+    // A layout choice must never cause a pending edit proposal to be lost.
+    if s.popup is .Layout { .. } { s.popup = .Closed }
     s.chat = .Idle
     if revision != s.rev {
         failed_turn(mut s, "The cut changed. Ask again with the current timeline.")

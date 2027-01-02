@@ -128,6 +128,8 @@ test "workspace keeps Latest, settings and layout reachable while reading at min
         act(mut s, .Full)
         act(mut s, .Sidebar { left: false })
         setup_click(mut scene, mut s, layout)
+        assert s.workspace.dock == dock && s.popup is .Layout { .. }
+        setup_click(mut scene, mut s, dock_option(if dock == .Right { .Above } else { .Right }))
         assert s.workspace.dock != dock
         assert s.rev == 1 && s.frame == 0 && s.question.value == "Keep this" && s.dialogue.turns.len() == 8
     }

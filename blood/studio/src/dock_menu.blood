@@ -1,0 +1,129 @@
+namespace studio
+
+// Only a choice or keyboard activation commits a dock. A pointer-opened
+// menu starts without a highlight; keyboard navigation wraps in menu order.
+pub enum DockEvent {
+    Open
+    Key { key: ui.KeyIn }
+    Point { dock: Dock }
+    Choose { dock: Dock }
+    Tab { backward: bool }
+}
+
+priv fn dock_event(mut s: Editor, event: DockEvent) {
+    if s.popup is .Closed {
+        if !s.right || s.full || !bar_available(s) { return }
+        if event is .Open { s.popup = .Layout { highlight: .None } }
+        if event is .Key { key } && key is .Up | .Down | .Enter | .Space {
+            s.popup = .Layout { highlight: .Some(if key is .Up { .Above } else { .Right }) }
+        }
+        return
+    }
+    let .Layout { highlight } = s.popup else { return }
+    match event {
+        .Open => {}
+        .Tab { .. } => s.popup = .Closed
+        .Point { dock } => s.popup = .Layout { highlight: .Some(dock) }
+        .Choose { dock } => {
+            s.workspace.dock = dock
+            s.popup = .Closed
+        }
+        .Key { key } => {
+            // Resolve against the latest state, even for a batch of keys
+            // dispatched before the next frame is painted.
+            let next: Dock = match key {
+                .Home => .Right, .End => .Above,
+                .Down => match highlight { .Some(.Right) => .Left, .Some(.Left) => .Above, _ => .Right },
+                .Up => match highlight { .Some(.Above) => .Left, .Some(.Left) => .Right, _ => .Above },
+                .Enter | .Space => {
+                    if highlight is .Some(dock) { s.workspace.dock = dock }
+                    s.popup = .Closed
+                    return
+                },
+                .Escape => { s.popup = .Closed; return },
+                _ => return,
+            }
+            s.popup = .Layout { highlight: .Some(next) }
+        }
+    }
+}
+
+priv fn dock_label(dock: Dock) -> str {
+    match dock { .Right => "Full height on right", .Left => "Full height on left", .Above => "Above timeline" }
+}
+
+priv fn dock_icon(dock: Dock) -> str {
+    match dock { .Right => "PanelRight", .Left => "PanelLeft", .Above => "PanelsTopLeft" }
+}
+
+priv fn dock_option(dock: Dock) -> ui.Id {
+    ui.Id.root().child("workspace").child("anchor").child("layout").child(dock_label(dock)).child("hit")
+}
+
+priv fn dock_focus(mut cmds: ui.Cmds<Action>, s: Editor, backward: Option<bool>) {
+    let head = agent_id(s.workspace.dock).child("head")
+    let target = match backward {
+        .None => head.child("dock"),
+        .Some(false) => head.child("settings"),
+        .Some(true) => if s.panel == .Chat { head.child("chats").child(if chat_ready(s) { "new" } else { "tools" }) }
+            else { head.child("write") },
+    }
+    cmds.focus(target.child("hit"))
+}
+
+priv fn dock_button(mut v: ui.View<Action>, s: Editor) {
+    let bg = if s.popup is .Layout { .. } { SELECTED } else { TRANSPARENT }
+    v.stack("dock", ui.Box { w: fixed(31.0), h: fixed(31.0), style: paint(mut v, s, bg, 5.0) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, s, dock_icon(s.workspace.dock))
+        }
+        hit(mut v, "Agent panel layout", .Layout { event: .Open })
+        for key in [ui.KeyIn.Up, .Down, .Enter, .Space] {
+            v.on_key(key, ui.Mods {}, .Layout { event: .Key { key } })
+        }
+    }
+}
+
+priv fn dock_menu(mut v: ui.View<Action>, s: Editor, highlight: Option<Dock>) {
+    for key in [ui.KeyIn.Up, .Down, .Home, .End, .Enter, .Space] {
+        v.key(key, ui.Mods {}, .Layout { event: .Key { key } })
+    }
+    for backward in [false, true] {
+        v.key(.Tab, ui.Mods { shift: backward }, .Layout { event: .Tab { backward } })
+    }
+    let g = geometry(s, v.width(), v.height())
+    let edge = if s.workspace.dock == .Left { g.agent.size } else { v.width() }
+    let center = edge-6.0-31.0-if g.agent.size < 320.0 { 16.5 } else { 18.5 }
+    let top = titlebar_height()+TOOLBAR_HEIGHT+(agent_heading(v.height())+31.0)*0.5+6.0
+    let width: f32 = 176.0
+    for dock in [Dock.Right, .Left, .Above] {
+        let icons: f32 = if dock == s.workspace.dock { 82.0 } else { 57.0 }
+        width = std.num.max(width, icons+v.measure_text(dock_label(dock), face(13.0, 0)))
+    }
+    let left = std.num.clamp(center-width*0.5, 8.0, v.width()-width-8.0)
+    v.col("anchor", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+        let card = 0xf1f3f7u32
+        v.col("layout", ui.Box { w: fixed(width), h: fixed(114.0), pad: ui.Insets.all(6.0), style: paint(mut v, s, card, 10.0, LINE) }) { mut v =>
+            v.describe_label("Agent panel layout")
+            for dock in [Dock.Right, .Left, .Above] {
+                let title = dock_label(dock)
+                let selected = s.workspace.dock == dock
+                let style = if highlight == .Some(dock) {
+                    v.style(ui.Style { bg: ink(s, SELECTED), radius: 5.0, border: ink(s, ACTIVE), border_w: 2.0 })
+                } else { paint(mut v, s, card, 5.0) }
+                v.stack(title, ui.Box { h: fixed(34.0), style }) { mut v =>
+                    v.row("face", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        v.decorative()
+                        icon(mut v, s, dock_icon(dock), 15.0)
+                        v.text_box("label", title, .Fill, fixed(18.0), v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) }))
+                        if selected { icon(mut v, s, "Check", 15.0) }
+                    }
+                    hit(mut v, title, .Layout { event: .Choose { dock } })
+                    v.describe_radio(selected)
+                    v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Send(.Layout { event: .Point { dock } }) }
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.pointer(), |move _e| .Take)
+    }
+}

@@ -75,5 +75,7 @@
   "CircleCheck",
   "LocateFixed",
   "RotateCcw",
-  "X"
+  "X",
+  "PanelLeft",
+  "PanelRight"
 ]
