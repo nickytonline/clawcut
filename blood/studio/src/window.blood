@@ -68,7 +68,7 @@ priv fn shell(s: Editor, mut sh: ui.app.Shell<ui.app.Main, Action>) {
     let spec = ui.app.WindowSpec.standard(1400.0, 900.0)
     spec.theme = if dark_appearance(s) { .Dark } else { .Light }
     sh.window_with(ui.app.MAIN, "Clawcut", spec)
-    if std.os.target() == .Linux { sh.on_change(|info| .BarWindow { focused: info.focused }) }
+    sh.on_change(|info| .BarWindow { focused: info.focused })
     sh.on_close(.Leave { target: .Close })
     sh.on_quit(.Leave { target: .Close })
 }
@@ -105,7 +105,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         if editor_key(s, key) is .Some(action) { update(mut s, move action, mut cmds) }
         return
     }
-    if msg is .BarWindow { .. } && !(s.popup is .Menu { target: .Bar { .. }, .. }) { return }
+    if msg is .BarWindow { .. } { act(mut s, move msg); return }
     if s.popup is .ModelPicker && msg is .Setup { event: .Models { event: .Highlight { index } } } {
         model_focus(mut cmds, s, .Some(index))
         return
@@ -537,6 +537,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         thumbnail(mut r, mut s.thumbs, s.project.assets.len(), "$session/thumb-")
         thumbnail(mut r, mut s.shared_thumbs, s.shared.len(), "$session/thumb-g")
         let now = tick.elapsed_ms()
+        repeat_seek(mut s, now)
         scrub_feedback(mut s, now)
         save_preferences(mut s, mut prefs, home)
         if std.os.target() == .MacOs && s.theme == "system" && now >= next_appearance {

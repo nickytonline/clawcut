@@ -1,0 +1,170 @@
+namespace studio
+
+priv fn seek_controls() -> ui.Id { project_deck().child("preview").child("transport") }
+
+priv fn long_example() -> Option<Editor> {
+    let s = example() ?? return .None
+    s.project.assets[0].frames = 600
+    s.project.cut.clips[0].frames = 600
+    s.frame = 83
+    s.selection = ["clip"]
+    s.question.set("Unsent")
+    .Some(move s)
+}
+
+test "Viewer seek buttons move five seconds across edits" {
+    let .Some(s) = long_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    s.playback = .Playing
+    let forward = seek_controls().child("end").child("hit")
+    let back = seek_controls().child("start").child("hit")
+    setup_click(mut scene, mut s, forward)
+    assert s.frame == 233 && s.playback == .Paused
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.a11y.speak(forward).contains("Forward 5 seconds")
+    assert scene.a11y.speak(back).contains("Rewind 5 seconds")
+    scene.input_with(mut s, .Focus { id: back }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    assert s.frame == 83 && s.selection == ["clip"] && s.popup is .Closed
+    assert s.rev == 1 && s.past.is_empty() && s.question.value == "Unsent"
+}
+
+test "Viewer seek pointer capture repeats at frame and five-second intervals until release" {
+    for coarse in [false, true] {
+        let .Some(s) = long_example() else { assert false; return }
+        let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let delta = if coarse { 150i64 } else { 1i64 }
+        let interval = if coarse { 250u64 } else { 125u64 }
+        let id = seek_controls().child(if coarse { "end" } else { "next" }).child("hit")
+        let .Some(r) = scene.rect_of(id) else { assert false; return }
+        scene.input_with(mut s, .Down { x: r.x+7.0, y: r.y+8.0 }, screen, handle)
+        assert s.frame == 83+delta && s.seek_hold is .Held { input: .Pointer, .. }
+        repeat_seek(mut s, 10)
+        repeat_seek(mut s, 359)
+        assert s.frame == 83+delta
+        repeat_seek(mut s, 360)
+        assert s.frame == 83+2*delta
+        scene.input_with(mut s, .Move { x: 32.0, y: 210.0 }, screen, handle)
+        repeat_seek(mut s, 359+interval)
+        assert s.frame == 83+2*delta
+        repeat_seek(mut s, 360+interval)
+        assert s.frame == 83+3*delta
+        scene.input_with(mut s, .Up { x: 32.0, y: 210.0 }, screen, handle)
+        repeat_seek(mut s, 10000)
+        assert s.frame == 83+3*delta && s.seek_hold is .Idle
+        assert s.rev == 1 && s.past.is_empty() && s.selection == ["clip"]
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Down { x: r.x+7.0, y: r.y+8.0 }, screen, handle)
+        scene.input_with(mut s, .Cancel, screen, handle)
+        assert s.seek_hold is .Idle && s.frame == std.num.min(599, 83+4*delta)
+    }
+}
+
+test "Viewer seek releases belong to the pressed key and blur cancels a hold" {
+    let .Some(s) = long_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let id = seek_controls().child("back").child("hit")
+    scene.input_with(mut s, .Focus { id }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+    assert s.frame == 82 && s.seek_hold is .Held { input: .Space, .. } | .HostRepeat { input: .Space, .. }
+    repeat_seek(mut s, 100)
+    if std.os.target() != .Linux { scene.input_with(mut s, .Key { key: .Enter }, screen, handle) }
+    act(mut s, .SeekHold { frames: -1, event: .Release { input: .Enter } })
+    act(mut s, .SeekHold { frames: 1, event: .Release { input: .Space } })
+    repeat_seek(mut s, 450)
+    if std.os.target() == .Linux {
+        act(mut s, .SeekHold { frames: -1, event: .HostKey { input: .Space, repeat: true, now: 9000000000 } })
+    }
+    assert s.frame == 81 && s.playback == .Paused
+    scene.input_with(mut s, .Focus { id: seek_controls().child("play").child("hit") }, screen, handle)
+    assert s.seek_hold is .Idle
+    scene.input_with(mut s, .Focus { id }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+    repeat_seek(mut s, 500)
+    ui.dispatch_with(mut scene, mut s, .BarWindow { focused: false }, screen, handle)
+    repeat_seek(mut s, 900)
+    assert s.frame == 80 && s.seek_hold is .Idle && s.popup is .Closed && s.past.is_empty()
+}
+
+test "Viewer seek on hosts without key-up advances only on matching repeat events" {
+    let .Some(s) = long_example() else { assert false; return }
+    for now in [100u64, 449, 450, 574, 575] {
+        act(mut s, .SeekHold { frames: 1, event: .HostKey { input: .Enter, repeat: now != 100, now } })
+        repeat_seek(mut s, now+5000)
+        assert s.frame == if now < 450 { 84 } else if now < 575 { 85 } else { 86 }
+    }
+    let late = Action.SeekHold { frames: 1, event: .HostKey { input: .Enter, repeat: true, now: 3000 } }
+    act(mut s, .BarWindow { focused: false })
+    act(mut s, late.clone())
+    assert s.frame == 86 && s.seek_hold is .Idle
+    for i in 0..2 {
+        act(mut s, .SeekHold { frames: 150, event: .HostKey { input: .Space, repeat: false, now: 1000+i } })
+    }
+    act(mut s, move late)
+    repeat_seek(mut s, 6000)
+    assert s.frame == 386 && s.playback == .Paused
+    act(mut s, .SeekHold { frames: 1, event: .Press { input: .Pointer } })
+    assert s.frame == 387 && s.seek_hold is .Held { input: .Pointer, .. }
+}
+
+test "Viewer seek host key release stops stepping and ignores native repeats after release" {
+    provide { ui.WindowHost } {
+        let .Some(s) = long_example() else { assert false; return }
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let id = seek_controls().child("next").child("hit")
+        scene.input_with(mut s, .Focus { id }, screen, handle)
+        for a in [13i32, 32i32] {
+            let before = s.frame
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a, b: 0, t_ns: 1_000_000 }
+            assert sh.route_event_with(ev, mut scene, mut s, screen, handle)
+            assert s.frame == before+1
+            repeat_seek(mut s, 100)
+            ev.kind = ui.engine.EV_KEY_UP
+            ev.t_ns = 60_000_000
+            let _ = sh.route_event_with(ev, mut scene, mut s, screen, handle)
+            assert s.seek_hold is .Idle
+            ev.kind = ui.engine.EV_KEY
+            ev.mods = 16
+            ev.t_ns = 800_000_000
+            let _ = sh.route_event_with(ev, mut scene, mut s, screen, handle)
+            repeat_seek(mut s, 1000)
+            assert s.frame == before+1 && s.seek_hold is .Idle
+        }
+    }
+}
+
+test "Viewer seek stops at endpoints and rejects inactive or stale controls" {
+    let .Some(s) = long_example() else { assert false; return }
+    let press = Action.SeekHold { frames: -150, event: .Press { input: .Pointer } }
+    act(mut s, press.clone())
+    assert s.frame == 0 && s.seek_hold is .Idle
+    act(mut s, .Seek { frame: 449 })
+    act(mut s, .SeekHold { frames: 150, event: .Press { input: .Enter } })
+    assert s.frame == 599 && s.seek_hold is .Idle
+    act(mut s, press.clone())
+    assert s.frame == 449 && s.seek_hold is .Held { .. }
+    repeat_seek(mut s, 10)
+    act(mut s, .Tool { tool: .History })
+    act(mut s, press.clone())
+    repeat_seek(mut s, 1000)
+    assert s.frame == 449 && s.seek_hold is .Idle && s.popup is .Tool { tool: .History }
+    act(mut s, .Dismiss)
+    act(mut s, .SeekHold { frames: 2000, event: .Press { input: .Space } })
+    assert s.frame == 449 && s.seek_hold is .Idle
+    act(mut s, move press)
+    repeat_seek(mut s, 1001)
+    s.rev += 1
+    repeat_seek(mut s, 1351)
+    assert s.frame == 299 && s.seek_hold is .Idle && s.question.value == "Unsent"
+}

@@ -124,7 +124,7 @@ pub enum Action {
     Tool { tool: EditorTool }
     Marker { id: str, event: MarkerEvent }
     InsertText
-    NextShot { forward: bool }
+    SeekHold { frames: i64, event: SeekEvent }
     Step { frames: i64 }
     Seek { frame: i64 }
     Scrub { kind: ui.DragKind, frame: i64 }
@@ -186,6 +186,7 @@ pub struct Editor {
     frame: i64 = 0
     selection: Vec<str> = []
     playback: Playback = .Paused
+    seek_hold: SeekHold = .Idle
     quiet: bool = false
     captions: CaptionTrack = CaptionTrack {}
     show_captions: bool = false
@@ -403,6 +404,11 @@ priv fn operate(mut s: Editor, op: str) -> str {
 }
 
 pub fn act(mut s: Editor, move msg: Action) {
+    if msg is .SeekHold { frames, event } {
+        seek_event(mut s, frames, event)
+        return
+    }
+    if !(msg is .BarWindow { focused: true } | .Compose { event: .Blur | .Release }) { s.seek_hold = .Idle }
     if msg is .BarWindow { focused } {
         if !focused && s.popup is .Menu { target: .Bar { .. }, .. } { s.popup = .Closed }
         return
@@ -642,18 +648,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .Full => s.full = !s.full
         .Snap => s.snap = !s.snap
         .Tool { tool } => open_tool(mut s, tool)
-        .NextShot { forward } => {
-            let plan = clawcut.plan(s.project.cut.clips, s.project.assets)
-            let at = if forward { plan.duration-1 } else { 0i64 }
-            for i in 0..plan.starts.len() {
-                if s.project.cut.clips[i].track != "video" { continue }
-                let pos = plan.starts[i]
-                if forward && pos > s.frame { at = std.num.min(at, pos) }
-                if !forward && pos < s.frame { at = std.num.max(at, pos) }
-            }
-            s.playback = .Paused
-            seek(mut s, at)
-        }
+        .SeekHold { .. } => {}
         .Scrub { kind, frame } => scrub(mut s, kind, frame)
         .ToggleScrubAudio => {
             if s.popup is .Closed {
@@ -672,7 +667,7 @@ pub fn act(mut s: Editor, move msg: Action) {
             } else { s.playback = .Paused }
         }
         .Seek { frame } => { s.playback = .Paused; seek(mut s, frame) }
-        .Step { frames } => { s.playback = .Paused; let at = s.frame + frames; seek(mut s, at) }
+        .Step { frames } => step_viewer(mut s, frames)
         .Select { index } => {
             if index >= s.project.cut.clips.len() { return }
             s.playback = .Paused

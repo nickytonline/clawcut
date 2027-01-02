@@ -17,6 +17,8 @@ Choose **Assets → Transcript** or **Background transcript** from the project m
 
 In **Transcript → Import transcript**, paste one phrase per line or choose **Load timestamped text** for a UTF-8 `.txt` file up to 8 MiB. Start each line with seconds, for example `4.5 Open the dashboard`. Review the text, then choose **Add**. The phrases appear under **Notes → Beats & phrases** and become part of the saved project. **Undo** removes the entire import.
 
+The buttons beside **Play** move one frame at a time. The outer buttons rewind or advance five seconds. Hold a button, or focus it and hold Space or Enter, to repeat. On Linux, keyboard repeat follows your system’s repeat settings.
+
 If the cut contains imported transcript phrases, choose **CC** beside the preview sound control to see captions. Captions start off. Cut and pause reviews have their own **CC** switch. These controls affect playback in this window only. Choose caption files separately in **Export**.
 
 The **File** menu also opens projects, saves edits, adds media and starts export. Choose **View → Project logs** or **Help → Keyboard shortcuts** from the menu bar. On Windows and Linux, press **Alt+F** to open File or **F10** to navigate the menu bar.
