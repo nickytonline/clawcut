@@ -1,0 +1,100 @@
+namespace studio
+
+priv fn cuts_paper() -> ui.Id { ui.Id.root().child("workspace").child("tool").child("paper") }
+
+priv fn cut_play() -> ui.Id {
+    cuts_paper().child("example").child("controls").child("listen").child("Play across").child("hit")
+}
+
+priv fn ignore_repeated_mark(mut v: ui.View<Action>) {
+    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+        if e.kind is .Key { key: .Char { ch }, repeat: true } && (ch == 109 || ch == 77) { .Take }
+        else { .Pass }
+    }
+}
+
+// Scope shortcuts to the dialog. The jump field keeps its editing keys.
+// Bind actions to the displayed cut so a late key cannot mark another one.
+priv fn join_shortcuts(mut v: ui.View<Action>, s: Editor, b: Boundary, i: u64, count: u64, pending: bool) {
+    for key in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.Home, ui.KeyIn.End] {
+        let index = match key {
+            .Home => 0u64,
+            .End => count-1,
+            .Left | .Up => if i > 0 { i-1 } else { continue },
+            _ => if i+1 < count { i+1 } else { continue },
+        }
+        for shift in [false, true] {
+            v.key(key, ui.Mods { shift }, .JoinReview { revision: s.rev, key: b.key.clone(), event: .Go { index } })
+        }
+    }
+    if pending || !b.reviewed {
+        let event = if pending { JoinAction.MarkNext } else { JoinAction.Mark }
+        for shift in [false, true] {
+            for ch in [109u32, 77u32] {
+                v.key(.Char { ch }, ui.Mods { shift }, .JoinReview { revision: s.rev, key: b.key.clone(), event })
+            }
+        }
+    }
+}
+
+// A single scrollable list keeps all source edges reachable and their
+// identities stable through changes to the display order and marks.
+priv fn join_list(mut v: ui.View<Action>, s: Editor, joins: Vec<Boundary>, current: u64, width: f32) {
+    v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        v.describe_pane_title("Splits and trims")
+        let normal = v.style(ui.Style { font: face(12.0, 1), color: ink(s, TEXT), bg: ink(s, CONTROL),
+            border: ink(s, LINE), border_w: 1.0, radius: 6.0, hover_bg: ink(s, SELECTED), pressed_border: ink(s, ACTIVE) })
+        let active = v.style(ui.Style { font: face(12.0, 2), color: ink(s, TEXT), bg: ink(s, SELECTED),
+            border: ink(s, OUTLINE), border_w: 1.0, radius: 6.0, pressed_border: ink(s, ACTIVE) })
+        for j in 0..joins.len() {
+            let item = joins[j]
+            let mark = if item.reviewed { "  ·  Reviewed" } else { "" }
+            let gap = if item.skipped > 0 { "  ·  ${saved_time(item.skipped)} skipped" } else { "" }
+            let text = "${j+1}.  ${timecode(item.at)}  ${item.label}$gap$mark"
+            let play = Action.JoinReview { revision: s.rev, key: joins[current].key.clone(), event: .Go { index: j } }
+            v.button_box(item.key, text, fixed(width-10.0), fixed(30.0), if j == current { active } else { normal }, move play)
+            v.describe_radio(j == current)
+            v.on_input_masked(ui.InputMask.focus_change().with(.Key)) { move e =>
+                if e.kind is .Focus && j != current { return .Send(.JoinFocus { target: .Row }) }
+                if e.kind is .Key { key: .Char { ch }, repeat: true } && (ch == 109 || ch == 77) { return .Take }
+                .Pass
+            }
+            v.on_key(.Tab, ui.Mods {}, .JoinFocus { target: .Done })
+            v.on_key(.Tab, ui.Mods { shift: true }, .JoinFocus { target: .Play })
+        }
+    }
+}
+
+@derive(Copy)
+pub enum JoinFocus { Row, Play, Done }
+
+priv fn join_focus(s: Editor, target: JoinFocus, mut cmds: ui.Cmds<Action>) {
+    if !(s.popup is .Tool { tool: .Cuts }) { return }
+    match target {
+        .Row => if s.joins.current is .Some(key) { cmds.focus(cuts_paper().child("list").child(key)) },
+        .Play => cmds.focus(cut_play()),
+        .Done => cmds.focus(cuts_paper().child("heading").child("done").child("hit")),
+    }
+}
+
+priv fn reveal_join(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    let .Some(key) = s.joins.reveal else { return false }
+    if !(s.popup is .Tool { tool: .Cuts }) { s.joins.reveal = .None; return false }
+    let list = cuts_paper().child("list")
+    let .Some(view) = scene.rect_of(list) else { return false }
+    let id = list.child(key)
+    let .Some(row) = scene.rect_of(id) else { return false }
+    let delta = if row.y < view.y { row.y-view.y } else { std.num.max(0.0, row.y+row.h-view.y-view.h) }
+    if delta.abs() > 0.5 && scene.scroll_range_of(list) is .Some(range) &&
+        scene.eph.scroll_by(list, delta, range.most, scene.now_ns) { return true }
+    s.joins.reveal = .None
+    let focus = scene.focused()
+    if focus == id { return false }
+    for item in boundaries(s) {
+        if focus == list.child(item.key) {
+            ui.dispatch_with(mut scene, mut s, .JoinFocus { target: .Row }, screen, handle)
+            return true
+        }
+    }
+    false
+}

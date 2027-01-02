@@ -88,6 +88,8 @@ priv fn question_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .JoinFocus { target } { join_focus(s, target, mut cmds); return }
+    let jumping = msg is .JoinReview { event: .Jump, .. } && !s.joins.number.is_empty()
     if msg is .Note { id, event: .Focus } {
         if s.left && !s.full && s.tab == .Notes && s.popup is .Closed && s.review is .Idle &&
             s.storage == .Idle && s.work is .Idle && current_note(s.notes) == id {
@@ -136,6 +138,11 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     let refining = msg is .RefineVisual && visual_review(s)
     let stopping = msg is .CancelQuestion && s.chat is .Queued { .. } | .Inspecting { .. } | .Waiting { .. } | .Web { .. }
     act(mut s, move msg)
+    if jumping && s.joins.number.is_empty() { join_focus(s, .Play, mut cmds) }
+    if previous is .Tool { tool: .Cuts } && s.popup is .Closed {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("workspace").child("desk")
+            .child("timeline").child("bar").child("review").child("hit"))
+    }
     if previous is .Closed && s.popup is .Reopened { .. } {
         cmds.focus(ui.Id.root().child("workspace").child("notice").child("paper").child("close").child("hit"))
     } else if (note || previous is .Reopened { .. }) && s.popup is .Closed && s.tab == .Notes && s.left {
@@ -183,7 +190,8 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
     stream_focus(previous, s, mut cmds)
     if s.popup is .Tool { tool } && (!(previous is .Tool { .. }) || form_point || (previous is .Tool { tool: .Speech } && tool == .Phrases)) {
         let paper = ui.Id.root().child("workspace").child("tool").child("paper")
-        if tool == .Note || tool == .Beat || tool == .Phrases { cmds.focus(paper.child("entry").child("text")) }
+        if tool == .Cuts { join_focus(s, .Play, mut cmds) }
+        else if tool == .Note || tool == .Beat || tool == .Phrases { cmds.focus(paper.child("entry").child("text")) }
         else if annotation(tool) { cmds.focus(paper.child("entry")) }
         else { cmds.focus(paper.child("heading").child("done").child("hit")) }
     }
@@ -667,7 +675,7 @@ pub service FrameDriver {
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
     let running = r.next(mut s, shell, draw, update)
     let edit = s.field_selection.is_some() || s.dialogue.paste.is_some() || pending_note(s.notes).is_some() || s.notes.form.body.paste.is_some()
-    if running && (edit || s.notes.reveal.is_some() || s.panel == .Chat && s.right && !s.dialogue.turns.is_empty()) {
+    if running && (edit || s.notes.reveal.is_some() || s.joins.reveal.is_some() || s.panel == .Chat && s.right && !s.dialogue.turns.is_empty()) {
         let index = r.find_slot(ui.app.MAIN) ?? return running
         let slot = r.take_slot(index) ?? return running
         if edit {
@@ -680,7 +688,8 @@ pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> b
             select_text(mut slot.session.scene, mut s, slot.sh.host_handle())
         }
         let revealed = reveal_note(mut slot.session.scene, mut s)
-        if follow_chat(mut slot.session.scene, mut s) || revealed || edit {
+        let cut = reveal_join(mut slot.session.scene, mut s)
+        if follow_chat(mut slot.session.scene, mut s) || revealed || cut || edit {
             slot.session.scene.invalidate()
             slot.session.dirty = true
         }

@@ -1,0 +1,105 @@
+namespace studio
+
+test "timeline join arrows and M follow the visible example without touching the cut" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let trigger = timeline_bar().child("review").child("hit")
+    setup_click(mut scene, mut s, trigger)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == cut_play()
+    scene.input_with(mut s, .Key { key: .Right }, screen, handle)
+    assert s.frame == 79 && s.playback == .Playing
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
+    assert s.frame == 0 && boundaries(s)[1].reviewed && s.playback == .Playing
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
+    assert s.frame == 0 && boundaries(s)[0].reviewed
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
+    assert s.joins.progress.recent.len() == 2 && s.project.cut.markers.is_empty()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.popup is .Closed && scene.focused() == trigger
+    assert s.rev == 1 && s.playback == .Paused && s.past.is_empty()
+}
+
+test "timeline join navigation keeps the jump field private and rejects stale targets" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let field = cuts_paper().child("example").child("controls").child("jump").child("number")
+    let nav = cuts_paper().child("navigate")
+    let old = join_event(s, .MarkNext)
+    scene.input_with(mut s, .Focus { id: field }, screen, handle)
+    for key in [ui.KeyIn.Char { ch: 109 }, ui.KeyIn.Down, ui.KeyIn.End, ui.KeyIn.Enter] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+    }
+    assert s.frame == 0 && s.joins.number == "m" && scene.focused() == field
+    assert s.joins.progress.recent.is_empty() && s.playback == .Paused
+    for key in [ui.KeyIn.Backspace, ui.KeyIn.Char { ch: 50 }, ui.KeyIn.Enter] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+    }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert s.frame == 79 && s.joins.number.is_empty() && scene.focused() == cut_play()
+    act(mut s, move old)
+    let token = audition_id(s)
+    scene.input_with(mut s, .Key { key: .Right }, screen, handle)
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { cmd: true } }, screen, handle)
+    assert s.frame == 79 && s.joins.progress.recent.is_empty() && audition_id(s) == token
+    setup_click(mut scene, mut s, nav.child("Previous").child("hit"))
+    assert s.frame == 0 && s.playback == .Playing
+    setup_click(mut scene, mut s, nav.child("Next unreviewed").child("hit"))
+    assert s.frame == 79 && s.playback == .Playing && s.joins.progress.recent.is_empty()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Up }, screen, handle)
+    assert s.frame == 0 && s.rev == 1 && s.past.is_empty()
+}
+
+test "timeline join navigation keeps the current cut visible and reachable in a long queue" {
+    let .Some(s) = example() else { assert false; return }
+    s.project.assets[0].frames = 1001
+    s.project.cut.clips[0].frames = 1
+    s.project.cut.clips[0].offset = 1
+    for i in 1..500 {
+        let part = s.project.cut.clips[0].clone()
+        part.id = "clip-$i"
+        part.offset = (2*i+1).to_i64()
+        s.project.cut.clips.push(move part)
+    }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let joins = boundaries(s)
+    assert joins.len() == 501
+    let list = cuts_paper().child("list")
+    let head = list.child(joins[0].key)
+    let last = list.child(joins[500].key)
+    let .Some(view) = scene.rect_of(list) else { assert false; return }
+    setup_click(mut scene, mut s, head)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == head
+    for key in [ui.KeyIn.End, ui.KeyIn.Home] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+        for i in 0..4 {
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            if !reveal_join(mut scene, mut s) { break }
+            scene.invalidate()
+        }
+        let id = if key is .End { last } else { head }
+        let .Some(row) = scene.rect_of(id) else { assert false; return }
+        assert row.y >= view.y-0.5 && row.y+row.h <= view.y+view.h+0.5
+        assert scene.focused() == id && scene.a11y.speak(id).contains("checked")
+        assert s.joins.reveal.is_none() && s.playback == .Playing
+    }
+    scene.input_with(mut s, .Key { key: .Tab }, screen, handle)
+    assert scene.focused() == cuts_paper().child("heading").child("done").child("hit")
+    assert s.rev == 1 && s.past.is_empty()
+}

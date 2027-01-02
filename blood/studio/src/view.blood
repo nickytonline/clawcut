@@ -93,6 +93,9 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
         }
         if enabled {
             hit(mut v, title, msg.clone())
+            if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .Redo | .Monitor {
+                ignore_repeated_mark(mut v)
+            }
             // As on workspace buttons, the focused control owns these
             // keys before the global Clip settings and playback shortcuts.
             if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } | .Preview | .RefineVisual | .ReplaceScenes | .Limit { .. } {

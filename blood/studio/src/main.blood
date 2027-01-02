@@ -80,6 +80,7 @@ pub enum Action {
     ClipTrim { event: ClipTrimEvent }
     ClipMove { event: ClipMoveEvent }
     JoinReview { revision: i64, key: str, event: JoinAction }
+    JoinFocus { target: JoinFocus }
     JoinNumber { value: str }
     FindPauses
     CancelScan
@@ -583,7 +584,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         .OpenChat { id } => switch_chat(mut s, .Some(id))
         .Decide { .. } | .PauseReview { .. } | .TrimReview { .. } | .ReviewFocus { .. } | .CancelScan | .CancelRender | .RefineVisual | .ReplaceScenes | .StopExportAndQuit => {}
         .JoinReview { revision, key, event } => join_action(mut s, revision, key, event)
-        .JoinNumber { .. } | .InsertText | .Input { .. } => {}
+        .JoinNumber { .. } | .JoinFocus { .. } | .InsertText | .Input { .. } => {}
         .FindPauses => { if s.chat is .Idle { find_pauses(mut s, .None) } }
         .Import => { if s.storage == .Idle { s.storage = .Picking } }
         .Drop { index, frame, lane } => place(mut s, index, frame, lane)

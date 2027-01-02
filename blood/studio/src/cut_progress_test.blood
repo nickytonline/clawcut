@@ -44,8 +44,8 @@ test "timeline join progress persists only for the same folder and source edges"
         next.project.cut.clips[0].offset = 10
         assert boundaries(next)[0].reviewed
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-        let unmark = controls.child("progress").child("Unmark").child("hit")
-        scene.input_with(mut s, .Focus { id: unmark }, screen, handle)
+        assert scene.a11y.speak(mark).contains("Unmark")
+        scene.input_with(mut s, .Focus { id: mark }, screen, handle)
         scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
         assert save_progress(mut s, "/profile") && read_progress(file).is_empty()
         assert s.joins.progress.save == .Clean && s.past.is_empty() && s.rev == 1
