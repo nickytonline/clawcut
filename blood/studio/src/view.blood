@@ -98,7 +98,8 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } | .Preview | .RefineVisual | .ReplaceScenes | .Limit { .. } {
                 review_keys(mut v, s, key, msg)
             }
-            if msg is .Tool { .. } | .FindPauses | .StopExportAndQuit | .DecideSkill { .. } | .Note { .. } | .Marker { .. } | .Transcript { .. } | .Latest | .RetryModels ||
+            if msg is .Toggle | .NextShot { .. } | .Step { .. } | .Monitor | .Full | .Edit { op: "portrait" } ||
+                msg is .Tool { .. } | .FindPauses | .StopExportAndQuit | .DecideSkill { .. } | .Note { .. } | .Marker { .. } | .Transcript { .. } | .Latest | .RetryModels ||
                 (s.popup is .Tool { tool: .Speech } && msg is .Dismiss) ||
                 (s.popup is .QuitExport { .. } | .Reopened { .. } && msg is .Dismiss) ||
                 (s.popup is .Settings { page:.Logs } && msg is .Setup { .. } | .Dismiss) {
@@ -209,10 +210,21 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
     line(mut v, s, "toolbar-line")
 }
 
+priv fn viewer_times(mut v: ui.View<Action>, s: Editor, narrow: bool) {
+    let font = face(11.0, 4)
+    v.text_box("current", timecode(s.frame), .Hug, .Hug, v.style(ui.Style { font, color: ink(s, TEXT) }))
+    let prefix = if narrow { "/ " } else { " / " }
+    v.text_box("duration", "$prefix${timecode(duration(s))}", .Hug, .Hug, v.style(ui.Style { font, color: ink(s, DIM) }))
+}
+
 priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
-    let w = std.num.max(80.0, std.num.min(width-40.0, (height-110.0)*16.0/9.0))
+    let narrow = width < 600.0
+    let short = v.height()-titlebar_height() <= 820.0
+    let head: f32 = if short { 42.0 } else { 48.0 }
+    let transport: f32 = if short { 50.0 } else { 62.0 }
+    let w = std.num.max(80.0, std.num.min(width-40.0, (height-head-transport)*16.0/9.0))
     v.col("preview", ui.Box { w: fixed(width), h: .Fill, style: paint(mut v, s, VIEWER) }) { mut v =>
-        v.row("bar", ui.Box { h: fixed(48.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 7.0 }) { mut v =>
+        v.row("bar", ui.Box { h: fixed(head), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 7.0 }) { mut v =>
             restore_button(mut v, s, true)
             label(mut v, s, if s.scrub_notice is .Hidden { "Preview" } else { scrub_message(s) }, 14.0, 2)
             v.rect("gap", ui.Box { w: .Fill })
@@ -226,18 +238,22 @@ priv fn viewer(mut v: ui.View<Action>, s: Editor, width: f32, height: f32) {
             let image = viewer_image(s)
             captioned_image(mut v, s, .Viewer, size, image, paint(mut v, s, 0x151824, 4.0))
         }
-        v.row("transport", ui.Box { h: fixed(62.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 3.0 }) { mut v =>
-            v.row("timer", ui.Box { w: .Fill, align: .Center }) { mut v =>
-                label(mut v, s, timecode(s.frame), 11.0, 4)
-                if width >= 600.0 { label(mut v, s, " / ${timecode(duration(s))}", 11.0, 4, DIM) }
+        v.row("transport", ui.Box { h: fixed(transport), pad: ui.Insets.xy(if narrow { 8.0 } else { 16.0 }, 0.0),
+            align: .Center, gap: if narrow { 0.0 } else { 3.0 } }) { mut v =>
+            if narrow {
+                v.col("timer", ui.Box { w: .Fill, gap: 2.0 }) { mut v => viewer_times(mut v, s, true) }
+            } else {
+                v.row("timer", ui.Box { w: .Fill, align: .Center }) { mut v => viewer_times(mut v, s, false) }
             }
-            button(mut v, s, "start", "Previous shot", "SkipBack", .NextShot { forward: false })
-            button(mut v, s, "back", "Previous frame", "StepBack", .Step { frames: -1 })
-            gap(mut v, "l", 2.0)
-            button(mut v, s, "play", "Play or pause", if s.playback == .Playing { "PauseWhite" } else { "PlayWhite" }, .Toggle, 37.0, 37.0, "", TEXT)
-            gap(mut v, "r", 2.0)
-            button(mut v, s, "next", "Next frame", "StepForward", .Step { frames: 1 })
-            button(mut v, s, "end", "Next shot", "SkipForward", .NextShot { forward: true })
+            let side: f32 = if narrow { 27.0 } else { 31.0 }
+            let play: f32 = if narrow { 27.0 } else { 37.0 }
+            button(mut v, s, "start", "Previous shot", "SkipBack", .NextShot { forward: false }, side, side)
+            button(mut v, s, "back", "Previous frame", "StepBack", .Step { frames: -1 }, side, side)
+            gap(mut v, "l", if narrow { 5.0 } else { 2.0 })
+            button(mut v, s, "play", "Play or pause", if s.playback == .Playing { "PauseWhite" } else { "PlayWhite" }, .Toggle, play, play, "", TEXT)
+            gap(mut v, "r", if narrow { 5.0 } else { 2.0 })
+            button(mut v, s, "next", "Next frame", "StepForward", .Step { frames: 1 }, side, side)
+            button(mut v, s, "end", "Next shot", "SkipForward", .NextShot { forward: true }, side, side)
             v.row("sound", ui.Box { w: .Fill, justify: .End }) { mut v =>
                 caption_toggle(mut v, s, .Viewer)
                 button(mut v, s, "audio", if s.quiet { "Unmute preview" } else { "Mute preview" },
