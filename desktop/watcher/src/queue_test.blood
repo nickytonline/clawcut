@@ -89,7 +89,7 @@ test "host restarts keep the worker executable" {
     }
 }
 
-test "watcher prepares a new host with the packaged resources and Mac Dock icon" {
+test "watcher prepares a new host with platform resources on restart" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("clawcut-host") ?? { assert false; return }
         defer tmp.close_quiet()
@@ -99,7 +99,12 @@ test "watcher prepares a new host with the packaged resources and Mac Dock icon"
         for file in ["icons.json", "icons.rgba", executable("clawcut-panels"), executable("clawcut-preview"), executable("clawcut-transcripts")] {
             assert text("$dir/$file", "fixture")
         }
+        if std.os.target() == .Linux { assert text("$dir/libblood-atspi.so", "reader fixture") }
         assert plan(session, .Host).is_some()
+        let reader = "$dir/0/out/libblood-atspi.so"
+        if std.os.target() == .Linux {
+            assert std.sys.Fs.read_text(reader)? == "reader fixture"
+        } else { assert !std.sys.Fs.exists(reader)? }
         let icon = "$dir/0/out/icon.png"
         if std.os.target() == .MacOs {
             assert std.sys.Fs.read(icon)? == std.sys.Fs.read("$root/desktop/icons/icon.png")?
