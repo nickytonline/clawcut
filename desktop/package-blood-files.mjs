@@ -12,6 +12,7 @@ export function bloodFiles(platform) {
   return [
     "LICENSE",
     ...(platform === "darwin" ? ["out/icon.png"] : []),
+    ...(platform === "linux" ? ["out/libblood-atspi.so"] : []),
     "blood/studio/LUCIDE-LICENSE",
     "out/icons.json",
     "out/icons.rgba",

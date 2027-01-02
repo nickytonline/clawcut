@@ -73,11 +73,15 @@ priv fn plan(s: Session, scope: Scope) -> Option<Vec<Job>>
         jobs.push(Job { program: executable("$bin/clawcut-artwork"), cwd: root.clone(),
             args: ["blood/studio/icons.png", "blood/studio/icons.json", bin.clone()] })
         jobs.push(panels(root, bin) ?? return .None)
+        if std.os.target() == .Linux {
+            jobs.push(Job { program: "sh", cwd: source.clone(), args: ["pkg/atspi/build.sh", bin.clone()] })
+        }
     } else {
         for name in ["icons.json", "icons.rgba", executable("clawcut-panels"), executable("clawcut-preview"),
             executable("clawcut-transcripts")] {
             if !copy("${s.active}/$name", "$bin/$name") { return .None }
         }
+        if std.os.target() == .Linux && !copy("${s.active}/libblood-atspi.so", "$bin/libblood-atspi.so") { return .None }
     }
     let args: Vec<str> = ["--frozen", "build", "dev.main", "--dev", "--all-errors"]
     if std.os.target() != .Windows { args.push("--export-rt") }

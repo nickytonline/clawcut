@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "pkg/elicitation", "studio", "preview", "transcripts", "artwork", "dev"]
+    members: [".", "pkg/elicitation", "pkg/atspi", "pkg/atspi/example", "studio", "preview", "transcripts", "artwork", "dev"]
     toolchain: "0.0.30"
 }

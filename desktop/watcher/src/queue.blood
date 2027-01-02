@@ -18,7 +18,7 @@ priv fn classify(relative: str) -> Scope {
         "studio/src/view.blood" | "studio/src/panels.blood" | "studio/src/workspace.blood" |
         "studio/src/menu.blood" | "studio/src/export_view.blood" | "studio/src/setup_view.blood" |
         "studio/src/skill_view.blood" | "studio/src/scrubber.blood" | "studio/src/tracks.blood" => .Frame,
-        "studio/icons.png" | "studio/icons.json" | "package.lock" | "workspace.blood" => .Resources,
+        "studio/icons.png" | "studio/icons.json" | "package.lock" | "workspace.blood" | "pkg/atspi/build.sh" => .Resources,
         _ => {
             if !(path.ends_with(".blood") || path.ends_with(".c") || path.ends_with(".m")) { return .Ignore }
             if path.starts_with("studio/") || path.starts_with("dev/") { .Host } else { .Resources }

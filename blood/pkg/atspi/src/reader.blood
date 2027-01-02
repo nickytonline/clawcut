@@ -1,0 +1,108 @@
+namespace atspi
+
+pub extern service Native {
+    @target(os: "linux")
+    fn open(name: [u8]) -> u64 = "blood_atspi_open"
+    @target(os: "linux")
+    fn update(owner: u64, nodes: [ui.engine.A11yNode], text: [u8], focus: u64, active: u32,
+        caret: u32, anchor: u32) = "blood_atspi_update"
+    @target(os: "linux")
+    fn action(owner: u64, kind: u32) -> u64 = "blood_atspi_action"
+    @target(os: "linux")
+    fn close(owner: u64) = "blood_atspi_close"
+}
+
+@derive(Copy, Eq)
+priv struct Snapshot {
+    diffs: u64
+    focus: u64
+    cursor: u32
+    anchor: u32
+    active: bool
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Closed, Initial, Published { last: Snapshot } }
+
+/// One foreground scene per process. Close before replacing its identity,
+/// even when the replacement uses the same window and control IDs.
+pub struct Reader {
+    priv phase: Phase = .Closed
+    priv owner: u64 = 0
+    priv nodes: Vec<ui.engine.A11yNode> = []
+    priv removed: Vec<u64> = []
+    priv text: Vec<u8> = []
+    priv burst: u64 = 0
+}
+
+pub fn Reader.closed() -> Reader { Reader {} }
+
+/// A missing bridge, an unsupported host or a second open yields a closed reader.
+pub fn Reader.open(name: str) -> Reader needs { Native } {
+    if std.os.target() == .Linux && !name.trim().is_empty() {
+        let owner = Native.open(std.bytes.of_str(name))
+        if owner != 0 { return Reader { phase: .Initial, owner } }
+    }
+    Reader {}
+}
+
+pub fn Reader.is_open(r: Reader) -> bool { r.phase != .Closed }
+
+pub fn Reader.close(mut r: Reader) needs { Native } {
+    if std.os.target() == .Linux && r.is_open() {
+        Native.close(r.owner)
+    }
+    r = Reader {}
+}
+
+priv fn snapshot<Msg>(scene: ui.Scene<Msg>, active: bool) -> Snapshot {
+    let focus = scene.a11y.focus
+    let cursor = if scene.eph.caret is .Some(c) && c.field == focus { c.at } else { 0u32 }
+    let anchor = if scene.eph.selection is .Some(s) && s.field == focus { s.anchor } else { cursor }
+    Snapshot { diffs: scene.a11y.diffs, focus: focus.bits, cursor, anchor, active }
+}
+
+priv fn request<Msg>(scene: ui.Scene<Msg>, active: bool, press: u64, focus: u64) -> Option<ui.Input> {
+    if !active || (press == 0) == (focus == 0) { return .None }
+    let id = ui.Id { bits: if press != 0 { press } else { focus } }
+    let node = scene.a11y.node(id) ?? return .None
+    if node.flags & ui.DISABLED != 0 { return .None }
+    if press != 0 { .Some(.Activate { id }) } else { .Some(.Focus { id }) }
+}
+
+/// Publish only committed frames. Route at most one request before the next
+/// frame so a button opening a modal can retire its underlying controls first.
+pub fn Reader.poll<Msg>(mut r: Reader, scene: ui.Scene<Msg>, active: bool) -> Option<ui.Input> needs { Native } {
+    if std.os.target() != .Linux || !r.is_open() { return .None }
+    let next = snapshot(scene, active)
+    if r.phase != (.Published { last: next }) {
+        let _ = scene.a11y.pack_full(mut r.nodes, mut r.removed, mut r.text)
+        Native.update(r.owner, r.nodes.view_of(), r.text.view_of(), next.focus,
+            if active { 1 } else { 0 }, next.cursor, next.anchor)
+        r.phase = .Published { last: next }
+    }
+    let press = Native.action(r.owner, 0)
+    let focus = Native.action(r.owner, 1)
+    if Native.action(r.owner, 2) != 0 { r.burst = 16 }
+    else if r.burst > 0 { r.burst -= 1 }
+    request(scene, active, press, focus)
+}
+
+/// Call once after Runner.next. The regular input path retains Blood's
+/// hit, focus and modal checks and the application's own action guards.
+pub fn Reader.tick<S, Msg: std.Clone + std.Storable>(
+    mut reader: Reader, mut runner: ui.app.Runner<ui.app.Main, Msg>, mut state: S,
+    draw: |S, mut ui.View<Msg>| -> (),
+    handle: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg>
+) needs { ui.WindowHost, Native } {
+    if !reader.is_open() { return }
+    let info = runner.window(ui.app.MAIN) ?? return
+    let index = runner.find_slot(ui.app.MAIN) ?? return
+    let slot = runner.take_slot(index) ?? return
+    if reader.poll(slot.session.scene, info.focused) is .Some(event) {
+        slot.session.scene.input_with(mut state, event, draw, handle)
+        slot.session.dirty = true
+    }
+    runner.restore_slot(index, move slot)
+    runner.set_idle_wait_ms(if reader.burst == 0 { 16 } else { 1 })
+}

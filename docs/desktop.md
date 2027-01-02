@@ -82,6 +82,8 @@ On a graphical desktop, run `mise exec -- node tests/blood-dmg.mjs --window` on 
 
 Start at the repository root with the [toolchain](#toolchain) ready. The native editor uses [AppKit](../desktop/blood-macos/panels.m), [GTK 3 and Pango/Cairo](../desktop/blood-linux/panels.c) or [Windows Forms and GDI+](../desktop/blood-windows/Panels.cs) for dialogs and title artwork. On Ubuntu install `build-essential pkg-config libgtk-3-dev libjson-c-dev` before building. On Windows x64 use the system .NET Framework 4 compiler. `mise exec -- node desktop/build-panels.mjs` rebuilds the helper separately. Install Inter locally for matching metrics. See the [native build checks and UI limits](blood-handoff.md#blood-ui-support).
 
+On Linux, the build also uses `libatk1.0-dev` and `libatk-bridge2.0-dev`. To try Orca, set `CLAWCUT_LINUX_ACCESSIBILITY=1` when starting the native editor in your desktop session. This lets local assistive technology read control names and field text. The optional [AT-SPI bridge](../blood/pkg/atspi/README.md) loads from beside the executable. With the variable unset or the bridge unavailable the editor uses Blood's standard host.
+
 Build the shared model, engine, preview and transcript workers, then the separate window executable:
 
 ```sh

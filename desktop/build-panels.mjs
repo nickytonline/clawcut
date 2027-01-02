@@ -34,6 +34,7 @@ if (process.platform === "darwin") {
       ...flags.stdout.trim().split(/\s+/),
       "-lm",
     ]);
+    build("sh", ["../blood/pkg/atspi/build.sh", out]);
   } else {
     const message =
       "Install pkg-config, libgtk-3-dev and libjson-c-dev for Blood dialogs and title cards.";

@@ -1,0 +1,13 @@
+Package {
+    name: "atspi"
+    version: "0.1.0"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["blood_atspi_open", "blood_atspi_update", "blood_atspi_action", "blood_atspi_close"]
+        linux: Link { c_sources: ["loader.c"], libs: ["dl"] }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

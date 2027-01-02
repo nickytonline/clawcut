@@ -101,7 +101,8 @@ jobs:
         run: |
           # Blood otherwise compiles headless stubs. Mesa provides software Vulkan.
           sudo apt-get install -y clang-19 lld-19 libwayland-dev libxcb1-dev libxkbcommon-dev \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-dejavu-core mesa-vulkan-drivers
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-dejavu-core mesa-vulkan-drivers \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi xdotool
           archive="$RUNNER_TEMP/wgpu.zip"
           curl -fsSL --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$archive"
           echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $archive" | sha256sum -c -
@@ -129,6 +130,20 @@ jobs:
         id: portable
         if: ${{ !cancelled() && steps.studio.outcome == 'success' && runner.os != 'macOS' }}
         run: node tests/archive-blood.mjs
+      - name: Check the packaged AT-SPI bridge with an independent Blood app
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 3
+        working-directory: blood
+        env:
+          APP: ${{ steps.portable.outputs.root }}
+          G_DEBUG: fatal-criticals
+        run: |
+          cp "$APP/out/libblood-atspi.so" "$RUNNER_TEMP/"
+          blood --frozen build reader_example.main -o "$RUNNER_TEMP/example"
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 pkg/atspi/tests/example.py "$RUNNER_TEMP/example"
+          gcc -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            pkg/atspi/tests/lifetime.c -o "$RUNNER_TEMP/lifetime" $(pkg-config --cflags --libs atk atk-bridge-2.0)
+          dbus-run-session -- "$RUNNER_TEMP/lifetime"
       - name: Verify the Blood executable's isolated stdio contract
         id: studio-contract
         if: ${{ !cancelled() && steps.studio.outcome == 'success' && (runner.os == 'macOS' || steps.portable.outcome == 'success') }}

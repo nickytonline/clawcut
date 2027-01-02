@@ -79,7 +79,7 @@ priv layer Watch: studio.FrameDriver needs { ui.WindowHost, std.sys.Fs, std.sys.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, studio.AppIdentity, studio.PipeInput, studio.SiteInterfaces, Loader, Watch } { studio.application(true) }
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, atspi.Native, studio.AppIdentity, studio.PipeInput, studio.SiteInterfaces, Loader, Watch } { studio.application(true) }
 }
 
 test "a development restart waits for safe edits and restores only this project's valid cursor" {

@@ -28,6 +28,7 @@ try {
 execFileSync("tar", ["-xzf", file, "-C", installed]);
 const app = path.join(root, "app");
 const expected = bloodFiles(process.platform);
+assert.equal(expected.includes("out/libblood-atspi.so"), process.platform === "linux");
 const actual = fs
   .readdirSync(app, { recursive: true })
   .filter((key) => fs.lstatSync(path.join(app, key)).isFile());

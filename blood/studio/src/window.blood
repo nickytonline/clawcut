@@ -354,7 +354,7 @@ priv fn read_ahead(s: Editor, session: str, state: ReadAhead, revision: i64, fra
 }
 
 priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, imported: bool, mut worker: std.sys.IoChild) -> Session
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Stdio, ui.WindowHost, AppIdentity, FrameDriver } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Stdio, ui.WindowHost, atspi.Native, AppIdentity, FrameDriver } {
     let session = rt.session
     let home = rt.home
     let mcp = options.connect
@@ -402,6 +402,13 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
     shell(s, mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return .Failed }
+    let accessibility = atspi.Reader.closed()
+    if std.os.target() == .Linux && (std.sys.Env.var_non_empty("CLAWCUT_LINUX_ACCESSIBILITY") ?? "") == "1" {
+        let native = false
+        let _ = r.with_window(ui.app.MAIN) { mut w => native = w.has_cap(ui.CAP_A11Y) }
+        if !native { accessibility = atspi.Reader.open("Clawcut") }
+    }
+    defer accessibility.close()
     let items = application_items(s)
     defer { if std.os.target() == .MacOs || std.os.target() == .Windows { AppIdentity.remove_menu() } }
     if std.os.target() == .MacOs {
@@ -471,6 +478,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         s = move editor
         if save_progress(mut s, home) { r.invalidate_all() }
         if !running { break }
+        accessibility.tick(mut r, mut s, screen, handle)
         if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
         if std.os.target() == .MacOs || std.os.target() == .Windows {
             let tag = AppIdentity.take_menu()
@@ -689,11 +697,11 @@ priv layer Builtin: FrameDriver needs { ui.WindowHost } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, PipeInput, SiteInterfaces, AppIdentity, Builtin } { application() }
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, atspi.Native, PipeInput, SiteInterfaces, AppIdentity, Builtin } { application() }
 }
 
 pub fn application(development: bool = false) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process,
-    std.sys.Stdio, std.sys.Net, std.sys.Dns, std.os.Libc, ui.WindowHost, PipeInput, SiteInterfaces, AppIdentity, FrameDriver } {
+    std.sys.Stdio, std.sys.Net, std.sys.Dns, std.os.Libc, ui.WindowHost, atspi.Native, PipeInput, SiteInterfaces, AppIdentity, FrameDriver } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--agent-host" { return agent_worker() }
     if args.len() == 2 && args[0] == "--subscription-models" { return list_subscription(args[1]) }

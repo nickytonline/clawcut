@@ -7,6 +7,8 @@ test "watcher routes only replaceable views to the module" {
     assert classify("dev/module.c") == .Host
     assert classify("src/timeline.blood") == .Resources
     assert classify("studio/icons.png") == .Resources
+    assert classify("pkg/atspi/bridge.c") == .Resources
+    assert classify("pkg/atspi/build.sh") == .Resources
     assert classify("package.lock") == .Resources
     for p in [".blood/cache/source.blood", "studio/src/.view.blood", "studio/src/view.blood~"] {
         assert classify(p) == .Ignore
