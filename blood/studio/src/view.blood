@@ -88,7 +88,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
     bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0, enabled: bool = true,
     radio: Option<bool> = .None) {
     let radius = if glyph == "PlayWhite" || glyph == "PauseWhite" { 20.0 } else { 6.0 }
-    let ring = if s.popup is .Tool { tool: .Cuts } { v.scope_id().child(key).child("hit") } else { ui.Id.none() }
+    let ring = if s.popup is .Tool { tool: .Cuts | .History } { v.scope_id().child(key).child("hit") } else { ui.Id.none() }
     v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, s, bg, radius, edge, ring) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
             if !glyph.is_empty() { icon(mut v, s, glyph, size, bg == TEXT) }
@@ -110,7 +110,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if msg is .Step { frames } { seek_input(mut v, frames) }
             if msg is .Toggle | .Monitor | .Full | .Edit { op: "portrait" } | .UndoRestore { .. } ||
                 msg is .Tool { .. } | .FindPauses | .StopExportAndQuit | .DecideSkill { .. } | .Note { .. } | .Marker { .. } | .Transcript { .. } | .Latest | .RetryModels ||
-                (s.popup is .Tool { tool: .Speech } && msg is .Dismiss) ||
+                (s.popup is .Tool { tool: .Speech | .History } && msg is .Dismiss) || msg is .Reports { .. } ||
                 (s.popup is .QuitExport { .. } | .Reopened { .. } && msg is .Dismiss) ||
                 (s.popup is .Settings { page:.Logs } && msg is .Setup { .. } | .Dismiss) {
                 v.on_key(.Enter, ui.Mods {}, msg.clone())
@@ -215,7 +215,7 @@ priv fn toolbar(mut v: ui.View<Action>, s: Editor) {
         tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
         divider(mut v, s, "sep2", 21.0)
         button(mut v, s, "keys", "Keyboard shortcuts", "Keyboard", .Tool { tool: .Shortcuts })
-        button(mut v, s, "history", "Edit history", "History", .Tool { tool: .History })
+        button(mut v, s, "history", "Export history", "History", .Tool { tool: .History })
         gap(mut v, "c", 5.0)
         export_button(mut v, s)
     }

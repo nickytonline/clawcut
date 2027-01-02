@@ -243,6 +243,7 @@ priv fn platform_call(session: str, data: std.json.Value) -> Option<str>
     let cmd = std.sys.command(std.sys.Fs.resolve(helper) ?? return .None)
     std.sys.arg(mut cmd, path)
     if value(data, "op") == "downloadSkill" { cmd.timeout_ns = 30_000_000_000 }
+    if value(data, "op") == "revealMovie" { cmd.timeout_ns = 8_000_000_000 }
     if value(data, "op") == "skill" || value(data, "op") == "logs" || value(data, "op") == "transcript" { cmd.timeout_ns = 240_000_000_000 }
     let out = std.sys.Process.run(cmd) ?? return .None
     if out.timed_out || !(out.status is .Code { code: 0 }) { return .None }
@@ -448,6 +449,10 @@ priv fn media_worker() -> u8
     let scrub_decoder = ScrubDecoder.Idle
     let monitor = Listening.Idle
     let scheduler = Scheduler.Resting
+    let reports: Option<ReportScan> = .None
+    let beats = Vec.new<ThumbRead>()
+    defer stop_thumbs(move beats)
+    let poster = ""
     let sandbox = SandboxProcess.Idle
     let inspector = Inspector.Idle
     let preview: Option<std.sys.IoChild> = .None
@@ -456,6 +461,8 @@ priv fn media_worker() -> u8
         preview = watch_preview(dir, move preview)
         scheduler = schedule_speech(mut b, move scheduler, !(monitor is .Idle))
         serve_phrases(b.speech, dir)
+        reports = serve_reports(b, move reports)
+        serve_beat(b, mut beats, mut poster)
         if move take("$dir/log-folder") is .Some(id) && (try std.Uuid.parse(id)) is .Ok(uid) && uid.text() == id {
             let folder = ask_panel(dir, "logs") ?? "failed"
             if !write("$dir/log-folder-$id",folder) { break }

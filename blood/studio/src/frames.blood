@@ -42,14 +42,13 @@ priv fn stop_thumbs(move reads: Vec<ThumbRead>) needs { std.sys.Process } {
 
 // A missing or failed asset gets an empty slot so later thumbnails remain
 // reachable. Keep at most two jobs and suspend new work during playback.
-priv fn next_thumbs(mut b: Broker, mut reads: Vec<ThumbRead>, busy: bool)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let now = std.sys.Clock.now()
+priv fn finish_thumbs(mut reads: Vec<ThumbRead>, now: u64, timeout: u64)
+    needs { std.sys.Fs, std.sys.Process } {
     let i = reads.len()
     while i > 0 {
         i -= 1
         let exit = reads[i].child.try_wait() ?? .Some(.Unknown)
-        if exit.is_none() && now-reads[i].since < 30_000_000_000 { continue }
+        if exit.is_none() && now-reads[i].since < timeout { continue }
         reads.swap(i, reads.len()-1)
         match move (try reads.pop_linear()) {
             .Err(_) => {},
@@ -60,6 +59,12 @@ priv fn next_thumbs(mut b: Broker, mut reads: Vec<ThumbRead>, busy: bool)
             },
         }
     }
+}
+
+priv fn next_thumbs(mut b: Broker, mut reads: Vec<ThumbRead>, busy: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    finish_thumbs(mut reads, now, 30_000_000_000)
     if busy { return }
     for _ in 0..2 {
         if reads.len() >= 2 { return }

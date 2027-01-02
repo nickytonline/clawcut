@@ -1,0 +1,174 @@
+namespace studio
+
+// The list can hold 5,000 beats. Keep the full scroll extent, and decode
+// only a viewport of frames. A different version or ticket retires a slot.
+priv const BEAT_WINDOW: u64 = 6
+pub enum ReportPicture { Queued, Loading { ticket: u64, until: u64 }, Ready { image: ui.ImageId }, Failed }
+pub struct ReportImage { id: u64, version: str, index: u64, picture: ReportPicture = .Queued }
+
+priv fn beat_height(portrait: bool) -> f32 { if portrait { 654.0 } else { 207.0 } }
+
+priv fn start_beat(b: Broker, job: std.json.Value, file: str) -> Option<std.sys.IoChild>
+    needs { std.sys.Fs, std.sys.Process } {
+    let i = prop(job, "index").as_u64() ?? return .None
+    if i >= 5000 { return .None }
+    let path = report_file(b.root, value(job, "version"), "beat-$i.jpg") ?? return .None
+    let portrait = prop(job, "portrait").as_bool() ?? return .None
+    let size = if portrait { "414:736" } else { "736:414" }
+    let cmd = ffmpeg()
+    safe_input(mut cmd, "jpeg_pipe", "jpeg_pipe")
+    add_args(mut cmd, ["-i", path, "-an", "-filter_threads", "1", "-vf",
+        "scale=$size:force_original_aspect_ratio=decrease,pad=$size:(ow-iw)/2:(oh-ih)/2",
+        "-frames:v", "1", "-pix_fmt", "rgba", "-c:v", "rawvideo", "-threads:v", "1",
+        "-f", "image2", "-update", "1", "-atomic_writing", "1", file.clone()])
+    .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: true, reset_sigpipe: true }) ?? return .None)
+}
+
+priv fn serve_beat(b: Broker, mut reads: Vec<ThumbRead>, mut last: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let dir = b.session
+    let now = std.sys.Clock.now()
+    if !reads.is_empty() { finish_thumbs(mut reads, now, 5000000000) }
+    if !(try std.sys.Fs.rename("$dir/beat-in", "$dir/beat-read")).is_ok() { return }
+    // A new request replaces the old viewport. No caller is waiting for
+    // that child's result, so retire it before starting another decoder.
+    if !reads.is_empty() { finish_thumbs(mut reads, now, 0) }
+    if !last.is_empty() { discard(last); last = "" }
+    let job = json(take("$dir/beat-read") ?? return)
+    let ticket = prop(job, "ticket").as_u64() ?? return
+    last = "$dir/beat-$ticket.rgba"
+    if move start_beat(b, job, last) is .Some(child) {
+        reads.push(ThumbRead { child: move child, since: now, file: last.clone() })
+    } else { let _ = write(last, "") }
+}
+
+priv fn report_images(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor, dir: str) -> bool
+    needs { std.sys.Fs, ui.WindowHost } {
+    let count = 0u64
+    let first = s.reports.first
+    let version = ""
+    let portrait = false
+    if s.popup is .Tool { tool: .History } && s.reports.index < s.reports.rows.len() {
+        let row = s.reports.rows[s.reports.index]
+        count = row.beats.len()
+        version = row.version.clone()
+        portrait = row.portrait
+    }
+    if count == 0 && s.report_images.is_empty() { return false }
+    let stop = std.num.min(count, first+BEAT_WINDOW)
+    let i = s.report_images.len()
+    while i > 0 {
+        i -= 1
+        let tile = s.report_images[i]
+        if tile.id == s.reports.id && tile.version == version && tile.index >= first && tile.index < stop { continue }
+        if tile.picture is .Ready { image } {
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(image) }
+        }
+        let _ = s.report_images.remove(i) ?? return false
+    }
+    if count == 0 { let _ = write("$dir/beat-in", "{}"); return false }
+    for index in first..stop {
+        let found = false
+        for tile in s.report_images { if tile.index == index { found = true; break } }
+        if !found { s.report_images.push(ReportImage { id: s.reports.id, version: version.clone(), index }) }
+    }
+    let now = s.diagnostics.now
+    for tile in mut s.report_images {
+        if tile.picture is .Loading { ticket, until } {
+            let file = "$dir/beat-$ticket.rgba"
+            if s.worker == .Running && now < until && !(std.sys.Fs.exists(file) ?? false) { return false }
+            tile.picture = .Failed
+            let pixels = std.sys.Fs.read_regular_bounded_nofollow(file, 736*414*4) ?? return true
+            discard(file)
+            if pixels.len() == 736*414*4 {
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    let image = if portrait { w.upload_image(pixels.view_of(), 414, 736) }
+                        else { w.upload_image(pixels.view_of(), 736, 414) }
+                    if !image.is_none() { tile.picture = .Ready { image } }
+                }
+            }
+            return true
+        }
+    }
+    for tile in mut s.report_images {
+        if !(tile.picture is .Queued) { continue }
+        s.sequence += 1
+        let ticket = s.sequence
+        let task = "{\"ticket\":$ticket,\"version\":\"$version\",\"index\":${tile.index},\"portrait\":$portrait}"
+        tile.picture = if s.worker == .Running && write("$dir/beat-in", task) {
+            .Loading { ticket, until: now+12000 }
+        } else { .Failed }
+        return true
+    }
+    false
+}
+
+priv fn report_beats(mut v: ui.View<Action>, s: Editor, row: ExportReport) {
+    let h = beat_height(row.portrait)
+    let step = h+24.0
+    let first = std.num.min(s.reports.first, row.beats.len())
+    let stop = std.num.min(row.beats.len(), first+BEAT_WINDOW)
+    v.col("beats", ui.Box { h: fixed(row.beats.len().to_f32()*step) }) { mut v =>
+        if first != 0 { v.rect("before", ui.Box { h: fixed(first.to_f32()*step) }) }
+        for i in first..stop {
+            let time = timecode(row.beats[i])
+            let state = ReportPicture.Queued
+            for tile in s.report_images {
+                if tile.id == s.reports.id && tile.version == row.version && tile.index == i { state = tile.picture; break }
+            }
+            v.col("beat-$i", ui.Box { h: fixed(step) }) { mut v =>
+                if state is .Ready { image } {
+                    v.image("picture", ui.Size { w: 368.0, h }, image)
+                    v.describe_image("Story beat at $time")
+                } else {
+                    v.row("placeholder", ui.Box { h: fixed(h), align: .Center, justify: .Center, style: paint(mut v, s, CONTROL) }) { mut v =>
+                        label(mut v, s, if state is .Failed { "Story beat unavailable" } else { "Loading story beat…" }, 13.0, 0, DIM)
+                    }
+                }
+                label(mut v, s, time, 13.0, 0)
+            }
+        }
+    }
+}
+
+priv fn follow_reports(mut scene: ui.Scene<Action>, mut s: Editor) -> bool {
+    if !(s.popup is .Tool { tool: .History }) || s.reports.index >= s.reports.rows.len() { return false }
+    let paper = report_paper()
+    if s.reports.state is .Choosing { focus, position } {
+        let list = paper.child("versions")
+        let .Some(view) = scene.rect_of(list) else { return false }
+        if position is .Free { first } {
+            let center = ((scene.scroll_of(list)+view.h/2.0)/38.0).to_u64()
+            let start = version_start(center, s.reports.rows.len())
+            if first == start { return false }
+            s.reports.state = .Choosing { focus, position: .Free { first: start } }
+            return true
+        }
+        let id = list.child(s.reports.rows[focus].version).child("hit")
+        let .Some(row) = scene.rect_of(id) else { return false }
+        let delta = if row.y < view.y { row.y-view.y } else { std.num.max(0.0, row.y+row.h-view.y-view.h) }
+        if delta.abs() > 0.5 && scene.scroll_range_of(list) is .Some(range) {
+            if scene.eph.scroll_by(list, delta, range.most, scene.now_ns) { return true }
+        }
+        s.reports.state = .Choosing { focus, position: .Free { first: version_start(focus, s.reports.rows.len()) } }
+        if scene.focused() != id {
+            ui.dispatch_with(mut scene, mut s, .Reports { id: s.reports.id, event: .Focus }, screen, handle)
+            return true
+        }
+        return false
+    }
+    let row = s.reports.rows[s.reports.index]
+    let list = paper.child("details-${row.version}")
+    let .Some(view) = scene.rect_of(list) else { return false }
+    if s.reports.scroll != 0 && scene.scroll_range_of(list) is .Some(range) {
+        let delta = s.reports.scroll.to_f32()*view.h*0.9
+        s.reports.scroll = 0
+        if scene.eph.scroll_by(list, delta, range.most, scene.now_ns) { return true }
+    }
+    let .Some(beats) = scene.rect_of(list.child("beats")) else { return false }
+    let top = std.num.max(0.0, view.y-beats.y)
+    let first = std.num.min((top/(beat_height(row.portrait)+24.0)).to_u64(), row.beats.len())
+    if s.reports.first == first { return false }
+    s.reports.first = first
+    true
+}

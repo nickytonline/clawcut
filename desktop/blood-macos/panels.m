@@ -106,7 +106,10 @@ int main(int argc, char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp activate];
         NSString *result = @"";
-        if ([op isEqual:@"downloadSkill"]) {
+        if ([op isEqual:@"revealMovie"]) {
+            if ([NSWorkspace.sharedWorkspace selectFile:data[@"message"] inFileViewerRootedAtPath:@""])
+                result = @"yes";
+        } else if ([op isEqual:@"downloadSkill"]) {
             if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS,
                               IOPOL_MATERIALIZE_DATALESS_FILES_ON)) return 1;
             downloadSkill([NSURL fileURLWithPath:data[@"message"]]);

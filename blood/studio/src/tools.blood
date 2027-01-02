@@ -3,12 +3,13 @@ namespace studio
 // The editor owns these dialogs. Opening one pauses playback without
 // navigating the Agent, expanding its dock or submitting its composer.
 @derive(Copy, Eq)
-pub enum EditorTool { Cuts, Clip, Summary, History, Shortcuts, Preferences, Speech, Phrases, Note, Beat, Card }
+pub enum EditorTool { Cuts, Clip, Summary, History, Edits, Shortcuts, Preferences, Speech, Phrases, Note, Beat, Card }
 
 priv fn annotation(tool: EditorTool) -> bool { tool is .Note | .Beat | .Card | .Phrases }
 
 priv fn open_tool(mut s: Editor, tool: EditorTool) {
     if !chat_ready(s) { return }
+    if tool == .History { s.reports.state = .Requested }
     if tool == .Speech {
         s.transcript = TranscriptPanel {}
         request_phrases(mut s)
@@ -44,6 +45,11 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
 // that the open dialog delegates to the editor's existing action handlers.
 priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
     if msg is .Dismiss {
+        if tool == .History {
+            if s.reports.state is .Choosing { .. } { s.reports.state = .Details; return false }
+            let retire = s.reports.state is .Reading { .. } | .Showing { .. }
+            s.reports = ReportPanel { index: s.reports.index, state: if retire { .Retiring } else { .Idle } }
+        }
         if tool == .Speech {
             if s.setup.effect is .Saving { .. } { return false }
             if s.transcript.view is .Sources { .. } { s.transcript.view = .Results; return false }
@@ -88,7 +94,7 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
 priv fn tool_title(tool: EditorTool) -> str {
     match tool {
         .Cuts => "Review timeline cuts", .Summary => "Project summary", .Preferences => "Project settings",
-        .Clip => "Clip settings", .History => "Edit history", .Shortcuts => "Keyboard shortcuts",
+        .Clip => "Clip settings", .Edits => "Edit history", .History => "Export history", .Shortcuts => "Keyboard shortcuts",
         .Speech => "Background transcript", .Note => "Add note", .Beat => "Story beat", .Card => "Add title card",
         .Phrases => "Import transcript",
     }
@@ -112,10 +118,10 @@ priv fn card_form(mut v: ui.View<Action>, s: Editor, width: f32) {
 priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
     if tool == .Cuts { cut_dialog(mut v, s); return }
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
-    let width = std.num.min(if tool == .Speech || tool == .Phrases { 640.0 } else { 492.0 }, v.width()-24.0)
+    let width = std.num.min(if tool == .Speech || tool == .Phrases { 640.0 } else if tool == .History { 426.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
         .Note => 370.0, .Beat => 246.0, .Card => 210.0, .Summary => 200.0, .Clip => 318.0, .Speech => 750.0,
-        .Preferences => 474.0, _ => 472.0,
+        .History => report_height(s, v.height()), .Preferences => 474.0, _ => 472.0,
     }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("tool", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
@@ -131,8 +137,13 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                         152.0, 32.0, "Import transcript", CONTROL, LINE)
                 }
                 let close = if annotation(tool) { "Cancel" } else { "Done" }
-                button(mut v, s, "done", close, "", .Dismiss, 72.0, 32.0, close, CONTROL, LINE)
+                if tool == .History {
+                    let title = if s.reports.state is .Choosing { .. } { "Close version list" } else { "Close" }
+                    button(mut v, s, "done", title, "X", .Dismiss)
+                }
+                else { button(mut v, s, "done", close, "", .Dismiss, 72.0, 32.0, close, CONTROL, LINE) }
             }
+            if tool == .History { report_panel(mut v, s); return }
             if tool == .Note { note_form(mut v, s, width-44.0); return }
             if tool == .Beat { beat_form(mut v, s, width-44.0); return }
             if tool == .Phrases { phrase_form(mut v, s, width-44.0); return }

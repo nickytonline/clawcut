@@ -140,6 +140,7 @@ pub enum Action {
     Monitor
     Captions { view: CaptionView }
     Transcript { event: TranscriptEvent }
+    Reports { id: u64, event: ReportEvent }
     Listen { index: u64, shared: bool }
     Undo
     Redo
@@ -240,6 +241,8 @@ pub struct Editor {
     autosave: Autosave = .Ready
     resolution: str = "4K"
     exports: Vec<str> = []
+    reports: ReportPanel = ReportPanel {}
+    report_images: Vec<ReportImage> = []
     theme: str = "light"
     os_dark: bool = false
     speech: std.json.Value = .Null
@@ -515,6 +518,7 @@ pub fn act(mut s: Editor, move msg: Action) {
         return
     }
     if msg is .Transcript { event } { transcript_event(mut s, event.clone()); return }
+    if msg is .Reports { id, event } { report_event(mut s, id, event); return }
     if s.popup is .Tool { tool } && !tool_action(mut s, tool, msg) { return }
     if s.popup is .Prompts {
         if msg is .Dismiss { s.popup = .Closed }
@@ -671,7 +675,7 @@ pub fn act(mut s: Editor, move msg: Action) {
                 s.scrub_notice = .Show
             }
         }
-        .Captions { .. } | .Transcript { .. } => {}
+        .Captions { .. } | .Transcript { .. } | .Reports { .. } => {}
         .Monitor => s.quiet = !s.quiet
         .Listen { index, shared } => listen(mut s, index, shared)
         .Toggle => {

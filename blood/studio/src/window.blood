@@ -136,6 +136,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         .Panel { panel: .Chat } | .RetryModels
     let storage = s.storage
     let previous = s.popup
+    let choosing_report = s.reports.state is .Choosing { .. }
     let confirming_log = log_confirmation(s.setup.logs)
     let sending = msg is .Ask | .Sharing { event: .Send } && s.chat is .Idle
     let cancelling = s.disclosure is .Confirming { .. } && msg is .Sharing { event: .Cancel }
@@ -209,6 +210,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         else { cmds.focus(paper.child("heading").child("done").child("hit")) }
     }
     transcript_focus(previous, s, sources, mut cmds)
+    report_focus(previous, s, choosing_report, mut cmds)
     setup_focus(previous, s.popup, s.workspace.dock, mut cmds)
     if s.popup is .Settings { page:.Logs } {
         let paper = ui.Id.root().child("workspace").child("setup").child("paper")
@@ -227,7 +229,7 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
 priv enum CaptureFrame { Private, Redraw, Public }
 
 priv fn private_surface(popup: Popup) -> bool {
-    if popup is .Tool { tool } { return annotation(tool) || tool == .Speech }
+    if popup is .Tool { tool } { return annotation(tool) || tool == .Speech || tool == .History }
     popup is .Settings { .. } | .Context | .Prompts | .AssetPicker | .ModelPicker | .Sharing
 }
 
@@ -530,6 +532,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         let speech_changed = sync(mut s, rt, mut previous)
         if transcript_io(mut s, session) || speech_changed { r.invalidate_all() }
         if text_import_io(mut s, session) { r.invalidate_all() }
+        if reports_io(mut s, doc, session) { r.invalidate_all() }
+        if report_images(mut r, mut s, session) { r.invalidate_all() }
         if s.setup.effect is .Copying { part } && (mcp || part == .Logs) {
             let text = match part {
                 .Config => active_guide(s).snippet,
@@ -719,10 +723,11 @@ pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> b
         }
         let revealed = reveal_note(mut slot.session.scene, mut s)
         let cut = reveal_join(mut slot.session.scene, mut s)
+        let reports = follow_reports(mut slot.session.scene, mut s)
         let hint = cut_hint(slot.session.scene, s)
         let changed = hint != s.cut_hint
         s.cut_hint = hint
-        if follow_chat(mut slot.session.scene, mut s) || revealed || cut || edit || changed {
+        if follow_chat(mut slot.session.scene, mut s) || revealed || cut || reports || edit || changed {
             slot.session.scene.invalidate()
             slot.session.dirty = true
         }

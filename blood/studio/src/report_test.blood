@@ -1,0 +1,262 @@
+namespace studio
+
+priv fn report_json(name: str, portrait: bool = false) -> str {
+    let raw = r#"{"version":"VERSION","created":"2026-08-05T12:10:35Z","checks":["BT.709"],"beats":[12,45],"sidecars":{"formats":["srt","vtt"],"source":"markers"},"project":{"version":1,"name":"Demo","assets":[],"clips":[],"notes":[],"markers":[],"portrait":PORTRAIT}}"#
+    raw.replace("VERSION", name).replace("PORTRAIT", if portrait { "true" } else { "false" })
+}
+
+test "Export history validates versions, skips incomplete reports and compares adjacent snapshots" {
+    for invalid in ["", "v", "v+1", "v-1", "v1/..", "v1\\v2", "v001.mp4", "v 1", "v０", "v18446744073709551616"] {
+        assert report_number(invalid).is_none()
+    }
+    assert report_number("v1001") == .Some(1001) && report_number("v010") == .Some(10)
+    let raw = report_json("v010")
+    for invalid in [raw.replace("v010", "v020"), raw.replace("45]", "-5]"), raw.replace("vtt", "srt"),
+        raw.replace("srt", "exe"), raw.replace("\"markers\"}", "\"else\"}"), raw.replace("\"checks\"", "\"lost\""),
+        raw.replace("\"version\":1", "\"version\":2"), raw.replace("\"portrait\":", "\"portrait\":true,\"portrait\":")] {
+        assert parse_report("v010", invalid).is_none()
+    }
+    let .Some((row, snapshot)) = parse_report("v010", raw) else { assert false; return }
+    assert report_title(row) == "v010 · 2026-08-05 12:10:35 UTC"
+    provide { std.sys.Clock.Fixed } {
+        assert local_export_time(row.created) == "2026-08-05 12:10:35"
+        assert local_export_time("2026-08-06T01:00:00.123456+05:30") == "2026-08-05 19:30:00"
+        assert local_export_time("unknown") == "unknown"
+    }
+    assert row.checks[0] == "SRT, VTT · Imported transcript" && row.checks[1] == "BT.709"
+    let .Some((older, old)) = parse_report("v002", report_json("v002", true)) else { assert false; return }
+    let scan = ReportScan { ticket: 4, current: snapshot.clone(), names: [] }
+    add_report(mut scan, move row, move snapshot)
+    add_report(mut scan, move older, move old)
+    assert scan.rows[0].previous == "Since v002 · Aspect ratio changed"
+    assert scan.rows[0].current == "Since this export · No timeline changes"
+    assert scan.rows[1].previous.is_empty() && scan.rows[1].current == "Since this export · Aspect ratio changed"
+    let a = json(r#"{"assets":[{"name":"A","frames":4}],"clips":[1],"notes":[1,2,3],"markers":[]}"#)
+    let b = json(r#"{"assets":[{"frames":4,"name":"A"}],"clips":[2,1],"notes":[1,2],"markers":[1]}"#)
+    assert report_changes(a,b) == "2 clips changed · 1 notes changed · 1 markers changed"
+}
+
+priv fn report_fixture(mut s: Editor, count: u64) {
+    act(mut s, .Tool { tool: .History })
+    s.reports.id = 18
+    s.reports.revision = s.rev
+    s.reports.state = .Reading { until: 1000 }
+    let rows = Vec.new<ExportReport>()
+    for i in 0..count {
+        rows.push(ExportReport { version: "v${count-i}", created: "2026-08-05T12:10:35Z",
+            portrait: false, checks: ["BT.709"], beats: [12,45], current: "Since this export · No timeline changes" })
+    }
+    assert accept_reports(mut s, json("{\"ticket\":18,\"rows\":${std.json.encode(rows)}}"))
+}
+
+test "Export history rejects stale reads, duplicate actions and late folder results" {
+    let .Some(s) = example() else { assert false; return }
+    report_fixture(mut s, 2)
+    assert s.reports.state is .Details
+    act(mut s, .Reports { id: 17, event: .Versions })
+    act(mut s, .Reports { id: 18, event: .Select { index: 1 } })
+    act(mut s, .Reports { id: 18, event: .Show { version: "v1" } })
+    assert s.reports.state is .Details && s.reports.index == 0
+    act(mut s, .Reports { id: 18, event: .Show { version: "v2" } })
+    act(mut s, .Reports { id: 18, event: .Versions })
+    assert s.reports.state is .Reveal
+    s.reports.state = .Showing { ticket: 19, until: 101 }
+    assert !accept_reports(mut s, json(r#"{"ticket":18,"shown":true}"#))
+    assert accept_reports(mut s, json(r#"{"ticket":19,"shown":false}"#))
+    assert s.reports.state is .Missing
+    act(mut s, .Reports { id: 18, event: .Show { version: "v2" } })
+    assert s.reports.state is .Reveal
+    act(mut s, .Dismiss)
+    assert !accept_reports(mut s, json(r#"{"ticket":19,"shown":true}"#))
+    report_fixture(mut s, 0)
+    assert s.reports.state is .Empty
+    s.reports.state = .Reading { until: 90 }
+    s.reports.id = 20
+    assert !accept_reports(mut s, json(r#"{"ticket":18,"rows":[]}"#))
+    s.rev += 1
+    assert !accept_reports(mut s, json(r#"{"ticket":20,"rows":[]}"#))
+    s.reports.revision = s.rev
+    assert accept_reports(mut s, json(r#"{"ticket":20,"rows":null}"#))
+    assert s.reports.state is .Failed
+    act(mut s, .Reports { id: 20, event: .Retry })
+    assert s.reports.state is .Requested
+}
+
+test "Export history respects external review and never sends the reports to the client" {
+    let .Some(s) = example() else { assert false; return }
+    let args = r#"{"revision":1,"action":"history"}"#
+    assert submit_tool(mut s, "request_action", args).text.contains("pending_review")
+    assert s.popup is .Closed && s.reports.state is .Idle
+    act(mut s, .Decide { approve: false })
+    assert s.popup is .Closed && s.reports.state is .Idle
+    assert submit_tool(mut s, "request_action", args).text.contains("pending_review")
+    act(mut s, .Decide { approve: true })
+    assert s.popup is .Tool { tool: .History } && s.reports.state is .Requested
+    act(mut s, .Dismiss)
+    s.access = .Session
+    let result = submit_tool(mut s, "request_action", args)
+    assert !result.error && !result.text.contains("checks") && !result.text.contains("exports")
+    assert s.popup is .Tool { tool: .History } && s.reports.state is .Requested
+    assert s.frame == 0 && s.rev == 1 && s.past.is_empty()
+}
+
+test "Export history reads unsaved changes and retires an expired, cancelled or stopped request" {
+    let .Some(s) = example() else { assert false; return }
+    let doc = Document { version: 1, name: "Demo", assets: [json(r#"{"id":"source","name":"Overview","kind":"video","frames":120,"audio":true}"#)], cut: s.project.cut.clone() }
+    act(mut s, .Edit { op: "portrait" })
+    assert s.rev != s.saved
+    act(mut s, .Tool { tool: .History })
+    provide { std.sys.MemFs } {
+        assert reports_io(mut s, doc, ".")
+        let .Reading { until } = s.reports.state else { assert false; return }
+        let job = json(take("./reports-in") ?? "")
+        assert prop(prop(job, "current"), "portrait").as_bool() == .Some(true)
+        let ticket = s.reports.id
+        s.diagnostics.now = until
+        assert reports_io(mut s, doc, ".") && s.reports.state is .Failed
+        act(mut s, .Reports { id: ticket, event: .Retry })
+        assert reports_io(mut s, doc, ".") && s.reports.state is .Reading { .. }
+        assert !accept_reports(mut s, json("{\"ticket\":$ticket,\"rows\":[]}"))
+        act(mut s, .Dismiss)
+        assert reports_io(mut s, doc, ".")
+        assert value(json(take("./reports-in") ?? ""), "op") == "cancel"
+        act(mut s, .Tool { tool: .History })
+        assert reports_io(mut s, doc, ".")
+        act(mut s, .WorkerStopped)
+        assert reports_io(mut s, doc, ".") && s.reports.state is .Failed
+        assert s.rev != s.saved && s.past.len() == 1
+    }
+}
+
+test "Export history keyboard selects a version and Escape returns to it" {
+    let .Some(s) = example() else { assert false; return }
+    report_fixture(mut s, 3)
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let paper = report_paper()
+    setup_click(mut scene, mut s, paper.child("version"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == paper.child("versions").child("v3").child("hit")
+    for key in [ui.KeyIn.End, .Up, .Enter] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    assert scene.focused() == paper.child("version").child("hit") && s.reports.index == 1
+    let details = paper.child("details-v2")
+    assert scene.rect_of(details.child("current")).is_some()
+    assert scene.rect_of(details.child("beats").child("beat-0")).is_some()
+    for key in [ui.KeyIn.Space, .Home, .Escape] {
+        scene.input_with(mut s, .Key { key }, screen, handle)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    }
+    assert s.reports.index == 1 && s.reports.state is .Details
+    setup_click(mut scene, mut s, paper.child("show"))
+    assert s.reports.state is .Reveal && s.rev == 1 && s.past.is_empty()
+    act(mut s, .Dismiss)
+    assert s.reports.index == 1 && s.reports.rows.is_empty()
+}
+
+test "Export history opens from the toolbar without modifying the current edit" {
+    let .Some(s) = example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    s.question.set("Keep this question")
+    s.frame = 14
+    let id = ui.Id.root().child("workspace").child("editor").child("toolbar").child("history")
+    setup_click(mut scene, mut s, id)
+    assert s.popup is .Tool { tool: .History }
+    assert tool_title(.History) == "Export history"
+    assert private_surface(s.popup)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == id.child("hit") && s.popup is .Closed
+    assert s.frame == 14 && s.rev == 1 && s.question.value == "Keep this question"
+}
+
+test "Export history supports 5000 beats without creating thousands of image controls" {
+    let .Some(s) = example() else { assert false; return }
+    report_fixture(mut s, 1)
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    s.reports.rows[0].beats.clear()
+    for i in 0..5000 { s.reports.rows[0].beats.push(i.to_i64()) }
+    let list = report_paper().child("details-v1")
+    let beats = list.child("beats")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(beats.child("beat-0")).is_some() && scene.rect_of(beats.child("beat-6")).is_none()
+    let .Some(range) = scene.scroll_range_of(list) else { assert false; return }
+    assert range.most > 1000000.0
+    assert scene.eph.scroll_by(list, range.most, range.most, scene.now_ns)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert follow_reports(mut scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(beats.child("beat-0")).is_none()
+    let .Some(last) = scene.rect_of(beats.child("beat-4999")) else { assert false; return }
+    let .Some(view) = scene.rect_of(list) else { assert false; return }
+    assert last.y >= view.y && last.y+last.h <= view.y+view.h+1.0
+    assert !follow_reports(mut scene, mut s)
+    scene.input_with(mut s, .Key { key: .PageUp }, screen, handle)
+    assert follow_reports(mut scene, mut s)
+    assert s.rev == 1 && s.frame == 0
+}
+
+test "Export history moves to the last version and still allows wheel scrolling away" {
+    let .Some(s) = example() else { assert false; return }
+    report_fixture(mut s, 1500)
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let list = report_paper().child("versions")
+    let last = list.child("v1").child("hit")
+    setup_click(mut scene, mut s, report_paper().child("version"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let _ = follow_reports(mut scene, mut s)
+    assert scene.rect_of(last).is_none()
+    scene.input_with(mut s, .Key { key: .End }, screen, handle)
+    for _ in 0..3 {
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        if follow_reports(mut scene, mut s) { scene.invalidate() }
+    }
+    let .Some(box) = scene.rect_of(list) else { assert false; return }
+    let .Some(row) = scene.rect_of(last) else { assert false; return }
+    assert scene.focused() == last
+    assert row.y >= box.y && row.y+row.h <= box.y+box.h+1.0
+    let end = scene.scroll_of(list)
+    scene.input_with(mut s, .Wheel { x: box.x+35.0, y: box.y+50.0, dy: -176.0 }, screen, handle)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.scroll_of(list) < end
+    assert !follow_reports(mut scene, mut s)
+    let .Some(range) = scene.scroll_range_of(list) else { assert false; return }
+    assert scene.eph.scroll_by(list, -range.most, range.most, scene.now_ns)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert follow_reports(mut scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(list.child("v1500")).is_some()
+    assert scene.rect_of(last).is_none()
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.reports.index == 0 && s.reports.state is .Details
+}
+
+test "Export history keeps all checks readable before the first portrait beat" {
+    let .Some(s) = example() else { assert false; return }
+    report_fixture(mut s, 1)
+    s.reports.rows[0].portrait = true
+    for i in 0..5000 { s.reports.rows[0].checks.push("Beat $i beyond end of video") }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let list = report_paper().child("details-v1")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(beats) = scene.rect_of(list.child("beats")) else { assert false; return }
+    assert beats.y > 80000.0
+    assert scene.rect_of(list.child("check-5000")).is_some()
+    assert scene.rect_of(report_paper().child("show").child("hit")).is_some()
+}

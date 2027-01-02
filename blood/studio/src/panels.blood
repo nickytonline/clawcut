@@ -274,8 +274,8 @@ priv fn tool_details(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             suggestion(mut v, s, "ShieldCheck", "Transcript access", .Setup { event: .Transcripts })
             suggestion(mut v, s, "Plug", "MCP permissions", .Setup { event: .Permissions })
         }
-        .Speech => {}
-        .History => {
+        .Speech | .History => {}
+        .Edits => {
             if s.exports.is_empty() && s.history.is_empty() { label(mut v, s, "No edits yet.", 13.0, 0, DIM) }
             if !s.exports.is_empty() {
                 label(mut v, s, "Exports this session", 16.0, 2)
@@ -314,7 +314,7 @@ pub fn agent(mut v: ui.View<Action>, s: Editor, width: f32) {
             if s.panel == .Chat { chat_bar(mut v, s) }
             else {
                 v.rect("space", ui.Box { w: .Fill })
-                button(mut v, s, "history", "Edit history", "History", .Tool { tool: .History })
+                button(mut v, s, "history", "Edit history", "History", .Tool { tool: .Edits })
                 button(mut v, s, "write", "Add a note", "SquarePen", .Tool { tool: .Note })
             }
             dock_button(mut v, s)

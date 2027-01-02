@@ -226,6 +226,7 @@ priv fn export_status(mut s: Editor, reply: Reply) {
         return
     }
     let version = value(data, "version")
+    s.reports.index = 0
     let formats = std.json.decode<Vec<str>>(prop(data, "formats").encode()) ?? []
     let partial = prop(data, "captionError").as_bool() ?? false
     let extra = if partial { " • captions failed" } else if formats.is_empty() { "" } else { " + ${std.text.join(formats, ", ")}" }

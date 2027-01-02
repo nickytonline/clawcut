@@ -85,12 +85,42 @@ static int card(json_object *job) {
     return status == CAIRO_STATUS_SUCCESS ? 0 : 1;
 }
 
+static gboolean reveal_movie(const char *path) {
+    if (!g_path_is_absolute(path) || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return FALSE;
+    GFile *file = g_file_new_for_path(path);
+    char *uri = g_file_get_uri(file);
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    const char *uris[] = {uri, NULL};
+    GVariant *result = bus ? g_dbus_connection_call_sync(bus, "org.freedesktop.FileManager1",
+        "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1", "ShowItems",
+        g_variant_new("(^ass)", uris, ""), G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE,
+        3000, NULL, NULL) : NULL;
+    gboolean ok = result != NULL;
+    if (result) g_variant_unref(result);
+    else {
+        // Desktops without FileManager1 can still open the containing folder.
+        GFile *parent = g_file_get_parent(file);
+        if (parent) {
+            char *folder = g_file_get_uri(parent);
+            ok = g_app_info_launch_default_for_uri(folder, NULL, NULL);
+            g_free(folder);
+            g_object_unref(parent);
+        }
+    }
+    g_clear_object(&bus);
+    g_free(uri);
+    g_object_unref(file);
+    return ok;
+}
+
 static int run(json_object *job) {
     const char *op = text(job, "op", ""), *message = text(job, "message", "");
     if (!strcmp(op, "card")) return card(job);
     if (!gtk_init_check(NULL, NULL)) return 1;
     char *answer = NULL;
-    if (!strcmp(op, "trashSkill")) {
+    if (!strcmp(op, "revealMovie")) {
+        if (reveal_movie(message)) answer = g_strdup("yes");
+    } else if (!strcmp(op, "trashSkill")) {
         GFile *folder = g_file_new_for_path(message);
         if (g_file_trash(folder, NULL, NULL)) answer = g_strdup("yes");
         g_object_unref(folder);

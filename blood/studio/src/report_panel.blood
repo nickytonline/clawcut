@@ -1,0 +1,216 @@
+namespace studio
+
+// Opening or retrying requests a fresh comparison with the unsaved cut.
+// Choosing a row returns to Details. Only Details or a failed reveal can
+// start Show in folder. Escape backs out of the list before dismissing.
+pub enum ReportState {
+    Idle, Requested, Reading { until: u64 }, Retiring, Failed, Empty
+    Details, Choosing { focus: u64, position: ReportPosition }, Reveal, Showing { ticket: u64, until: u64 }, Missing
+}
+
+// A keyboard move brings its target into view once. A wheel gesture can
+// then move the list independently without snapping back to that target.
+pub enum ReportPosition { Reveal, Free { first: u64 } }
+priv const VERSION_WINDOW: u64 = 96
+
+priv fn version_start(index: u64, count: u64) -> u64 {
+    if count <= VERSION_WINDOW || index < VERSION_WINDOW/2 { return 0 }
+    std.num.min(index-VERSION_WINDOW/2, count-VERSION_WINDOW)
+}
+
+pub struct ReportPanel {
+    state: ReportState = .Idle
+    id: u64 = 0
+    revision: i64 = 0
+    rows: Vec<ExportReport> = []
+    index: u64 = 0
+    first: u64 = 0
+    scroll: i32 = 0
+}
+
+pub enum ReportEvent {
+    Retry, Versions, Focus, Highlight { index: u64 }, Select { index: u64 }, Show { version: str }, Page { next: bool }
+}
+
+priv fn report_event(mut s: Editor, id: u64, event: ReportEvent) {
+    if !(s.popup is .Tool { tool: .History }) || id != s.reports.id { return }
+    if s.reports.state is .Failed && event is .Retry { s.reports.state = .Requested; return }
+    if s.reports.revision != s.rev || s.reports.index >= s.reports.rows.len() { return }
+    if s.reports.state is .Choosing { .. } {
+        if event is .Highlight { index } && index < s.reports.rows.len() {
+            s.reports.state = .Choosing { focus: index, position: .Reveal }
+        } else if event is .Select { index } && index < s.reports.rows.len() {
+            s.reports.index = index
+            s.reports.first = 0
+            s.reports.state = .Details
+        }
+        return
+    }
+    if !(s.reports.state is .Details | .Missing) { return }
+    if event is .Versions { s.reports.state = .Choosing { focus: s.reports.index, position: .Reveal } }
+    if event is .Page { next } { s.reports.scroll = if next { 1 } else { -1 } }
+    if event is .Show { version } && version == s.reports.rows[s.reports.index].version { s.reports.state = .Reveal }
+}
+
+priv fn accept_reports(mut s: Editor, data: std.json.Value) -> bool {
+    if !(s.popup is .Tool { tool: .History }) || s.rev != s.reports.revision { return false }
+    let id = prop(data, "ticket").as_u64() ?? return false
+    if s.reports.state is .Showing { ticket, .. } && ticket == id {
+        s.reports.state = if prop(data, "shown").as_bool() ?? false { .Details } else { .Missing }
+        return true
+    }
+    if !(s.reports.state is .Reading { .. }) || s.reports.id != id { return false }
+    s.reports.state = .Failed
+    let rows = std.json.decode<Vec<ExportReport>>(prop(data, "rows").encode()) ?? return true
+    if rows.is_empty() { s.reports.state = .Empty; s.reports.index = 0; return true }
+    let seen = Set.new<str>()
+    for row in rows {
+        if report_number(row.version).is_none() || seen.contains(row.version) || row.beats.len() > 5000 { return true }
+        seen.insert(row.version.clone())
+    }
+    if s.reports.index >= rows.len() { s.reports.index = 0 }
+    s.reports.rows = move rows
+    s.reports.state = .Details
+    true
+}
+
+priv fn reports_io(mut s: Editor, doc: Document, dir: str) -> bool needs { std.sys.Fs } {
+    if s.reports.state is .Retiring {
+        let _ = write("$dir/reports-in", r#"{"op":"cancel","ticket":0}"#)
+        s.reports.state = .Idle
+        return true
+    }
+    if !(s.popup is .Tool { tool: .History }) { return false }
+    let now = s.diagnostics.now
+    if s.reports.state is .Requested {
+        s.sequence += 1
+        s.reports.id = s.sequence
+        s.reports.revision = s.rev
+        let current = std.json.encode(snapshot_document(s, doc))
+        s.reports.state = if s.worker == .Running &&
+            write("$dir/reports-in", "{\"op\":\"list\",\"ticket\":${s.sequence},\"current\":$current}") {
+            .Reading { until: now+60000 }
+        } else { .Failed }
+        return true
+    }
+    if s.reports.revision != s.rev {
+        s.reports = ReportPanel { state: .Requested, index: s.reports.index }
+        return true
+    }
+    if s.reports.state is .Reveal {
+        s.sequence += 1
+        let name = s.reports.rows[s.reports.index].version
+        s.reports.state = if s.worker == .Running &&
+            write("$dir/reports-in", "{\"op\":\"show\",\"ticket\":${s.sequence},\"version\":\"$name\"}") {
+            .Showing { ticket: s.sequence, until: now+10000 }
+        } else { .Missing }
+        return true
+    }
+    if s.reports.state is .Reading { until } | .Showing { until, .. } {
+        if s.worker != .Running || now >= until {
+            if s.worker == .Running { let _ = write("$dir/reports-in", r#"{"op":"cancel","ticket":0}"#) }
+            s.reports.state = if s.reports.state is .Reading { .. } { .Failed } else { .Missing }
+            return true
+        }
+        if (try std.sys.Fs.rename("$dir/reports-out", "$dir/reports-result")).is_ok() {
+            return accept_reports(mut s, json(take("$dir/reports-result") ?? ""))
+        }
+    }
+    false
+}
+
+priv fn report_paper() -> ui.Id { ui.Id.root().child("workspace").child("tool").child("paper") }
+
+priv fn report_focus(previous: Popup, s: Editor, choosing: bool, mut cmds: ui.Cmds<Action>) {
+    if !(previous is .Tool { tool: .History }) { return }
+    if s.popup is .Closed {
+        cmds.focus(ui.Id.root().child("workspace").child("editor").child("toolbar").child("history").child("hit"))
+    } else if s.reports.state is .Choosing { focus, .. } {
+        cmds.focus(report_paper().child("versions").child(s.reports.rows[focus].version).child("hit"))
+    } else if choosing { cmds.focus(report_paper().child("version").child("hit")) }
+}
+
+priv fn report_height(s: Editor, height: f32) -> f32 {
+    let limit = (height-titlebar_height())*0.85
+    if s.reports.state is .Choosing { .. } { return std.num.min(limit, 100.0+38.0*s.reports.rows.len().to_f32()) }
+    if s.reports.index >= s.reports.rows.len() { return 196.0 }
+    let row = s.reports.rows[s.reports.index]
+    if !row.beats.is_empty() { return limit }
+    std.num.min(limit, 254.0+37.0*row.checks.len().to_f32())
+}
+
+priv fn report_title(row: ExportReport) -> str {
+    let stamp = row.created
+    if stamp.len() >= 19 && stamp.floor_char_boundary(19) == 19 && (stamp.ends_with("Z") || stamp.ends_with("+00:00")) {
+        return "${row.version} · ${stamp[0..19].clone().replace("T", " ")} UTC"
+    }
+    "${row.version} · ${prefix_chars(stamp, 30)}"
+}
+
+priv fn report_versions(mut v: ui.View<Action>, s: Editor) {
+    let id = s.reports.id
+    let count = s.reports.rows.len()
+    let last = count-1
+    let .Choosing { focus, position } = s.reports.state else { return }
+    let first = match position { .Reveal => version_start(focus, count), .Free { first } => first }
+    let stop = std.num.min(first+VERSION_WINDOW, count)
+    v.scroll("versions", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        v.describe_pane_title("Export version")
+        if first > 0 { v.rect("before", ui.Box { h: fixed(38.0*first.to_f32()-4.0) }) }
+        for i in first..stop {
+            let row = s.reports.rows[i]
+            let selected = s.reports.index == i
+            let action = Action.Reports { id, event: .Select { index: i } }
+            let text = report_title(row)
+            let ring = v.scope_id().child(row.version).child("hit")
+            v.stack(row.version, ui.Box { w: fixed(369.0), h: fixed(34.0), style: paint(mut v, s,
+                if selected { SELECTED } else { WHITE }, 5.0, TRANSPARENT, ring) }) { mut v =>
+                v.row("face", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+                    if selected { icon(mut v, s, "Check", 15.0) } else { v.rect("gap", ui.Box { w: fixed(15.0) }) }
+                    label(mut v, s, text)
+                }
+                hit(mut v, text, action.clone())
+                v.describe_radio(selected)
+                v.on_key(.Space, ui.Mods {}, action.clone())
+                v.on_key(.Enter, ui.Mods {}, move action)
+                v.on_key(.Up, ui.Mods {}, .Reports { id, event: .Highlight { index: if i == 0 { 0 } else { i-1 } } })
+                v.on_key(.Down, ui.Mods {}, .Reports { id, event: .Highlight { index: std.num.min(last, i+1) } })
+                v.on_key(.Home, ui.Mods {}, .Reports { id, event: .Highlight { index: 0 } })
+                v.on_key(.End, ui.Mods {}, .Reports { id, event: .Highlight { index: last } })
+            }
+        }
+        if stop < count { v.rect("after", ui.Box { h: fixed(38.0*(count-stop).to_f32()-4.0) }) }
+    }
+}
+
+priv fn report_panel(mut v: ui.View<Action>, s: Editor) {
+    let id = s.reports.id
+    match s.reports.state {
+        .Empty => { label(mut v, s, "No exports yet."); return },
+        .Failed => {
+            label(mut v, s, "Couldn’t read the export history.")
+            button(mut v, s, "retry", "Retry", "", .Reports { id, event: .Retry }, 80.0, 32.0, "Retry", CONTROL, LINE)
+            return
+        },
+        .Choosing { .. } => { report_versions(mut v, s); return },
+        .Idle | .Retiring | .Requested | .Reading { .. } => { label(mut v, s, "Reading exports…", 13.0, 0, DIM); return },
+        _ => {},
+    }
+    let row = s.reports.rows[s.reports.index]
+    let name = report_title(row)
+    let ready = s.reports.state is .Details | .Missing
+    v.key(.PageDown, ui.Mods {}, .Reports { id, event: .Page { next: true } })
+    v.key(.PageUp, ui.Mods {}, .Reports { id, event: .Page { next: false } })
+    button(mut v, s, "version", "Export version: $name", "ChevronDown", .Reports { id, event: .Versions },
+        310.0, 32.0, name, CONTROL, LINE, 14.0, ready)
+    let style = v.style(ui.Style { font: face(13.0, 0), color: ink(s, TEXT) })
+    v.scroll("details-${row.version}", ui.Box { h: .Fill, pad: ui.Insets { right: 12.0 }, gap: 14.0 }) { mut v =>
+        if !row.previous.is_empty() { v.text_box("previous", row.previous, .Fill, .Hug, style) }
+        v.text_box("current", row.current, .Fill, .Hug, style)
+        for i in 0..row.checks.len() { v.text_box("check-$i", row.checks[i], .Fill, .Hug, style) }
+        if !row.beats.is_empty() { report_beats(mut v, s, row) }
+    }
+    if s.reports.state is .Missing { label(mut v, s, "Couldn’t show ${row.version}/video.mp4 in its folder.", 13.0, 1, DIM) }
+    button(mut v, s, "show", "Show in folder", "", .Reports { id, event: .Show { version: row.version.clone() } },
+        132.0, 32.0, if ready { "Show in folder" } else { "Opening…" }, SELECTED, OUTLINE, 14.0, ready)
+}

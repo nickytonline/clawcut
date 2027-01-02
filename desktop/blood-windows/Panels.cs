@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization.Json;
 using System.Windows.Forms;
 using Microsoft.VisualBasic.FileIO;
@@ -22,6 +23,22 @@ public sealed class Job {
 }
 
 static class Panels {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int SHParseDisplayName(string path, IntPtr context, out IntPtr item, uint flags, IntPtr attributes);
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    static extern int SHOpenFolderAndSelectItems(IntPtr item, uint count, IntPtr children, uint flags);
+
+    static bool RevealMovie(string path) {
+        if (!File.Exists(path)) return false;
+        IntPtr item;
+        if (SHParseDisplayName(path, IntPtr.Zero, out item, 0, IntPtr.Zero) != 0) return false;
+        try {
+            return SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0) == 0;
+        } finally {
+            Marshal.FreeCoTaskMem(item);
+        }
+    }
+
     static Color Ink(string hex, Color fallback) {
         int value;
         if (hex == null || hex.Length != 7 || hex[0] != '#' ||
@@ -89,6 +106,9 @@ static class Panels {
             Application.EnableVisualStyles();
             string answer = "";
             switch (job.op) {
+                case "revealMovie":
+                    if (RevealMovie(job.message)) answer = "yes";
+                    break;
                 case "trashSkill":
                     FileSystem.DeleteDirectory(job.message, UIOption.OnlyErrorDialogs,
                         RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
