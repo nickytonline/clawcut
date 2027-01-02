@@ -66,11 +66,15 @@ priv fn cut_strip(mut v: ui.View<Action>, s: Editor, b: Boundary, width: f32) {
 
 priv fn cut_picture(mut v: ui.View<Action>, s: Editor, w: f32, h: f32) {
     // The decoder publishes transparent frames beyond the picture track.
-    v.stack("stage", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, 0, 6.0) }) { mut v =>
-        if s.joins.image.is_none() || !s.joins.image_key.starts_with("${preview_revision(s)}-") {
-            v.rect("pending", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, ACTIVE, 6.0) })
-        } else {
-            captioned_image(mut v, s, .Cuts, ui.Size { w, h }, s.joins.image, paint(mut v, s, ACTIVE, 6.0))
+    v.stack("stage", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, 0x080b10, 8.0) }) { mut v =>
+        let width = std.num.min(w, h*16.0/9.0)
+        let size = ui.Size { w: width, h: width*9.0/16.0 }
+        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("canvas", ui.Box { w: fixed(size.w), h: fixed(size.h), style: paint(mut v, s, 0, 4.0) }) { mut v =>
+                if !s.joins.image.is_none() && s.joins.image_key.starts_with("${preview_revision(s)}-") {
+                    captioned_image(mut v, s, .Cuts, size, s.joins.image, paint(mut v, s, 0, 4.0))
+                }
+            }
         }
         if s.audition is .Between { .. } {
             let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.65)), radius: 6.0 })

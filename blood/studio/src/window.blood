@@ -88,8 +88,13 @@ priv fn question_id(dock: Dock = .Right) -> ui.Id {
 }
 
 priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .JoinFocus { target: .Skip { state } } {
+        if s.popup is .Tool { tool: .Cuts } { s.joins.skip = state }
+        return
+    }
     if msg is .JoinFocus { target } { join_focus(s, target, mut cmds); return }
-    let jumping = msg is .JoinReview { event: .Jump, .. } && !s.joins.number.is_empty()
+    let jumping = msg is .JoinReview { event: .Jump, revision, key } && revision == s.rev &&
+        s.popup is .Tool { tool: .Cuts } && (s.joins.current ?? "") == key && cut_edges(s, picture_track(s)).len() > 10
     if msg is .Note { id, event: .Focus } {
         if s.left && !s.full && s.tab == .Notes && s.popup is .Closed && s.review is .Idle &&
             s.storage == .Idle && s.work is .Idle && current_note(s.notes) == id {
@@ -144,7 +149,10 @@ priv fn update(mut s: Editor, move msg: Action, mut cmds: ui.Cmds<Action>) {
         else if s.joins.restoration is .Restored { .. } { cmds.focus(cuts_paper().child("restored").child("undo").child("hit")) }
         else { join_focus(s, .Done, mut cmds) }
     }
-    if jumping && s.joins.number.is_empty() { join_focus(s, .Play, mut cmds) }
+    if jumping {
+        if s.joins.jump == .Invalid { cmds.focus(cut_queue_id().child("heading").child("jump").child("number")) }
+        else if s.joins.number.is_empty() { join_focus(s, .Play, mut cmds) }
+    }
     if previous is .Tool { tool: .Cuts } && s.popup is .Closed {
         cmds.focus(cut_trigger_id())
     }

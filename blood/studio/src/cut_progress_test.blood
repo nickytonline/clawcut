@@ -19,8 +19,7 @@ test "timeline join progress persists only for the same folder and source edges"
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
-        let controls = ui.Id.root().child("workspace").child("tool").child("paper").child("example").child("controls")
-        let mark = controls.child("progress").child("Mark reviewed").child("hit")
+        let mark = cut_viewer_id().child("navigate").child("Mark reviewed").child("hit")
         setup_click(mut scene, mut s, mark)
         assert s.joins.progress.save == .Pending && boundaries(s)[0].reviewed
         assert save_progress(mut s, "/profile") && s.joins.progress.save == .Clean
@@ -45,7 +44,7 @@ test "timeline join progress persists only for the same folder and source edges"
         next.project.cut.clips[0].offset = 10
         assert boundaries(next)[0].reviewed
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-        assert scene.a11y.speak(mark).contains("Unmark")
+        assert scene.a11y.speak(mark).contains("Mark unreviewed")
         scene.input_with(mut s, .Focus { id: mark }, screen, handle)
         scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
         assert save_progress(mut s, "/profile") && read_progress(file).is_empty()
@@ -103,8 +102,7 @@ test "timeline join progress goes to the outgoing frame and resumes only at that
     assert s.frame == 0 && current_join(s, boundaries(s)) == 1
     let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
     scene.prefer(.Instant)
-    let controls = ui.Id.root().child("workspace").child("tool").child("paper").child("example").child("controls")
-    setup_click(mut scene, mut s, controls.child("listen").child("Go to timeline").child("hit"))
+    setup_click(mut scene, mut s, cut_actions().child("actions").child("timeline").child("hit"))
     assert s.popup is .Closed && s.selection == ["clip"] && s.frame == 39 && s.playback == .Paused
     act(mut s, .Tool { tool: .Cuts })
     assert current_join(s, boundaries(s)) == 1

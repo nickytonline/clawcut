@@ -14,6 +14,9 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         request_phrases(mut s)
     }
     if tool == .Cuts {
+        s.joins.skip = .Hidden
+        s.joins.jump = .Editing
+        s.joins.number = ""
         s.joins.restoration = .Reviewing
         s.joins.sequence = .Manual
         s.joins.order = .Timeline
@@ -63,7 +66,10 @@ priv fn tool_action(mut s: Editor, tool: EditorTool, msg: Action) -> bool {
     }
     if tool == .Cuts {
         if msg is .UndoRestore { revision } { undo_restoration(mut s, revision); return false }
-        if msg is .JoinNumber { value } { s.joins.number = value.clone() }
+        if msg is .JoinNumber { value } && cut_edges(s, picture_track(s)).len() > 10 {
+            s.joins.number = value.clone()
+            s.joins.jump = .Editing
+        }
         if msg is .Toggle { stop_join(mut s) }
         if msg is .Seek { .. } | .Undo | .Redo { stop_join(mut s); return true }
         return msg is .JoinReview { .. } | .Monitor
@@ -104,11 +110,12 @@ priv fn card_form(mut v: ui.View<Action>, s: Editor, width: f32) {
 }
 
 priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
+    if tool == .Cuts { cut_dialog(mut v, s); return }
     let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(TEXT, 0.36)) })
-    let width = std.num.min(if tool == .Cuts { 744.0 } else if tool == .Speech || tool == .Phrases { 640.0 } else { 492.0 }, v.width()-24.0)
+    let width = std.num.min(if tool == .Speech || tool == .Phrases { 640.0 } else { 492.0 }, v.width()-24.0)
     let preferred: f32 = match tool {
         .Note => 370.0, .Beat => 246.0, .Card => 210.0, .Summary => 200.0, .Clip => 318.0, .Speech => 750.0,
-        .Preferences => 474.0, .Cuts => 578.0, _ => 472.0,
+        .Preferences => 474.0, _ => 472.0,
     }
     let height = std.num.min(preferred, v.height()-24.0)
     v.col("tool", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
@@ -123,13 +130,6 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                     button(mut v, s, "import", "Import transcript", "FileText", .Transcript { event: .Import },
                         152.0, 32.0, "Import transcript", CONTROL, LINE)
                 }
-                if tool == .Cuts {
-                    button(mut v, s, "audio", if s.quiet { "Unmute review" } else { "Mute review" },
-                        if s.quiet { "VolumeX" } else { "Volume2" }, .Monitor)
-                    caption_toggle(mut v, s, .Cuts)
-                    tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
-                    tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
-                }
                 let close = if annotation(tool) { "Cancel" } else { "Done" }
                 button(mut v, s, "done", close, "", .Dismiss, 72.0, 32.0, close, CONTROL, LINE)
             }
@@ -139,12 +139,6 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
             if tool == .Card { card_form(mut v, s, width-44.0); return }
             if tool == .Speech { transcript_panel(mut v, s, width-44.0); return }
             line(mut v, s, "top")
-            if tool == .Cuts {
-                v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
-                v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
-                join_panel(mut v, s, width-44.0)
-                return
-            }
             v.scroll("contents", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
                 tool_details(mut v, s, tool)
             }

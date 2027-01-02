@@ -1,0 +1,223 @@
+namespace studio
+
+priv fn for_join(s: Editor, b: Boundary, event: JoinAction) -> Action {
+    .JoinReview { revision: s.rev, key: b.key.clone(), event }
+}
+
+priv fn cut_seconds(frames: i64) -> str {
+    let fraction = (frames%30*100+15)/30
+    let rest = if fraction == 0 { "" } else if fraction%10 == 0 { ".${fraction/10}" } else { ".${two(fraction)}" }
+    "${frames/30}${rest}s"
+}
+
+priv fn cut_kind(b: Boundary) -> str {
+    if b.label == "Source gap" { "Footage removed" } else { b.label.clone() }
+}
+
+priv fn cut_dialog(mut v: ui.View<Action>, s: Editor) {
+    let joins = boundaries(s)
+    let empty = joins.is_empty()
+    let width = if empty { 480.0f32 } else { std.num.min(1160.0, v.width()*0.96) }
+    let stage = std.num.clamp(v.height()*0.94-302.0, 180.0, 516.0)
+    let height = if empty { 236.0f32 } else { stage+291.0 }
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(if dark_appearance(s) { 0 } else { ACTIVE }, 0.36)) })
+    v.col("tool", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
+        v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
+        let panel = if dark_appearance(s) { 0x212228u32 } else { WHITE }
+        v.col("paper", ui.Box { w: fixed(width), h: fixed(height), gap: 12.0, pad: ui.Insets.all(23.0),
+            style: paint(mut v, s, panel, 12.0, LINE) }) { mut v =>
+            v.describe_dialog()
+            v.row("heading", ui.Box { h: fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+                label(mut v, s, tool_title(.Cuts), 17.0, 2)
+                v.rect("space", ui.Box { w: .Fill })
+                if !s.past.is_empty() || !s.future.is_empty() {
+                    tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
+                    tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
+                }
+                button(mut v, s, "close", "Close", "X", .Dismiss, 31.0, 31.0, "", TRANSPARENT, TRANSPARENT, 15.0)
+            }
+            if empty {
+                restoration_notice(mut v, s)
+                label(mut v, s, "No cuts left to review.")
+                v.describe_live_polite()
+                cut_done(mut v, s, width-46.0)
+                return
+            }
+            let i = current_join(s, joins)
+            let b = joins[i]
+            let reviewed = 0u64
+            for item in joins { if item.reviewed { reviewed += 1 } }
+            let pending = reviewed+(if b.reviewed { 0u64 } else { 1u64 }) < joins.len()
+            let queue = std.num.clamp(v.width()*0.28, 282.0, 332.0)
+            v.row("body", ui.Box { h: .Fill, gap: 18.0 }) { mut v =>
+                v.describe_label("Timeline cut playback")
+                join_shortcuts(mut v, s, b, i, joins.len(), pending)
+                cut_viewer(mut v, s, b, i, joins.len(), pending, width-64.0-queue, stage)
+                cut_queue(mut v, s, joins, i, reviewed, pending, queue)
+            }
+        }
+    }
+}
+
+priv fn cut_viewer(mut v: ui.View<Action>, s: Editor, b: Boundary, i: u64, count: u64, pending: bool, w: f32, h: f32) {
+    v.col("example", ui.Box { w: fixed(w), h: .Fill }) { mut v =>
+        sequence_row(mut v, s, b, w)
+        v.row("current", ui.Box { h: fixed(42.0), align: .Center }) { mut v =>
+            let title = "Cut ${i+1} of $count · ${cut_kind(b)}"
+            let status = if b.reviewed { "Reviewed" } else { "Unreviewed" }
+            label(mut v, s, title, 15.0, 2)
+            v.describe_label("$title at ${timecode(b.at)}. $status")
+            v.describe_live_polite()
+            v.rect("space", ui.Box { w: .Fill })
+            label(mut v, s, timecode(b.at), 13.0, 4, DIM)
+        }
+        v.col("preview", ui.Box { gap: 6.0 }) { mut v =>
+            cut_picture(mut v, s, w, h)
+            cut_strip(mut v, s, b, w)
+        }
+        v.rect("before-controls", ui.Box { h: fixed(5.0) })
+        cut_controls(mut v, s, b)
+        v.rect("before-navigation", ui.Box { h: fixed(10.0) })
+        cut_navigation(mut v, s, b, i, count, pending)
+        v.rect("before-status", ui.Box { h: fixed(7.0) })
+        v.row("status", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            let hint = if !stable_join(s) { "Pause to mark or restore a cut" }
+                else if pending { "← → Navigate · M Mark & next" } else { "← → Navigate · M Mark reviewed" }
+            label(mut v, s, hint, 11.0, 1, DIM)
+            v.rect("space", ui.Box { w: .Fill })
+            let title = if join_mode(s) == .Proposed { "Preview with footage restored" }
+                else if source_audition(s) { "Playing skipped source footage" }
+                else if s.audition is .Failed { .. } { fit_label(mut v, s.status, face(11.0, 1), w*0.5) }
+                else { "Current timeline" }
+            label(mut v, s, title, 11.0, 1, DIM)
+        }
+    }
+}
+
+priv fn cut_controls(mut v: ui.View<Action>, s: Editor, b: Boundary) {
+    let mode = join_mode(s)
+    let span = cut_window(b, mode)
+    v.row("controls", ui.Box { h: fixed(38.0), align: .Center }) { mut v =>
+        v.row("listen", ui.Box { w: fixed(93.0), align: .Center }) { mut v =>
+            let playing = s.audition is .Playing { .. } | .Between { .. }
+            let ended = s.audition is .FinishedCut { .. }
+            let title = if playing { "Pause review" } else if ended { "Replay cut" } else { "Play cut" }
+            let glyph = if playing { "Pause" } else if ended { "RotateCcw" } else { "Play" }
+            let action = if playing { JoinAction.Pause { serial: audition_id(s) } } else { JoinAction.Play }
+            button(mut v, s, "Play across", title, glyph, for_join(s, b, action))
+            button(mut v, s, "audio", if s.quiet { "Unmute review" } else { "Mute review" },
+                if s.quiet { "VolumeX" } else { "Volume2" }, .Monitor)
+            caption_toggle(mut v, s, .Cuts)
+        }
+        v.rect("start", ui.Box { w: .Fill })
+        if b.skipped > 0 {
+            let width = if b.blocked { 191.0f32 } else { 290.0f32 }
+            v.row("comparison", ui.Box { w: fixed(width), pad: ui.Insets.all(3.0), gap: 3.0,
+                style: paint(mut v, s, CONTROL, 8.0) }) { mut v =>
+                v.describe_label("Playback comparison")
+                comparison_button(mut v, s, b, "Timeline", .Across, 72.0, mode == .Original)
+                if !b.blocked { comparison_button(mut v, s, b, "With footage", .Preview, 96.0, mode == .Proposed) }
+                comparison_button(mut v, s, b, "Removed only", .Removed, 110.0, mode == .Removed)
+            }
+        }
+        v.rect("end", ui.Box { w: .Fill })
+        v.row("duration", ui.Box { w: fixed(78.0), justify: .End }) { mut v =>
+            label(mut v, s, cut_seconds(span.stop-span.first), 12.0, 4)
+        }
+    }
+}
+
+priv fn comparison_button(mut v: ui.View<Action>, s: Editor, b: Boundary, title: str, event: JoinAction, w: f32, active: bool) {
+    button(mut v, s, title, title, "", for_join(s, b, event), w, 32.0, title,
+        if active { WHITE } else { TRANSPARENT }, if active { OUTLINE } else { TRANSPARENT },
+        14.0, event is .Across || s.storage == .Idle, .Some(active))
+}
+
+// Boundary actions stay in the tab order. Give inactive controls no edit
+// or playback action, including when activated by an accessibility client.
+priv fn cut_button(mut v: ui.View<Action>, s: Editor, id: str, text: str, glyph: str, move action: Action,
+    w: f32, enabled: bool, link: bool = false) {
+    let title = if enabled { text.clone() } else { "$text · Unavailable" }
+    let msg = if enabled { move action } else { Action.CutUnavailable }
+    button(mut v, s, id, title, glyph, move msg, w, 32.0, text,
+        if enabled && !link { CONTROL } else { TRANSPARENT }, if link { TRANSPARENT } else if enabled { OUTLINE } else { LINE }, 14.0)
+}
+
+priv fn cut_navigation(mut v: ui.View<Action>, s: Editor, b: Boundary, i: u64, count: u64, pending: bool) {
+    v.row("navigate", ui.Box { h: fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+        cut_button(mut v, s, "Previous", "Previous", "ArrowLeft", for_join(s, b, .Go { index: i-std.num.min(1, i) }), 92.0, i > 0)
+        v.rect("start", ui.Box { w: .Fill })
+        let title = if b.reviewed { "Mark unreviewed" } else { "Mark reviewed" }
+        button(mut v, s, "Mark reviewed", title, "CircleCheck", for_join(s, b, .Mark),
+            142.0, 32.0, title, CONTROL, OUTLINE, 15.0, stable_join(s))
+        if count > 1 {
+            cut_button(mut v, s, "Mark & next", "Mark & next", "", for_join(s, b, .MarkNext), 98.0, stable_join(s) && pending)
+        }
+        v.rect("end", ui.Box { w: .Fill })
+        cut_button(mut v, s, "Next", "Next", "ArrowRight", for_join(s, b, .Go { index: i+1 }), 72.0, i+1 < count)
+    }
+}
+
+priv fn cut_queue(mut v: ui.View<Action>, s: Editor, joins: Vec<Boundary>, i: u64, reviewed: u64, pending: bool, w: f32) {
+    let b = joins[i]
+    let panel = paint(mut v, s, WHITE, 9.0, LINE)
+    let card = paint(mut v, s, 0xf1f3f7)
+    v.col("queue", ui.Box { w: fixed(w), h: .Fill, pad: ui.Insets.all(1.0), style: panel }) { mut v =>
+        v.describe_pane_title("Timeline cuts")
+        v.col("heading", ui.Box { gap: 1.0, pad: ui.Insets { left: 14.0, right: 14.0, top: 6.0, bottom: 12.0 }, style: card }) { mut v =>
+            v.row("count", ui.Box { align: .Center, h: fixed(34.0) }) { mut v =>
+                label(mut v, s, "$reviewed of ${joins.len()} reviewed", 12.0, 2)
+                v.describe_live_polite()
+                v.rect("space", ui.Box { w: .Fill })
+                cut_button(mut v, s, "Next unreviewed", "Next unreviewed", "", for_join(s, b, .Next), 112.0, pending, true)
+            }
+            cut_skip(mut v, s, joins.len() <= 10)
+            if joins.len() > 10 {
+                v.col("order", ui.Box { h: fixed(36.0), justify: .Center }) { mut v =>
+                    check_box(mut v, s, "longest", "Longest removals first", for_join(s, b, .Order), s.joins.order == .Longest, true)
+                }
+                jump_to_cut(mut v, s, b, joins.len())
+            }
+        }
+        line(mut v, s, "top")
+        join_list(mut v, s, joins, i, w-2.0)
+        line(mut v, s, "bottom")
+        v.col("footer", ui.Box { gap: 10.0, pad: ui.Insets.xy(14.0, 12.0), style: card }) { mut v =>
+            restoration_notice(mut v, s)
+            if s.joins.progress.save == .Failed {
+                cut_message(mut v, s, "Couldn’t save review progress on this device.")
+                v.describe_live_polite()
+            }
+            if b.blocked {
+                cut_message(mut v, s, "Remove the opening hold before restoring this footage.")
+            } else if b.skipped > 0 {
+                let title = "Restore ${cut_seconds(b.skipped)} at cut ${i+1}"
+                button(mut v, s, "restore", title, "", for_join(s, b, .Restore), w-30.0, 36.0, title, CONTROL, OUTLINE,
+                    14.0, stable_join(s) && s.storage == .Idle)
+                if independent(s) { cut_message(mut v, s, "Restoring shifts later video. Independent audio stays in place.") }
+            }
+            v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+                button(mut v, s, "timeline", "Go to timeline", "LocateFixed", for_join(s, b, .Timeline),
+                    127.0, 36.0, "Go to timeline", CONTROL, OUTLINE, 15.0)
+                cut_done(mut v, s, w-163.0)
+            }
+        }
+    }
+}
+
+priv fn cut_message(mut v: ui.View<Action>, s: Editor, text: str) {
+    v.text_box(text, text, .Fill, .Hug, v.style(ui.Style { font: face(12.0, 1), color: ink(s, DIM) }))
+}
+
+priv fn cut_done(mut v: ui.View<Action>, s: Editor, w: f32) {
+    let ring = v.scope_id().child("done").child("hit")
+    v.stack("done", ui.Box { w: fixed(w), h: fixed(36.0), style: paint(mut v, s, ACTIVE, 6.0, TRANSPARENT, ring) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            label(mut v, s, "Done", 13.0, 2, WHITE)
+        }
+        hit(mut v, "Done", .Dismiss)
+        ignore_repeated_mark(mut v)
+    }
+}

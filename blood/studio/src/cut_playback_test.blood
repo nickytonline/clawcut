@@ -11,7 +11,7 @@ test "timeline join review leaves the editor playhead and selection where they w
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Key { key: .End }, screen, handle)
     assert preview_frame(s) == 20 && s.playback == .Playing
-    setup_click(mut scene, mut s, cuts_paper().child("heading").child("done").child("hit"))
+    setup_click(mut scene, mut s, cut_actions().child("actions").child("done").child("hit"))
     assert s.frame == 1 && preview_frame(s) == 1
     assert s.popup is .Closed && s.selection == ["clip"] && s.playback == .Paused
     assert s.rev == 1 && s.past.is_empty()
@@ -63,10 +63,9 @@ test "timeline join playback switches comparisons and keeps sound and caption ch
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         let clock = Transport {}
-        let paper = cuts_paper()
-        let controls = paper.child("example").child("controls")
-        let audio = paper.child("heading").child("audio").child("hit")
-        let cc = paper.child("heading").child("captions").child("hit")
+        let controls = cut_viewer_id().child("controls")
+        let audio = controls.child("listen").child("audio").child("hit")
+        let cc = controls.child("listen").child("captions").child("hit")
         setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
         setup_click(mut scene, mut s, cc)
         setup_click(mut scene, mut s, controls.child("comparison").child("Removed only").child("hit"))
@@ -90,7 +89,7 @@ test "timeline join playback switches comparisons and keeps sound and caption ch
         assert preview_frame(s) == 9 && source_audition(s) && s.playback == .Paused
         setup_click(mut scene, mut s, cut_play())
         assert preview_frame(s) == 0 && source_audition(s) && s.playback == .Playing
-        setup_click(mut scene, mut s, controls.child("footage").child("With footage").child("hit"))
+        setup_click(mut scene, mut s, controls.child("comparison").child("With footage").child("hit"))
         act(mut s, move stale_pause)
         assert s.audition is .Playing { mode: .Proposed, .. } && preview_cut(s).clips[0].offset == 0
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

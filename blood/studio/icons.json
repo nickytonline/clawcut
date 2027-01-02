@@ -70,5 +70,10 @@
   "ScanSearch",
   "MessageSquareText",
   "Clock",
-  "ArrowDown"
+  "ArrowDown",
+  "ArrowLeft",
+  "CircleCheck",
+  "LocateFixed",
+  "RotateCcw",
+  "X"
 ]

@@ -37,8 +37,9 @@ priv fn undo_restoration(mut s: Editor, revision: i64) {
 priv fn restoration_notice(mut v: ui.View<Action>, s: Editor) {
     let .Restored { revision, frames, at, .. } = s.joins.restoration else { return }
     if revision != s.rev { return }
-    v.row("restored", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        label(mut v, s, "Restored ${saved_time(frames)} at ${timecode(at)}", 13.0, 1)
+    v.col("restored", ui.Box { gap: 4.0 }) { mut v =>
+        label(mut v, s, "Restored ${cut_seconds(frames)} at ${timecode(at)}", 12.0, 1)
+        v.describe_live_polite()
         button(mut v, s, "undo", "Undo restore", "Undo2", .UndoRestore { revision },
             126.0, 30.0, "Undo restore", CONTROL, LINE, 15.0, s.storage == .Idle)
     }

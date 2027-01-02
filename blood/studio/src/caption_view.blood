@@ -68,8 +68,9 @@ priv fn caption_toggle(mut v: ui.View<Action>, s: Editor, view: CaptionView) {
     if !caption_available(s, view) { return }
     let on = caption_on(s, view)
     let title = if view == .Viewer { "Toggle preview captions" } else { "Toggle review captions" }
+    let ring = if view == .Cuts { v.scope_id().child("captions").child("hit") } else { ui.Id.none() }
     v.stack("captions", ui.Box { w: fixed(31.0), h: fixed(31.0),
-        style: paint(mut v, s, if on { SELECTED } else { TRANSPARENT }, 6.0, if on { OUTLINE } else { TRANSPARENT }) }) { mut v =>
+        style: paint(mut v, s, if on { SELECTED } else { TRANSPARENT }, 6.0, if on { OUTLINE } else { TRANSPARENT }, ring) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.row("box", ui.Box { w: fixed(21.0), h: fixed(16.0), align: .Center, justify: .Center,
                 style: paint(mut v, s, if on { TEXT } else { TRANSPARENT }, 3.0, TEXT) }) { mut v =>

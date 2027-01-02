@@ -9,8 +9,7 @@ test "timeline join offers Undo restore when the last cut disappears" {
     let sh = ui.FakeShell {}
     let before = std.json.encode(s.project.cut)
     setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
-    let controls = cuts_paper().child("example").child("controls")
-    setup_click(mut scene, mut s, controls.child("footage").child("Restore 10f").child("hit"))
+    setup_click(mut scene, mut s, cut_actions().child("restore").child("hit"))
     assert boundaries(s).is_empty() && s.rev == 2 && s.past.len() == 1
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let undo = cuts_paper().child("restored").child("undo").child("hit")
@@ -37,10 +36,10 @@ test "timeline join Undo restore restores the source edge, mark, position and or
     assert s.frame == 80 && boundaries(s).len() == 1 && s.joins.sequence == .Manual
     assert s.joins.restoration is .Restored { revision: 2, frames: 30, at: 80, .. }
     act(mut s, join_event(s, .Order))
-    let undo = cuts_paper().child("restored").child("undo").child("hit")
+    let undo = cut_actions().child("restored").child("undo").child("hit")
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    let .Some(row) = scene.rect_of(cuts_paper().child("list")) else { assert false; return }
+    let .Some(row) = scene.rect_of(cut_queue_id().child("list")) else { assert false; return }
     assert row.h >= 30.0
     setup_click(mut scene, mut s, undo)
     assert s.frame == 79 && s.rev == 3 && s.joins.order == .Longest

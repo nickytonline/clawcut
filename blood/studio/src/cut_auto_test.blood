@@ -11,7 +11,7 @@ test "timeline join sequence plays from the start and waits before advancing" {
         act(mut s, join_event(s, .Go { index: 1 }))
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-        let row = cuts_paper().child("sequence")
+        let row = cut_viewer_id().child("sequence")
         let all = row.child("Play all from start").child("hit")
         assert scene.rect_of(all).is_some()
         setup_click(mut scene, mut s, all)
@@ -36,8 +36,8 @@ test "timeline join sequence guards marks and restores until paused and cancels 
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
-    let option = cuts_paper().child("sequence").child("option").child("auto").child("hit")
-    let mark = cuts_paper().child("example").child("controls").child("progress").child("Mark reviewed").child("hit")
+    let option = cut_viewer_id().child("sequence").child("option").child("auto").child("hit")
+    let mark = cut_viewer_id().child("navigate").child("Mark reviewed").child("hit")
     setup_click(mut scene, mut s, option)
     assert scene.focused() == option && s.joins.sequence == .Automatic
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

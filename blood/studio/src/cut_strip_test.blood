@@ -7,11 +7,11 @@ test "timeline join progress strip follows the preview picture in the smallest w
     let sh = ui.FakeShell {}
     setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    let preview = cuts_paper().child("example").child("preview")
+    let preview = cut_viewer_id().child("preview")
     let .Some(strip) = scene.rect_of(preview.child("strip")) else { assert false; return }
     let .Some(screen_rect) = scene.rect_of(preview.child("stage")) else { assert false; return }
     assert strip.w == screen_rect.w && strip.x == screen_rect.x && strip.y >= screen_rect.y+screen_rect.h
-    let .Some(nav) = scene.rect_of(cuts_paper().child("navigate")) else { assert false; return }
+    let .Some(nav) = scene.rect_of(cut_viewer_id().child("navigate")) else { assert false; return }
     assert strip.y+strip.h < nav.y && s.frame == 0 && s.past.is_empty()
     let next = preview.child("stage").child("next")
     assert scene.rect_of(next).is_none()
@@ -65,10 +65,10 @@ test "timeline join progress announces the selected comparison and preserves the
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
-    let controls = cuts_paper().child("example").child("controls")
+    let controls = cut_viewer_id().child("controls")
     let timeline = controls.child("comparison").child("Timeline").child("hit")
     let removed = controls.child("comparison").child("Removed only").child("hit")
-    let restored = controls.child("footage").child("With footage").child("hit")
+    let restored = controls.child("comparison").child("With footage").child("hit")
     for current in [timeline, removed, restored] {
         setup_click(mut scene, mut s, current)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)

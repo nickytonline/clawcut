@@ -39,15 +39,18 @@ priv fn advance_join(mut s: Editor) {
     }
 }
 
-priv fn sequence_row(mut v: ui.View<Action>, s: Editor, key: str, reviewed: u64, count: u64) {
-    v.row("sequence", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        let warning = if s.joins.progress.save == .Failed { "  ·  Couldn’t save marks on this device" } else { "" }
-        label(mut v, s, "$reviewed of $count reviewed$warning", 13.0, 2)
+priv fn sequence_row(mut v: ui.View<Action>, s: Editor, b: Boundary, width: f32) {
+    v.row("sequence", ui.Box { h: fixed(32.0), gap: 10.0, align: .Center }) { mut v =>
+        let title = name(s.project, s.project.cut.clips[b.index])
+        let shown = fit_label(mut v, title, face(13.0, 1), width-356.0)
+        label(mut v, s, shown, 13.0, 1, DIM)
+        v.describe_label(title)
         v.rect("space", ui.Box { w: .Fill })
         v.col("option", ui.Box { w: fixed(182.0) }) { mut v =>
-            let action = Action.JoinReview { revision: s.rev, key: key.clone(), event: .Auto }
+            let action = Action.JoinReview { revision: s.rev, key: b.key.clone(), event: .Auto }
             check_box(mut v, s, "auto", "Play next automatically", move action, s.joins.sequence == .Automatic, true)
         }
-        join_button(mut v, s, key, "Play all from start", .PlayAll, 146.0)
+        button(mut v, s, "Play all from start", "Play all from start", "ListVideo", for_join(s, b, .PlayAll),
+            144.0, 32.0, "Play all from start", CONTROL, OUTLINE, 14.0)
     }
 }

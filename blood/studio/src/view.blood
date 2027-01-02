@@ -44,9 +44,10 @@ pub fn face(size: f32, weight: u8) -> ui.Font {
         explicit_face: true, letter_spacing: if size >= 19.0 { -0.8 } else { 0.0 } }
 }
 
-pub fn paint(mut v: ui.View<Action>, s: Editor, bg: u32, radius: f32 = 0.0, edge: u32 = TRANSPARENT) -> ui.StyleId {
+pub fn paint(mut v: ui.View<Action>, s: Editor, bg: u32, radius: f32 = 0.0, edge: u32 = TRANSPARENT,
+    focus_for: ui.Id = ui.NO_KEY) -> ui.StyleId {
     v.style(ui.Style { bg: ink(s, bg), radius, border: ink(s, edge),
-        border_w: if edge == TRANSPARENT { 0.0 } else { 1.0 }, clip_children: true })
+        border_w: if edge == TRANSPARENT { 0.0 } else { 1.0 }, clip_children: true, focus_for })
 }
 
 pub fn label(mut v: ui.View<Action>, s: Editor, text: str, size: f32 = 13.0, weight: u8 = 1, color: u32 = TEXT) {
@@ -87,15 +88,18 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
     bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0, enabled: bool = true,
     radio: Option<bool> = .None) {
     let radius = if glyph == "PlayWhite" || glyph == "PauseWhite" { 20.0 } else { 6.0 }
-    v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, s, bg, radius, edge) }) { mut v =>
+    let ring = if s.popup is .Tool { tool: .Cuts } { v.scope_id().child(key).child("hit") } else { ui.Id.none() }
+    v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, s, bg, radius, edge, ring) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
             if !glyph.is_empty() { icon(mut v, s, glyph, size, bg == TEXT) }
             if !caption.is_empty() { label(mut v, s, caption, 12.0) }
         }
         if enabled {
             hit(mut v, title, msg.clone())
-            if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .UndoRestore { .. } | .Redo | .Monitor {
+            if msg is .JoinReview { event: .Jump, .. } { jump_keys(mut v) }
+            else if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .UndoRestore { .. } | .Redo | .Monitor | .CutUnavailable {
                 ignore_repeated_mark(mut v)
+                join_back_key(mut v, s, msg)
             }
             if radio is .Some(checked) { v.describe_radio(checked) }
             // As on workspace buttons, the focused control owns these
@@ -153,8 +157,10 @@ priv const TOOLBAR_HEIGHT: f32 = 64.0
 // Keep the chevron and neighboring controls reachable for long project names.
 // Measure in the same face as the label and leave the full name on the button.
 priv fn toolbar_name(mut v: ui.View<Action>, name: str) -> str {
-    let font = face(14.0, 1)
-    let limit = std.num.max(24.0, v.width()*0.32-52.0)
+    fit_label(mut v, name, face(14.0, 1), std.num.max(24.0, v.width()*0.32-52.0))
+}
+
+priv fn fit_label(mut v: ui.View<Action>, name: str, font: ui.Font, limit: f32) -> str {
     if v.measure_text(name, font) <= limit { return name.clone() }
     let low = 1u64
     let high = name.len()
@@ -309,7 +315,10 @@ priv fn editor(s: Editor, mut v: ui.View<Action>) {
 }
 
 priv fn check_box(mut v: ui.View<Action>, s: Editor, key: str, title: str, move action: Action, checked: bool, enabled: bool) {
-    v.stack(key, ui.Box { h: fixed(19.5) }) { mut v =>
+    let st = if action is .JoinReview { .. } {
+        v.style(ui.Style { radius: 3.0, focus_for: v.scope_id().child(key).child("hit") })
+    } else { ui.StyleId.none() }
+    v.stack(key, ui.Box { h: fixed(19.5), style: st }) { mut v =>
         v.row("face", ui.Box { h: .Fill, align: .Center, gap: 6.5 }) { mut v =>
             let fill = if checked { 0x005cc8u32 } else if dark_appearance(s) { 0x141518u32 } else { WHITE }
             let edge = if checked { fill } else if enabled { OUTLINE } else { LINE }
