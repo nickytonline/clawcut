@@ -95,7 +95,9 @@ The Agent panel opens with the chat field ready. **Summarize this cut** and **Su
 
 To try a recipe offline, select the Overview video and type `/clean-opening` in the Agent panel. Check **Local replay** and open **Timeline context** to inspect the saved steps. Close the preview and choose **Use skill**. Review the three-frame opening hold. Choose **Apply changes** to accept it or **Decline** to leave the clip unchanged. **Undo** restores the original opening.
 
-**Review cuts** above the timeline stays disabled until you split or trim a video. Choose **Review cuts** to open the list in its own dialog, then choose **Play across**. Jump to a cut by number or choose **Longest first**. **Mark & next** tracks progress in this window.
+**Review cuts** above the timeline stays disabled until you split or trim a video. Choose **Review cuts** to open the list in its own dialog, then choose **Play across**. Jump to a cut by number or choose **Longest first**.
+
+**Mark reviewed** and **Mark & next** remember your progress for this project folder on this device. Choose **Go to timeline** to select the clip at the edit. Open the review again there to return to the same cut. Otherwise the review starts at the first unreviewed cut. Changing a source edge makes that cut unreviewed. Undoing the change brings its mark back.
 
 When Clawcut can identify the missing footage, choose **Removed only** to play just the skipped recording and its linked sound. Timeline captions, narration and music stay out of this preview. **Preview restore** lets you check the result in context before you restore it. An opening hold can prevent restoring a trimmed start. Undo reverses the restoration.
 

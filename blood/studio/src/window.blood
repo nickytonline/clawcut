@@ -390,6 +390,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         s.shared = std.json.decode<Vec<clawcut.Source>>(std.sys.Fs.read_text("$session/global.json") ?? "[]") ?? []
     }
     read_access(mut s, home, root, options.direct && state is .Start)
+    load_progress(mut s, home)
     s.workspace.dock = read_dock(home)
     let previous_dock = s.workspace.dock
     let r = ui.app.Runner.open<ui.app.Main, Action>()
@@ -468,6 +469,7 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         let (runner, editor, running) = FrameDriver.step(move r, move s, home, file.path)
         r = move runner
         s = move editor
+        if save_progress(mut s, home) { r.invalidate_all() }
         if !running { break }
         if s.worker == .Running && (worker.try_wait() ?? .Some(.Unknown)).is_some() { act(mut s, .WorkerStopped) }
         if std.os.target() == .MacOs || std.os.target() == .Windows {

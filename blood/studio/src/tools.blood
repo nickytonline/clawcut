@@ -14,9 +14,15 @@ priv fn open_tool(mut s: Editor, tool: EditorTool) {
         request_phrases(mut s)
     }
     if tool == .Cuts {
+        s.joins.order = .Timeline
+        s.joins.current = .None
         let joins = boundaries(s)
         if joins.is_empty() { return }
         s.review_captions = false
+        let selected = selected_index(s)
+        for b in joins {
+            if b.index == selected && b.timeline_frame == s.frame { s.joins.current = .Some(b.key.clone()); break }
+        }
         let index = current_join(s, joins)
         go_join(mut s, joins[index])
     }

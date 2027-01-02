@@ -1,0 +1,67 @@
+namespace studio
+
+// Marks live on this device, separately from edits. Only a mark or unmark
+// schedules a save. On failure keep the in-memory choices; retry on the next
+// change. Restoring a cut hides its mark until that pair of edges returns.
+@derive(Copy, Eq)
+pub enum ProgressWrite { Clean, Pending, Failed }
+
+pub struct CutProgress {
+    recent: Vec<str> = []
+    save: ProgressWrite = .Clean
+}
+
+priv const MAX_CUT_MARKS: u64 = 501
+
+priv fn progress_file(home: str, root: str) -> str {
+    native_path(home, "reviewed-cuts-${std.enc.hex_32(std.crypto.sha256(root))}.json")
+}
+
+priv fn read_progress(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = bounded_file(path, 35000) ?? return []
+    let keys = std.json.decode<Vec<str>>(text) ?? return []
+    if keys.len() > MAX_CUT_MARKS { return [] }
+    let seen = Set.new<str>()
+    for key in keys {
+        if key.len() != 64 || seen.contains(key) { return [] }
+        for c in key.chars() {
+            if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return [] }
+        }
+        seen.insert(key.clone())
+    }
+    move keys
+}
+
+priv fn load_progress(mut s: Editor, home: str) needs { std.sys.Fs } {
+    s.joins.progress = CutProgress {}
+    if home.is_empty() || s.setup.root.is_empty() { return }
+    let path = progress_file(home, s.setup.root)
+    if outside_project(s.setup.root, path) { s.joins.progress.recent = read_progress(path) }
+}
+
+priv fn save_progress(mut s: Editor, home: str) -> bool needs { std.sys.Fs, std.sys.Random } {
+    if s.joins.progress.save != .Pending { return false }
+    let path = progress_file(home, s.setup.root)
+    if !home.is_empty() && !s.setup.root.is_empty() && outside_project(s.setup.root, path) &&
+        replace_permission(path, std.json.encode(s.joins.progress.recent)) {
+        s.joins.progress.save = .Clean
+    } else {
+        s.joins.progress.save = .Failed
+        s.status = "Couldn’t save review progress on this device. Your timeline is unchanged."
+    }
+    true
+}
+
+priv fn remember_mark(mut progress: CutProgress, joins: Vec<Boundary>, key: str, marked: bool) {
+    let current = Set.new<str>()
+    for b in joins { current.insert(b.key.clone()) }
+    // Evict obsolete marks first, so a full history cannot displace a
+    // reviewed cut that is still on the current timeline.
+    let recent = Vec.new<str>()
+    for id in progress.recent { if !current.contains(id) { recent.push(id.clone()) } }
+    for b in joins { if b.reviewed && b.key != key { recent.push(b.key.clone()) } }
+    if marked { recent.push(key.clone()) }
+    if recent.len() > MAX_CUT_MARKS { let _ = recent.remove(0) ?? return }
+    progress.recent = move recent
+    progress.save = .Pending
+}
