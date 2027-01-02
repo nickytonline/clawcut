@@ -1,0 +1,90 @@
+namespace studio
+
+test "timeline join playback keeps its exact frame through pause, resume and replay" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = trimmed_example() else { assert false; return }
+        let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let clock = Transport {}
+        setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        let play = cut_play()
+        assert scene.focused() == play
+        scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        transport(mut s, mut clock, ".", 100)
+        transport(mut s, mut clock, ".", 600)
+        assert preview_frame(s) == 15 && s.playback == .Playing
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        scene.input_with(mut s, .Key { key: .Enter }, screen, handle)
+        transport(mut s, mut clock, ".", 610)
+        transport(mut s, mut clock, ".", 4000)
+        assert preview_frame(s) == 15 && s.playback == .Paused
+        assert s.frame == 0 && audio_cues(s).is_empty()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.focused() == play && scene.a11y.speak(play).contains("Play cut")
+        setup_click(mut scene, mut s, play)
+        assert preview_frame(s) == 15 && audio_cues(s)[0].offset == 25
+        transport(mut s, mut clock, ".", 4100)
+        transport(mut s, mut clock, ".", 5600)
+        assert preview_frame(s) == 59 && s.playback == .Paused
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.a11y.speak(play).contains("Replay cut")
+        setup_click(mut scene, mut s, play)
+        assert preview_frame(s) == 0 && s.playback == .Playing
+        assert s.rev == 1 && s.past.is_empty()
+    }
+}
+
+test "timeline join playback switches comparisons and keeps sound and caption choices" {
+    provide { std.sys.MemFs } {
+        let .Some(s) = trimmed_example() else { assert false; return }
+        s.project.cut.markers = [clawcut.Marker { id: "cue", kind: "phrase", at: 0, text: "Welcome" }]
+        refresh_captions(mut s)
+        let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let clock = Transport {}
+        let paper = cuts_paper()
+        let controls = paper.child("example").child("controls")
+        let audio = paper.child("heading").child("audio").child("hit")
+        let cc = paper.child("heading").child("captions").child("hit")
+        setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+        setup_click(mut scene, mut s, cc)
+        setup_click(mut scene, mut s, controls.child("comparison").child("Removed only").child("hit"))
+        transport(mut s, mut clock, ".", 0)
+        transport(mut s, mut clock, ".", 150)
+        assert preview_frame(s) == 4 && audio_cues(s)[0].frames == 6
+        let token = audition_id(s)
+        let stale_pause = join_event(s, .Pause { serial: token })
+        setup_click(mut scene, mut s, cut_play())
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert preview_frame(s) == 4 && preview_cut(s).clips[0].frames == 10 && scene.rect_of(cc).is_none()
+        let bad = ""
+        frame_failed(mut s, token, mut bad)
+        assert s.audition is .PausedCut { mode: .Removed, .. } && bad.is_empty()
+        setup_click(mut scene, mut s, audio)
+        assert s.quiet && scene.focused() == audio
+        setup_click(mut scene, mut s, cut_play())
+        assert s.playback == .Playing && preview_frame(s) == 4 && audio_cues(s).is_empty()
+        transport(mut s, mut clock, ".", 300)
+        transport(mut s, mut clock, ".", 500)
+        assert preview_frame(s) == 9 && source_audition(s) && s.playback == .Paused
+        setup_click(mut scene, mut s, cut_play())
+        assert preview_frame(s) == 0 && source_audition(s) && s.playback == .Playing
+        setup_click(mut scene, mut s, controls.child("footage").child("With footage").child("hit"))
+        act(mut s, move stale_pause)
+        assert s.audition is .Playing { mode: .Proposed, .. } && preview_cut(s).clips[0].offset == 0
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        assert scene.rect_of(cc).is_some() && s.review_captions && current_caption(s, .Cuts) == "Welcome"
+        scene.input_with(mut s, .Focus { id: audio }, screen, handle)
+        scene.input_with(mut s, .Key { key: .Space }, screen, handle)
+        assert !s.quiet && audio_cues(s)[0].offset == 0 && s.playback == .Playing
+        setup_click(mut scene, mut s, controls.child("comparison").child("Timeline").child("hit"))
+        assert preview_revision(s) == s.rev && audio_cues(s)[0].offset == 10 && s.joins.draft.is_none()
+        setup_click(mut scene, mut s, audio)
+        scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+        assert s.popup is .Closed && s.audition is .Idle && s.quiet && s.rev == 1 && s.past.is_empty()
+    }
+}

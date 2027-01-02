@@ -455,6 +455,8 @@ pub enum Audition {
     Idle
     TrimFrame { serial: u64, frame: i64 }
     Playing { mode: Comparison, serial: u64, frame: i64, stop: i64 }
+    PausedCut { mode: Comparison, serial: u64, frame: i64, stop: i64 }
+    FinishedCut { mode: Comparison, serial: u64, frame: i64 }
     Between { mode: Comparison, serial: u64, frame: i64, until: u64, monitor: u64 }
     Failed { audio: bool }
 }
@@ -463,6 +465,7 @@ priv fn audition_id(s: Editor) -> u64 {
     match s.audition {
         .TrimFrame { serial, .. } => serial,
         .Playing { serial, .. } => serial,
+        .PausedCut { serial, .. } | .FinishedCut { serial, .. } => serial,
         .Between { serial, .. } => serial,
         _ => 0,
     }
@@ -472,6 +475,10 @@ priv fn finish_pause(mut s: Editor, now: u64, monitor: u64) {
     let .Playing { mode, serial, stop, .. } = s.audition else { return }
     s.audition = .Idle
     s.playback = .Paused
+    if s.popup is .Tool { tool: .Cuts } {
+        s.audition = .FinishedCut { mode, serial, frame: stop-1 }
+        return
+    }
     let .Pending { batch, revision, .. } = s.review else { s.joins.draft = .None; return }
     let .Some(b) = batch else { return }
     if revision == s.rev && b.phase == .Reviewing && b.auto && mode != .Original && b.status.current < b.status.count {
@@ -523,21 +530,27 @@ priv fn play_pause(mut s: Editor, index: u64, mode: Comparison, auto: bool) {
 priv fn preview_frame(s: Editor) -> i64 {
     if s.audition is .TrimFrame { frame, .. } { return frame }
     if s.audition is .Playing { frame, .. } { return frame }
+    if s.audition is .PausedCut { frame, .. } | .FinishedCut { frame, .. } { return frame }
     if s.audition is .Between { frame, .. } { return frame }
     // Compare the same source position on either side of an opening hold.
     if s.review is .Pending { preview: .Some(ClipPreview { start, change: .Opening, .. }), .. } { return start }
     s.frame
 }
 
+priv fn preview_draft(s: Editor) -> bool {
+    if s.popup is .Tool { tool: .Cuts } { return join_mode(s) != .Original }
+    s.audition is .TrimFrame { .. } | .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. }
+}
+
 priv fn preview_revision(s: Editor) -> i64 {
-    if source_audition(s) || s.audition is .TrimFrame { .. } | .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+    if preview_draft(s) {
         return 1000000000000+audition_id(s).to_i64()
     }
     s.rev
 }
 
 priv fn preview_cut(s: Editor) -> clawcut.Cut {
-    if source_audition(s) || s.audition is .TrimFrame { .. } | .Playing { mode: .Proposed, .. } | .Between { mode: .Proposed, .. } {
+    if preview_draft(s) {
         if s.review is .Pending { cut, .. } { return cut.clone() }
         if s.joins.draft is .Some(cut) { return cut.clone() }
     }

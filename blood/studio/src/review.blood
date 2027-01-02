@@ -232,7 +232,7 @@ priv fn pause_dialog(mut v: ui.View<Action>, s: Editor, b: Batch) {
                     .Playing { mode: .Original, .. } => "Original • stops after this cut",
                     .Playing { mode: .Removed, .. } => "Playing removal",
                     .Playing { .. } => "Playing proposal",
-                    .Idle | .TrimFrame { .. } => "",
+                    .Idle | .TrimFrame { .. } | .PausedCut { .. } | .FinishedCut { .. } => "",
                 }
                 label(mut v, s, hint, 12.0, 1, DIM)
             }

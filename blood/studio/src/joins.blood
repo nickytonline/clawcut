@@ -1,8 +1,9 @@
 namespace studio
 
-// The editor's Audition owns Idle / Playing / Failed.
-// Go, Jump and Next start a new timeline example. Order and Stop interrupt
-// playback. Mark changes only progress; MarkNext also plays the next cut.
+// Play starts or resumes the current example. Pause holds the exact frame.
+// A natural end holds the last frame until Play restarts that comparison.
+// Go, Jump, Next and MarkNext start a timeline example. Selecting a mode
+// restarts it. Stop, Order, an edit or closing discards the temporary cut.
 @derive(Copy, Eq)
 pub enum JoinOrder { Timeline, Longest }
 
@@ -23,6 +24,8 @@ pub enum JoinAction {
     Timeline
     Order
     Play
+    Pause { serial: u64 }
+    Across
     Preview
     Removed
     Stop
@@ -204,8 +207,40 @@ priv fn skipped_footage(s: Editor, b: Boundary) -> clawcut.Cut {
     clawcut.Cut { portrait: s.project.cut.portrait, clips: move clips, notes: [], markers: [], cards: .None }
 }
 
+// Here Original is the existing timeline; Proposed is the restored cut.
+priv fn join_mode(s: Editor) -> Comparison {
+    match s.audition {
+        .Playing { mode, .. } | .PausedCut { mode, .. } | .FinishedCut { mode, .. } | .Between { mode, .. } => mode,
+        _ => .Original,
+    }
+}
+
 priv fn source_audition(s: Editor) -> bool {
-    s.popup is .Tool { tool: .Cuts } && s.audition is .Playing { mode: .Removed, .. }
+    s.popup is .Tool { tool: .Cuts } && join_mode(s) == .Removed
+}
+
+priv fn pause_join(mut s: Editor, serial: u64) {
+    let .Playing { mode, serial: current, frame, stop } = s.audition else { return }
+    if serial != current { return }
+    s.sequence += 1
+    s.audition = .PausedCut { mode, serial: s.sequence, frame, stop }
+    s.playback = .Paused
+}
+
+priv fn resume_join(mut s: Editor, b: Boundary) {
+    match s.audition {
+        .PausedCut { mode, frame, stop, .. } => {
+            s.sequence += 1
+            s.audition = .Playing { mode, serial: s.sequence, frame, stop }
+            s.playback = .Playing
+        }
+        .FinishedCut { mode, .. } => {
+            let draft = s.joins.draft.take()
+            play_join(mut s, b, mode, move draft)
+        }
+        .Idle | .Failed { .. } => play_join(mut s, b, .Original, .None),
+        _ => {},
+    }
 }
 
 priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
@@ -255,14 +290,17 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
                 }
             }
         }
-        .Play => { if s.playback != .Playing { play_join(mut s, b, .Original, .None) } }
+        .Play => resume_join(mut s, b)
+        .Pause { serial } => pause_join(mut s, serial)
+        .Across => play_join(mut s, b, .Original, .None)
         .Removed => {
-            if b.skipped <= 0 || s.playback == .Playing || s.storage != .Idle { return }
+            if b.skipped <= 0 || s.storage != .Idle { return }
             let draft = skipped_footage(s, b)
             play_join(mut s, b, .Removed, .Some(move draft))
         }
         .Preview | .Restore => {
-            if b.skipped <= 0 || b.blocked || s.playback == .Playing || s.storage != .Idle { return }
+            if b.skipped <= 0 || b.blocked || s.storage != .Idle { return }
+            if event is .Restore && s.playback == .Playing { return }
             // The stored clip has sequential timing. The engine updates its
             // linked recording and validates both ranges before committing.
             let clip = s.project.cut.clips[b.index].clone()
@@ -289,7 +327,7 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
 
 priv fn join_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, event: JoinAction,
     width: f32, enabled: bool = true, active: bool = false) {
-    let id = if event is .Stop { "Play across" } else if event is .Mark { "Mark reviewed" } else { title.clone() }
+    let id = if event is .Play | .Pause { .. } { "Play across" } else if event is .Mark { "Mark reviewed" } else { title.clone() }
     button(mut v, s, id, title, "", .JoinReview { revision: s.rev, key: key.clone(), event },
         width, 30.0, title, if active { SELECTED } else { CONTROL }, if active { OUTLINE } else { LINE }, 14.0, enabled)
 }
@@ -314,8 +352,8 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
             } else {
                 captioned_image(mut v, s, .Cuts, ui.Size { w, h }, s.image, paint(mut v, s, ACTIVE, 6.0))
             }
-            let title = if s.audition is .Playing { mode: .Proposed, .. } { "Previewing restored footage" }
-                else if source_audition(s) { "Playing skipped source footage" }
+            let title = if join_mode(s) == .Proposed { "Preview with footage restored" }
+                else if source_audition(s) { "Skipped source footage" }
                 else if s.audition is .Failed { .. } { s.status.clone() }
                 else { name(s.project, s.project.cut.clips[b.index]) }
             label(mut v, s, "${timecode(preview_frame(s))}    $title", 12.0, 1, DIM)
@@ -325,18 +363,23 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
             label(mut v, s, "At ${timecode(b.at)}", 13.0, 1, DIM)
             v.row("listen", ui.Box { gap: 6.0 }) { mut v =>
                 join_button(mut v, s, b.key, "Go to timeline", .Timeline, 106.0)
-                if idle { join_button(mut v, s, b.key, "Play across", .Play, 116.0) }
-                else { join_button(mut v, s, b.key, "Stop", .Stop, 116.0) }
+                if idle {
+                    let title = if s.audition is .FinishedCut { .. } { "Replay cut" } else { "Play cut" }
+                    join_button(mut v, s, b.key, title, .Play, 116.0)
+                } else { join_button(mut v, s, b.key, "Pause review", .Pause { serial: audition_id(s) }, 116.0) }
             }
             if b.skipped > 0 {
                 label(mut v, s, "${b.skipped} frames skipped • ${saved_time(b.skipped)}", 12.0, 1, DIM)
-                join_button(mut v, s, b.key, "Removed only", .Removed, 228.0, idle && s.storage == .Idle, source_audition(s))
+                v.row("comparison", ui.Box { gap: 6.0 }) { mut v =>
+                    join_button(mut v, s, b.key, "Timeline", .Across, 106.0, true, join_mode(s) == .Original)
+                    join_button(mut v, s, b.key, "Removed only", .Removed, 116.0, s.storage == .Idle, source_audition(s))
+                }
                 if b.blocked {
                     label(mut v, s, "Opening hold prevents restore.", 12.0, 1, DIM)
                 } else {
                     if independent(s) { label(mut v, s, "Independent audio stays in place.", 12.0, 1, DIM) }
                     v.row("footage", ui.Box { gap: 6.0 }) { mut v =>
-                        join_button(mut v, s, b.key, "Preview restore", .Preview, 116.0, idle && s.storage == .Idle)
+                        join_button(mut v, s, b.key, "With footage", .Preview, 116.0, s.storage == .Idle, join_mode(s) == .Proposed)
                         join_button(mut v, s, b.key, "Restore ${b.skipped}f", .Restore, 106.0, idle && s.storage == .Idle)
                     }
                 }
@@ -508,7 +551,8 @@ test "timeline join preview and restore use the same linked update and one undo"
         let clock = Transport {}
         transport(mut s, mut clock, ".", 0)
         transport(mut s, mut clock, ".", 3500)
-        assert s.audition is .Idle && s.playback == .Paused && preview_revision(s) == before
+        assert s.audition is .FinishedCut { frame: 104, .. } && s.playback == .Paused && preview_revision(s) != before
+        assert std.json.encode(preview_cut(s)) == std.json.encode(draft)
     }
     act(mut s, join_event(s, .Restore))
     assert std.json.encode(s.project.cut) == std.json.encode(draft)
@@ -537,7 +581,7 @@ test "timeline join offers Removed only for skipped footage" {
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     let controls = ui.Id.root().child("workspace").child("tool").child("paper").child("example").child("controls")
     assert scene.rect_of(controls.child("listen").child("Play across").child("hit")).is_some()
-    let removed = controls.child("Removed only").child("hit")
+    let removed = controls.child("comparison").child("Removed only").child("hit")
     let .Some(box) = scene.rect_of(removed) else { assert false; return }
     click(mut scene, mut s, box.x+box.w/2.0, box.y+box.h/2.0)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
@@ -569,8 +613,10 @@ test "timeline join offers Removed only for skipped footage" {
         transport(mut s, mut clock, ".", 1099)
         assert preview_frame(s) == 29
         transport(mut s, mut clock, ".", 1100)
-        assert s.audition is .Idle && s.joins.draft.is_none() && s.playback == .Paused
+        assert s.audition is .FinishedCut { frame: 29, .. } && s.joins.draft.is_some() && s.playback == .Paused
     }
+    assert preview_revision(s) != s.rev && s.review_captions && !caption_available(s, .Cuts)
+    act(mut s, join_event(s, .Across))
     assert preview_revision(s) == s.rev && s.review_captions && caption_available(s, .Cuts)
     act(mut s, join_event(s, .Removed))
     let bad = ""

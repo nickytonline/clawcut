@@ -121,6 +121,8 @@ priv fn tool_dialog(mut v: ui.View<Action>, s: Editor, tool: EditorTool) {
                         152.0, 32.0, "Import transcript", CONTROL, LINE)
                 }
                 if tool == .Cuts {
+                    button(mut v, s, "audio", if s.quiet { "Unmute review" } else { "Mute review" },
+                        if s.quiet { "VolumeX" } else { "Volume2" }, .Monitor)
                     caption_toggle(mut v, s, .Cuts)
                     tool_button(mut v, s, "undo", "Undo", "Undo2", .Undo, !s.past.is_empty())
                     tool_button(mut v, s, "redo", "Redo", "Redo2", .Redo, !s.future.is_empty())
