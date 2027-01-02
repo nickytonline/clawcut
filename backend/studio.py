@@ -22,6 +22,10 @@ WIDTH, HEIGHT = 1280, 720
 
 
 def icons(session):
+    if sys.platform == "darwin":
+        icon = BINARY.parents[1]/"desktop"/"icons"/"icon.png"
+        if icon.is_file():
+            shutil.copyfile(icon, session/"icon.png")
     names = json.loads((ART/"icons.json").read_bytes())
     with Image.open(ART/"icons.png") as atlas:
         pieces, keys = [], []

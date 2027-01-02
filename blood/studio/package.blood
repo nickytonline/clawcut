@@ -2,7 +2,10 @@ Package {
     name: "studio"
     src: "src"
     entry: "studio.main"
-    ffi: Ffi { symbols: ["poll", "GetStdHandle", "PeekNamedPipe"] }
+    ffi: Ffi {
+        symbols: ["poll", "GetStdHandle", "PeekNamedPipe", "clawcut_window_identity"]
+        macos: Link { c_sources: ["identity.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+    }
     deps: [
         Dep { name: "clawcut", source: .Path { path: ".." }, caps: [], allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

@@ -24,6 +24,12 @@ class TestStudio(unittest.TestCase):
         self.source = self.base/"Sample.png"
         Image.new("RGB", (320, 180), "#339955").save(self.source)
 
+    def test_mac_window_uses_the_electron_dock_icon(self):
+        icon = Path(__file__).resolve().parents[1]/"desktop"/"icons"/"icon.png"
+        with patch.object(studio.sys, "platform", "darwin"):
+            studio.icons(self.base)
+        self.assertEqual((self.base/"icon.png").read_bytes(), icon.read_bytes())
+
     def test_shared_library_round_trip(self):
         a = studio.import_file(self.library, self.source, "Screen", library=True)
         self.assertEqual(list(studio.global_assets(self.library)), [a])
