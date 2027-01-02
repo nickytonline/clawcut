@@ -988,7 +988,7 @@ pub fn chat_box(mut v: ui.View<Action>, s: Editor) {
     if confirming { extra += if s.model.len() > 32 { 54.0 } else { 24.0 } }
     let attached = s.dialogue.page == .Conversation && s.dialogue.reference.is_some()
     let layout = geometry(s, v.width(), v.height())
-    let width = layout.agent.size-54.0
+    let width = layout.agent.size-46.0
     let rows = draft_rows(mut v, s.question.value, width-4.0)
     let height = if s.workspace.dock == .Above { layout.viewer_height } else { v.height()-titlebar_height()-TOOLBAR_HEIGHT }
     let compact = height < 450.0

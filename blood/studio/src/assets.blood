@@ -38,10 +38,10 @@ pub fn drop_asset(s: Editor, index: u64, w: f32, h: f32, e: ui.DragEvent) -> Opt
     if e.kind == .Start { return .Some(.Pick { index }) }
     if e.kind != .End || s.full || s.tab != .Assets { return .None }
     let g = geometry(s, w, h)
-    let left = if s.workspace.dock == .Left { 0.0 } else { w-g.agent.size+GRIP }
+    let left = if s.workspace.dock == .Left { 0.0 } else { w-g.agent.size }
     let top = titlebar_height()+TOOLBAR_HEIGHT
     let bottom = if s.workspace.dock == .Above { top+g.viewer_height } else { h }
-    if e.x >= left && e.x < left+g.agent.size-GRIP && e.y >= top && e.y < bottom {
+    if e.x >= left && e.x < left+g.agent.size && e.y >= top && e.y < bottom {
         if index >= CARD_BASE || !available(s, index) { return .None }
         return .Some(.Reference { event: .Drop { id: s.project.assets[index].id.clone() } })
     }

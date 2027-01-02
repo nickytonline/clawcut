@@ -49,9 +49,9 @@ priv fn model_option(mut v: ui.View<Action>, s: Editor, name: str, i: u64, count
 priv fn model_picker(mut v: ui.View<Action>, s: Editor) {
     let g = geometry(s, v.width(), v.height())
     let dock = s.workspace.dock
-    let left = if dock == .Left { 23.0 } else { v.width()-g.agent.size+GRIP+23.0 }
-    let width = g.agent.size-GRIP-46.0
-    let bottom = v.height()-59.0-if dock == .Above { g.timeline.size+GRIP } else { 0.0 }
+    let left = if dock == .Left { 23.0 } else { v.width()-g.agent.size+23.0 }
+    let width = g.agent.size-46.0
+    let bottom = v.height()-59.0-if dock == .Above { g.timeline.size } else { 0.0 }
     let count = match s.models {
         .Ready { names } | .SaveFailed { names } | .Saving { names, .. } => names.len(),
         _ => 0u64,

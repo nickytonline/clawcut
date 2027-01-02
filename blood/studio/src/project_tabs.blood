@@ -23,7 +23,9 @@ priv fn project_nav(mut s: Editor, key: ProjectKey, mut cmds: ui.Cmds<Action>) {
     if !s.left || s.full || !(s.popup is .Closed) { return }
     if key == .After { cmds.focus(project_toggle(true)); return }
     if key == .Before {
-        if s.workspace.dock == .Left { cmds.focus(project_deck().child("Project panel width").child("hit")) }
+        if s.workspace.dock == .Left {
+            cmds.focus(project_deck().child("preview").child("transport").child("sound").child("audio").child("hit"))
+        }
         else {
             let bar = ui.Id.root().child("workspace").child("editor").child("toolbar")
             cmds.focus(bar.child(if export_button_enabled(s) { "export" } else { "history" }).child("hit"))
@@ -99,7 +101,7 @@ priv fn project_tabs(mut v: ui.View<Action>, s: Editor, width: f32) -> f32 {
     let second = assets+2.0*TAB_PAD+TAB_GAP
     let third = second+global+2.0*TAB_PAD+TAB_GAP
     let wrap = third+notes+2.0*TAB_PAD+badge > room
-    let height: f32 = if wrap { 74.0 } else { 47.0 }
+    let height: f32 = if wrap { 74.0 } else { 41.0 }
     v.row("header", ui.Box { h: fixed(height), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         v.stack("tabs", ui.Box { w: .Fill, h: fixed(if wrap { 66.0 } else { 32.0 }) }) { mut v =>
             v.describe_label("Project views")

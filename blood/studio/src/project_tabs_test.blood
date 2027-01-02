@@ -65,7 +65,7 @@ test "Project tabs take one tab stop from either direction and keep focus across
         let sh = ui.FakeShell {}
         let header = test_project_panel().child("header")
         let hide = header.child("hide").child("hit")
-        let before = if dock == .Left { project_deck().child("Project panel width").child("hit") }
+        let before = if dock == .Left { project_deck().child("preview").child("transport").child("sound").child("audio").child("hit") }
             else { ui.Id.root().child("workspace").child("editor").child("toolbar").child("export").child("hit") }
         for tab in [Library.Notes, .Global, .Assets] {
             let current = header.child("tabs").child(project_label(tab)).child("button").child("hit")

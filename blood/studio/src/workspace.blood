@@ -81,7 +81,9 @@ priv fn workspace_action(mut s: Editor, event: WorkspaceAction) {
     }
 }
 
-priv const GRIP: f32 = 8.0
+// The reference places a seven-point pointer target across each shared
+// edge. Only the one-point rule is visible until hover or keyboard focus.
+priv const GRIP: f32 = 7.0
 
 @derive(Copy)
 priv struct Geometry {
@@ -110,11 +112,11 @@ priv fn geometry(s: Editor, w: f32, h: f32) -> Geometry {
     let agent_max = width-std.num.max(600.0, media.size+368.0)
     let agent = extent(show_agent, s.workspace.agent, 310.0, std.num.min(560.0, agent_max))
     let available = height-titlebar_height()-TOOLBAR_HEIGHT
-    let height_limit = std.num.min(height*0.48, available-GRIP-330.0)
+    let height_limit = std.num.min(height*0.48, available-330.0)
     let timeline = extent(!s.full, s.workspace.timeline, 240.0, std.num.min(470.0, height_limit))
     Geometry { media, agent, timeline,
         viewer_width: width-media.size-agent.size,
-        viewer_height: available-timeline.size-if s.full { 0.0 } else { GRIP },
+        viewer_height: available-timeline.size,
         track_x: if s.workspace.dock == .Left { agent.size } else { 0.0 },
         track_width: if s.workspace.dock == .Above { width } else { width-agent.size } }
 }
@@ -123,21 +125,30 @@ priv fn resize_to(split: Split, range: Extent, size: f32) -> Action {
     .Workspace { event: .Adjust { split, size: std.num.clamp(size, range.min, range.max) } }
 }
 
-priv fn grip(mut v: ui.View<Action>, s: Editor, split: Split, range: Extent) {
+priv fn grip_title(split: Split) -> str {
+    match split { .Media => "Project panel width", .Agent => "Agent panel width", .Timeline => "Timeline height" }
+}
+
+priv fn grip_id(split: Split) -> ui.Id { ui.Id.root().child("workspace").child(grip_title(split)).child("hit") }
+
+priv fn grip(mut v: ui.View<Action>, s: Editor, split: Split, range: Extent, x: f32, y: f32, length: f32) {
     let horizontal = split == .Timeline
     let left = if split == .Agent { s.workspace.dock == .Left } else { split == .Media && s.workspace.dock != .Left }
     let direction: f32 = if left { 1.0 } else { -1.0 }
-    let title = match split { .Media => "Project panel width", .Agent => "Agent panel width", .Timeline => "Timeline height" }
-    let w: ui.Sizing = if horizontal { .Fill } else { fixed(GRIP) }
-    let h: ui.Sizing = if horizontal { fixed(GRIP) } else { .Fill }
-    v.stack(title, ui.Box { w, h, style: paint(mut v, s, TOOLBAR) }) { mut v =>
-        v.row("center", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
-            v.rect("handle", ui.Box { w: fixed(if horizontal { 40.0 } else { 3.0 }),
-                h: fixed(if horizontal { 3.0 } else { 40.0 }), style: paint(mut v, s, OUTLINE, 1.5) })
+    let title = grip_title(split)
+    let w = fixed(if horizontal { length } else { GRIP })
+    let h = fixed(if horizontal { GRIP } else { length })
+    let start = if horizontal { x } else if s.workspace.dock == .Left { x-3.0 } else { x-4.0 }
+    let top = if horizontal { y-4.0 } else { y }
+    if !horizontal {
+        v.col("$title-edge", ui.Box { h: .Fill, pad: ui.Insets { left: if left { x-1.0 } else { x }, top: y } }) { mut v =>
+            divider(mut v, s, "line", length)
         }
+    }
+    v.col(title, ui.Box { h: .Fill, pad: ui.Insets { left: start, top } }) { mut v =>
         let style = v.style(ui.Style { bg: color(TRANSPARENT), color: color(TRANSPARENT), font: face(1.0, 0),
-            hover_bg: ink(s, LINE), pressed_bg: ink(s, DIM), clip_children: true })
-        v.button_box("hit", title, .Fill, .Fill, style, resize_to(split, range, range.size))
+            hover_bg: ink(s, OUTLINE), pressed_bg: ink(s, DIM), clip_children: true, focus_for: grip_id(split) })
+        v.button_box("hit", title, w, h, style, resize_to(split, range, range.size))
         v.describe_range(range.size, range.min, range.max, true, true)
         v.on_key(.Left, ui.Mods {}, resize_to(split, range, range.size-12.0*direction))
         v.on_key(.Up, ui.Mods {}, resize_to(split, range, range.size-12.0*direction))
@@ -154,6 +165,25 @@ priv fn grip(mut v: ui.View<Action>, s: Editor, split: Split, range: Extent) {
             .Some(.Workspace { event: .Drag { split, kind: e.kind, range, delta } })
         }
     }
+}
+
+// Draw after the panels in the workspace stack so either side can start
+// the drag. A dialog or menu rendered above this layer owns its own input.
+priv fn dividers(mut v: ui.View<Action>, s: Editor) {
+    if s.full { return }
+    let g = geometry(s, v.width(), v.height())
+    let top = titlebar_height()+TOOLBAR_HEIGHT
+    let dock = s.workspace.dock
+    if g.media.size > 0.0 {
+        let x = if dock == .Left { v.width()-g.media.size } else { g.media.size }
+        grip(mut v, s, .Media, g.media, x, top, g.viewer_height)
+    }
+    if g.agent.size > 0.0 {
+        let x = if dock == .Left { g.agent.size } else { v.width()-g.agent.size }
+        let height = if dock == .Above { g.viewer_height } else { v.height()-top }
+        grip(mut v, s, .Agent, g.agent, x, top, height)
+    }
+    grip(mut v, s, .Timeline, g.timeline, g.track_x, v.height()-g.timeline.size, g.track_width)
 }
 
 // Give focused workspace buttons priority over the editor's Enter and Space
@@ -187,33 +217,27 @@ priv fn workspace(mut v: ui.View<Action>, s: Editor) {
     let dock = s.workspace.dock
     v.row("workspace", ui.Box { h: .Fill }) { mut v =>
         if dock == .Left && g.agent.size > 0.0 {
-            agent(mut v, s, g.agent.size-GRIP)
-            grip(mut v, s, .Agent, g.agent)
+            agent(mut v, s, g.agent.size)
         }
         v.col("desk", ui.Box { w: fixed(g.track_width), h: .Fill }) { mut v =>
             v.row("deck", ui.Box { h: .Fill }) { mut v =>
                 if dock != .Left && g.media.size > 0.0 {
-                    library(mut v, s, g.media.size-GRIP)
-                    grip(mut v, s, .Media, g.media)
+                    library(mut v, s, g.media.size)
                 }
                 viewer(mut v, s, g.viewer_width, g.viewer_height)
                 if dock == .Left && g.media.size > 0.0 {
-                    grip(mut v, s, .Media, g.media)
-                    library(mut v, s, g.media.size-GRIP)
+                    library(mut v, s, g.media.size)
                 }
                 if dock == .Above && g.agent.size > 0.0 {
-                    grip(mut v, s, .Agent, g.agent)
-                    agent(mut v, s, g.agent.size-GRIP)
+                    agent(mut v, s, g.agent.size)
                 }
             }
             if !s.full {
-                grip(mut v, s, .Timeline, g.timeline)
                 timeline(mut v, s, g.track_width, g.timeline.size)
             }
         }
         if dock == .Right && g.agent.size > 0.0 {
-            grip(mut v, s, .Agent, g.agent)
-            agent(mut v, s, g.agent.size-GRIP)
+            agent(mut v, s, g.agent.size)
         }
     }
 }
@@ -252,7 +276,7 @@ test "workspace divider arrows, Home and End own focus without seeking or stoppi
     scene.input_with(mut s, .Key { key: .Home }, screen, handle)
     assert s.workspace.media == 222.0
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    click(mut scene, mut s, 1044.0, 500.0)
+    click(mut scene, mut s, 1042.0, 500.0)
     scene.input_with(mut s, .Key { key: .Left }, screen, handle)
     assert s.workspace.agent == 372.0
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
@@ -305,7 +329,8 @@ test "workspace docking mirrors controls and keeps drops, drafts and timeline al
     let .Some(library) = scene.rect_of(deck.child("library")) else { assert false; return }
     let .Some(track) = scene.rect_of(desk.child("timeline")) else { assert false; return }
     assert library.x+library.w == 1400.0 && track.x == 360.0 && track.y == 500.0
-    click(mut scene, mut s, 356.0, 360.0)
+    let .Some(edge) = scene.rect_of(grip_id(.Agent)) else { assert false; return }
+    click(mut scene, mut s, edge.x+1.0, 360.0)
     scene.input_with(mut s, .Key { key: .Right }, screen, handle)
     assert s.workspace.agent == 372.0
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
@@ -349,7 +374,8 @@ test "workspace limits preserve small window controls and restore preferred size
         let .Some(fit) = scene.rect_of(desk.child("timeline").child("bar").child("fit")) else { assert false; return }
         assert preview.w >= 368.0 && preview.h >= 330.0
         assert settings.x+settings.w <= width && agent.x+agent.w == width
-        assert fit.x+fit.w <= agent.x-GRIP
+        let .Some(boundary) = scene.rect_of(grip_id(.Agent)) else { assert false; return }
+        assert fit.x+fit.w <= boundary.x && boundary.x == agent.x-4.0
     }
     let g = geometry(s, 1600.0, 1080.0)
     assert g.media.size == 370.0 && g.agent.size == 560.0 && g.timeline.size == 470.0
