@@ -286,19 +286,24 @@ reuses("still restores words when another program locks the database", async () 
   expect(createReadStream).toHaveBeenCalledOnce();
 });
 
-it("drops the oldest saved hashes instead of growing without limit", async () => {
-  const store = open();
-  await store.remember("first", wrong);
-  const db = new DatabaseSync(path.join(home, "clawcut.sqlite"));
-  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+// The real 10,000-row SQLite fixture can exceed five seconds on Windows CI.
+it(
+  "drops the oldest saved hashes instead of growing without limit",
+  async () => {
+    const store = open();
+    await store.remember("first", wrong);
+    const db = new DatabaseSync(path.join(home, "clawcut.sqlite"));
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
     INSERT INTO recordings SELECT 'row' || i, '${wrong}' FROM n`);
-  db.close();
-  // Saving an entry again makes it the newest.
-  await store.remember("row1", wrong);
-  await store.remember("last", wrong);
-  const saved = rows().map((row) => row.fingerprint);
-  expect(saved.length).toBeLessThanOrEqual(10_000);
-  expect(saved.slice(-2)).toEqual(["row1", "last"]);
-  expect(saved).not.toContain("first");
-  expect(saved).toContain("row10000");
-});
+    db.close();
+    // Saving an entry again makes it the newest.
+    await store.remember("row1", wrong);
+    await store.remember("last", wrong);
+    const saved = rows().map((row) => row.fingerprint);
+    expect(saved.length).toBeLessThanOrEqual(10_000);
+    expect(saved.slice(-2)).toEqual(["row1", "last"]);
+    expect(saved).not.toContain("first");
+    expect(saved).toContain("row10000");
+  },
+  process.platform === "win32" ? 15_000 : undefined,
+);

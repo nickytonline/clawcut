@@ -12,6 +12,9 @@ const source = `whisper-base-a0-v1:3600:7200:${hash}`;
 const stamp = "16777232:1234567:4096:1700000000000000000:1700000000000000123";
 const words = [{ start: 170, end: 440, text: " Démo 🌲\n'quoted' \u0000" }];
 const unavailable = "Transcript storage unavailable.";
+// Allow extra time on Windows CI for the multi-worker cache migration and
+// the 10,000-row fixture. Keep the contention tests on their usual deadlines.
+const cacheFixtureTimeout = process.platform === "win32" ? 15_000 : undefined;
 let home, file, stores;
 
 beforeEach(async () => {
@@ -29,39 +32,43 @@ afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
-it("opens a copy of an older Electron cache and shares new words and hashes both ways", async () => {
-  const original = open(transcriptStore);
-  await original.put(source, 3600, []);
-  await original.close();
-  await fs.rename(file, file + ".old");
-  await fs.copyFile(file + ".old", file);
-  await fs.chmod(file, 0o644);
-  const native = open();
-  await expect(native.recall(stamp)).rejects.toThrow(unavailable);
-  expect(await native.load(source)).toEqual([[3600, []]]);
-  if (process.platform !== "win32") {
-    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
-  }
-  await Promise.all([native.remember(stamp, hash), native.put(source, 0, words)]);
-  const electron = open(transcriptStore);
-  expect(await electron.load(source)).toEqual([
-    [0, words],
-    [3600, []],
-  ]);
-  expect(await electron.recall(stamp)).toBe(hash);
-  await electron.put(source, 0, []);
-  await electron.remember(stamp, "b".repeat(64));
-  expect(await native.recall(stamp)).toBe("b".repeat(64));
-  expect(await native.load(source)).toEqual([
-    [0, []],
-    [3600, []],
-  ]);
-  await native.close();
-  expect(await open().load(source)).toEqual([
-    [0, []],
-    [3600, []],
-  ]);
-});
+it(
+  "opens a copy of an older Electron cache and shares new words and hashes both ways",
+  async () => {
+    const original = open(transcriptStore);
+    await original.put(source, 3600, []);
+    await original.close();
+    await fs.rename(file, file + ".old");
+    await fs.copyFile(file + ".old", file);
+    await fs.chmod(file, 0o644);
+    const native = open();
+    await expect(native.recall(stamp)).rejects.toThrow(unavailable);
+    expect(await native.load(source)).toEqual([[3600, []]]);
+    if (process.platform !== "win32") {
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    }
+    await Promise.all([native.remember(stamp, hash), native.put(source, 0, words)]);
+    const electron = open(transcriptStore);
+    expect(await electron.load(source)).toEqual([
+      [0, words],
+      [3600, []],
+    ]);
+    expect(await electron.recall(stamp)).toBe(hash);
+    await electron.put(source, 0, []);
+    await electron.remember(stamp, "b".repeat(64));
+    expect(await native.recall(stamp)).toBe("b".repeat(64));
+    expect(await native.load(source)).toEqual([
+      [0, []],
+      [3600, []],
+    ]);
+    await native.close();
+    expect(await open().load(source)).toEqual([
+      [0, []],
+      [3600, []],
+    ]);
+  },
+  cacheFixtureTimeout,
+);
 
 it("creates a private SQLite file and lets two windows commit without losing either write", async () => {
   const first = open();
@@ -83,24 +90,30 @@ it("creates a private SQLite file and lets two windows commit without losing eit
   expect(await second.load(source.replace(hash, "c".repeat(64)))).toEqual([]);
 });
 
-it("renews hashes on replacement and trims old rows at the 10,000-entry limit", async () => {
-  const native = open();
-  await native.remember(stamp, hash);
-  const db = new DatabaseSync(file);
-  try {
-    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+it(
+  "renews hashes on replacement and trims old rows at the 10,000-entry limit",
+  async () => {
+    const native = open();
+    await native.remember(stamp, hash);
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
       INSERT INTO recordings SELECT '1:2:3:4:' || i, '${hash}' FROM n`);
-    await native.remember("1:2:3:4:1", "b".repeat(64));
-    await native.remember("1:2:3:4:10001", hash);
-    expect(await native.recall(stamp)).toBeUndefined();
-    expect(await native.recall("1:2:3:4:1")).toBe("b".repeat(64));
-    expect(await native.recall("1:2:3:4:10000")).toBe(hash);
-    expect(db.prepare("SELECT count(*) AS n FROM recordings").get().n).toBeLessThanOrEqual(10_000);
-    expect(db.prepare("PRAGMA integrity_check").get().integrity_check).toBe("ok");
-  } finally {
-    db.close();
-  }
-});
+      await native.remember("1:2:3:4:1", "b".repeat(64));
+      await native.remember("1:2:3:4:10001", hash);
+      expect(await native.recall(stamp)).toBeUndefined();
+      expect(await native.recall("1:2:3:4:1")).toBe("b".repeat(64));
+      expect(await native.recall("1:2:3:4:10000")).toBe(hash);
+      expect(db.prepare("SELECT count(*) AS n FROM recordings").get().n).toBeLessThanOrEqual(
+        10_000,
+      );
+      expect(db.prepare("PRAGMA integrity_check").get().integrity_check).toBe("ok");
+    } finally {
+      db.close();
+    }
+  },
+  cacheFixtureTimeout,
+);
 
 it("gives up quickly on a locked hash, then reads words after the lock is released", async () => {
   const native = open();
