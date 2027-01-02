@@ -14,7 +14,7 @@ priv fn panels(root: str, bin: str) -> Option<Job> needs { std.sys.Env, std.sys.
     let binary = "$bin/clawcut-panels"
     if std.os.target() == .MacOs {
         return .Some(Job { program: "clang", cwd, args: ["-Os", "-fobjc-arc", "-framework", "AppKit",
-            "blood-macos/panels.m", "-o", binary] })
+            "-framework", "UniformTypeIdentifiers", "blood-macos/panels.m", "-o", binary] })
     }
     if std.os.target() == .Windows {
         let windows = std.sys.Env.var_non_empty("SystemRoot") ?? return .None

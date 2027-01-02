@@ -58,6 +58,21 @@ test "watcher retains failed scope, supports retry and ignores late completion" 
     assert q.phase == .Closed && q.pending == .Ignore
 }
 
+test "the macOS watcher links the native panel helper" {
+    if std.os.target() != .MacOs { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("clawcut-panels") ?? { assert false; return }
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve("../..") ?? { assert false; return }
+        let bin = std.sys.Fs.resolve(tmp.path()) ?? { assert false; return }
+        let job = panels(root, bin) ?? { assert false; return }
+        let out = std.sys.Process.run(command(job)) ?? { assert false; return }
+        if !(out.status is .Code { code: 0 }) { std.sys.Stdio.eprintln(out.stderr) }
+        assert out.status is .Code { code: 0 }
+        assert std.sys.Fs.exists("$bin/clawcut-panels")?
+    }
+}
+
 test "host restarts keep the worker executable" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("clawcut-worker") ?? { assert false; return }
