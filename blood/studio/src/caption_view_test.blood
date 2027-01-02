@@ -101,7 +101,8 @@ test "Preview captions in cut review use the audition frame and a separate switc
     scene.prefer(.Instant)
     let heading = ui.Id.root().child("workspace").child("tool").child("paper").child("heading")
     setup_click(mut scene, mut s, heading.child("captions").child("hit"))
-    assert s.review_captions && current_caption(s, .Cuts) == "Second clip"
+    assert s.review_captions && current_caption(s, .Cuts) == "First clip"
+    assert current_caption(s, .Viewer) == "Second clip" && preview_frame(s) == 20
     act(mut s, join_event(s, .Play))
     assert preview_frame(s) == 20 && current_caption(s, .Cuts) == "First clip"
     assert s.frame == 80 && current_caption(s, .Viewer) == "Second clip"

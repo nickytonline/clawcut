@@ -10,7 +10,7 @@ test "timeline join arrows and M follow the visible example without touching the
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     assert scene.focused() == cut_play()
     scene.input_with(mut s, .Key { key: .Right }, screen, handle)
-    assert s.frame == 79 && s.playback == .Playing
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1 && s.playback == .Playing
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Key { key: .Char { ch: 109 } }, screen, handle)
     assert s.frame == 0 && boundaries(s)[1].reviewed && s.playback == .Playing
@@ -46,19 +46,19 @@ test "timeline join navigation keeps the jump field private and rejects stale ta
         scene.input_with(mut s, .Key { key }, screen, handle)
     }
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
-    assert s.frame == 79 && s.joins.number.is_empty() && scene.focused() == cut_play()
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1 && s.joins.number.is_empty() && scene.focused() == cut_play()
     act(mut s, move old)
     let token = audition_id(s)
     scene.input_with(mut s, .Key { key: .Right }, screen, handle)
     scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { cmd: true } }, screen, handle)
-    assert s.frame == 79 && s.joins.progress.recent.is_empty() && audition_id(s) == token
+    assert s.frame == 0 && s.joins.progress.recent.is_empty() && audition_id(s) == token
     setup_click(mut scene, mut s, nav.child("Previous").child("hit"))
-    assert s.frame == 0 && s.playback == .Playing
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 0 && s.playback == .Playing
     setup_click(mut scene, mut s, nav.child("Next unreviewed").child("hit"))
-    assert s.frame == 79 && s.playback == .Playing && s.joins.progress.recent.is_empty()
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1 && s.playback == .Playing && s.joins.progress.recent.is_empty()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
     scene.input_with(mut s, .Key { key: .Up }, screen, handle)
-    assert s.frame == 0 && s.rev == 1 && s.past.is_empty()
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 0 && s.rev == 1 && s.past.is_empty()
 }
 
 test "timeline join navigation keeps the current cut visible and reachable in a long queue" {

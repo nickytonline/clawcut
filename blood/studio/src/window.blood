@@ -343,12 +343,16 @@ priv fn next_missing(session: str, revision: i64, frame: i64, stop: i64) -> Opti
     .None
 }
 
+priv fn showing_frame(s: Editor, key: str) -> bool {
+    if s.popup is .Tool { tool: .Cuts } { s.joins.image_key == key } else { s.image_key == key }
+}
+
 priv fn read_ahead(s: Editor, session: str, state: ReadAhead, revision: i64, frame: i64) -> ReadAhead needs { std.sys.Fs } {
     // Warm the start of a project while the user looks at the first frame.
     // Scrubbing and paused auditions only request their own frame.
     let beginning = s.playback == .Paused && frame == 0 && audition_id(s) == 0
     if !beginning && s.playback != .Playing { return .Idle }
-    if s.image_key != preview_key(revision, frame) && s.image_key != "$revision-${frame*PICTURES_PER_FRAME+1}" { return .Idle }
+    if !showing_frame(s, preview_key(revision, frame)) && !showing_frame(s, "$revision-${frame*PICTURES_PER_FRAME+1}") { return .Idle }
     if state is .Buffered { revision: rev, frame: last } && rev == revision && frame == last { return state }
     if state is .Waiting { revision: rev, target } && rev == revision &&
         target > frame && target < frame+FRAME_CACHE && !(std.sys.Fs.exists("$session/${preview_key(rev, target)}.rgba") ?? false) {
@@ -596,19 +600,31 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
         let small = scrub_key(revision, frame)
         let proxy = drag && !(std.sys.Fs.exists("$session/$key.rgba") ?? false) && (std.sys.Fs.exists("$session/$small.rgba") ?? false)
         let target_key = if proxy { small.clone() } else { key.clone() }
-        if target_key != s.image_key && s.worker == .Running {
+        let cuts = s.popup is .Tool { tool: .Cuts }
+        if !cuts && !s.joins.image.is_none() {
+            let id = s.joins.image
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) }
+            s.joins.image = ui.ImageId.none()
+            s.joins.image_key = ""
+        }
+        if !showing_frame(s, target_key) && s.worker == .Running {
             let file = "$session/$target_key.rgba"
             if std.sys.Fs.exists(file) ?? false {
                 let pixels = std.sys.Fs.read(file) ?? []
                 let width = if proxy { SCRUB_WIDTH } else { 1280u64 }
                 let height = if proxy { SCRUB_HEIGHT } else { 720u64 }
                 if pixels.len() == width*height*4 {
-                    let image = s.image
+                    let image = if cuts { s.joins.image } else { s.image }
                     let _ = r.with_window(ui.app.MAIN) { mut w =>
                         image = w.replace_image(image, pixels.view_of(), width, height)
                     }
-                    s.image = image
-                    s.image_key = target_key.clone()
+                    if cuts {
+                        s.joins.image = image
+                        s.joins.image_key = target_key.clone()
+                    } else {
+                        s.image = image
+                        s.image_key = target_key.clone()
+                    }
                     requested = ""
                 }
             } else if drag {
@@ -623,8 +639,8 @@ priv fn run(rt: Runtime, options: Launch, state: Session, paths: Prepared, impor
                 } else { frame_failed(mut s, audition_id(s), mut requested) }
             }
         }
-        if key == s.image_key { ahead = read_ahead(s, session, ahead, revision, frame) }
-        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.status}/${scrub_message(s)}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
+        if showing_frame(s, key) { ahead = read_ahead(s, session, ahead, revision, frame) }
+        let view = "${dark_appearance(s)}/${s.theme}/${s.activity}/$key/${s.image_key}/${s.joins.image_key}/${s.status}/${scrub_message(s)}/${std.json.encode(s.selection)}/${s.input}/${s.playback == .Playing}/${clock.serial}"
         if view != last {
             r.invalidate_all()
             last = move view

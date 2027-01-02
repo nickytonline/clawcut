@@ -32,7 +32,8 @@ test "timeline join progress persists only for the same folder and source edges"
         let .Some(next) = trimmed_example() else { assert false; return }
         load_progress(mut next, "/profile")
         act(mut next, .Tool { tool: .Cuts })
-        assert next.frame == 79 && boundaries(next)[0].reviewed && !boundaries(next)[1].reviewed
+        assert next.frame == 0 && current_join(next, boundaries(next)) == 1
+        assert preview_frame(next) == 20 && boundaries(next)[0].reviewed && !boundaries(next)[1].reviewed
         act(mut next, .Dismiss)
         next.setup.root = "/copy"
         load_progress(mut next, "/profile")
@@ -99,7 +100,7 @@ test "timeline join progress goes to the outgoing frame and resumes only at that
     assert s.frame == 0
     act(mut s, join_event(s, .Go { index: 0 }))
     act(mut s, join_event(s, .Order))
-    assert s.frame == 40
+    assert s.frame == 0 && current_join(s, boundaries(s)) == 1
     let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
     scene.prefer(.Instant)
     let controls = ui.Id.root().child("workspace").child("tool").child("paper").child("example").child("controls")

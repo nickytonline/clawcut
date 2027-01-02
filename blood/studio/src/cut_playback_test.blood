@@ -1,5 +1,22 @@
 namespace studio
 
+test "timeline join review leaves the editor playhead and selection where they were on Done" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    act(mut s, .Select { index: 0 })
+    act(mut s, .Seek { frame: 1 })
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .End }, screen, handle)
+    assert preview_frame(s) == 20 && s.playback == .Playing
+    setup_click(mut scene, mut s, cuts_paper().child("heading").child("done").child("hit"))
+    assert s.frame == 1 && preview_frame(s) == 1
+    assert s.popup is .Closed && s.selection == ["clip"] && s.playback == .Paused
+    assert s.rev == 1 && s.past.is_empty()
+}
+
 test "timeline join playback keeps its exact frame through pause, resume and replay" {
     provide { std.sys.MemFs } {
         let .Some(s) = trimmed_example() else { assert false; return }
