@@ -1,0 +1,82 @@
+namespace studio
+
+test "timeline join progress strip follows the preview picture in the smallest window" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let preview = cuts_paper().child("example").child("preview")
+    let .Some(strip) = scene.rect_of(preview.child("strip")) else { assert false; return }
+    let .Some(screen_rect) = scene.rect_of(preview.child("stage")) else { assert false; return }
+    assert strip.w == screen_rect.w && strip.x == screen_rect.x && strip.y >= screen_rect.y+screen_rect.h
+    let .Some(nav) = scene.rect_of(cuts_paper().child("navigate")) else { assert false; return }
+    assert strip.y+strip.h < nav.y && s.frame == 0 && s.past.is_empty()
+    let next = preview.child("stage").child("next")
+    assert scene.rect_of(next).is_none()
+    act(mut s, join_event(s, .PlayAll))
+    finish_pause(mut s, 100, 1)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    let .Some(r) = scene.rect_of(next) else { assert false; return }
+    assert r.x == screen_rect.x && r.y == screen_rect.y && r.w == screen_rect.w && r.h == screen_rect.h
+    setup_click(mut scene, mut s, cut_play())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.rect_of(next).is_none() && s.audition is .FinishedCut { frame: 59, .. }
+}
+
+test "timeline join progress reserves room for the cursor on a full width striped range" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let span = cut_window(boundaries(s)[1], .Removed)
+    for w in [320.0f32, 440.0, 760.0, 1200.0] {
+        let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, w, 13.0), 0)
+        paint_strip(mut ctx, s, strip_positions(span, 15, w), w)
+        assert ctx.tri_len() > 8 && ctx.dropped() == 0
+    }
+}
+
+test "timeline join progress uses the first and last visible frames in every comparison" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let joins = boundaries(s)
+    let head = cut_window(joins[0], .Original)
+    assert head == CutWindow { first: 0, join: 0, end: 0, stop: 60 }
+    let opening = strip_positions(head, 0, 600.0)
+    assert opening.left == 0.0 && opening.right == 4.0 && opening.cursor == 0.0 && opening.played == 10.0
+    let tail = cut_window(joins[1], .Original)
+    assert tail == CutWindow { first: 20, join: 80, end: 80, stop: 80 }
+    let closed = strip_positions(tail, 79, 600.0)
+    assert closed.left == 596.0 && closed.right == 600.0 && closed.cursor == 590.0 && closed.played == 600.0
+    let restored = cut_window(joins[1], .Proposed)
+    assert restored == CutWindow { first: 20, join: 80, end: 110, stop: 110 }
+    let during = strip_positions(restored, 85, 450.0)
+    assert during.left == 300.0 && during.right == 450.0 && during.cursor == 325.0 && during.played == 330.0
+    let removed = cut_window(joins[1], .Removed)
+    assert removed == CutWindow { first: 0, join: 0, end: 30, stop: 30 }
+    let source = strip_positions(removed, 29, 450.0)
+    assert source.left == 0.0 && source.right == 450.0 && source.cursor == 435.0 && source.played == 450.0
+    let edge = strip_positions(CutWindow { first: 0, join: 0, end: 1, stop: 648000 }, 648000, 450.0)
+    assert edge.cursor == 448.0 && edge.right == 4.0
+}
+
+test "timeline join progress announces the selected comparison and preserves the paused frame" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let controls = cuts_paper().child("example").child("controls")
+    let timeline = controls.child("comparison").child("Timeline").child("hit")
+    let removed = controls.child("comparison").child("Removed only").child("hit")
+    let restored = controls.child("footage").child("With footage").child("hit")
+    for current in [timeline, removed, restored] {
+        setup_click(mut scene, mut s, current)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        for choice in [timeline, removed, restored] {
+            assert scene.a11y.speak(choice).contains("checked") == (current == choice)
+        }
+        setup_click(mut scene, mut s, cut_play())
+        assert preview_frame(s) == 0 && s.audition is .PausedCut { .. }
+    }
+    assert s.frame == 0 && s.past.is_empty() && s.rev == 1
+}

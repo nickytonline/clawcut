@@ -84,7 +84,8 @@ pub fn hit(mut v: ui.View<Action>, title: str, move msg: Action) {
 
 pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: str,
     move msg: Action, width: f32 = 31.0, height: f32 = 31.0, caption: str = "",
-    bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0, enabled: bool = true) {
+    bg: u32 = TRANSPARENT, edge: u32 = TRANSPARENT, size: f32 = 17.0, enabled: bool = true,
+    radio: Option<bool> = .None) {
     let radius = if glyph == "PlayWhite" || glyph == "PauseWhite" { 20.0 } else { 6.0 }
     v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: paint(mut v, s, bg, radius, edge) }) { mut v =>
         v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
@@ -96,6 +97,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
             if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .UndoRestore { .. } | .Redo | .Monitor {
                 ignore_repeated_mark(mut v)
             }
+            if radio is .Some(checked) { v.describe_radio(checked) }
             // As on workspace buttons, the focused control owns these
             // keys before the global Clip settings and playback shortcuts.
             if keyboard_review(s) && msg is .TrimReview { .. } | .Decide { .. } | .Preview | .RefineVisual | .ReplaceScenes | .Limit { .. } {

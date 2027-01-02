@@ -193,20 +193,18 @@ priv fn select_join(mut s: Editor, b: Boundary) {
 priv fn go_join(mut s: Editor, b: Boundary) {
     select_join(mut s, b)
     s.sequence += 1
-    s.audition = .PausedCut { mode: .Original, serial: s.sequence,
-        frame: std.num.max(0, b.at-60), stop: std.num.min(b.picture_end, b.at+60) }
+    let span = cut_window(b, .Original)
+    s.audition = .PausedCut { mode: .Original, serial: s.sequence, frame: span.first, stop: span.stop }
 }
 
 // Use the same bounded clock, audio cues and frame cache as pause review.
 // Stop with the picture, even if detached audio runs longer.
 priv fn play_join(mut s: Editor, b: Boundary, mode: Comparison, move draft: Option<clawcut.Cut>) {
     select_join(mut s, b)
-    let extra = if mode == .Proposed { b.skipped } else { 0i64 }
-    let frame = if mode == .Removed { 0i64 } else { std.num.max(0, b.at-60) }
-    let stop = if mode == .Removed { b.skipped } else { std.num.min(b.picture_end, b.at+60)+extra }
+    let span = cut_window(b, mode)
     s.joins.draft = move draft
     s.sequence += 1
-    s.audition = .Playing { mode, serial: s.sequence, frame, stop }
+    s.audition = .Playing { mode, serial: s.sequence, frame: span.first, stop: span.stop }
     s.playback = .Playing
 }
 
@@ -363,8 +361,9 @@ priv fn join_action(mut s: Editor, revision: i64, key: str, event: JoinAction) {
 priv fn join_button(mut v: ui.View<Action>, s: Editor, key: str, title: str, event: JoinAction,
     width: f32, enabled: bool = true, active: bool = false) {
     let id = if event is .Play | .Pause { .. } { "Play across" } else if event is .Mark { "Mark reviewed" } else { title.clone() }
+    let radio: Option<bool> = if event is .Across | .Removed | .Preview { .Some(active) } else { .None }
     button(mut v, s, id, title, "", .JoinReview { revision: s.rev, key: key.clone(), event },
-        width, 30.0, title, if active { SELECTED } else { CONTROL }, if active { OUTLINE } else { LINE }, 14.0, enabled)
+        width, 30.0, title, if active { SELECTED } else { CONTROL }, if active { OUTLINE } else { LINE }, 14.0, enabled, radio)
 }
 
 priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
@@ -382,15 +381,10 @@ priv fn join_panel(mut v: ui.View<Action>, s: Editor, width: f32) {
     join_shortcuts(mut v, s, b, i, joins.len(), pending)
     let w = width-260.0
     v.row("example", ui.Box { gap: 20.0, h: fixed(278.0) }) { mut v =>
-        v.col("preview", ui.Box { w: fixed(w), gap: 7.0 }) { mut v =>
-            let h = w*9.0/16.0
-            if s.joins.image.is_none() || !s.joins.image_key.starts_with("${preview_revision(s)}-") {
-                v.rect("pending", ui.Box { w: fixed(w), h: fixed(h), style: paint(mut v, s, ACTIVE, 6.0) })
-            } else {
-                captioned_image(mut v, s, .Cuts, ui.Size { w, h }, s.joins.image, paint(mut v, s, ACTIVE, 6.0))
-            }
-            let title = if s.audition is .Between { .. } { "Next cut…" }
-                else if join_mode(s) == .Proposed { "Preview with footage restored" }
+        v.col("preview", ui.Box { w: fixed(w), gap: 2.0 }) { mut v =>
+            cut_picture(mut v, s, w, w*9.0/16.0)
+            cut_strip(mut v, s, b, w)
+            let title = if join_mode(s) == .Proposed { "Preview with footage restored" }
                 else if source_audition(s) { "Skipped source footage" }
                 else if s.audition is .Failed { .. } { s.status.clone() }
                 else { name(s.project, s.project.cut.clips[b.index]) }
