@@ -79,7 +79,6 @@ priv fn caption_toggle(mut v: ui.View<Action>, s: Editor, view: CaptionView) {
         }
         let action = Action.Captions { view }
         hit(mut v, title, action.clone())
-        if view == .Cuts { ignore_repeated_mark(mut v) }
         v.on_key(.Enter, ui.Mods {}, action.clone())
         v.on_key(.Space, ui.Mods {}, action.clone())
         v.describe_switch(on)

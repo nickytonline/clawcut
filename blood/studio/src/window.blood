@@ -714,7 +714,8 @@ pub service FrameDriver {
 }
 
 pub fn next_frame(mut r: ui.app.Runner<ui.app.Main, Action>, mut s: Editor) -> bool needs { ui.WindowHost } {
-    let running = r.next(mut s, shell, draw, update)
+    let running = if s.popup is .Tool { tool: .Cuts } { review_frame(mut r, mut s) }
+        else { r.next(mut s, shell, draw, update) }
     let edit = s.field_selection.is_some() || s.dialogue.paste.is_some() || pending_note(s.notes).is_some() || s.notes.form.body.paste.is_some()
     if running {
         let index = r.find_slot(ui.app.MAIN) ?? return running

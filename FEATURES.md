@@ -111,7 +111,7 @@ To try a recipe offline, select the Overview video and type `/clean-opening` in 
 
 Open **Review cuts** and choose **Play cut**. Pause and resume at the same frame, or choose **Replay cut** when it finishes. **Mute review** also mutes the main preview. Select a row on the right or use the arrow keys to play another cut. Home and End go to the first and last cuts. With more than ten cuts, enter a number in **Jump to cut** and press Enter, or select **Longest removals first**.
 
-Press **M** to mark the current cut and play the next unreviewed one. On the last unreviewed cut, **M** marks it and stays there. Choose **Mark unreviewed** to clear a mark. To reach the actions below the list with the keyboard, tab to **Skip to timeline actions** and press Enter.
+Press **M** to mark the current cut and play the next unreviewed one. Holding **M** marks only one cut. On the last unreviewed cut, **M** marks it and stays there. Choose **Mark unreviewed** to clear a mark. To reach the actions below the list with the keyboard, tab to **Skip to timeline actions** and press Enter.
 
 The line below the picture shows playback progress. A short mark locates the edit in **Timeline**. In **With footage**, the striped section shows the frames you can restore. In **Removed only**, it spans the entire preview.
 

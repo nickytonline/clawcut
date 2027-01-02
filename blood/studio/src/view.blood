@@ -97,8 +97,7 @@ pub fn button(mut v: ui.View<Action>, s: Editor, key: str, title: str, glyph: st
         if enabled {
             hit(mut v, title, msg.clone())
             if msg is .JoinReview { event: .Jump, .. } { jump_keys(mut v) }
-            else if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .Dismiss | .Undo | .UndoRestore { .. } | .Redo | .Monitor | .CutUnavailable {
-                ignore_repeated_mark(mut v)
+            else if s.popup is .Tool { tool: .Cuts } && msg is .JoinReview { .. } | .UndoRestore { .. } {
                 join_back_key(mut v, s, msg)
             }
             if radio is .Some(checked) { v.describe_radio(checked) }
@@ -331,7 +330,6 @@ priv fn check_box(mut v: ui.View<Action>, s: Editor, key: str, title: str, move 
         }
         if enabled {
             hit(mut v, title, action.clone())
-            if action is .JoinReview { .. } { ignore_repeated_mark(mut v) }
             v.on_key(.Enter, ui.Mods {}, action.clone())
             v.on_key(.Space, ui.Mods {}, action.clone())
             v.describe_switch(checked)

@@ -1,0 +1,159 @@
+namespace studio
+
+test "timeline join hold M marks once across host text repeats and focus moves" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    assert scene.focused() == cut_play()
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Light)
+        let row = cut_queue_id().child("list").child(boundaries(s)[1].key).child("hit")
+        let token = 0u64
+        for i in 0..16 {
+            if i == 5 { scene.input_with(mut s, .Focus { id: row }, screen, handle) }
+            if i == 10 { scene.input_with(mut s, .Focus { id: ui.Id.none() }, screen, handle) }
+            let fresh = i == 0 || i == 15
+            let ev = ui.engine.HostEvent { kind: if i == 12 { ui.engine.EV_KEY } else { ui.engine.EV_TEXT },
+                mods: if fresh { 0u32 } else { ui.engine.MOD_REPEAT }, a: 109, b: if i < 8 { 109 } else { 77 }, t_ns: i+1 }
+            assert cut_input(mut window, ev, mut scene, mut s)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+            if fresh { token = audition_id(s) }
+            assert token != 0 && token == audition_id(s)
+            assert s.joins.progress.recent.len() == (if i == 15 { 2 } else { 1 })
+            assert current_join(s, boundaries(s)) == s.joins.progress.recent.len()
+        }
+    }
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    assert s.popup is .Closed && s.playback == .Paused && s.joins.progress.recent.len() == 2
+    assert s.rev == 1 && s.frame == 0 && s.past.is_empty()
+}
+
+test "timeline join hold M rejects old dialog keys and keeps repeated navigation live" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, cut_trigger_id())
+    let late = Action.CutKey { revision: s.rev, review: s.joins.opened, key: .Char { ch: 109 } }
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    scene.input_with(mut s, .Key { key: .Escape }, screen, handle)
+    act(mut s, late.clone())
+    setup_click(mut scene, mut s, cut_trigger_id())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    act(mut s, move late)
+    act(mut s, .CutKey { revision: s.rev-1, review: s.joins.opened, key: .Char { ch: 109 } })
+    assert s.joins.progress.recent.is_empty() && s.playback == .Paused
+    let click = join_event(s, .MarkNext)
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Light)
+        let right = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT, a: ui.engine.HOST_KEY_RIGHT, b: 0, t_ns: 1 }
+        for i in 0..3 {
+            assert cut_input(mut window, right, mut scene, mut s)
+            assert current_join(s, boundaries(s)) == i+1
+        }
+    }
+    act(mut s, move click)
+    assert current_join(s, boundaries(s)) == 3 && s.joins.progress.recent.is_empty()
+    assert s.rev == 1 && s.frame == 0 && s.past.is_empty()
+}
+
+test "timeline join hold M preserves Jump edits and rejects repeats after leaving the field" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 900.0, 642.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let jump = cut_queue_id().child("heading").child("jump")
+    setup_click(mut scene, mut s, jump.child("number"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Light)
+        let m = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: ui.engine.MOD_REPEAT, a: 0, b: 109, t_ns: 1 }
+        let tab = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 9, b: 0, t_ns: 1 }
+        for ev in [m, m, tab, m] { assert cut_input(mut window, ev, mut scene, mut s) }
+        assert scene.focused() == jump.child("Go").child("hit")
+        assert s.joins.number == "mm" && s.joins.progress.recent.is_empty()
+        for ev in [tab, m] { assert cut_input(mut window, ev, mut scene, mut s) }
+        assert scene.focused() == cut_queue_id().child("list").child(boundaries(s)[0].key).child("hit")
+        assert s.joins.progress.recent.is_empty() && s.playback == .Paused
+        // Two deliberate presses can share a timestamp and a single host batch.
+        m.mods = 0
+        for i in 0..2 { assert cut_input(mut window, m, mut scene, mut s) }
+        assert s.joins.progress.recent.len() == 2 && current_join(s, boundaries(s)) == 2
+    }
+    assert s.joins.number == "mm" && s.frame == 0 && s.rev == 1 && s.past.is_empty()
+}
+
+test "timeline join hold M cannot mark the final cut but pointer and fresh key still work" {
+    let .Some(s) = trimmed_example() else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, timeline_bar().child("review").child("hit"))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Dark)
+        let m = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 109, b: 0, t_ns: 1 }
+        assert cut_input(mut window, m, mut scene, mut s)
+        m.mods = ui.engine.MOD_REPEAT
+        assert cut_input(mut window, m, mut scene, mut s)
+        assert s.joins.progress.recent.len() == 1 && !boundaries(s)[1].reviewed
+        m.mods = 0
+        assert cut_input(mut window, m, mut scene, mut s)
+        assert boundaries(s)[1].reviewed
+    }
+    setup_click(mut scene, mut s, cut_viewer_id().child("navigate").child("Mark reviewed").child("hit"))
+    assert !boundaries(s)[1].reviewed && boundaries(s)[0].reviewed && s.rev == 1
+}
+
+test "timeline join hold M dispatch survives a batch, a blur and reopening the reviewer" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1050.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, cut_trigger_id())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Dark)
+        let fresh = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 109, t_ns: 1_000_000 }
+        let held = ui.engine.HostEvent { mods: ui.engine.MOD_REPEAT, ..fresh }
+        let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, ..fresh }
+        let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, ..fresh }
+        let esc = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 27, ..fresh }
+        let enter = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 13, ..fresh }
+        for ev in [fresh, held, blur, focus, held, esc] { assert cut_input(mut window, ev, mut scene, mut s) }
+        assert s.popup is .Closed && s.joins.progress.recent.len() == 1 && s.playback == .Paused
+        for ev in [enter, held, held] { assert cut_input(mut window, ev, mut scene, mut s) }
+        assert s.popup is .Tool { tool: .Cuts } && scene.focused() == cut_play()
+        assert s.joins.progress.recent.len() == 1 && s.playback == .Paused
+        assert cut_input(mut window, fresh, mut scene, mut s)
+        assert s.joins.progress.recent.len() == 2 && s.playback == .Playing
+    }
+    assert s.frame == 0 && s.rev == 1 && s.past.is_empty()
+}
+
+test "timeline join hold M keeps separate taps on middle cuts in the same host batch" {
+    let .Some(s) = many_cuts(15) else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 1400.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    setup_click(mut scene, mut s, cut_trigger_id())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+    provide { ui.WindowHost } {
+        let window = ui.Window.headless(.Light)
+        let m = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 109, t_ns: 1_000_000 }
+        for i in 0..8 {
+            for tap in 0..2 {
+                assert cut_input(mut window, m, mut scene, mut s)
+                assert s.joins.progress.recent.len() == 2*i+tap+1
+            }
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, screen)
+        }
+        assert cut_input(mut window, m, mut scene, mut s)
+        assert s.joins.progress.recent.len() == 16 && current_join(s, boundaries(s)) == 15
+    }
+    assert s.rev == 1 && s.frame == 0 && s.past.is_empty()
+}

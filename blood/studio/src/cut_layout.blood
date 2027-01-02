@@ -53,7 +53,7 @@ priv fn cut_dialog(mut v: ui.View<Action>, s: Editor) {
             let queue = std.num.clamp(v.width()*0.28, 282.0, 332.0)
             v.row("body", ui.Box { h: .Fill, gap: 18.0 }) { mut v =>
                 v.describe_label("Timeline cut playback")
-                join_shortcuts(mut v, s, b, i, joins.len(), pending)
+                join_shortcuts(mut v, s)
                 cut_viewer(mut v, s, b, i, joins.len(), pending, width-64.0-queue, stage)
                 cut_queue(mut v, s, joins, i, reviewed, pending, queue)
             }
@@ -218,6 +218,5 @@ priv fn cut_done(mut v: ui.View<Action>, s: Editor, w: f32) {
             label(mut v, s, "Done", 13.0, 2, WHITE)
         }
         hit(mut v, "Done", .Dismiss)
-        ignore_repeated_mark(mut v)
     }
 }

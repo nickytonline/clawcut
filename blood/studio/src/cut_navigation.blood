@@ -10,35 +10,37 @@ priv fn cut_play() -> ui.Id {
     cut_viewer_id().child("controls").child("listen").child("Play across").child("hit")
 }
 
-priv fn ignore_repeated_mark(mut v: ui.View<Action>) {
-    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
-        if e.kind is .Key { key: .Char { ch }, repeat: true } && (ch == 109 || ch == 77) { .Take }
-        else { .Pass }
+// Keyboard navigation follows the current cut even if several keys arrive
+// before the next draw. Reject keys from another revision or dialog opening.
+// Clicks still carry the exact source edge that was displayed.
+priv fn join_shortcuts(mut v: ui.View<Action>, s: Editor) {
+    for key in [ui.KeyIn.Left, .Up, .Right, .Down, .Home, .End, .Char { ch: 109 }, .Char { ch: 77 }] {
+        for shift in [false, true] {
+            v.key(key, ui.Mods { shift }, .CutKey { revision: s.rev, review: s.joins.opened, key })
+        }
     }
 }
 
-// Scope shortcuts to the dialog. The jump field keeps its editing keys.
-// Bind actions to the displayed cut so a late key cannot mark another one.
-priv fn join_shortcuts(mut v: ui.View<Action>, s: Editor, b: Boundary, i: u64, count: u64, pending: bool) {
-    for key in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.Home, ui.KeyIn.End] {
-        let index = match key {
-            .Home => 0u64,
-            .End => count-1,
-            .Left | .Up => if i > 0 { i-1 } else { continue },
-            _ => if i+1 < count { i+1 } else { continue },
-        }
-        for shift in [false, true] {
-            v.key(key, ui.Mods { shift }, .JoinReview { revision: s.rev, key: b.key.clone(), event: .Go { index } })
-        }
-    }
-    if pending || !b.reviewed {
-        let event = if pending { JoinAction.MarkNext } else { JoinAction.Mark }
-        for shift in [false, true] {
-            for ch in [109u32, 77u32] {
-                v.key(.Char { ch }, ui.Mods { shift }, .JoinReview { revision: s.rev, key: b.key.clone(), event })
+priv fn cut_key(mut s: Editor, revision: i64, review: u64, key: ui.KeyIn) {
+    if !(s.popup is .Tool { tool: .Cuts }) || revision != s.rev || review != s.joins.opened { return }
+    let joins = boundaries(s)
+    if joins.is_empty() { return }
+    let i = current_join(s, joins)
+    let event: JoinAction = match key {
+        .Home => .Go { index: 0 },
+        .End => .Go { index: joins.len()-1 },
+        .Left | .Up => if i > 0 { .Go { index: i-1 } } else { return },
+        .Right | .Down => if i+1 < joins.len() { .Go { index: i+1 } } else { return },
+        .Char { ch: 109 } | .Char { ch: 77 } => {
+            let pending = false
+            for j in 0..joins.len() {
+                if i != j && !joins[j].reviewed { pending = true; break }
             }
-        }
+            if pending { .MarkNext } else if !joins[i].reviewed { .Mark } else { return }
+        },
+        _ => return,
     }
+    apply_join(mut s, joins, i, event)
 }
 
 // Submitting an invalid number returns focus to the field. Editing the
@@ -93,10 +95,9 @@ priv fn cut_skip(mut v: ui.View<Action>, s: Editor, short: bool) {
         }
         hit(mut v, title, .JoinFocus { target: .Actions })
         if short { v.on_key(.Tab, ui.Mods {}, .JoinFocus { target: .Row }) }
-        v.on_input_masked(ui.InputMask.focus_change().with(.Key)) { move e =>
+        v.on_input_masked(ui.InputMask.focus_change()) { move e =>
             if e.kind is .Focus { return .Send(.JoinFocus { target: .Skip { state: .Visible } }) }
             if e.kind is .Blur { return .Send(.JoinFocus { target: .Skip { state: .Hidden } }) }
-            if e.kind is .Key { key: .Char { ch }, repeat: true } && (ch == 109 || ch == 77) { return .Take }
             .Pass
         }
     }
@@ -134,7 +135,6 @@ priv fn join_list(mut v: ui.View<Action>, s: Editor, joins: Vec<Boundary>, curre
                 v.describe_radio(active)
                 // Enter the list from either neighbor at the current row.
                 // Redirecting focus on pointer down steals it from the clicked row.
-                ignore_repeated_mark(mut v)
                 v.on_key(.Tab, ui.Mods {}, .JoinFocus { target: .Actions })
                 v.on_key(.Tab, ui.Mods { shift: true }, .JoinFocus { target: .BeforeList })
             }
